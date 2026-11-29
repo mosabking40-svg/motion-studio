@@ -1,0 +1,168 @@
+export type SceneEmotion =
+  | "hook"
+  | "tension"
+  | "philosophy"
+  | "revelation"
+  | "calm"
+  | "action"
+  | "takeaway"
+  | "loop";
+
+export type SfxCueName =
+  | "paper-tear"
+  | "page-flip"
+  | "whip-pan"
+  | "pen-scratch"
+  | "clock-tick"
+  | "heartbeat"
+  | "bass-boom"
+  | "riser"
+  | "camera-click"
+  | "chime-gold"
+  | "whoosh-soft"
+  | "ambient-drone";
+
+export type SceneArchetypeName =
+  | "HookImpactScene"
+  | "SplitPhilosophyScene"
+  | "RealityTensionScene"
+  | "QuestionCardScene"
+  | "PracticalBlueprintScene"
+  | "LoopTakeawayScene";
+
+export type RoughAnnotationType =
+  | "circle"
+  | "underline"
+  | "cross-out"
+  | "arrow"
+  | "bracket";
+
+export interface SceneAnnotationSpec {
+  type: RoughAnnotationType;
+  color?: string;
+  targetWord?: string;
+  atProgress?: number;
+  strokeWidth?: number;
+  insetPct?: number;
+  anchor?: "hero" | "secondary";
+}
+
+export interface SceneAssetSpec {
+  id: string;
+  prompt: string;
+  type: "cutout" | "backdrop";
+  filename?: string;
+  motif?: string;
+  tint?: "obsidian" | "gold" | "crimson" | "parchment" | "monochrome";
+  bottomFeather?: boolean;
+}
+
+export interface DeskPosition {
+  x: number;
+  y: number;
+  rotation?: number;
+  scale?: number;
+}
+
+export interface KineticAccentSpec {
+  type: "counter" | "timeline" | "badge";
+  /** Counter start & target numbers (e.g. 1 -> 37) */
+  from?: number;
+  to?: number;
+  prefix?: string;
+  suffix?: string;
+  /** Optional Arabic subtitle/label shown beside or beneath the accent */
+  label?: string;
+  /** Timeline tick labels (e.g. ["يوم ١", "يوم ٣٠", "يوم ١٨٠", "يوم ٣٦٥"]) */
+  ticks?: string[];
+  /** Normalized progress (0..1) inside the scene when the accent activates */
+  atProgress?: number;
+  /** Duration in seconds for counter roll / tick reveal */
+  durationSec?: number;
+}
+
+export interface VideoSceneSpec {
+  id: string;
+  archetype: SceneArchetypeName;
+  displayText: string;
+  spokenText: string;
+  emotion: SceneEmotion;
+  sfxCue?: SfxCueName;
+  voiceRate?: string;
+  voicePitch?: string;
+  assets?: SceneAssetSpec[];
+  visualPrompt?: string;
+  assetType?: "cutout" | "backdrop";
+  secondaryText?: string;
+  steps?: string[];
+  highlightWords?: string[];
+  annotations?: SceneAnnotationSpec[];
+  kineticAccent?: KineticAccentSpec;
+  deskPosition?: DeskPosition;
+  estimatedDurationSec?: number;
+}
+
+export interface ViralPostKit {
+  caption: string;
+  hashtags: string[];
+  pinnedComment: string;
+}
+
+export interface VideoScriptSpec {
+  slug: string;
+  title: string;
+  subtitle?: string;
+  voice?: string;
+  voiceRate?: string;
+  voicePitch?: string;
+  coverPrompt?: string;
+  coverAsset?: string;
+  postKit?: ViralPostKit;
+  scenes: VideoSceneSpec[];
+}
+
+export interface WordTiming {
+  word: string;
+  sceneId: string;
+  startMs: number;
+  endMs: number;
+  startFrame: number;
+  endFrame: number;
+}
+
+export interface SceneTiming {
+  sceneId: string;
+  startMs: number;
+  endMs: number;
+  startFrame: number;
+  endFrame: number;
+  durationFrames: number;
+  wordCount: number;
+}
+
+export interface VideoTimings {
+  slug: string;
+  voice: string;
+  fps: number;
+  totalMs: number;
+  audioDurationMs: number;
+  loopTailFrames: number;
+  outroSettleFrames?: number;
+  outroFadeFrames?: number;
+  totalFrames: number;
+  usedFallbackTimings: boolean;
+  scenes: SceneTiming[];
+  words: WordTiming[];
+}
+
+export type UniversalVideoProps = {
+  slug: string;
+  script: VideoScriptSpec;
+  timings: VideoTimings;
+};
+
+export type CoverPosterProps = {
+  slug: string;
+  script: VideoScriptSpec;
+  heroImagePath?: string;
+};

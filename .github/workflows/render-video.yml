@@ -1,0 +1,148 @@
+name: Render Arabic TikTok Video
+
+on:
+  workflow_dispatch:
+    inputs:
+      slug:
+        description: "Video composition slug (e.g. compound-habits)"
+        required: true
+        type: string
+      regenerate_assets:
+        description: "Regenerate voiceover and AI visual assets before rendering"
+        required: false
+        default: false
+        type: boolean
+  push:
+    branches:
+      - main
+      - master
+    paths:
+      - "src/videos/*/script.json"
+      - "src/shared/**"
+      - "scripts/**"
+
+jobs:
+  render:
+    name: Render Video Artifact
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Auto-detect target video slug
+        id: detect
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            SLUG="${{ inputs.slug }}"
+            SCRIPT_UPDATED="${{ inputs.regenerate_assets }}"
+          else
+            BEFORE="${{ github.event.before }}"
+            if [ -n "$BEFORE" ] && [ "$BEFORE" != "0000000000000000000000000000000000000000" ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+              CHANGED_FILES="$(git diff --name-only "$BEFORE" "${{ github.sha }}")"
+            elif git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+              CHANGED_FILES="$(git diff --name-only HEAD~1 HEAD)"
+            else
+              CHANGED_FILES="$(git ls-files)"
+            fi
+
+            echo "Changed files:"
+            echo "$CHANGED_FILES"
+
+            CHANGED_SCRIPT="$(echo "$CHANGED_FILES" | grep -E '^src/videos/[^/]+/script\.json$' | head -n 1 || true)"
+            if [ -n "$CHANGED_SCRIPT" ]; then
+              SLUG="$(echo "$CHANGED_SCRIPT" | sed -E 's|^src/videos/([^/]+)/script\.json$|\1|')"
+              SCRIPT_UPDATED="true"
+            else
+              # Shared code or scripts changed: pick latest modified universal video folder in src/videos/
+              LATEST_SCRIPT=""
+              LATEST_TS=0
+              for f in src/videos/*/script.json; do
+                [ -f "$f" ] || continue
+                if grep -q '"slug"' "$f"; then
+                  TS="$(git log -1 --format=%ct -- "$f" 2>/dev/null || echo 0)"
+                  if [ "${TS:-0}" -ge "$LATEST_TS" ]; then
+                    LATEST_TS="${TS:-0}"
+                    LATEST_SCRIPT="$f"
+                  fi
+                fi
+              done
+              if [ -n "$LATEST_SCRIPT" ]; then
+                SLUG="$(basename "$(dirname "$LATEST_SCRIPT")")"
+              else
+                SLUG="compound-habits"
+              fi
+              SCRIPT_UPDATED="false"
+            fi
+          fi
+
+          if [ -z "$SLUG" ] || [ ! -f "src/videos/${SLUG}/script.json" ]; then
+            echo "Could not resolve valid script.json for slug: '${SLUG}'" >&2
+            exit 1
+          fi
+
+          echo "slug=${SLUG}" >> "$GITHUB_OUTPUT"
+          echo "script_updated=${SCRIPT_UPDATED}" >> "$GITHUB_OUTPUT"
+          echo "Resolved slug=${SLUG}, script_updated=${SCRIPT_UPDATED}"
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Ensure Remotion headless browser
+        run: npx remotion browser ensure
+
+      - name: Ensure 12-sound SFX library exists
+        run: node scripts/setup-sfx.mjs
+
+      - name: Generate voiceover and timings (if missing or script updated)
+        run: |
+          SLUG="${{ steps.detect.outputs.slug }}"
+          if [ "${{ inputs.regenerate_assets }}" = "true" ] || [ "${{ steps.detect.outputs.script_updated }}" = "true" ] || [ ! -f "public/assets/${SLUG}/voice.mp3" ] || [ ! -f "src/videos/${SLUG}/timings.json" ]; then
+            node scripts/generate-voice.mjs "${SLUG}"
+          else
+            echo "Voiceover and timings up to date for ${SLUG}, skipping."
+          fi
+
+      - name: Generate missing visual assets
+        run: |
+          SLUG="${{ steps.detect.outputs.slug }}"
+          if [ "${{ inputs.regenerate_assets }}" = "true" ]; then
+            node scripts/generate-assets.mjs "${SLUG}" --force
+          else
+            node scripts/generate-assets.mjs "${SLUG}"
+          fi
+
+      - name: Render final MP4 video (1080x1920 @ 30fps)
+        run: |
+          mkdir -p out
+          SLUG="${{ steps.detect.outputs.slug }}"
+          npx remotion render "${SLUG}" "out/${SLUG}.mp4" --concurrency=50%
+
+      - name: Render cover poster still (1080x1920)
+        run: |
+          SLUG="${{ steps.detect.outputs.slug }}"
+          npx remotion still "${SLUG}-cover" "out/${SLUG}-cover.png"
+
+      - name: Verify output deliverables
+        run: node scripts/verify-output.mjs "${{ steps.detect.outputs.slug }}"
+
+      - name: Upload video, cover poster, and publishing kit
+        uses: actions/upload-artifact@v4
+        with:
+          name: tiktok-video-${{ steps.detect.outputs.slug }}
+          path: |
+            out/${{ steps.detect.outputs.slug }}.mp4
+            out/${{ steps.detect.outputs.slug }}-cover.png
+            out/${{ steps.detect.outputs.slug }}-post.txt
+          retention-days: 14
+          if-no-files-found: error

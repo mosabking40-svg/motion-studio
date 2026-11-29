@@ -1,0 +1,346 @@
+import fs from "node:fs";
+import path from "node:path";
+import os from "node:os";
+import { execFileSync } from "node:child_process";
+import ffmpegPath from "ffmpeg-static";
+
+const SAMPLE_RATE = 44100;
+const SFX_DIR = path.resolve(process.cwd(), "public", "sfx");
+const CACHE_DIR = path.resolve(os.tmpdir(), "motion-studio-sfx-cache");
+const USER_AGENT = "MotionStudioEditorialBot/1.0 (https://github.com/motion-studio)";
+
+function ensureFfmpeg() {
+  if (!ffmpegPath || !fs.existsSync(ffmpegPath)) {
+    throw new Error(
+      `ffmpeg-static binary not found at: ${ffmpegPath || "(null)"}. Try reinstalling ffmpeg-static.`,
+    );
+  }
+  return ffmpegPath;
+}
+
+function createRng(seed) {
+  let state = seed >>> 0;
+  return () => {
+    state = (state * 1664525 + 1013904223) >>> 0;
+    return state / 4294967296;
+  };
+}
+
+function renderWavBuffer(durationSec, sampleFn) {
+  const totalSamples = Math.max(1, Math.floor(durationSec * SAMPLE_RATE));
+  const dataBytes = totalSamples * 2;
+  const buf = Buffer.alloc(44 + dataBytes);
+
+  buf.write("RIFF", 0);
+  buf.writeUInt32LE(36 + dataBytes, 4);
+  buf.write("WAVE", 8);
+  buf.write("fmt ", 12);
+  buf.writeUInt32LE(16, 16);
+  buf.writeUInt16LE(1, 20);
+  buf.writeUInt16LE(1, 22);
+  buf.writeUInt32LE(SAMPLE_RATE, 24);
+  buf.writeUInt32LE(SAMPLE_RATE * 2, 28);
+  buf.writeUInt16LE(2, 32);
+  buf.writeUInt16LE(16, 34);
+  buf.write("data", 36);
+  buf.writeUInt32LE(dataBytes, 40);
+
+  for (let i = 0; i < totalSamples; i++) {
+    const t = i / SAMPLE_RATE;
+    const raw = sampleFn(t, i, totalSamples);
+    const clamped = Math.max(-0.98, Math.min(0.98, raw));
+    buf.writeInt16LE(Math.round(clamped * 32767), 44 + i * 2);
+  }
+  return buf;
+}
+
+function encodeFileWithFfmpeg(ffmpeg, inputPath, outMp3Path, argsBeforeInput = [], audioFilter = "") {
+  const args = ["-y", ...argsBeforeInput, "-i", inputPath];
+  if (audioFilter) {
+    args.push("-af", audioFilter);
+  }
+  args.push("-vn", "-ac", "1", "-ar", "44100", "-c:a", "libmp3lame", "-b:a", "192k", outMp3Path);
+  execFileSync(ffmpeg, args, { stdio: "pipe" });
+}
+
+async function fetchWithTimeout(url, timeoutMs = 25000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, {
+      headers: { "User-Agent": USER_AGENT },
+      signal: controller.signal,
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function resolveCommonsAudioFile(commonsTitle) {
+  fs.mkdirSync(CACHE_DIR, { recursive: true });
+  const safeName = commonsTitle.replace(/[^a-zA-Z0-9._-]/g, "_");
+  const cachedPath = path.join(CACHE_DIR, safeName);
+  if (fs.existsSync(cachedPath) && fs.statSync(cachedPath).size > 2048) {
+    return cachedPath;
+  }
+
+  const apiUrl = `https://commons.wikimedia.org/w/api.php?action=query&titles=${encodeURIComponent(commonsTitle)}&prop=imageinfo&iiprop=url|extmetadata&format=json`;
+  const res = await fetchWithTimeout(apiUrl, 20000);
+  if (!res.ok) {
+    throw new Error(`Commons API HTTP ${res.status} for ${commonsTitle}`);
+  }
+  const json = await res.json();
+  const pages = Object.values(json?.query?.pages || {});
+  const info = pages[0]?.imageinfo?.[0];
+  const fileUrl = info?.url;
+  const license = info?.extmetadata?.LicenseShortName?.value || "";
+  if (!fileUrl) {
+    throw new Error(`No file URL found on Commons for ${commonsTitle}`);
+  }
+  if (license && !/public domain|cc0/i.test(license)) {
+    throw new Error(`Refusing non-CC0/PD license "${license}" for ${commonsTitle}`);
+  }
+
+  const audioRes = await fetchWithTimeout(fileUrl, 45000);
+  if (!audioRes.ok) {
+    throw new Error(`Failed downloading ${fileUrl}: HTTP ${audioRes.status}`);
+  }
+  const buf = Buffer.from(await audioRes.arrayBuffer());
+  if (buf.length < 1024) {
+    throw new Error(`Downloaded audio too small (${buf.length} bytes) for ${commonsTitle}`);
+  }
+  fs.writeFileSync(cachedPath, buf);
+  return cachedPath;
+}
+
+/**
+ * Verified CC0 / Public Domain acoustic sources from Wikimedia Commons
+ * with gentle warm-room fallback synthesis (strict lowpass <= 180Hz for ambient).
+ */
+function buildSfxSpecs() {
+  const rng = createRng(20261129);
+  let lp1 = 0;
+  let lp2 = 0;
+  const warmBrownNoise = () => {
+    const white = rng() * 2 - 1;
+    lp1 = lp1 * 0.94 + white * 0.06;
+    lp2 = lp2 * 0.88 + lp1 * 0.12;
+    return lp2 * 3.2;
+  };
+
+  return [
+    {
+      name: "paper-tear.mp3",
+      commonsFiles: ["File:Book paper pages assorted.ogg", "File:Old book.ogg"],
+      inputArgs: ["-ss", "0.25", "-t", "0.52"],
+      filter: "highpass=f=240,lowpass=f=3800,afade=t=in:st=0:d=0.02,afade=t=out:st=0.34:d=0.18,loudnorm=I=-18:TP=-2:LRA=9",
+      fallbackDuration: 0.45,
+      fallbackFilter: "highpass=f=320,lowpass=f=2600,afade=t=in:st=0:d=0.02,afade=t=out:st=0.28:d=0.17",
+      fallbackFn: (t) => {
+        const env = Math.exp(-t * 8.5) * (0.45 + 0.55 * Math.abs(Math.sin(t * 78)));
+        return warmBrownNoise() * env * 0.85;
+      },
+    },
+    {
+      name: "page-flip.mp3",
+      commonsFiles: ["File:Turning a page.ogg", "File:Old book.ogg"],
+      inputArgs: ["-ss", "0.05", "-t", "0.55"],
+      filter: "highpass=f=200,lowpass=f=3200,afade=t=in:st=0:d=0.02,afade=t=out:st=0.38:d=0.17,loudnorm=I=-18:TP=-2:LRA=9",
+      fallbackDuration: 0.42,
+      fallbackFilter: "highpass=f=220,lowpass=f=2100,afade=t=in:st=0:d=0.02,afade=t=out:st=0.26:d=0.16",
+      fallbackFn: (t) => {
+        const p1 = Math.exp(-Math.pow((t - 0.1) / 0.05, 2));
+        const p2 = Math.exp(-Math.pow((t - 0.24) / 0.06, 2)) * 0.7;
+        return warmBrownNoise() * (p1 + p2) * 0.9;
+      },
+    },
+    {
+      name: "whip-pan.mp3",
+      commonsFiles: ["File:Turning a page.ogg", "File:Book paper pages assorted.ogg"],
+      inputArgs: ["-ss", "0.02", "-t", "0.28"],
+      filter: "asetrate=44100*0.60,aresample=44100,highpass=f=90,lowpass=f=520,afade=t=in:st=0:d=0.08,afade=t=out:st=0.18:d=0.20,loudnorm=I=-22:TP=-2:LRA=9",
+      fallbackDuration: 0.36,
+      fallbackFilter: "highpass=f=85,lowpass=f=480,afade=t=in:st=0:d=0.10,afade=t=out:st=0.16:d=0.20",
+      fallbackFn: (t) => {
+        const env = Math.sin(Math.PI * (t / 0.36)) ** 2;
+        return warmBrownNoise() * env * 0.72;
+      },
+    },
+    {
+      name: "pen-scratch.mp3",
+      // Ultra-subtle tactile pen-on-paper tick (zero harsh breathy hiss/whoosh)
+      commonsFiles: [],
+      inputArgs: [],
+      filter: "",
+      fallbackDuration: 0.18,
+      fallbackFilter: "highpass=f=340,lowpass=f=2400,afade=t=in:st=0:d=0.004,afade=t=out:st=0.11:d=0.07,loudnorm=I=-22:TP=-2:LRA=7",
+      fallbackFn: (t) => {
+        const tap1 = t >= 0.01 ? Math.exp(-(t - 0.01) * 95) * (0.65 * Math.sin(2 * Math.PI * 1080 * t) + 0.35 * warmBrownNoise()) : 0;
+        const tap2 = t >= 0.075 ? Math.exp(-(t - 0.075) * 115) * (0.55 * Math.sin(2 * Math.PI * 1320 * t) + 0.45 * warmBrownNoise()) * 0.65 : 0;
+        return (tap1 + tap2) * 0.85;
+      },
+    },
+    {
+      name: "clock-tick.mp3",
+      commonsFiles: ["File:Clock ticking.ogg", "File:Alarm clock ticking.ogg"],
+      inputArgs: ["-ss", "0.0", "-t", "1.4"],
+      filter: "highpass=f=240,lowpass=f=4800,afade=t=in:st=0:d=0.02,afade=t=out:st=1.0:d=0.4,loudnorm=I=-19:TP=-2:LRA=9",
+      fallbackDuration: 0.35,
+      fallbackFilter: "highpass=f=300,lowpass=f=4200",
+      fallbackFn: (t) => {
+        const click = t >= 0.02 ? Math.exp(-(t - 0.02) * 105) * Math.sin(2 * Math.PI * 1650 * t) : 0;
+        return click * 0.8;
+      },
+    },
+    {
+      name: "heartbeat.mp3",
+      commonsFiles: ["File:Heartbeat mitral valve 150 bpm.ogg"],
+      inputArgs: ["-ss", "0.0", "-t", "1.4"],
+      filter: "lowpass=f=220,afade=t=in:st=0:d=0.03,afade=t=out:st=1.05:d=0.35,loudnorm=I=-18:TP=-2:LRA=9",
+      fallbackDuration: 0.95,
+      fallbackFilter: "lowpass=f=140",
+      fallbackFn: (t) => {
+        const lub = t >= 0.04 ? Math.exp(-(t - 0.04) * 16) * Math.sin(2 * Math.PI * 52 * (t - 0.04)) : 0;
+        const dub = t >= 0.29 ? Math.exp(-(t - 0.29) * 18) * Math.sin(2 * Math.PI * 46 * (t - 0.29)) * 0.78 : 0;
+        return (lub + dub) * 0.85;
+      },
+    },
+    {
+      name: "bass-boom.mp3",
+      commonsFiles: [
+        "File:240382 the-very-real-horst chinese-gong-finish-session-2014-06-10-29-143.wav",
+        "File:Gong or bell vibrant (short).ogg",
+      ],
+      inputArgs: ["-ss", "0.0", "-t", "1.7"],
+      filter: "lowpass=f=120,afade=t=in:st=0:d=0.015,afade=t=out:st=1.05:d=0.65,loudnorm=I=-18:TP=-2:LRA=9",
+      fallbackDuration: 1.5,
+      fallbackFilter: "lowpass=f=120,afade=t=in:st=0:d=0.015,afade=t=out:st=0.95:d=0.55",
+      fallbackFn: (t) => {
+        const phase = 2 * Math.PI * (34 * t + (62 / 11) * (1 - Math.exp(-t * 11)));
+        return Math.sin(phase) * Math.min(1, t / 0.015) * Math.exp(-t * 2.7) * 0.9;
+      },
+    },
+    {
+      name: "riser.mp3",
+      commonsFiles: [
+        "File:Gong or bell vibrant (short).ogg",
+        "File:240382 the-very-real-horst chinese-gong-finish-session-2014-06-10-29-143.wav",
+      ],
+      inputArgs: ["-ss", "0.0", "-t", "2.2"],
+      filter: "areverse,lowpass=f=1600,afade=t=in:st=0:d=0.9,afade=t=out:st=2.05:d=0.15,loudnorm=I=-20:TP=-2:LRA=9",
+      fallbackDuration: 2.1,
+      fallbackFilter: "lowpass=f=900,afade=t=in:st=0:d=1.2,afade=t=out:st=1.95:d=0.15",
+      fallbackFn: (t) => {
+        const norm = Math.min(1, t / 2.0);
+        return warmBrownNoise() * Math.pow(norm, 2.2) * 0.75;
+      },
+    },
+    {
+      name: "camera-click.mp3",
+      commonsFiles: ["File:Holga shuttersound.ogg"],
+      inputArgs: ["-ss", "0.0", "-t", "0.4"],
+      filter: "highpass=f=320,lowpass=f=5200,afade=t=out:st=0.25:d=0.15,loudnorm=I=-18:TP=-2:LRA=9",
+      fallbackDuration: 0.28,
+      fallbackFilter: "highpass=f=450,lowpass=f=4200",
+      fallbackFn: (t) => {
+        const s1 = t >= 0.01 ? Math.exp(-(t - 0.01) * 145) * warmBrownNoise() : 0;
+        const s2 = t >= 0.045 ? Math.exp(-(t - 0.045) * 165) * warmBrownNoise() * 0.7 : 0;
+        return s1 + s2;
+      },
+    },
+    {
+      name: "chime-gold.mp3",
+      commonsFiles: ["File:415061 gsb1039 clock-chime-tubebells-handbells-vibes.wav"],
+      inputArgs: ["-ss", "0.0", "-t", "2.4"],
+      filter: "highpass=f=180,lowpass=f=4200,afade=t=in:st=0:d=0.015,afade=t=out:st=1.6:d=0.8,loudnorm=I=-19:TP=-2:LRA=9",
+      fallbackDuration: 2.2,
+      fallbackFilter: "lowpass=f=2800",
+      fallbackFn: (t) => {
+        const attack = Math.min(1, t / 0.02);
+        return (
+          (Math.sin(2 * Math.PI * 293.66 * t) * 0.45 * Math.exp(-t * 1.9) +
+            Math.sin(2 * Math.PI * 440.0 * t) * 0.3 * Math.exp(-t * 2.4)) *
+          attack *
+          0.75
+        );
+      },
+    },
+    {
+      name: "whoosh-soft.mp3",
+      commonsFiles: ["File:Turning a page.ogg", "File:Book paper pages assorted.ogg"],
+      inputArgs: ["-ss", "0.0", "-t", "0.36"],
+      filter: "asetrate=44100*0.58,aresample=44100,highpass=f=80,lowpass=f=760,afade=t=in:st=0:d=0.18,afade=t=out:st=0.32:d=0.28,loudnorm=I=-21:TP=-2:LRA=9",
+      fallbackDuration: 0.52,
+      fallbackFilter: "highpass=f=80,lowpass=f=550,afade=t=in:st=0:d=0.18,afade=t=out:st=0.28:d=0.24",
+      fallbackFn: (t) => {
+        const env = Math.sin(Math.PI * (t / 0.52)) ** 2;
+        return warmBrownNoise() * env * 0.8;
+      },
+    },
+    {
+      name: "ambient-drone.mp3",
+      // Genuine CC0 warm low-passed room/pad atmosphere (strict lowpass=f=160, zero electronic hum/buzz)
+      commonsFiles: [
+        "File:Ambient music test, Yamaha CK61.flac",
+        "File:Soft and Furious - 05 - Through the water and rain.ogg",
+      ],
+      inputArgs: ["-ss", "4.0", "-t", "42.0"],
+      filter: "highpass=f=35,lowpass=f=160,afade=t=in:st=0:d=1.8,afade=t=out:st=40.0:d=2.0,loudnorm=I=-26:TP=-3:LRA=7",
+      // Strict offline fallback: lowpass=f=160 warm room atmosphere, zero buzzing drone
+      fallbackDuration: 36.0,
+      fallbackFilter: "highpass=f=35,lowpass=f=160,afade=t=in:st=0:d=1.5,afade=t=out:st=34.5:d=1.5,loudnorm=I=-28:TP=-3:LRA=7",
+      fallbackFn: (t) => {
+        const roomAir = warmBrownNoise() * 0.22;
+        const edge = Math.min(1, t / 0.5, (36.0 - t) / 0.5);
+        return roomAir * Math.max(0, edge);
+      },
+    },
+  ];
+}
+
+async function main() {
+  const ffmpeg = ensureFfmpeg();
+  fs.mkdirSync(SFX_DIR, { recursive: true });
+
+  const specs = buildSfxSpecs();
+  for (const spec of specs) {
+    const outPath = path.join(SFX_DIR, spec.name);
+    let sourceLabel = "fallback-warm-filtered";
+    let downloadedOk = false;
+
+    for (const commonsTitle of spec.commonsFiles || []) {
+      try {
+        const rawPath = await resolveCommonsAudioFile(commonsTitle);
+        encodeFileWithFfmpeg(ffmpeg, rawPath, outPath, spec.inputArgs || [], spec.filter || "");
+        downloadedOk = true;
+        sourceLabel = commonsTitle;
+        break;
+      } catch (err) {
+        console.warn(`[setup-sfx] Could not use ${commonsTitle} for ${spec.name}: ${err.message}`);
+      }
+    }
+
+    if (!downloadedOk) {
+      const wav = renderWavBuffer(spec.fallbackDuration, spec.fallbackFn);
+      const tmpWav = path.join(os.tmpdir(), `sfx-fb-${path.basename(spec.name, ".mp3")}-${Date.now()}.wav`);
+      fs.writeFileSync(tmpWav, wav);
+      try {
+        encodeFileWithFfmpeg(ffmpeg, tmpWav, outPath, [], spec.fallbackFilter || "");
+      } finally {
+        if (fs.existsSync(tmpWav)) fs.unlinkSync(tmpWav);
+      }
+    }
+
+    const stat = fs.statSync(outPath);
+    if (!stat.isFile() || stat.size === 0) {
+      throw new Error(`Failed to generate valid SFX file: ${outPath}`);
+    }
+    console.log(`[setup-sfx] Ready ${spec.name} (${stat.size} bytes, src=${sourceLabel})`);
+  }
+  console.log(`[setup-sfx] All ${specs.length} clean SFX files ready in ${SFX_DIR}`);
+}
+
+main().catch((err) => {
+  console.error("[setup-sfx] Fatal error:", err);
+  process.exit(1);
+});

@@ -1,0 +1,186 @@
+{
+  "slug": "compound-habits",
+  "title": "قوة العادات الصغيرة",
+  "subtitle": "كيف تصنع ١٠ دقائق يومياً مستقبلك الدراسي؟",
+  "voice": "ar-JO-TaimNeural",
+  "coverPrompt": "classical marble bust of ancient Greek philosopher holding a small antique brass hourglass, vintage 19th century etching engraving",
+  "coverAsset": "cover-hero.png",
+  "postKit": {
+    "caption": "تُدمّر طموحك في صمت حين تحتقر عشر دقائق يومياً. ننتظر اليوم المثالي لنبدأ ست ساعات دراسة.. فننهار في اليوم الثالث! السر في قاعدة ١٪ يومياً: من الدقائق الصامتة تبني مستقبلك في الخفاء.",
+    "hashtags": [
+      "#الأثر_المركب",
+      "#العادات_الذرية",
+      "#تطوير_الذات",
+      "#الدراسة",
+      "#فلسفة",
+      "#الانضباط",
+      "#بناء_النفس"
+    ],
+    "pinnedComment": "سؤال للنقاش: لو التزمت الليلة بـ ١٠ دقائق فقط في أهم مادة أو مهارة في حياتك.. ما العادة الصغيرة التي ستبدأ بها؟"
+  },
+  "scenes": [
+    {
+      "id": "Scene01",
+      "archetype": "HookImpactScene",
+      "displayText": "تُدمّر طموحك في صمت حين تحتقر عشر دقائق؛ فما القوة الخفية التي تنقذك؟",
+      "spokenText": "تُدمّر طموحك في <break time=\"220ms\"/> صَمْتٍ حين تحتقر عشر دقائق؛ <break time=\"220ms\"/> فما القوة الخفية التي تنقذك؟",
+      "secondaryText": "فخّ الاستهانة اليومي",
+      "emotion": "hook",
+      "sfxCue": "bass-boom",
+      "highlightWords": ["صمت", "القوة"],
+      "assets": [
+        {
+          "id": "hourglass",
+          "prompt": "heavy antique dark bronze hourglass with thick wood pillars and full golden sand, solid opaque object",
+          "type": "cutout",
+          "motif": "watch",
+          "tint": "gold"
+        }
+      ],
+      "annotations": [
+        {
+          "type": "circle",
+          "color": "crimson",
+          "atProgress": 0.28,
+          "strokeWidth": 7,
+          "insetPct": 11
+        }
+      ]
+    },
+    {
+      "id": "Scene02",
+      "archetype": "SplitPhilosophyScene",
+      "displayText": "أدرك أرسطو أن الفضيلة عادة تتراكم، وتحسن واحد بالمئة يومياً يصنع سبعة وثلاثين ضعفاً!",
+      "spokenText": "أدرك أرسطو أن الفضيلة عادة تتراكم، <break time=\"220ms\"/> وتَحَسُّنُ واحد بالمئة يومياً يصنع سبعة وثلاثين ضعفاً!",
+      "secondaryText": "1% → 37x",
+      "emotion": "philosophy",
+      "sfxCue": "chime-gold",
+      "highlightWords": ["تتراكم،", "بالمئة", "ضعفاً!"],
+      "kineticAccent": {
+        "type": "counter",
+        "from": 1,
+        "to": 37,
+        "prefix": "1% → ",
+        "suffix": "x",
+        "label": "أثر العام الواحد",
+        "atProgress": 0.22,
+        "durationSec": 2.2
+      },
+      "assets": [
+        {
+          "id": "aristotle",
+          "prompt": "classical Greek marble bust statue of Aristotle philosopher, vintage museum etching engraving",
+          "type": "cutout",
+          "motif": "bust",
+          "tint": "parchment",
+          "bottomFeather": true
+        }
+      ],
+      "annotations": []
+    },
+    {
+      "id": "Scene03",
+      "archetype": "RealityTensionScene",
+      "displayText": "تبدأ بست ساعات مثالية، فتنهار في اليوم الثالث؛ لكن الفخ الحقيقي ليس هنا...",
+      "spokenText": "تبدأ بست ساعات مِثَالِيَّةٍ، فتنهار في اليوم الثالث؛ <break time=\"220ms\"/> لكن الفخ الحقيقي ليس هنا.",
+      "secondaryText": "وهم البداية المثالية",
+      "emotion": "tension",
+      "sfxCue": "clock-tick",
+      "highlightWords": ["فتنهار", "الفخ"],
+      "assets": [
+        {
+          "id": "watch",
+          "prompt": "cracked antique brass pocket watch with exposed mechanical gears, classical 19th century engraving print",
+          "type": "cutout",
+          "motif": "watch",
+          "tint": "parchment"
+        }
+      ],
+      "annotations": [
+        {
+          "type": "cross-out",
+          "color": "crimson",
+          "atProgress": 0.30,
+          "strokeWidth": 7,
+          "insetPct": 10
+        }
+      ]
+    },
+    {
+      "id": "Scene04",
+      "archetype": "QuestionCardScene",
+      "displayText": "عقلك يُعاد بناؤه بالتكرار: فهل تصنعه خمس ساعات متقطعة، أم عشر دقائق كل ليلة؟",
+      "spokenText": "عقلك يُعاد بناؤه بالتكرار: فهل تصنعه خمس ساعات متقطعة، <break time=\"220ms\"/> أم عشر دقائق كل ليلة؟",
+      "secondaryText": "ميزان الاستمرارية",
+      "emotion": "revelation",
+      "sfxCue": "heartbeat",
+      "highlightWords": ["بالتكرار:", "دقائق"],
+      "kineticAccent": {
+        "type": "timeline",
+        "ticks": ["يوم ١", "يوم ٣٠", "يوم ١٨٠", "يوم ٣٦٥"],
+        "label": "مسار التراكم اليومي",
+        "atProgress": 0.25,
+        "durationSec": 2.4
+      },
+      "assets": [
+        {
+          "id": "scales",
+          "prompt": "antique brass balance scales weighing stone and feather, classical etching engraving",
+          "type": "cutout",
+          "motif": "scale",
+          "tint": "gold"
+        }
+      ],
+      "annotations": []
+    },
+    {
+      "id": "Scene05",
+      "archetype": "PracticalBlueprintScene",
+      "displayText": "ابدأ الليلة بعشر دقائق فقط، اقرأ صفحة قبل الهاتف، ولا تنقطع يومين متتاليين.",
+      "spokenText": "ابدأ الليلة بعشر دقائق فقط، اقرأ صفحة قبل الهاتف، <break time=\"220ms\"/> ولا تنقطع يومين متتاليين.",
+      "steps": [
+        "١٠ دقائق: افتح الكتاب مهما كان مزاجك",
+        "صفحة واحدة قبل تصفح الهاتف صباحاً",
+        "لا تترك الانقطاع يتكرر يومين متتاليين"
+      ],
+      "emotion": "action",
+      "sfxCue": "paper-tear",
+      "highlightWords": ["فقط،", "يومين"],
+      "assets": [
+        {
+          "id": "compass",
+          "prompt": "antique brass navigation compass resting on vintage open book, classical etching engraving",
+          "type": "cutout",
+          "motif": "compass",
+          "tint": "gold"
+        }
+      ],
+      "annotations": []
+    },
+    {
+      "id": "Scene06",
+      "archetype": "LoopTakeawayScene",
+      "displayText": "تلك الدقائق هي القوة الصامتة؛ فإما أن تبني مستقبلك في الخفاء، أو تدمّر طموحك في صمت.",
+      "spokenText": "تلك الدقائق هي القوة الصامتة؛ <break time=\"220ms\"/> فإما أن تبني مستقبلك في الخفاء، أو تدمّر طموحك في صَمْتٍ.",
+      "emotion": "takeaway",
+      "sfxCue": "bass-boom",
+      "highlightWords": ["الصامتة؛", "مستقبلك", "صمت."],
+      "kineticAccent": {
+        "type": "badge",
+        "label": "القوة الصامتة = ١٪ يومياً",
+        "atProgress": 0.16
+      },
+      "assets": [
+        {
+          "id": "pillar",
+          "prompt": "ancient classical marble Ionic column pillar statue, vintage 19th century museum etching engraving",
+          "type": "cutout",
+          "motif": "bust",
+          "tint": "gold",
+          "bottomFeather": true
+        }
+      ],
+      "annotations": []
+    }
+  ]
+}

@@ -1,0 +1,58 @@
+import React from "react";
+import { BRAND_CONFIG } from "../../config/brand";
+
+export const SAFE_ZONE_BOUNDS = {
+  top: BRAND_CONFIG.tiktokSafeZone.top,
+  bottom: BRAND_CONFIG.tiktokSafeZone.bottom,
+  left: BRAND_CONFIG.tiktokSafeZone.left,
+  right: BRAND_CONFIG.tiktokSafeZone.right,
+  width:
+    BRAND_CONFIG.canvas.width -
+    BRAND_CONFIG.tiktokSafeZone.left -
+    BRAND_CONFIG.tiktokSafeZone.right,
+  height:
+    BRAND_CONFIG.canvas.height -
+    BRAND_CONFIG.tiktokSafeZone.top -
+    BRAND_CONFIG.tiktokSafeZone.bottom,
+} as const;
+
+export interface SafeZoneBoxProps {
+  children: React.ReactNode;
+  style?: React.CSSProperties;
+  debugGuides?: boolean;
+  dir?: "rtl" | "ltr";
+}
+
+/**
+ * Constrains all critical typography and focal UI inside TikTok's non-occluded safe bounds.
+ */
+export const SafeZoneBox: React.FC<SafeZoneBoxProps> = ({
+  children,
+  style,
+  debugGuides = false,
+  dir = "rtl",
+}) => {
+  const { top, bottom, left, right } = BRAND_CONFIG.tiktokSafeZone;
+
+  return (
+    <div
+      dir={dir}
+      style={{
+        position: "absolute",
+        top,
+        bottom,
+        left,
+        right,
+        display: "flex",
+        flexDirection: "column",
+        justifyContent: "space-between",
+        alignItems: "center",
+        boxSizing: "border-box",
+        border: debugGuides ? "2px dashed rgba(234, 179, 8, 0.55)" : undefined,
+        ...style,
+      }}
+    >
+      {children}
+    </div>
+  );
+};

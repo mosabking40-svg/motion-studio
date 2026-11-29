@@ -1,0 +1,39 @@
+{
+    "title": "أفلاطون وأسطورة الكهف",
+    "durationInFrames": 3600,
+    "fps": 60,
+    "width": 1920,
+    "height": 1080,
+    "scenes": [
+        {
+            "name": "Scene 01",
+            "startFrame": 0,
+            "endFrame": 720,
+            "script": "في قلب أثينا القديمة.. حيث وُلدت الفلسفة"
+        },
+        {
+            "name": "Scene 02",
+            "startFrame": 720,
+            "endFrame": 1440,
+            "script": "أفلاطون.. التلميذ الذي حوّل أفكار سقراط إلى خلود"
+        },
+        {
+            "name": "Scene 03",
+            "startFrame": 1440,
+            "endFrame": 2160,
+            "script": "أسطورة الكهف: هل ما نراه حقيقة أم مجرد ظلال؟"
+        },
+        {
+            "name": "Scene 04",
+            "startFrame": 2160,
+            "endFrame": 2880,
+            "script": "الخروج من الظلام نحو شمس المعرفة والحقيقة"
+        },
+        {
+            "name": "Scene 05",
+            "startFrame": 2880,
+            "endFrame": 3600,
+            "script": "أكاديمية أثينا.. إرثٌ لا يزال يُنير عقول العالم"
+        }
+    ]
+}

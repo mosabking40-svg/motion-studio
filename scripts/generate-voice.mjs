@@ -1,0 +1,821 @@
+import fs from "node:fs";
+import path from "node:path";
+import os from "node:os";
+import { execFileSync, spawnSync } from "node:child_process";
+import ffmpegPath from "ffmpeg-static";
+import ffprobeStatic from "ffprobe-static";
+import { MsEdgeTTS, OUTPUT_FORMAT } from "msedge-tts";
+import { Communicate } from "edge-tts-universal";
+
+const FPS = 30;
+const OUTRO_SETTLE_FRAMES = Math.round(0.7 * FPS); // 21 frames (0.7s clean visual settle)
+const OUTRO_FADE_FRAMES = Math.round(0.5 * FPS); // 15 frames (0.5s smooth fade-out)
+const LOOP_TAIL_FRAMES = OUTRO_SETTLE_FRAMES + OUTRO_FADE_FRAMES; // 36 frames (1.2s)
+const DEFAULT_VOICE = "ar-JO-TaimNeural";
+const DEFAULT_RATE = "+1%";
+const DEFAULT_PITCH = "-2Hz";
+const MIN_SENTENCE_TAIL_PAD_MS = 160; // >= 140ms trailing tail so final consonants are never swallowed
+
+function getFfprobePath() {
+  const p = typeof ffprobeStatic === "string" ? ffprobeStatic : ffprobeStatic?.path;
+  if (!p || !fs.existsSync(p)) {
+    throw new Error(`ffprobe-static binary not found at: ${p || "(null)"}`);
+  }
+  return p;
+}
+
+function getFfmpegPath() {
+  if (!ffmpegPath || !fs.existsSync(ffmpegPath)) {
+    throw new Error(`ffmpeg-static binary not found at: ${ffmpegPath || "(null)"}`);
+  }
+  return ffmpegPath;
+}
+
+function probeDurationMs(ffprobe, audioFilePath) {
+  const out = execFileSync(
+    ffprobe,
+    [
+      "-v",
+      "error",
+      "-show_entries",
+      "format=duration",
+      "-of",
+      "default=noprint_wrappers=1:nokey=1",
+      audioFilePath,
+    ],
+    { encoding: "utf8" },
+  ).trim();
+  const sec = Number.parseFloat(out);
+  if (!Number.isFinite(sec) || sec <= 0) {
+    throw new Error(`Invalid duration probed for ${audioFilePath}: "${out}"`);
+  }
+  return Math.round(sec * 1000);
+}
+
+function createSilenceWav(outWavPath, durationMs, sampleRate = 44100) {
+  const numSamples = Math.max(1, Math.round((durationMs / 1000) * sampleRate));
+  const dataBytes = numSamples * 2;
+  const buf = Buffer.alloc(44 + dataBytes);
+  buf.write("RIFF", 0);
+  buf.writeUInt32LE(36 + dataBytes, 4);
+  buf.write("WAVE", 8);
+  buf.write("fmt ", 12);
+  buf.writeUInt32LE(16, 16);
+  buf.writeUInt16LE(1, 20);
+  buf.writeUInt16LE(1, 22);
+  buf.writeUInt32LE(sampleRate, 24);
+  buf.writeUInt32LE(sampleRate * 2, 28);
+  buf.writeUInt16LE(2, 32);
+  buf.writeUInt16LE(16, 34);
+  buf.write("data", 36);
+  buf.writeUInt32LE(dataBytes, 40);
+  fs.writeFileSync(outWavPath, buf);
+}
+
+function stripSsmlTags(text) {
+  return text.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+}
+
+function parseBreakMs(tag) {
+  const match = /time\s*=\s*["']\s*(\d+(?:\.\d+)?)\s*(ms|s)\s*["']/i.exec(tag);
+  if (!match) return 300;
+  const val = Number.parseFloat(match[1]);
+  return match[2].toLowerCase() === "s" ? Math.round(val * 1000) : Math.round(val);
+}
+
+function buildMasteringChain() {
+  return [
+    "highpass=f=75",
+    "equalizer=f=150:width_type=o:width=1.4:g=3.0",
+    "equalizer=f=3000:width_type=o:width=1.2:g=-2.5",
+    "equalizer=f=7500:width_type=o:width=1.5:g=1.5",
+    "acompressor=threshold=-17dB:ratio=2.8:attack=12:release=140",
+    "loudnorm=I=-14:TP=-1.5:LRA=9",
+  ].join(",");
+}
+
+function resolveSceneProsody(scene, baseRate, basePitch, explicitRate, explicitPitch) {
+  if (explicitRate || explicitPitch || scene.voiceRate || scene.voicePitch) {
+    return {
+      rate: explicitRate || scene.voiceRate || baseRate,
+      pitch: explicitPitch || scene.voicePitch || basePitch,
+    };
+  }
+  const emotion = String(scene.emotion || "").toLowerCase();
+  if (emotion === "hook" || emotion === "tension") {
+    return { rate: "+5%", pitch: "-1Hz" };
+  }
+  if (emotion === "revelation" || emotion === "philosophy" || emotion === "calm") {
+    return { rate: "-3%", pitch: "-3Hz" };
+  }
+  if (emotion === "action" || emotion === "takeaway" || emotion === "loop") {
+    return { rate: "+1%", pitch: "-2Hz" };
+  }
+  return { rate: baseRate, pitch: basePitch };
+}
+
+function detectEdgeSilenceBoundsMs(ffmpeg, audioPath, totalDurationMs) {
+  const res = spawnSync(
+    ffmpeg,
+    ["-i", audioPath, "-af", "silencedetect=noise=-58dB:d=0.015", "-f", "null", "-"],
+    { encoding: "utf8" },
+  );
+  const stderr = res.stderr || "";
+  let leadEndMs = 0;
+  let trailStartMs = totalDurationMs;
+
+  const lines = stderr.split(/\r?\n/);
+  let currentStartMs = null;
+  for (const line of lines) {
+    const startMatch = /silence_start:\s*([\d.]+)/.exec(line);
+    if (startMatch) {
+      currentStartMs = Math.round(Number.parseFloat(startMatch[1]) * 1000);
+    }
+    const endMatch = /silence_end:\s*([\d.]+)/.exec(line);
+    if (endMatch) {
+      const endMs = Math.round(Number.parseFloat(endMatch[1]) * 1000);
+      if (currentStartMs !== null && currentStartMs <= 30) {
+        leadEndMs = Math.max(leadEndMs, endMs);
+      }
+      if (currentStartMs !== null && endMs >= totalDurationMs - 40) {
+        trailStartMs = Math.min(trailStartMs, currentStartMs);
+      }
+      currentStartMs = null;
+    }
+  }
+  // Handle case where trailing silence continues cleanly to EOF without silence_end
+  if (currentStartMs !== null && currentStartMs > 200) {
+    trailStartMs = Math.min(trailStartMs, currentStartMs);
+  }
+  return { leadEndMs, trailStartMs };
+}
+
+async function synthesizePlainSegmentWithMsEdgeTts(cleanText, voice, rate, pitch) {
+  const tts = new MsEdgeTTS({ connectionTimeoutMs: 15000, synthesisTimeoutMs: 45000 });
+  const localeMatch = /\b[a-z]{2,}-[A-Z]{2}\b/.exec(voice);
+  const voiceLocale = localeMatch ? localeMatch[0] : "ar-EG";
+
+  await tts.setMetadata(voice, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3, {
+    voiceLocale,
+    wordBoundaryEnabled: true,
+    sentenceBoundaryEnabled: false,
+  });
+
+  try {
+    const escapedText = cleanText
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;");
+
+    const prosody = { rate };
+    if (pitch) prosody.pitch = pitch;
+
+    const { audioStream, metadataStream } = tts.toStream(escapedText, prosody);
+
+    const audioChunks = [];
+    const wordEvents = [];
+
+    if (metadataStream) {
+      metadataStream.on("data", (chunk) => {
+        try {
+          const parsed = JSON.parse(chunk.toString("utf8"));
+          const items = Array.isArray(parsed?.Metadata) ? parsed.Metadata : [];
+          for (const item of items) {
+            if (item?.Type === "WordBoundary" && item?.Data) {
+              const startMs = Math.round((item.Data.Offset || 0) / 10000);
+              const durationMs = Math.round((item.Data.Duration || 0) / 10000);
+              const word = String(item.Data?.text?.Text || "").trim();
+              if (word) {
+                wordEvents.push({
+                  word,
+                  startMs,
+                  endMs: Math.max(startMs + 80, startMs + durationMs),
+                });
+              }
+            }
+          }
+        } catch {
+          // Ignore malformed metadata chunk; proportional fallback handles missing words
+        }
+      });
+      metadataStream.on("error", () => {});
+    }
+
+    await new Promise((resolve, reject) => {
+      audioStream.on("data", (chunk) => audioChunks.push(Buffer.from(chunk)));
+      audioStream.on("error", reject);
+      audioStream.on("end", resolve);
+    });
+
+    const audioBuffer = Buffer.concat(audioChunks);
+    if (audioBuffer.length < 512) {
+      throw new Error("msedge-tts returned empty audio buffer");
+    }
+
+    return { audioBuffer, wordEvents };
+  } finally {
+    tts.close();
+  }
+}
+
+async function synthesizePlainSegmentWithUniversal(cleanText, voice, rate, pitch) {
+  const communicate = new Communicate(cleanText, {
+    voice,
+    rate,
+    pitch: pitch || "+0Hz",
+    connectionTimeout: 15000,
+  });
+
+  const run = (async () => {
+    const audioChunks = [];
+    const wordEvents = [];
+    for await (const chunk of communicate.stream()) {
+      if (chunk.type === "audio" && chunk.data) {
+        audioChunks.push(Buffer.from(chunk.data));
+      } else if (chunk.type === "WordBoundary" && chunk.text) {
+        const startMs = Math.round((chunk.offset || 0) / 10000);
+        const durMs = Math.round((chunk.duration || 0) / 10000);
+        wordEvents.push({
+          word: String(chunk.text).trim(),
+          startMs,
+          endMs: Math.max(startMs + 80, startMs + durMs),
+        });
+      }
+    }
+    const audioBuffer = Buffer.concat(audioChunks);
+    if (audioBuffer.length < 256) {
+      throw new Error("edge-tts-universal returned empty audio buffer");
+    }
+    return { audioBuffer, wordEvents };
+  })();
+
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error("edge-tts-universal timed out after 18s")), 18000);
+  });
+  try {
+    return await Promise.race([run, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function synthesizeSceneWithBreaks(
+  spokenText,
+  voice,
+  rate,
+  pitch,
+  ffmpeg,
+  ffprobe,
+  tmpDir,
+  sceneId,
+) {
+  // Support optional SSML <break/> tags while keeping single-utterance flow when only punctuation is used
+  const tokens = spokenText.split(/(<break\s+[^>]*\/?>)/gi).filter(Boolean);
+  const segWavFiles = [];
+  const wordEvents = [];
+  let cursorMs = 0;
+
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i].trim();
+    if (!token) continue;
+
+    if (/^<break\s+[^>]*\/?>$/i.test(token)) {
+      const requestedGapMs = parseBreakMs(token);
+      // Account for 70ms tail already preserved on preceding segment
+      const gapMs = Math.max(70, requestedGapMs - 70);
+      const gapWav = path.join(tmpDir, `${sceneId}-break-${i}.wav`);
+      createSilenceWav(gapWav, gapMs);
+      segWavFiles.push(gapWav);
+      cursorMs += gapMs;
+      continue;
+    }
+
+    const cleanSeg = stripSsmlTags(token);
+    if (!cleanSeg) continue;
+
+    const hasMoreSpokenTokens = tokens.slice(i + 1).some((t) => stripSsmlTags(t.trim()).length > 0);
+    const tailPadMs = hasMoreSpokenTokens ? 70 : MIN_SENTENCE_TAIL_PAD_MS;
+
+    let segResult = null;
+    let primaryErr = null;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try {
+        segResult = await synthesizePlainSegmentWithMsEdgeTts(cleanSeg, voice, rate, pitch);
+        break;
+      } catch (err) {
+        primaryErr = err;
+        console.warn(
+          `[generate-voice] msedge-tts attempt ${attempt}/3 failed (${sceneId} seg ${i}): ${err.message}`,
+        );
+        if (attempt < 3) {
+          await new Promise((r) => setTimeout(r, 450 * attempt));
+        }
+      }
+    }
+
+    if (!segResult) {
+      console.log(
+        `[generate-voice] Falling back to edge-tts-universal (${sceneId} seg ${i})...`,
+      );
+      try {
+        segResult = await synthesizePlainSegmentWithUniversal(cleanSeg, voice, rate, pitch);
+      } catch (fallbackErr) {
+        throw new Error(
+          `Both TTS engines failed for ${sceneId} seg ${i}: primary=${primaryErr?.message}; fallback=${fallbackErr.message}`,
+        );
+      }
+    }
+
+    const segMp3 = path.join(tmpDir, `${sceneId}-seg-${i}.mp3`);
+    const segWav = path.join(tmpDir, `${sceneId}-seg-${i}.wav`);
+    fs.writeFileSync(segMp3, segResult.audioBuffer);
+
+    const rawDurMs = probeDurationMs(ffprobe, segMp3);
+    const { leadEndMs, trailStartMs } = detectEdgeSilenceBoundsMs(ffmpeg, segMp3, rawDurMs);
+    const firstWordStartMs = segResult.wordEvents[0]?.startMs ?? leadEndMs;
+    const lastWordEndMs = segResult.wordEvents[segResult.wordEvents.length - 1]?.endMs ?? trailStartMs;
+
+    // Gentle leading trim (keep 35ms pre-roll), NEVER clip final consonant (preserve >=140ms sentence tail)
+    const trimStartMs = Math.max(0, Math.min(leadEndMs, firstWordStartMs) - 35);
+    const speechEndMs = Math.max(lastWordEndMs, trailStartMs);
+    const targetEndMs = speechEndMs + tailPadMs;
+    const trimEndMs = Math.min(rawDurMs, targetEndMs);
+    const extraPadSec = Math.max(0, (targetEndMs - rawDurMs) / 1000);
+
+    const trimmedDurationSec = Math.max(0.12, (trimEndMs - trimStartMs) / 1000 + extraPadSec);
+    const fadeStartSec = Math.max(0.05, trimmedDurationSec - 0.025);
+    const segFilters = [
+      `atrim=start=${(trimStartMs / 1000).toFixed(3)}:end=${(trimEndMs / 1000).toFixed(3)}`,
+      "asetpts=PTS-STARTPTS",
+      extraPadSec > 0.005 ? `apad=pad_dur=${extraPadSec.toFixed(3)}` : null,
+      `afade=t=out:st=${fadeStartSec.toFixed(3)}:d=0.025`,
+    ]
+      .filter(Boolean)
+      .join(",");
+
+    execFileSync(
+      ffmpeg,
+      [
+        "-y",
+        "-i",
+        segMp3,
+        "-af",
+        segFilters,
+        "-ac",
+        "1",
+        "-ar",
+        "44100",
+        segWav,
+      ],
+      { stdio: "pipe" },
+    );
+
+    const segDurMs = probeDurationMs(ffprobe, segWav);
+    for (const w of segResult.wordEvents) {
+      const shiftedStart = Math.max(0, w.startMs - trimStartMs);
+      const shiftedEnd = Math.max(shiftedStart + 50, w.endMs - trimStartMs);
+      wordEvents.push({
+        word: w.word,
+        startMs: cursorMs + shiftedStart,
+        endMs: cursorMs + shiftedEnd,
+      });
+    }
+    segWavFiles.push(segWav);
+    cursorMs += segDurMs;
+  }
+
+  if (segWavFiles.length === 0) {
+    throw new Error(`No spoken content in scene ${sceneId}`);
+  }
+
+  const listFile = path.join(tmpDir, `${sceneId}-concat.txt`);
+  fs.writeFileSync(
+    listFile,
+    segWavFiles.map((f) => `file '${f.replace(/'/g, "'\\''")}'`).join("\n"),
+  );
+  const sceneWav = path.join(tmpDir, `${sceneId}-norm.wav`);
+  execFileSync(
+    ffmpeg,
+    ["-y", "-f", "concat", "-safe", "0", "-i", listFile, "-c", "copy", sceneWav],
+    { stdio: "pipe" },
+  );
+
+  return { sceneWav, wordEvents };
+}
+
+function distributeProportionalWords(spokenText, durationMs, offsetMs = 0) {
+  const clean = stripSsmlTags(spokenText);
+  const words = clean.split(/\s+/).filter(Boolean);
+  if (words.length === 0) return [];
+
+  const weights = words.map((w) => {
+    const bare = w.replace(/[\u064B-\u065F\u0670\u06D6-\u06ED]/g, "");
+    return Math.max(2, bare.length);
+  });
+  const totalWeight = weights.reduce((a, b) => a + b, 0);
+
+  let cursor = offsetMs;
+  const endLimit = offsetMs + durationMs;
+  return words.map((word, idx) => {
+    const span = Math.round((weights[idx] / totalWeight) * durationMs);
+    const startMs = cursor;
+    const endMs = idx === words.length - 1 ? endLimit : Math.min(endLimit, cursor + span);
+    cursor = endMs;
+    return {
+      word,
+      startMs,
+      endMs: Math.max(startMs + 60, endMs),
+    };
+  });
+}
+
+function detectSpeechPausesMs(ffmpeg, audioPath, totalDurationMs) {
+  const res = spawnSync(
+    ffmpeg,
+    ["-i", audioPath, "-af", "silencedetect=noise=-34dB:d=0.22", "-f", "null", "-"],
+    { encoding: "utf8" },
+  );
+  const stderr = res.stderr || "";
+  const pauses = [];
+  const lines = stderr.split(/\r?\n/);
+  for (const line of lines) {
+    const endMatch = /silence_end:\s*([\d.]+)\s*\|\s*silence_duration:\s*([\d.]+)/.exec(line);
+    if (endMatch) {
+      const endSec = Number.parseFloat(endMatch[1]);
+      const durSec = Number.parseFloat(endMatch[2]);
+      const midMs = Math.round((endSec - durSec * 0.5) * 1000);
+      if (midMs > 600 && midMs < totalDurationMs - 600) {
+        pauses.push({ midMs, durMs: Math.round(durSec * 1000) });
+      }
+    }
+  }
+  return pauses;
+}
+
+function alignHumanVoiceRecording({
+  slug,
+  script,
+  humanVoicePath,
+  finalVoicePath,
+  timingsPath,
+  ffmpeg,
+  ffprobe,
+}) {
+  console.log(`[generate-voice] Mastering human-voice.mp3 override (${humanVoicePath})...`);
+  execFileSync(
+    ffmpeg,
+    [
+      "-y",
+      "-i",
+      humanVoicePath,
+      "-af",
+      buildMasteringChain(),
+      "-ac",
+      "1",
+      "-c:a",
+      "libmp3lame",
+      "-b:a",
+      "192k",
+      "-ar",
+      "44100",
+      finalVoicePath,
+    ],
+    { stdio: "pipe" },
+  );
+
+  const audioDurationMs = probeDurationMs(ffprobe, finalVoicePath);
+  const audioFrames = Math.ceil((audioDurationMs / 1000) * FPS);
+  const totalFrames = audioFrames + LOOP_TAIL_FRAMES;
+
+  const sceneCharWeights = script.scenes.map((scene) => {
+    const clean = stripSsmlTags(String(scene.displayText || scene.spokenText || ""));
+    const bare = clean.replace(/[\u064B-\u065F\u0670\u06D6-\u06ED\s]/g, "");
+    return Math.max(8, bare.length);
+  });
+  const totalWeight = sceneCharWeights.reduce((a, b) => a + b, 0);
+
+  const proportionalBoundaries = [];
+  let acc = 0;
+  for (let i = 0; i < script.scenes.length - 1; i++) {
+    acc += sceneCharWeights[i];
+    proportionalBoundaries.push(Math.round((acc / totalWeight) * audioDurationMs));
+  }
+
+  const detectedPauses = detectSpeechPausesMs(ffmpeg, finalVoicePath, audioDurationMs);
+  const boundaries = [0];
+  for (const targetMs of proportionalBoundaries) {
+    // Snap to a genuine human silence pause if one falls within ±1800ms of expected boundary
+    const prevBound = boundaries[boundaries.length - 1];
+    const candidate = detectedPauses
+      .filter((p) => p.midMs > prevBound + 800 && Math.abs(p.midMs - targetMs) <= 1800)
+      .sort((a, b) => Math.abs(a.midMs - targetMs) - Math.abs(b.midMs - targetMs))[0];
+    boundaries.push(candidate ? candidate.midMs : targetMs);
+  }
+  boundaries.push(audioDurationMs);
+
+  const sceneTimings = [];
+  const allWordTimings = [];
+
+  for (let i = 0; i < script.scenes.length; i++) {
+    const scene = script.scenes[i];
+    const startMs = boundaries[i];
+    const endMs = boundaries[i + 1];
+    const durMs = Math.max(200, endMs - startMs);
+    const text = stripSsmlTags(String(scene.displayText || scene.spokenText || ""));
+    const words = distributeProportionalWords(text, durMs, startMs);
+
+    for (const w of words) {
+      const startFrame = Math.round((w.startMs / 1000) * FPS);
+      const endFrame = Math.max(startFrame + 2, Math.round((w.endMs / 1000) * FPS));
+      allWordTimings.push({
+        word: w.word,
+        sceneId: scene.id,
+        startMs: w.startMs,
+        endMs: w.endMs,
+        startFrame,
+        endFrame,
+      });
+    }
+
+    const startFrame = Math.round((startMs / 1000) * FPS);
+    const endFrame = i === script.scenes.length - 1 ? totalFrames : Math.round((endMs / 1000) * FPS);
+    sceneTimings.push({
+      sceneId: scene.id,
+      startMs,
+      endMs: i === script.scenes.length - 1 ? Math.round((totalFrames / FPS) * 1000) : endMs,
+      startFrame,
+      endFrame,
+      durationFrames: Math.max(1, endFrame - startFrame),
+      wordCount: words.length,
+    });
+  }
+
+  const timings = {
+    slug,
+    voice: "human-voice-override",
+    fps: FPS,
+    totalMs: Math.round((totalFrames / FPS) * 1000),
+    audioDurationMs,
+    loopTailFrames: LOOP_TAIL_FRAMES,
+    outroSettleFrames: OUTRO_SETTLE_FRAMES,
+    outroFadeFrames: OUTRO_FADE_FRAMES,
+    totalFrames,
+    usedFallbackTimings: true,
+    scenes: sceneTimings,
+    words: allWordTimings,
+  };
+
+  fs.writeFileSync(timingsPath, JSON.stringify(timings, null, 2), "utf8");
+  console.log(
+    `[generate-voice] Human voice mastered & aligned: ${finalVoicePath} (${audioDurationMs}ms, pausesMatched=${detectedPauses.length})`,
+  );
+}
+
+function getSceneGapMs(scene, isLast) {
+  if (isLast) return 0;
+  if (scene.emotion === "revelation" || scene.emotion === "philosophy") return 340;
+  if (scene.emotion === "loop" || scene.emotion === "takeaway") return 280;
+  if (scene.emotion === "hook" || scene.emotion === "tension") return 230;
+  return 260;
+}
+
+async function main() {
+  const args = process.argv.slice(2);
+  const slug = args.find((a) => !a.startsWith("--"));
+  if (!slug) {
+    console.error("Usage: node scripts/generate-voice.mjs <slug> [--voice=...] [--rate=...] [--pitch=...]");
+    process.exit(1);
+  }
+
+  const voiceFlag = args.find((a) => a.startsWith("--voice="))?.split("=")[1];
+  const rateFlag = args.find((a) => a.startsWith("--rate="))?.split("=")[1];
+  const pitchFlag = args.find((a) => a.startsWith("--pitch="))?.split("=")[1];
+
+  const scriptPath = path.resolve(process.cwd(), "src", "videos", slug, "script.json");
+  if (!fs.existsSync(scriptPath)) {
+    throw new Error(`Script file not found: ${scriptPath}`);
+  }
+
+  const script = JSON.parse(fs.readFileSync(scriptPath, "utf8"));
+  const voice = voiceFlag || script.voice || DEFAULT_VOICE;
+  const baseRate = rateFlag || script.voiceRate || DEFAULT_RATE;
+  const basePitch = pitchFlag || script.voicePitch || DEFAULT_PITCH;
+
+  if (!Array.isArray(script.scenes) || script.scenes.length === 0) {
+    throw new Error(`No scenes found in ${scriptPath}`);
+  }
+
+  const ffmpeg = getFfmpegPath();
+  const ffprobe = getFfprobePath();
+
+  const outAssetsDir = path.resolve(process.cwd(), "public", "assets", slug);
+  fs.mkdirSync(outAssetsDir, { recursive: true });
+  const finalVoicePath = path.join(outAssetsDir, "voice.mp3");
+  const humanVoicePath = path.join(outAssetsDir, "human-voice.mp3");
+  const timingsPath = path.resolve(process.cwd(), "src", "videos", slug, "timings.json");
+
+  if (fs.existsSync(humanVoicePath) && fs.statSync(humanVoicePath).size > 2048) {
+    alignHumanVoiceRecording({
+      slug,
+      script,
+      humanVoicePath,
+      finalVoicePath,
+      timingsPath,
+      ffmpeg,
+      ffprobe,
+    });
+    return;
+  }
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), `voice-${slug}-`));
+  let usedFallbackTimings = false;
+
+  try {
+    const concatEntries = [];
+    const sceneTimings = [];
+    const allWordTimings = [];
+    let timelineCursorMs = 0;
+
+    for (let i = 0; i < script.scenes.length; i++) {
+      const scene = script.scenes[i];
+      const spokenText = String(scene.spokenText || scene.displayText || "").trim();
+      if (!spokenText) {
+        throw new Error(`Scene ${scene.id} is missing spokenText/displayText`);
+      }
+
+      const { rate: sceneRate, pitch: scenePitch } = resolveSceneProsody(
+        scene,
+        baseRate,
+        basePitch,
+        rateFlag,
+        pitchFlag,
+      );
+
+      console.log(
+        `[generate-voice] Synthesizing ${scene.id} (${voice}, emotion=${scene.emotion || "default"}, rate=${sceneRate}, pitch=${scenePitch})...`,
+      );
+
+      const { sceneWav: normWavPath, wordEvents: rawWords } =
+        await synthesizeSceneWithBreaks(
+          spokenText,
+          voice,
+          sceneRate,
+          scenePitch,
+          ffmpeg,
+          ffprobe,
+          tmpDir,
+          scene.id,
+        );
+
+      const sceneDurationMs = probeDurationMs(ffprobe, normWavPath);
+      const sceneStartMs = timelineCursorMs;
+      const sceneEndMs = sceneStartMs + sceneDurationMs;
+
+      let localWords = rawWords;
+      if (!localWords || localWords.length === 0) {
+        usedFallbackTimings = true;
+        console.warn(
+          `[generate-voice] No WordBoundary events for ${scene.id}; distributing proportional timings via ffprobe duration (${sceneDurationMs}ms).`,
+        );
+        localWords = distributeProportionalWords(spokenText, sceneDurationMs);
+      }
+
+      for (const w of localWords) {
+        const clampedLocalStart = Math.max(0, Math.min(sceneDurationMs, w.startMs));
+        const clampedLocalEnd = Math.max(
+          clampedLocalStart + 40,
+          Math.min(sceneDurationMs, w.endMs),
+        );
+        const globalStartMs = sceneStartMs + clampedLocalStart;
+        const globalEndMs = sceneStartMs + clampedLocalEnd;
+
+        allWordTimings.push({
+          word: w.word,
+          sceneId: scene.id,
+          startMs: globalStartMs,
+          endMs: globalEndMs,
+          startFrame: Math.round((globalStartMs / 1000) * FPS),
+          endFrame: Math.max(
+            Math.round((globalStartMs / 1000) * FPS) + 2,
+            Math.round((globalEndMs / 1000) * FPS),
+          ),
+        });
+      }
+
+      concatEntries.push(normWavPath);
+      timelineCursorMs = sceneEndMs;
+
+      const isLast = i === script.scenes.length - 1;
+      const gapMs = getSceneGapMs(scene, isLast);
+      if (gapMs > 0) {
+        const gapWavPath = path.join(tmpDir, `${scene.id}-gap.wav`);
+        createSilenceWav(gapWavPath, gapMs);
+        concatEntries.push(gapWavPath);
+        timelineCursorMs += gapMs;
+      }
+
+      const sceneStartFrame = Math.round((sceneStartMs / 1000) * FPS);
+      const sceneSlotEndMs = sceneEndMs + gapMs;
+      const sceneEndFrame = Math.round((sceneSlotEndMs / 1000) * FPS);
+
+      sceneTimings.push({
+        sceneId: scene.id,
+        startMs: sceneStartMs,
+        endMs: sceneSlotEndMs,
+        startFrame: sceneStartFrame,
+        endFrame: sceneEndFrame,
+        durationFrames: Math.max(1, sceneEndFrame - sceneStartFrame),
+        wordCount: localWords.length,
+      });
+
+      // Gentle spacing between Edge TTS requests to avoid transient WebSocket throttling
+      if (!isLast) {
+        await new Promise((r) => setTimeout(r, 250));
+      }
+    }
+
+    const concatListPath = path.join(tmpDir, "concat-list.txt");
+    fs.writeFileSync(
+      concatListPath,
+      concatEntries.map((f) => `file '${f.replace(/'/g, "'\\''")}'`).join("\n"),
+    );
+
+    const stitchedWavPath = path.join(tmpDir, "stitched.wav");
+    execFileSync(
+      ffmpeg,
+      [
+        "-y",
+        "-f",
+        "concat",
+        "-safe",
+        "0",
+        "-i",
+        concatListPath,
+        "-c",
+        "copy",
+        stitchedWavPath,
+      ],
+      { stdio: "pipe" },
+    );
+
+    console.log("[generate-voice] Running FFmpeg studio mastering chain (-14 LUFS)...");
+    execFileSync(
+      ffmpeg,
+      [
+        "-y",
+        "-i",
+        stitchedWavPath,
+        "-af",
+        buildMasteringChain(),
+        "-c:a",
+        "libmp3lame",
+        "-b:a",
+        "192k",
+        "-ar",
+        "44100",
+        finalVoicePath,
+      ],
+      { stdio: "pipe" },
+    );
+
+    const audioDurationMs = probeDurationMs(ffprobe, finalVoicePath);
+    const audioFrames = Math.ceil((audioDurationMs / 1000) * FPS);
+    const totalFrames = audioFrames + LOOP_TAIL_FRAMES;
+
+    if (sceneTimings.length > 0) {
+      const lastScene = sceneTimings[sceneTimings.length - 1];
+      lastScene.endMs = Math.round((totalFrames / FPS) * 1000);
+      lastScene.endFrame = totalFrames;
+      lastScene.durationFrames = Math.max(1, totalFrames - lastScene.startFrame);
+    }
+
+    const timings = {
+      slug,
+      voice,
+      fps: FPS,
+      totalMs: Math.round((totalFrames / FPS) * 1000),
+      audioDurationMs,
+      loopTailFrames: LOOP_TAIL_FRAMES,
+      outroSettleFrames: OUTRO_SETTLE_FRAMES,
+      outroFadeFrames: OUTRO_FADE_FRAMES,
+      totalFrames,
+      usedFallbackTimings,
+      scenes: sceneTimings,
+      words: allWordTimings,
+    };
+
+    fs.writeFileSync(timingsPath, JSON.stringify(timings, null, 2), "utf8");
+
+    console.log(
+      `[generate-voice] Saved ${finalVoicePath} (${audioDurationMs}ms) & ${timingsPath} (${totalFrames} frames @ ${FPS}fps)`,
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
+main().catch((err) => {
+  console.error("[generate-voice] Fatal error:", err);
+  process.exit(1);
+});

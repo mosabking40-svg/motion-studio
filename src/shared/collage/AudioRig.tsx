@@ -1,0 +1,255 @@
+import React, { useMemo } from "react";
+import { Audio } from "@remotion/media";
+import { useAudioData, visualizeAudio } from "@remotion/media-utils";
+import type { MediaUtilsAudioData } from "@remotion/media-utils";
+import { Sequence, interpolate, staticFile, useCurrentFrame, useVideoConfig } from "remotion";
+import type { SfxCueName, VideoSceneSpec, VideoTimings } from "./types";
+
+const resolveMediaSrc = (src: string): string => {
+  if (
+    src.startsWith("http://") ||
+    src.startsWith("https://") ||
+    src.startsWith("data:") ||
+    src.startsWith("/")
+  ) {
+    return src;
+  }
+  return staticFile(src);
+};
+
+const computeFrameRms = (
+  audioData: MediaUtilsAudioData,
+  frame: number,
+  fps: number,
+): number => {
+  const maxFrame = Math.max(0, Math.floor(audioData.durationInSeconds * fps) - 1);
+  if (frame < 0 || frame > maxFrame) return 0;
+
+  const bins = visualizeAudio({
+    fps,
+    frame,
+    audioData,
+    numberOfSamples: 32,
+    optimizeFor: "speed",
+  });
+
+  // Focus on fundamental & vocal presence bands (first 16 bins)
+  const vocalBins = bins.slice(0, 16);
+  if (vocalBins.length === 0) return 0;
+  const meanSquare =
+    vocalBins.reduce((sum, val) => sum + val * val, 0) / vocalBins.length;
+  const rms = Math.sqrt(meanSquare);
+  return Math.max(0, Math.min(1, rms * 5.2));
+};
+
+/**
+ * Precomputes O(1) lookup table of an 18-frame centered moving-average vocal RMS across the timeline.
+ * Samples every 2 frames at 30fps and linearly interpolates for fast worker startup.
+ */
+const buildSmoothedRmsTable = (
+  audioData: MediaUtilsAudioData | null,
+  totalFrames: number,
+  fps: number,
+  windowSize = 18,
+): Float32Array | null => {
+  if (!audioData || totalFrames <= 0) return null;
+  const stride = Math.max(2, Math.round(fps / 15));
+  const raw = new Float32Array(totalFrames);
+
+  for (let f = 0; f < totalFrames; f += stride) {
+    raw[f] = computeFrameRms(audioData, f, fps);
+  }
+  for (let f = 0; f < totalFrames; f++) {
+    const lo = Math.floor(f / stride) * stride;
+    const hi = Math.min(totalFrames - 1, lo + stride);
+    if (lo === hi) continue;
+    const t = (f - lo) / (hi - lo);
+    raw[f] = raw[lo] + (raw[hi] - raw[lo]) * t;
+  }
+
+  if (windowSize <= 1) return raw;
+
+  const backRadius = Math.floor((windowSize - 1) / 2);
+  const fwdRadius = windowSize - 1 - backRadius;
+  const smoothed = new Float32Array(totalFrames);
+  const prefix = new Float32Array(totalFrames + 1);
+  for (let f = 0; f < totalFrames; f++) {
+    prefix[f + 1] = prefix[f] + raw[f];
+  }
+  for (let f = 0; f < totalFrames; f++) {
+    const lo = Math.max(0, f - backRadius);
+    const hi = Math.min(totalFrames - 1, f + fwdRadius);
+    smoothed[f] = (prefix[hi + 1] - prefix[lo]) / (hi - lo + 1);
+  }
+  return smoothed;
+};
+
+/**
+ * Returns normalized 0..1 vocal RMS energy for organic voice-reactive motion & halation.
+ */
+export const useVoiceEnergy = (voiceSrc?: string): number => {
+  const frame = useCurrentFrame();
+  const { fps, durationInFrames } = useVideoConfig();
+  const resolved = voiceSrc ? resolveMediaSrc(voiceSrc) : "";
+  const audioData = useAudioData(resolved || staticFile("sfx/ambient-drone.mp3"));
+
+  const rmsTable = useMemo(
+    () => (voiceSrc ? buildSmoothedRmsTable(audioData, durationInFrames, fps, 1) : null),
+    [voiceSrc, audioData, durationInFrames, fps],
+  );
+
+  if (!rmsTable || frame < 0 || frame >= rmsTable.length) return 0;
+  return rmsTable[frame];
+};
+
+export interface AudioRigProps {
+  voiceSrc: string;
+  scenes: VideoSceneSpec[];
+  timings: VideoTimings;
+  enableAmbientDrone?: boolean;
+}
+
+const SFX_VOLUME_CAP = 0.25;
+const BASS_BOOM_VOLUME = 0.25;
+const PEN_TICK_VOLUME = 0.12;
+const AMBIENT_IDLE_MAX = 0.05;
+const AMBIENT_DUCKED_MIN = 0.018;
+
+const SfxTrigger: React.FC<{
+  cue: SfxCueName;
+  from: number;
+  durationFrames?: number;
+  volume?: number;
+}> = ({ cue, from, durationFrames = 54, volume = 0.14 }) => {
+  const clampedVol = Math.min(SFX_VOLUME_CAP, Math.max(0, volume));
+  return (
+    <Sequence from={Math.max(0, from)} durationInFrames={durationFrames} name={`SFX-${cue}`}>
+      <Audio src={staticFile(`sfx/${cue}.mp3`)} volume={clampedVol} />
+    </Sequence>
+  );
+};
+
+/**
+ * Studio Podcast Audio Rig:
+ * - Mastered voiceover at 1.0
+ * - 18-frame moving-average RMS-ducked low-passed ambient bed (<= 0.05, cleanly fading out at end)
+ * - Clean muffled bass-boom (0.25) ONLY at 0.0s hook & final revelation
+ * - Ultra-subtle tactile pen-on-paper tick (0.12) on annotations (zero harsh whooshes)
+ */
+export const AudioRig: React.FC<AudioRigProps> = ({
+  voiceSrc,
+  scenes,
+  timings,
+  enableAmbientDrone = true,
+}) => {
+  const frame = useCurrentFrame();
+  const { fps, durationInFrames } = useVideoConfig();
+  const resolvedVoice = resolveMediaSrc(voiceSrc);
+  const audioData = useAudioData(resolvedVoice);
+
+  // Smooth RMS speech loudness over an 18-frame centered moving average
+  const smoothedRmsTable = useMemo(
+    () => buildSmoothedRmsTable(audioData, durationInFrames, fps, 18),
+    [audioData, durationInFrames, fps],
+  );
+  const speechActivity =
+    smoothedRmsTable && frame >= 0 && frame < smoothedRmsTable.length
+      ? smoothedRmsTable[frame]
+      : 0;
+
+  // Warm ambient bed: capped at 0.05 in pauses, smoothly ducked to 0.018 under speech, fading out on outro
+  const isSpeakingFactor = Math.min(1, Math.max(0, (speechActivity - 0.025) / 0.18));
+  const outroFadeFrames = timings.outroFadeFrames ?? Math.round(0.5 * fps);
+  const outroAudioFade = interpolate(
+    frame,
+    [Math.max(0, durationInFrames - outroFadeFrames), durationInFrames],
+    [1, 0],
+    { extrapolateLeft: "clamp", extrapolateRight: "clamp" },
+  );
+  const ambientVolume =
+    (AMBIENT_IDLE_MAX - isSpeakingFactor * (AMBIENT_IDLE_MAX - AMBIENT_DUCKED_MIN)) *
+    outroAudioFade;
+
+  const sceneTimingMap = useMemo(() => {
+    const map = new Map<string, (typeof timings.scenes)[number]>();
+    for (const s of timings.scenes) {
+      map.set(s.sceneId, s);
+    }
+    return map;
+  }, [timings]);
+
+  return (
+    <>
+      <Audio src={resolvedVoice} volume={1.0} />
+
+      {enableAmbientDrone ? (
+        <Audio
+          src={staticFile("sfx/ambient-drone.mp3")}
+          loop
+          volume={ambientVolume}
+        />
+      ) : null}
+
+      {/* Pattern Interrupt 0.0s sub-bass impact */}
+      <SfxTrigger
+        cue="bass-boom"
+        from={0}
+        durationFrames={Math.max(30, Math.round(1.6 * fps))}
+        volume={BASS_BOOM_VOLUME}
+      />
+
+      {scenes.map((scene, idx) => {
+        const timing = sceneTimingMap.get(scene.id);
+        const startFrame = timing ? timing.startFrame : idx * Math.round(8 * fps);
+        const sceneDuration = timing ? timing.durationFrames : Math.round(8 * fps);
+        const isFirst = idx === 0;
+        const isFinal = idx === scenes.length - 1;
+
+        const hasAnnotations = (scene.annotations?.length ?? 0) > 0;
+        const firstAnnotationOffset = Math.round(
+          (scene.annotations?.[0]?.atProgress ?? 0.24) * sceneDuration,
+        );
+
+        // Enforce psychoacoustic discipline: bass-boom ONLY at 0.0s hook & final revelation
+        let resolvedSceneCue = scene.sfxCue;
+        if (isFirst && resolvedSceneCue === "bass-boom") {
+          resolvedSceneCue = undefined; // Already triggered at exact frame 0
+        } else if (!isFinal && resolvedSceneCue === "bass-boom") {
+          resolvedSceneCue = "chime-gold";
+        }
+        const sceneCueVol = resolvedSceneCue === "bass-boom" ? BASS_BOOM_VOLUME : 0.14;
+
+        return (
+          <React.Fragment key={scene.id}>
+            {idx > 0 ? (
+              <SfxTrigger
+                cue="whip-pan"
+                from={Math.max(0, startFrame - Math.round(0.15 * fps))}
+                durationFrames={Math.max(10, Math.round(0.35 * fps))}
+                volume={0.09}
+              />
+            ) : null}
+
+            {resolvedSceneCue && resolvedSceneCue !== "ambient-drone" ? (
+              <SfxTrigger
+                cue={resolvedSceneCue}
+                from={isFinal ? startFrame : startFrame + 1}
+                durationFrames={Math.min(Math.round(2.5 * fps), sceneDuration)}
+                volume={sceneCueVol}
+              />
+            ) : null}
+
+            {hasAnnotations ? (
+              <SfxTrigger
+                cue="pen-scratch"
+                from={startFrame + firstAnnotationOffset}
+                durationFrames={Math.max(8, Math.round(0.25 * fps))}
+                volume={PEN_TICK_VOLUME}
+              />
+            ) : null}
+          </React.Fragment>
+        );
+      })}
+    </>
+  );
+};

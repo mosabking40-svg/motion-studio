@@ -1,0 +1,71 @@
+export interface BrandPalette {
+  obsidian: string;
+  parchment: string;
+  gold: string;
+  crimson: string;
+  ink: string;
+  muted: string;
+}
+
+export interface BrandFonts {
+  display: string;
+  accent: string;
+  body: string;
+}
+
+export interface BrandCanvas {
+  width: number;
+  height: number;
+  fps: number;
+  stopMotionStep: number;
+}
+
+export interface TikTokSafeZone {
+  top: number;
+  bottom: number;
+  right: number;
+  left: number;
+}
+
+export interface BrandConfig {
+  channelName: string;
+  channelHandle: string;
+  logoPath: string;
+  showWatermark: boolean;
+  palette: BrandPalette;
+  fonts: BrandFonts;
+  canvas: BrandCanvas;
+  tiktokSafeZone: TikTokSafeZone;
+}
+
+export const BRAND_CONFIG: BrandConfig = {
+  channelName: "",
+  channelHandle: "",
+  logoPath: "",
+  showWatermark: false,
+  palette: {
+    obsidian: "#0A0A0A",
+    parchment: "#F3EFE6",
+    gold: "#C99A2E",
+    crimson: "#B91C1C",
+    ink: "#141414",
+    muted: "#A3A3A3",
+  },
+  fonts: {
+    display: "Amiri",
+    accent: "Aref Ruqaa",
+    body: "IBM Plex Sans Arabic",
+  },
+  canvas: {
+    width: 1080,
+    height: 1920,
+    fps: 30,
+    stopMotionStep: 2,
+  },
+  tiktokSafeZone: {
+    top: 150,
+    bottom: 300,
+    right: 140,
+    left: 60,
+  },
+};
