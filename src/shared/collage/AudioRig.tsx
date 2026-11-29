@@ -2,7 +2,7 @@ import React, { useMemo } from "react";
 import { Audio } from "@remotion/media";
 import { useAudioData, visualizeAudio } from "@remotion/media-utils";
 import type { MediaUtilsAudioData } from "@remotion/media-utils";
-import { Sequence, interpolate, staticFile, useCurrentFrame, useVideoConfig } from "remotion";
+import { Sequence, getStaticFiles, interpolate, staticFile, useCurrentFrame, useVideoConfig } from "remotion";
 import type { SfxCueName, VideoSceneSpec, VideoTimings } from "./types";
 
 const resolveMediaSrc = (src: string): string => {
@@ -112,8 +112,29 @@ export interface AudioRigProps {
 const SFX_VOLUME_CAP = 0.25;
 const BASS_BOOM_VOLUME = 0.25;
 const PEN_TICK_VOLUME = 0.12;
-const AMBIENT_IDLE_MAX = 0.05;
-const AMBIENT_DUCKED_MIN = 0.018;
+const MUSIC_BED_IDLE_MAX = 0.22;
+const MUSIC_BED_DUCKED_MIN = 0.11;
+
+const resolveMusicBedSrc = (): string => {
+  if (typeof document !== "undefined") {
+    const files = getStaticFiles();
+    if (files.length > 0) {
+      const hasMusicBed = files.some(
+        (f) => f.name.replace(/^\/+/, "") === "sfx/music-bed.mp3" && f.sizeInBytes > 1024,
+      );
+      if (hasMusicBed) {
+        return staticFile("sfx/music-bed.mp3");
+      }
+      const hasAmbient = files.some(
+        (f) => f.name.replace(/^\/+/, "") === "sfx/ambient-drone.mp3" && f.sizeInBytes > 0,
+      );
+      if (hasAmbient) {
+        return staticFile("sfx/ambient-drone.mp3");
+      }
+    }
+  }
+  return staticFile("sfx/music-bed.mp3");
+};
 
 const SfxTrigger: React.FC<{
   cue: SfxCueName;
@@ -132,7 +153,7 @@ const SfxTrigger: React.FC<{
 /**
  * Studio Podcast Audio Rig:
  * - Mastered voiceover at 1.0
- * - 18-frame moving-average RMS-ducked low-passed ambient bed (<= 0.05, cleanly fading out at end)
+ * - 18-frame moving-average RMS-ducked warm documentary music bed (0.11 under speech, swelling to 0.22 in pauses/settle, fading out over final 0.5s)
  * - Clean muffled bass-boom (0.25) ONLY at 0.0s hook & final revelation
  * - Ultra-subtle tactile pen-on-paper tick (0.12) on annotations (zero harsh whooshes)
  */
@@ -145,6 +166,7 @@ export const AudioRig: React.FC<AudioRigProps> = ({
   const frame = useCurrentFrame();
   const { fps, durationInFrames } = useVideoConfig();
   const resolvedVoice = resolveMediaSrc(voiceSrc);
+  const musicBedSrc = useMemo(() => resolveMusicBedSrc(), []);
   const audioData = useAudioData(resolvedVoice);
 
   // Smooth RMS speech loudness over an 18-frame centered moving average
@@ -157,7 +179,7 @@ export const AudioRig: React.FC<AudioRigProps> = ({
       ? smoothedRmsTable[frame]
       : 0;
 
-  // Warm ambient bed: capped at 0.05 in pauses, smoothly ducked to 0.018 under speech, fading out on outro
+  // Warm documentary music bed: 0.11 under speech, swelling smoothly to 0.22 in pauses & 0.7s settle, fading over final 0.5s
   const isSpeakingFactor = Math.min(1, Math.max(0, (speechActivity - 0.025) / 0.18));
   const outroFadeFrames = timings.outroFadeFrames ?? Math.round(0.5 * fps);
   const outroAudioFade = interpolate(
@@ -166,8 +188,8 @@ export const AudioRig: React.FC<AudioRigProps> = ({
     [1, 0],
     { extrapolateLeft: "clamp", extrapolateRight: "clamp" },
   );
-  const ambientVolume =
-    (AMBIENT_IDLE_MAX - isSpeakingFactor * (AMBIENT_IDLE_MAX - AMBIENT_DUCKED_MIN)) *
+  const musicBedVolume =
+    (MUSIC_BED_IDLE_MAX - isSpeakingFactor * (MUSIC_BED_IDLE_MAX - MUSIC_BED_DUCKED_MIN)) *
     outroAudioFade;
 
   const sceneTimingMap = useMemo(() => {
@@ -184,9 +206,9 @@ export const AudioRig: React.FC<AudioRigProps> = ({
 
       {enableAmbientDrone ? (
         <Audio
-          src={staticFile("sfx/ambient-drone.mp3")}
+          src={musicBedSrc}
           loop
-          volume={ambientVolume}
+          volume={musicBedVolume}
         />
       ) : null}
 

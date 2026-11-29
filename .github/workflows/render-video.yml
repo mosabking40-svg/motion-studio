@@ -20,6 +20,8 @@ on:
       - "src/videos/*/script.json"
       - "src/shared/**"
       - "scripts/**"
+      - "public/voice/**"
+      - "public/sfx/music-bed.mp3"
       - ".github/workflows/render-video.yml"
       - ".npmrc"
 
@@ -27,7 +29,10 @@ jobs:
   render:
     name: Render Video Artifact
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 35
+    env:
+      COQUI_TOS_AGREED: "1"
+      TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD: "1"
 
     steps:
       - name: Checkout repository
@@ -102,16 +107,44 @@ jobs:
           npm_config_onnxruntime_node_install_cuda: skip
         run: npm ci --onnxruntime-node-install-cuda=skip
 
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Cache XTTS-v2, Whisper, and pip packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.local/share/tts
+            ~/.cache/huggingface
+            ~/.cache/pip
+          key: xtts-whisper-${{ runner.os }}-py311-v1
+          restore-keys: |
+            xtts-whisper-${{ runner.os }}-py311-
+
+      - name: Install Python XTTS-v2 & faster-whisper (CPU)
+        run: |
+          python -m pip install --upgrade pip
+          pip install --extra-index-url https://download.pytorch.org/whl/cpu "torch<2.6" "torchaudio<2.6" && pip install coqui-tts "transformers==4.46.3" faster-whisper
+          python -c "import TTS, transformers, torch, faster_whisper; print('Python voice stack ready:', torch.__version__, transformers.__version__)"
+
       - name: Ensure Remotion headless browser
         run: npx remotion browser ensure
 
-      - name: Ensure 12-sound SFX library exists
-        run: node scripts/setup-sfx.mjs
+      - name: Ensure 12-sound SFX library & documentary music bed exist
+        run: |
+          node scripts/setup-sfx.mjs
+          if [ ! -f "public/sfx/music-bed.mp3" ]; then
+            node scripts/generate-music-bed.mjs
+          fi
 
-      - name: Generate voiceover and timings (if missing or script updated)
+      - name: Generate voiceover and timings (XTTS-v2 clone or script update)
         run: |
           SLUG="${{ steps.detect.outputs.slug }}"
-          if [ "${{ inputs.regenerate_assets }}" = "true" ] || [ "${{ steps.detect.outputs.script_updated }}" = "true" ] || [ ! -f "public/assets/${SLUG}/voice.mp3" ] || [ ! -f "src/videos/${SLUG}/timings.json" ]; then
+          if [ -f "public/voice/voice-ref.mp3" ]; then
+            node scripts/generate-voice.mjs "${SLUG}" --force
+          elif [ "${{ inputs.regenerate_assets }}" = "true" ] || [ "${{ steps.detect.outputs.script_updated }}" = "true" ] || [ ! -f "public/assets/${SLUG}/voice.mp3" ] || [ ! -f "src/videos/${SLUG}/timings.json" ]; then
             node scripts/generate-voice.mjs "${SLUG}"
           else
             echo "Voiceover and timings up to date for ${SLUG}, skipping."

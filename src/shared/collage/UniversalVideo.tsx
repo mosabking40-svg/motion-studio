@@ -62,6 +62,10 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
   const voiceEnergy = useVoiceEnergy(voiceSrc);
 
   const outroFadeFrames = timings.outroFadeFrames ?? Math.round(0.5 * fps);
+  const visualOutroTailFrames = Math.max(
+    timings.loopTailFrames ?? 0,
+    (timings.outroSettleFrames ?? 0) + outroFadeFrames,
+  );
   const fadeOutAlpha = interpolate(
     frame,
     [Math.max(0, durationInFrames - outroFadeFrames), durationInFrames],
@@ -87,7 +91,7 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
       <ProgressWhisperBar
         sceneTimings={timings.scenes}
         totalScenes={script.scenes.length}
-        outroTailFrames={timings.loopTailFrames}
+        outroTailFrames={visualOutroTailFrames}
       />
 
       <FilmAtmosphere voiceEnergy={voiceEnergy} />

@@ -199,13 +199,18 @@ export const InfiniteDeskCamera: React.FC<InfiniteDeskCameraProps> = ({
     [sceneTimings],
   );
 
+  const visualOutroTailFrames = Math.max(
+    timings.loopTailFrames ?? 0,
+    (timings.outroSettleFrames ?? 0) + (timings.outroFadeFrames ?? 0),
+  );
+
   const pose = computeCameraPose(
     frame,
     fps,
     durationInFrames,
     nodes,
     sceneStarts,
-    timings.loopTailFrames,
+    visualOutroTailFrames,
   );
   const prevPose = computeCameraPose(
     Math.max(0, frame - 1),
@@ -213,7 +218,7 @@ export const InfiniteDeskCamera: React.FC<InfiniteDeskCameraProps> = ({
     durationInFrames,
     nodes,
     sceneStarts,
-    timings.loopTailFrames,
+    visualOutroTailFrames,
   );
 
   const velocity = Math.hypot(pose.x - prevPose.x, pose.y - prevPose.y);

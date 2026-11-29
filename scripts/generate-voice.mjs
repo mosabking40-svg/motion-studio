@@ -453,6 +453,66 @@ function detectSpeechPausesMs(ffmpeg, audioPath, totalDurationMs) {
   return pauses;
 }
 
+function probePythonVoiceEngine() {
+  const candidates = [];
+  if (process.env.PYTHON) {
+    candidates.push({ bin: process.env.PYTHON, prefixArgs: [] });
+  }
+  if (process.platform === "win32") {
+    candidates.push({ bin: "python", prefixArgs: [] });
+    candidates.push({ bin: "py", prefixArgs: ["-3"] });
+  } else {
+    candidates.push({ bin: "python3", prefixArgs: [] });
+    candidates.push({ bin: "python", prefixArgs: [] });
+  }
+
+  const env = {
+    ...process.env,
+    COQUI_TOS_AGREED: "1",
+    TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD: "1",
+  };
+
+  for (const cand of candidates) {
+    const fwRes = spawnSync(
+      cand.bin,
+      [...cand.prefixArgs, "-c", "import faster_whisper; print('FW_OK')"],
+      { encoding: "utf8", timeout: 15000, env },
+    );
+    if (fwRes.status === 0 && (fwRes.stdout || "").includes("FW_OK")) {
+      const ttsRes = spawnSync(
+        cand.bin,
+        [...cand.prefixArgs, "-c", "import TTS; print('TTS_OK')"],
+        { encoding: "utf8", timeout: 30000, env },
+      );
+      return {
+        bin: cand.bin,
+        prefixArgs: cand.prefixArgs,
+        hasFasterWhisper: true,
+        hasTts: ttsRes.status === 0 && (ttsRes.stdout || "").includes("TTS_OK"),
+      };
+    }
+  }
+
+  return { bin: null, prefixArgs: [], hasFasterWhisper: false, hasTts: false };
+}
+
+function runPythonVoiceEngine(py, args, ffmpeg, ffprobe) {
+  const enginePath = path.resolve(process.cwd(), "scripts", "xtts_voice_engine.py");
+  if (!fs.existsSync(enginePath)) {
+    throw new Error(`Python voice engine not found: ${enginePath}`);
+  }
+  execFileSync(py.bin, [...py.prefixArgs, enginePath, ...args], {
+    stdio: "inherit",
+    env: {
+      ...process.env,
+      COQUI_TOS_AGREED: "1",
+      TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD: "1",
+      FFMPEG_BIN: ffmpeg,
+      FFPROBE_BIN: ffprobe,
+    },
+  });
+}
+
 function alignHumanVoiceRecording({
   slug,
   script,
@@ -584,10 +644,11 @@ async function main() {
   const args = process.argv.slice(2);
   const slug = args.find((a) => !a.startsWith("--"));
   if (!slug) {
-    console.error("Usage: node scripts/generate-voice.mjs <slug> [--voice=...] [--rate=...] [--pitch=...]");
+    console.error("Usage: node scripts/generate-voice.mjs <slug> [--force] [--voice=...] [--rate=...] [--pitch=...]");
     process.exit(1);
   }
 
+  const force = args.includes("--force");
   const voiceFlag = args.find((a) => a.startsWith("--voice="))?.split("=")[1];
   const rateFlag = args.find((a) => a.startsWith("--rate="))?.split("=")[1];
   const pitchFlag = args.find((a) => a.startsWith("--pitch="))?.split("=")[1];
@@ -613,9 +674,55 @@ async function main() {
   fs.mkdirSync(outAssetsDir, { recursive: true });
   const finalVoicePath = path.join(outAssetsDir, "voice.mp3");
   const humanVoicePath = path.join(outAssetsDir, "human-voice.mp3");
+  const voiceRefPath = path.resolve(process.cwd(), "public", "voice", "voice-ref.mp3");
   const timingsPath = path.resolve(process.cwd(), "src", "videos", slug, "timings.json");
 
+  const pyEngine = probePythonVoiceEngine();
+
+  // Priority 1: Human voice override -> FFmpeg master + faster-whisper alignment (if installed)
   if (fs.existsSync(humanVoicePath) && fs.statSync(humanVoicePath).size > 2048) {
+    if (pyEngine.hasFasterWhisper) {
+      console.log(`[generate-voice] Mastering human-voice.mp3 + aligning via faster-whisper...`);
+      execFileSync(
+        ffmpeg,
+        [
+          "-y",
+          "-i",
+          humanVoicePath,
+          "-af",
+          buildMasteringChain(),
+          "-ac",
+          "1",
+          "-c:a",
+          "libmp3lame",
+          "-b:a",
+          "192k",
+          "-ar",
+          "44100",
+          finalVoicePath,
+        ],
+        { stdio: "pipe" },
+      );
+      runPythonVoiceEngine(
+        pyEngine,
+        [
+          "--script",
+          scriptPath,
+          "--align-only",
+          finalVoicePath,
+          "--out-audio",
+          finalVoicePath,
+          "--out-timings",
+          timingsPath,
+          "--fps",
+          String(FPS),
+        ],
+        ffmpeg,
+        ffprobe,
+      );
+      return;
+    }
+
     alignHumanVoiceRecording({
       slug,
       script,
@@ -626,6 +733,36 @@ async function main() {
       ffprobe,
     });
     return;
+  }
+
+  // Priority 2: Zero-shot XTTS-v2 voice cloning + faster-whisper alignment when voice-ref.mp3 + Python stack exist
+  if (fs.existsSync(voiceRefPath) && fs.statSync(voiceRefPath).size > 10240) {
+    if (pyEngine.hasTts && pyEngine.hasFasterWhisper) {
+      console.log(
+        `[generate-voice] Cloning reference voice (${voiceRefPath}) via XTTS-v2 + faster-whisper${force ? " (--force)" : ""}...`,
+      );
+      runPythonVoiceEngine(
+        pyEngine,
+        [
+          "--script",
+          scriptPath,
+          "--ref",
+          voiceRefPath,
+          "--out-audio",
+          finalVoicePath,
+          "--out-timings",
+          timingsPath,
+          "--fps",
+          String(FPS),
+        ],
+        ffmpeg,
+        ffprobe,
+      );
+      return;
+    }
+    console.log(
+      `[generate-voice] Found ${voiceRefPath}, but Python TTS/faster_whisper not installed locally; using lightweight msedge-tts fallback locally (CI will render with XTTS-v2).`,
+    );
   }
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), `voice-${slug}-`));
