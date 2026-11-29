@@ -126,8 +126,8 @@ jobs:
       - name: Install Python XTTS-v2 & faster-whisper (CPU)
         run: |
           python -m pip install --upgrade pip
-          pip install --extra-index-url https://download.pytorch.org/whl/cpu "torch<2.6" "torchaudio<2.6" && pip install coqui-tts "transformers==4.46.3" faster-whisper
-          python -c "import TTS, transformers, torch, faster_whisper; print('Python voice stack ready:', torch.__version__, transformers.__version__)"
+          pip install --extra-index-url https://download.pytorch.org/whl/cpu "torch<2.6" "torchaudio<2.6" && pip install click soundfile coqui-tts "transformers==4.46.3" faster-whisper
+          python -c "import click, spacy, faster_whisper; from TTS.api import TTS; print('Python XTTS stack OK')"
 
       - name: Ensure Remotion headless browser
         run: npx remotion browser ensure
