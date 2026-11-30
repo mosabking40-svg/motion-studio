@@ -429,10 +429,10 @@ def get_scene_gap_ms(emotion: str, is_last: bool) -> int:
         return 0
     emo = (emotion or "").lower().strip()
     if emo in ("philosophy", "revelation", "calm"):
-        return 200
+        return 145
     if emo in ("hook", "tension"):
-        return 160
-    return 180
+        return 115
+    return 130
 
 
 def stitch_wavs_with_acrossfade(
@@ -498,7 +498,7 @@ def synthesize_xtts_scenes(
     """
     Step B: Synthesize every scene's complete Arabic clauses (keeping 6-18 word sentences intact)
     on CPU with XTTS-v2, trimming breath/silence cleanly, stitching with 30ms FFmpeg acrossfade,
-    160-200ms inter-scene pauses, and 450ms outro settle tail.
+    115-145ms inter-scene pauses, and 400ms outro settle tail.
     """
     from TTS.api import TTS
 
@@ -545,7 +545,7 @@ def synthesize_xtts_scenes(
                 top_k=35,
                 top_p=0.80,
                 length_penalty=1.0,
-                speed=1.06,
+                speed=1.09,
             )
             _, sr = read_wav_float32(raw_clause_wav)
             if sample_rate is None:
@@ -570,12 +570,12 @@ def synthesize_xtts_scenes(
         speech_audio, sr = read_wav_float32(scene_speech_wav)
 
         if not is_last:
-            # Pad crisp 160-200ms inter-scene pause plus crossfade overlap compensation
+            # Pad crisp 115-145ms inter-scene pause plus crossfade overlap compensation
             pad_samples = int(round(((gap_ms + crossfade_ms) / 1000.0) * sr))
             slot_audio = np.concatenate([speech_audio, np.zeros(pad_samples, dtype=np.float32)])
         else:
-            # Append crisp 450ms outro settle tail on final scene
-            settle_samples = int(round(0.450 * sr))
+            # Append crisp 400ms outro settle tail on final scene
+            settle_samples = int(round(0.400 * sr))
             slot_audio = np.concatenate([speech_audio, np.zeros(settle_samples, dtype=np.float32)])
 
         write_wav_float32(scene_slot_wav, slot_audio, sr)
@@ -871,9 +871,9 @@ def build_timings_json(
     scene_windows: List[Dict[str, Any]],
     whisper_words: List[Dict[str, Any]],
 ) -> Dict[str, Any]:
-    outro_settle_frames = int(round(0.45 * fps)) if has_embedded_settle_tail else int(round(0.7 * fps))
+    outro_settle_frames = int(round(0.40 * fps)) if has_embedded_settle_tail else int(round(0.7 * fps))
     outro_fade_frames = int(round(0.5 * fps))    # 15 frames
-    # XTTS voice.mp3 already includes the 450ms settle tail, so loopTailFrames only adds the 0.5s fade
+    # XTTS voice.mp3 already includes the 400ms settle tail, so loopTailFrames only adds the 0.5s fade
     loop_tail_frames = outro_fade_frames if has_embedded_settle_tail else (outro_settle_frames + outro_fade_frames)
 
     audio_frames = int(math.ceil((audio_duration_ms / 1000.0) * fps))

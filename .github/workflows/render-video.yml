@@ -4,8 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       slug:
-        description: "Video composition slug (e.g. compound-habits)"
+        description: "Video composition slug (e.g. midnight-motivation)"
         required: true
+        default: "midnight-motivation"
         type: string
       regenerate_assets:
         description: "Regenerate voiceover and AI visual assets before rendering"
@@ -67,23 +68,27 @@ jobs:
               SLUG="$(echo "$CHANGED_SCRIPT" | sed -E 's|^src/videos/([^/]+)/script\.json$|\1|')"
               SCRIPT_UPDATED="true"
             else
-              # Shared code or scripts changed: pick latest modified universal video folder in src/videos/
-              LATEST_SCRIPT=""
-              LATEST_TS=0
-              for f in src/videos/*/script.json; do
-                [ -f "$f" ] || continue
-                if grep -q '"slug"' "$f"; then
-                  TS="$(git log -1 --format=%ct -- "$f" 2>/dev/null || echo 0)"
-                  if [ "${TS:-0}" -ge "$LATEST_TS" ]; then
-                    LATEST_TS="${TS:-0}"
-                    LATEST_SCRIPT="$f"
-                  fi
-                fi
-              done
-              if [ -n "$LATEST_SCRIPT" ]; then
-                SLUG="$(basename "$(dirname "$LATEST_SCRIPT")")"
+              # Default push target for shared engine/script changes
+              if [ -f "src/videos/midnight-motivation/script.json" ]; then
+                SLUG="midnight-motivation"
               else
-                SLUG="compound-habits"
+                LATEST_SCRIPT=""
+                LATEST_TS=0
+                for f in src/videos/*/script.json; do
+                  [ -f "$f" ] || continue
+                  if grep -q '"slug"' "$f"; then
+                    TS="$(git log -1 --format=%ct -- "$f" 2>/dev/null || echo 0)"
+                    if [ "${TS:-0}" -ge "$LATEST_TS" ]; then
+                      LATEST_TS="${TS:-0}"
+                      LATEST_SCRIPT="$f"
+                    fi
+                  fi
+                done
+                if [ -n "$LATEST_SCRIPT" ]; then
+                  SLUG="$(basename "$(dirname "$LATEST_SCRIPT")")"
+                else
+                  SLUG="midnight-motivation"
+                fi
               fi
               SCRIPT_UPDATED="false"
             fi

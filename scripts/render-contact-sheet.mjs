@@ -47,6 +47,7 @@ function runRemotionStill(slug, outPath, frame) {
       outPath,
       `--frame=${frame}`,
       "--scale=0.5",
+      "--timeout=90000",
       "--overwrite",
     ],
     {

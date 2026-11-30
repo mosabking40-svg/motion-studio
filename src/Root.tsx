@@ -15,6 +15,8 @@ import compoundHabitsScript from "./videos/compound-habits/script.json";
 import compoundHabitsTimings from "./videos/compound-habits/timings.json";
 import bookTest10sScript from "./videos/book-test-10s/script.json";
 import bookTest10sTimings from "./videos/book-test-10s/timings.json";
+import midnightMotivationScript from "./videos/midnight-motivation/script.json";
+import midnightMotivationTimings from "./videos/midnight-motivation/timings.json";
 
 export const RemotionRoot: React.FC = () => {
   return (
@@ -75,6 +77,30 @@ export const RemotionRoot: React.FC = () => {
         defaultProps={{
           slug: "book-test-10s",
           script: bookTest10sScript as VideoScriptSpec,
+        }}
+      />
+      <Composition
+        id="midnight-motivation"
+        component={UniversalVideo}
+        durationInFrames={midnightMotivationTimings.totalFrames}
+        fps={BRAND_CONFIG.canvas.fps}
+        width={BRAND_CONFIG.canvas.width}
+        height={BRAND_CONFIG.canvas.height}
+        calculateMetadata={calculateUniversalMetadata}
+        defaultProps={{
+          slug: "midnight-motivation",
+          script: midnightMotivationScript as VideoScriptSpec,
+          timings: midnightMotivationTimings as VideoTimings,
+        }}
+      />
+      <Still
+        id="midnight-motivation-cover"
+        component={CoverPoster}
+        width={BRAND_CONFIG.canvas.width}
+        height={BRAND_CONFIG.canvas.height}
+        defaultProps={{
+          slug: "midnight-motivation",
+          script: midnightMotivationScript as VideoScriptSpec,
         }}
       />
     </>

@@ -112,7 +112,9 @@ export interface AudioRigProps {
 
 const SFX_VOLUME_CAP = 0.25;
 const BASS_BOOM_VOLUME = 0.25;
-const PEN_TICK_VOLUME = 0.12;
+const PEN_TICK_VOLUME = 0.17;
+const PAPER_SLIDE_VOLUME = 0.16;
+const STAMP_THUD_VOLUME = 0.19;
 const MUSIC_BED_IDLE_MAX = 0.22;
 const MUSIC_BED_DUCKED_MIN = 0.11;
 
@@ -242,9 +244,9 @@ export const AudioRig: React.FC<AudioRigProps> = ({
         } else if (!isFinal && resolvedSceneCue === "bass-boom") {
           resolvedSceneCue = "chime-gold";
         }
-        const sceneCueVol = resolvedSceneCue === "bass-boom" ? BASS_BOOM_VOLUME : 0.14;
+        const sceneCueVol = resolvedSceneCue === "bass-boom" ? BASS_BOOM_VOLUME : 0.17;
 
-        // Timed micro-beat SFX for book-documentary scenes & explicit microBeats
+        // Timed micro-beat SFX (-16dB to -14dB relative to voice = 0.16-0.20)
         const microBeatCues: Array<{ key: string; cue: SfxCueName; from: number; vol: number; dur?: number }> = [];
         if (scene.microBeats && scene.microBeats.length > 0) {
           scene.microBeats.forEach((beat, bIdx) => {
@@ -257,10 +259,40 @@ export const AudioRig: React.FC<AudioRigProps> = ({
               key: `mb-${bIdx}`,
               cue: beat.sfx,
               from: startFrame + Math.max(0, offset),
-              vol: Math.min(0.15, beat.volume ?? 0.11),
+              vol: Math.min(0.20, beat.volume ?? 0.17),
               dur: Math.max(10, Math.round(0.45 * fps)),
             });
           });
+        } else if (archetype === "hook-card" || archetype === "HookCardScene") {
+          microBeatCues.push(
+            { key: "hook-slide", cue: "page-flip", from: startFrame + 2, vol: PAPER_SLIDE_VOLUME, dur: 16 },
+            {
+              key: "hook-circle",
+              cue: "pen-scratch",
+              from: startFrame + Math.min(16, Math.round(sceneDuration * 0.14)),
+              vol: PEN_TICK_VOLUME,
+              dur: 12,
+            },
+          );
+        } else if (archetype === "twist-card" || archetype === "TwistCardScene") {
+          const strikeSpan = findPhraseFrameSpan(
+            scene.strikeWord || "كسلك",
+            sceneWords,
+            startFrame,
+            sceneDuration,
+            0.32,
+            14,
+          );
+          microBeatCues.push(
+            { key: "twist-slide", cue: "page-flip", from: startFrame + 2, vol: PAPER_SLIDE_VOLUME, dur: 16 },
+            {
+              key: "twist-slash",
+              cue: "pen-scratch",
+              from: Math.max(startFrame + 8, strikeSpan.startFrame),
+              vol: 0.18,
+              dur: 12,
+            },
+          );
         } else if (archetype === "book-card" || archetype === "BookCardScene") {
           const titleSpan = findPhraseFrameSpan(
             scene.bookTitle || "العادات الذرية",
@@ -271,12 +303,12 @@ export const AudioRig: React.FC<AudioRigProps> = ({
             Math.round(0.45 * fps),
           );
           microBeatCues.push(
-            { key: "book-slide", cue: "page-flip", from: startFrame + 2, vol: 0.11, dur: 16 },
+            { key: "book-slide", cue: "page-flip", from: startFrame + 2, vol: PAPER_SLIDE_VOLUME, dur: 16 },
             {
               key: "book-stamp",
               cue: "camera-click",
               from: startFrame + Math.min(10, Math.round(sceneDuration * 0.16)),
-              vol: 0.12,
+              vol: STAMP_THUD_VOLUME,
               dur: 12,
             },
           );
@@ -310,7 +342,7 @@ export const AudioRig: React.FC<AudioRigProps> = ({
               key: "quote-highlight",
               cue: "pen-scratch",
               from: Math.max(startFrame + 16, phraseSpan.startFrame),
-              vol: 0.13,
+              vol: 0.18,
               dur: 12,
             },
           );
@@ -328,9 +360,10 @@ export const AudioRig: React.FC<AudioRigProps> = ({
             .map((p) => p.trim())
             .filter(Boolean);
           const pinTrigger =
-            finalClauseWords.length > 1
+            scene.checkmarkCuePhrase?.trim() ||
+            (finalClauseWords.length > 1
               ? finalClauseWords[finalClauseWords.length - 1].split(/\s+/).slice(0, 3).join(" ")
-              : "لتقرأ قبل النوم";
+              : "لتقرأ قبل النوم");
           const pinSpan = findPhraseFrameSpan(
             pinTrigger,
             sceneWords,
@@ -340,20 +373,47 @@ export const AudioRig: React.FC<AudioRigProps> = ({
             Math.round(0.5 * fps),
           );
           microBeatCues.push(
-            { key: "field-flip", cue: "page-flip", from: startFrame + 1, vol: 0.12, dur: 16 },
+            { key: "field-flip", cue: "page-flip", from: startFrame + 1, vol: PAPER_SLIDE_VOLUME, dur: 16 },
             {
               key: "field-stamp",
               cue: "camera-click",
               from: startFrame + Math.max(2, Math.min(10, stampSpan.startFrame - startFrame)),
-              vol: 0.13,
+              vol: STAMP_THUD_VOLUME,
               dur: 12,
             },
             {
               key: "field-pin",
               cue: "pen-scratch",
               from: Math.max(startFrame + 14, pinSpan.startFrame),
-              vol: 0.11,
+              vol: PEN_TICK_VOLUME,
               dur: 10,
+            },
+          );
+        } else if (archetype === "signature-outro" || archetype === "SignatureOutroScene") {
+          const brushSpan = findPhraseFrameSpan(
+            scene.highlightPhrase || "أول خمس دقائق",
+            sceneWords,
+            startFrame,
+            sceneDuration,
+            0.52,
+            Math.round(0.75 * fps),
+          );
+          const brushStart = Math.max(startFrame + 12, brushSpan.startFrame);
+          const stampSettle = startFrame + Math.max(12, Math.round(sceneDuration * 0.22));
+          microBeatCues.push(
+            {
+              key: "outro-brush",
+              cue: "pen-scratch",
+              from: brushStart,
+              vol: 0.18,
+              dur: 14,
+            },
+            {
+              key: "outro-stamp",
+              cue: "camera-click",
+              from: stampSettle,
+              vol: STAMP_THUD_VOLUME,
+              dur: 12,
             },
           );
         }
@@ -365,7 +425,7 @@ export const AudioRig: React.FC<AudioRigProps> = ({
                 cue="whip-pan"
                 from={Math.max(0, startFrame - Math.round(0.15 * fps))}
                 durationFrames={Math.max(10, Math.round(0.35 * fps))}
-                volume={0.09}
+                volume={0.15}
               />
             ) : null}
 

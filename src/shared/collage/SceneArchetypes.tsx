@@ -13,7 +13,10 @@ import { SafeZoneBox } from "./SafeZoneBox";
 import {
   AuthorQuoteScene,
   BookCardScene,
+  HookCardScene,
   RealWorldCardScene,
+  SignatureOutroScene,
+  TwistCardScene,
 } from "./BookDocumentaryScenes";
 import type { SceneAssetSpec, VideoSceneSpec, WordTiming } from "./types";
 
@@ -1255,6 +1258,12 @@ export const LoopTakeawayScene: React.FC<SceneTemplateProps> = ({
 export const SceneRenderer: React.FC<SceneTemplateProps> = (props) => {
   const archetype = props.scene.archetype ?? props.scene.type ?? "HookImpactScene";
   switch (archetype) {
+    case "hook-card":
+    case "HookCardScene":
+      return <HookCardScene {...props} />;
+    case "twist-card":
+    case "TwistCardScene":
+      return <TwistCardScene {...props} />;
     case "book-card":
     case "BookCardScene":
       return <BookCardScene {...props} />;
@@ -1264,6 +1273,9 @@ export const SceneRenderer: React.FC<SceneTemplateProps> = (props) => {
     case "real-world-card":
     case "RealWorldCardScene":
       return <RealWorldCardScene {...props} />;
+    case "signature-outro":
+    case "SignatureOutroScene":
+      return <SignatureOutroScene {...props} />;
     case "HookImpactScene":
       return <HookImpactScene {...props} />;
     case "SplitPhilosophyScene":

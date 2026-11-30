@@ -32,9 +32,15 @@ export type SceneArchetypeName =
   | "book-card"
   | "author-quote"
   | "real-world-card"
+  | "hook-card"
+  | "twist-card"
+  | "signature-outro"
   | "BookCardScene"
   | "AuthorQuoteScene"
-  | "RealWorldCardScene";
+  | "RealWorldCardScene"
+  | "HookCardScene"
+  | "TwistCardScene"
+  | "SignatureOutroScene";
 
 export type MicroBeatKind =
   | "stamp"
@@ -134,6 +140,10 @@ export interface VideoSceneSpec {
   dossierTag?: string;
   fieldNoteLabel?: string;
   fieldNoteAction?: string;
+  strikeWord?: string;
+  clockLabel?: string;
+  illustrationCuePhrase?: string;
+  checkmarkCuePhrase?: string;
   microBeats?: MicroBeatSpec[];
 }
 

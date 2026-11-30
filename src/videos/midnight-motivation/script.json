@@ -1,0 +1,167 @@
+{
+  "slug": "midnight-motivation",
+  "title": "فخ حماس منتصف الليل",
+  "subtitle": "لماذا تتبخر خطط الثانية صباحاً عندما تشرق الشمس؟",
+  "voice": "ar-JO-TaimNeural",
+  "coverAsset": "dopamine-nation-cover.png",
+  "postKit": {
+    "caption": "لماذا تتحمس لتغيير حياتك الساعة 2 صباحاً ثم تستيقظ بلا طاقة؟ تشرح د. آنا ليمبكي في كتاب «أمة الدوبامين» سر التخطيط المفرط. على أرض الواقع: اختر مهمة مدتها 5 دقائق ونفذها قبل لمس هاتفك.",
+    "hashtags": [
+      "#أثر",
+      "#أمة_الدوبامين",
+      "#آنا_ليمبكي",
+      "#علم_النفس",
+      "#الإنتاجية",
+      "#تطوير_الذات",
+      "#حماس_الليل"
+    ],
+    "pinnedComment": "ما هي المهمة ذات الـ 5 دقائق التي ستنفذها غداً قبل لمس هاتفك؟ اكتبها في التعليقات لتلتزم بها."
+  },
+  "scenes": [
+    {
+      "id": "Scene01",
+      "archetype": "hook-card",
+      "displayText": "هل لاحظت أنك تتحمس لتغيير حياتك منتصف الليل، ثم تستيقظ صباحاً ولا تفعل شيئاً؟",
+      "spokenText": "هَلْ لَاحَظْتَ أَنَّكَ تَتَحَمَّسُ لِتَغْيِيرِ حَيَاتِكَ مُنْتَصَفَ اللَّيْلْ، ثُمَّ تَسْتَيْقِظُ صَبَاحاً وَلَا تَفْعَلُ شَيْئاً؟",
+      "stampText": "فخ منتصف الليل",
+      "secondaryText": "حماس الليل مقابل صباح الواقع",
+      "clockLabel": "02:00 AM",
+      "emotion": "hook",
+      "sfxCue": "bass-boom",
+      "highlightWords": ["تتحمس", "الليل،", "شيئاً؟"],
+      "estimatedDurationSec": 5.2,
+      "assets": [
+        {
+          "id": "midnight-clock",
+          "filename": "midnight-clock.png",
+          "prompt": "vintage engraving pocket watch striking 02:00 AM",
+          "type": "cutout",
+          "motif": "watch"
+        },
+        {
+          "id": "crumpled-list",
+          "filename": "crumpled-list.png",
+          "prompt": "vintage engraving crumpled lined notebook checklist",
+          "type": "cutout",
+          "motif": "book"
+        }
+      ],
+      "annotations": []
+    },
+    {
+      "id": "Scene02",
+      "archetype": "twist-card",
+      "displayText": "المشكلة ليست في كسلك، عقلك ببساطة استهلك مكافأتك قبل أن تبدأ.",
+      "spokenText": "المُشْكِلَةُ لَيْسَتْ فِي كَسَلِكْ، عَقْلُكَ بِبَسَاطَةٍ اسْتَهْلَكَ مُكَافَأَتَكَ قَبْلَ أَنْ تَبْدَأْ.",
+      "stampText": "التفسير النفسي",
+      "quoteText": "المشكلة ليست في",
+      "strikeWord": "كسلك",
+      "secondaryText": "عقلك استهلك مكافأتك قبل أن تبدأ",
+      "emotion": "tension",
+      "sfxCue": "paper-tear",
+      "highlightWords": ["كسلك،", "مكافأتك", "تبدأ."],
+      "estimatedDurationSec": 4.5,
+      "assets": [
+        {
+          "id": "brain-balance",
+          "filename": "brain-balance.png",
+          "prompt": "vintage engraving human brain over mechanical brass balance scale",
+          "type": "cutout",
+          "motif": "scale"
+        }
+      ],
+      "annotations": []
+    },
+    {
+      "id": "Scene03",
+      "archetype": "book-card",
+      "displayText": "في كتاب أمة الدوبامين، تشرح الطبيبة آنا ليمبكي سر ميزان اللذة والألم.",
+      "spokenText": "فِي كِتَابِ أُمَّةِ الدُّوبَامِينْ، تَشْرَحُ الطَّبِيبَةُ آنَا لِيمْبْكِي سِرَّ مِيزَانِ اللَّذَّةِ وَالأَلَمْ.",
+      "bookTitle": "أمة الدوبامين",
+      "bookSubtitle": "آنا ليمبكي • ملف الكتاب",
+      "stampText": "المصدر",
+      "emotion": "philosophy",
+      "sfxCue": "chime-gold",
+      "highlightWords": ["الدوبامين،", "ليمبكي", "والألم."],
+      "estimatedDurationSec": 5.0,
+      "assets": [
+        {
+          "id": "dopamine-nation-cover",
+          "filename": "dopamine-nation-cover.png",
+          "prompt": "dark gold-embossed editorial hardcover book cover for Dopamine Nation",
+          "type": "cutout",
+          "motif": "book"
+        }
+      ],
+      "annotations": []
+    },
+    {
+      "id": "Scene04",
+      "archetype": "author-quote",
+      "displayText": "عندما تتخيل نجاحك ليلاً، يفرز عقلك لذة مجانية، فتستيقظ صباحاً بلا دافع. التخطيط المفرط تخدير للضمير.",
+      "spokenText": "عِنْدَمَا تَتَخَيَّلُ نَجَاحَكَ لَيْلاً، يَفْرِزُ عَقْلُكَ لَذَّةً مَجَّانِيَّةْ، فَتَسْتَيْقِظُ صَبَاحاً بِلَا دَافِعْ. التَّخْطِيطُ المُفْرِطُ تَخْدِيرٌ لِلضَّمِيرْ.",
+      "authorName": "د. آنا ليمبكي",
+      "dossierTag": "طبيبة أعصاب • مؤلفة أمة الدوبامين",
+      "authorRole": "سر ميزان اللذة والألم",
+      "quoteText": "لذة التخيل المجانية تفرغك من الدافع\nالتخطيط المفرط تخدير للضمير",
+      "highlightPhrase": "تخدير للضمير",
+      "highlighterColor": "crimson",
+      "emotion": "revelation",
+      "sfxCue": "paper-tear",
+      "highlightWords": ["نجاحك", "مجانية،", "دافع.", "للضمير."],
+      "estimatedDurationSec": 7.5,
+      "assets": [
+        {
+          "id": "anna-lembke",
+          "filename": "anna-lembke.png",
+          "prompt": "archival monochrome halftone engraving portrait of Dr. Anna Lembke",
+          "type": "cutout",
+          "motif": "bust",
+          "tint": "monochrome",
+          "bottomFeather": true
+        }
+      ],
+      "annotations": []
+    },
+    {
+      "id": "Scene05",
+      "archetype": "real-world-card",
+      "displayText": "على أرض الواقع الليلة: لا تكتب خطة جديدة. اختر مهمة مدتها خمس دقائق، ونفذها قبل لمس هاتفك.",
+      "spokenText": "عَلَى أَرْضِ الوَاقِعِ اللَّيْلَةْ: لَا تَكْتُبْ خُطَّةً جَدِيدَةْ. اخْتَرْ مُهِمَّةً مُدَّتُهَا خَمْسُ دَقَائِقْ، وَنَفِّذْهَا قَبْلَ لَمْسِ هَاتِفِكْ.",
+      "stampText": "على أرض الواقع",
+      "fieldNoteLabel": "خطوة التطبيق الليلة",
+      "fieldNoteAction": "مهمة واحدة • 5 دقائق قبل الهاتف",
+      "illustrationCuePhrase": "خمس دقائق",
+      "checkmarkCuePhrase": "ونفذها",
+      "emotion": "action",
+      "sfxCue": "clock-tick",
+      "highlightWords": ["الليلة:", "جديدة.", "دقائق،", "هاتفك."],
+      "estimatedDurationSec": 7.5,
+      "assets": [
+        {
+          "id": "timer-phone-desk",
+          "filename": "timer-phone-desk.png",
+          "prompt": "vintage ink engraving of 5-minute brass hourglass timer next to face-down phone",
+          "type": "cutout",
+          "motif": "watch"
+        }
+      ],
+      "annotations": []
+    },
+    {
+      "id": "Scene06",
+      "archetype": "signature-outro",
+      "displayText": "الأثر لا يصنعه حماس الليل، بل أول خمس دقائق من صباحك.",
+      "spokenText": "الأَثَرُ لَا يَصْنَعُهُ حَمَاسُ اللَّيْلْ، بَلْ أَوَّلُ خَمْسِ دَقَائِقَ مِنْ صَبَاحِكْ.",
+      "stampText": "خلاصة الأثر",
+      "quoteText": "الأثر لا يصنعه حماس الليل،\nبل أول خمس دقائق من صباحك.",
+      "highlightPhrase": "أول خمس دقائق",
+      "emotion": "takeaway",
+      "sfxCue": "chime-gold",
+      "highlightWords": ["الليل،", "دقائق", "صباحك."],
+      "estimatedDurationSec": 4.3,
+      "assets": [],
+      "annotations": []
+    }
+  ]
+}

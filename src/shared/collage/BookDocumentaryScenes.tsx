@@ -17,6 +17,7 @@ import {
 } from "./ArabicKineticText";
 import { PaperCutout } from "./PaperCutout";
 import { ParallaxStage } from "./ParallaxStage";
+import { RoughAnnotation } from "./RoughAnnotation";
 import { SafeZoneBox } from "./SafeZoneBox";
 import type { SceneTemplateProps } from "./SceneArchetypes";
 import {
@@ -262,8 +263,8 @@ const AnimatedInkConnector: React.FC<{
  */
 const HERO_CARD_STAGE_STYLE: React.CSSProperties = {
   position: "absolute",
-  top: 230,
-  bottom: 330,
+  top: 215,
+  bottom: 335,
   left: 0,
   right: 0,
   display: "flex",
@@ -274,8 +275,8 @@ const HERO_CARD_STAGE_STYLE: React.CSSProperties = {
 
 const CAPTION_STAGE_STYLE: React.CSSProperties = {
   position: "absolute",
-  top: 1210,
-  height: 165,
+  top: 1195,
+  height: 195,
   left: 0,
   right: 0,
   display: "flex",
@@ -284,9 +285,32 @@ const CAPTION_STAGE_STYLE: React.CSSProperties = {
   padding: "4px 10px",
 };
 
+/** Renders Arabic lines while keeping ASCII numbers/Latin formulas inside dir="ltr" spans. */
+const renderArabicSafeText = (text: string): React.ReactNode => {
+  const parts = text.split(/([A-Za-z0-9]+(?:[:.%→x\-][A-Za-z0-9]+)*)/g);
+  return parts.map((part, idx) =>
+    /^[A-Za-z0-9]/.test(part) ? (
+      <span key={idx} dir="ltr" style={{ display: "inline-block" }}>
+        {part}
+      </span>
+    ) : (
+      <React.Fragment key={idx}>{part}</React.Fragment>
+    ),
+  );
+};
+
 const splitQuoteIntoTwoLines = (quoteText: string): { line1: string; line2: string } => {
   const clean = quoteText.trim();
-  const clauseMatch = /^([^،؛]+[،؛])\s*(.+)$/.exec(clean);
+  if (clean.includes("\n")) {
+    const lines = clean
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    if (lines.length >= 2) {
+      return { line1: lines[0], line2: lines.slice(1).join(" ") };
+    }
+  }
+  const clauseMatch = /^([^،؛.]+[،؛.])\s*(.+)$/.exec(clean);
   if (clauseMatch) {
     return { line1: clauseMatch[1].trim(), line2: clauseMatch[2].trim() };
   }
@@ -417,7 +441,7 @@ const AnimatedHighlighterSweep: React.FC<{
           style={{
             position: "relative",
             display: "inline-block",
-            padding: "2px 12px",
+            padding: "2px 7px",
             marginInline: 2,
           }}
         >
@@ -775,7 +799,7 @@ export const BookCardScene: React.FC<SceneTemplateProps> = ({
               sceneDurationFrames={sceneDurationFrames}
               highlightWords={scene.highlightWords}
               fontRole="display"
-              fontSize={60}
+              fontSize={scene.displayText.trim().split(/\s+/).length > 6 ? 52 : 58}
               surface="dark"
             />
           </div>
@@ -885,7 +909,7 @@ export const AuthorQuoteScene: React.FC<SceneTemplateProps> = ({
       : 1;
 
   const authorName = scene.authorName || "المؤلف";
-  const authorRole = scene.authorRole || scene.secondaryText || "مقتبس من كتاب";
+  const authorRole = scene.authorRole !== undefined ? scene.authorRole : (scene.secondaryText || "مقتبس من كتاب");
 
   return (
     <ParallaxStage
@@ -1026,13 +1050,13 @@ export const AuthorQuoteScene: React.FC<SceneTemplateProps> = ({
                 >
                   <div
                     style={{
-                      padding: "8px 20px",
+                      padding: "8px 18px",
                       backgroundColor: palette.crimson,
                       color: palette.parchment,
                       fontFamily: ARABIC_FONT_FAMILIES.body,
-                      fontSize: 27,
+                      fontSize: 25,
                       fontWeight: 700,
-                      lineHeight: 1.4,
+                      lineHeight: 1.45,
                       wordSpacing: "0.06em",
                       borderRadius: 4,
                       boxShadow: "0 8px 18px rgba(0,0,0,0.45)",
@@ -1040,20 +1064,22 @@ export const AuthorQuoteScene: React.FC<SceneTemplateProps> = ({
                   >
                     {scene.dossierTag || "مقتبس موثوق"}
                   </div>
-                  <div
-                    style={{
-                      fontFamily: ARABIC_FONT_FAMILIES.body,
-                      fontSize: 34,
-                      fontWeight: 600,
-                      color: palette.parchment,
-                      lineHeight: 1.56,
-                      wordSpacing: "0.05em",
-                      borderRight: `4px solid ${palette.gold}`,
-                      paddingRight: 16,
-                    }}
-                  >
-                    {authorRole}
-                  </div>
+                  {authorRole.trim() ? (
+                    <div
+                      style={{
+                        fontFamily: ARABIC_FONT_FAMILIES.body,
+                        fontSize: 33,
+                        fontWeight: 600,
+                        color: palette.parchment,
+                        lineHeight: 1.56,
+                        wordSpacing: "0.05em",
+                        borderRight: `4px solid ${palette.gold}`,
+                        paddingRight: 16,
+                      }}
+                    >
+                      {authorRole}
+                    </div>
+                  ) : null}
                 </div>
               </div>
 
@@ -1183,18 +1209,19 @@ export const RealWorldCardScene: React.FC<SceneTemplateProps> = ({
       ? Math.sin(stampElapsed * 2.5) * (1 - stampElapsed / 5) * 4.5
       : 0;
 
-  // Sync pillow-and-book illustration pop + gold underline to narration ("كتابك فوق وسادتك")
+  // Sync illustration pop + gold underline to narration cue
+  const illustrationCue = scene.illustrationCuePhrase || "كتابك فوق وسادتك";
   const pillowSpan = useMemo(
     () =>
       findPhraseFrameSpan(
-        "كتابك فوق وسادتك",
+        illustrationCue,
         sceneWords,
         sceneStartFrame,
         sceneDurationFrames,
-        0.32,
+        0.34,
         Math.round(0.65 * fps),
       ),
-    [sceneWords, sceneStartFrame, sceneDurationFrames, fps],
+    [illustrationCue, sceneWords, sceneStartFrame, sceneDurationFrames, fps],
   );
   const pillowPopStart = Math.max(8, pillowSpan.startFrame - sceneStartFrame);
   const pillowPop = spring({
@@ -1222,8 +1249,11 @@ export const RealWorldCardScene: React.FC<SceneTemplateProps> = ({
     },
   );
 
-  // Animate checkmark badge with a spring pop right as "لتقرأ قبل النوم" (or final clause) starts
+  // Animate checkmark badge with a spring pop right as checkmarkCuePhrase (or final clause) starts
   const finalClauseTrigger = useMemo(() => {
+    if (scene.checkmarkCuePhrase?.trim()) {
+      return scene.checkmarkCuePhrase.trim();
+    }
     const parts = scene.displayText
       .split(/[،؛]/)
       .map((p) => p.trim())
@@ -1232,7 +1262,7 @@ export const RealWorldCardScene: React.FC<SceneTemplateProps> = ({
       return parts[parts.length - 1].split(/\s+/).slice(0, 3).join(" ");
     }
     return "لتقرأ قبل النوم";
-  }, [scene.displayText]);
+  }, [scene.checkmarkCuePhrase, scene.displayText]);
 
   const pinSpan = useMemo(
     () =>
@@ -1403,7 +1433,7 @@ export const RealWorldCardScene: React.FC<SceneTemplateProps> = ({
                       wordSpacing: "0.05em",
                     }}
                   >
-                    {fieldNoteAction}
+                    {renderArabicSafeText(fieldNoteAction)}
                   </div>
                   {actionUnderlineProg > 0.02 ? (
                     <svg
@@ -1483,6 +1513,936 @@ export const RealWorldCardScene: React.FC<SceneTemplateProps> = ({
               fontSize={52}
               surface="dark"
             />
+          </div>
+        </SafeZoneBox>
+      }
+    />
+  );
+};
+
+/**
+ * Archetype 4 (`hook-card`):
+ * Dramatic dark archival desk collage pairing a 02:00 AM vintage clock + crumpled checklist,
+ * pulsing crimson ink circle around 02:00, and subtle zoom punch in the first 12 frames.
+ */
+export const HookCardScene: React.FC<SceneTemplateProps> = ({
+  scene,
+  sceneStartFrame,
+  sceneDurationFrames,
+  sceneWords,
+  resolvedAssets,
+  driftX = 0,
+  driftY = 0,
+}) => {
+  const frame = useCurrentFrame();
+  const { fps } = useVideoConfig();
+  const { palette } = BRAND_CONFIG;
+
+  const zoomPunch = interpolate(frame, [0, 5, 12], [1.14, 0.985, 1.0], {
+    extrapolateLeft: "clamp",
+    extrapolateRight: "clamp",
+    easing: Easing.out(Easing.cubic),
+  });
+  const cardEnter = spring({
+    frame,
+    fps,
+    config: { damping: 14, stiffness: 175, mass: 0.8 },
+  });
+  const slowDrift = interpolate(frame, [0, Math.max(30, sceneDurationFrames)], [1.0, 1.045], {
+    extrapolateLeft: "clamp",
+    extrapolateRight: "clamp",
+  });
+
+  const circleTrigger = Math.min(16, Math.round(sceneDurationFrames * 0.14));
+  const timeSec = frame / Math.max(1, fps);
+  const badgePulse =
+    frame >= circleTrigger + 8
+      ? 1 + Math.sin((timeSec - (circleTrigger + 8) / fps) * 5.2) * 0.045
+      : 1;
+
+  const clockLabel = scene.clockLabel || "02:00 AM";
+  const stampLabel = scene.stampText || "فخ منتصف الليل";
+  const secondaryLabel = scene.secondaryText || "حماس الليل مقابل صباح الواقع";
+
+  return (
+    <ParallaxStage
+      driftX={driftX}
+      driftY={driftY}
+      sceneDurationFrames={sceneDurationFrames}
+      backgroundBlurPx={resolvedAssets.backdrop ? 3.0 : 0}
+      background={
+        <EditorialBackdrop
+          src={resolvedAssets.backdrop}
+          spotlightColor="rgba(185, 28, 28, 0.20)"
+          spotlightY="40%"
+        />
+      }
+      midground={
+        <AbsoluteFill style={{ pointerEvents: "none" }}>
+          <TornParchmentLayer
+            top={295}
+            height={740}
+            rotate="-2.6deg"
+            opacity={0.12}
+            accentColor={palette.crimson}
+          />
+          <TornParchmentLayer
+            top={490}
+            height={420}
+            rotate="2.1deg"
+            opacity={0.08}
+            accentColor={palette.gold}
+            left={32}
+            right={32}
+          />
+        </AbsoluteFill>
+      }
+      foreground={
+        <SafeZoneBox>
+          <div style={HERO_CARD_STAGE_STYLE}>
+            <div
+              style={{
+                position: "relative",
+                width: "100%",
+                maxWidth: 868,
+                padding: "30px 32px 28px",
+                backgroundColor: "rgba(24, 22, 19, 0.94)",
+                backgroundImage: [
+                  "radial-gradient(circle at 50% 48%, rgba(201, 154, 46, 0.14) 0%, rgba(24, 22, 19, 0) 72%)",
+                  "repeating-linear-gradient(0deg, rgba(243,239,230,0.045) 0px, rgba(243,239,230,0.045) 1px, transparent 1px, transparent 42px)",
+                ].join(", "),
+                borderRadius: 6,
+                border: `2.5px solid rgba(201, 154, 46, 0.52)`,
+                boxShadow:
+                  "0 30px 68px rgba(0,0,0,0.86), 10px 10px 0px rgba(185, 28, 28, 0.42)",
+                scale: `${(zoomPunch * slowDrift * (0.94 + cardEnter * 0.06)).toFixed(4)}`,
+                rotate: `${(-1.2 + (1 - cardEnter) * -2.5).toFixed(2)}deg`,
+                opacity: Math.min(1, cardEnter * 1.45),
+                display: "flex",
+                flexDirection: "column",
+                alignItems: "center",
+                gap: 18,
+              }}
+            >
+              <KraftPaperTape
+                width={150}
+                height={38}
+                rotate={-15}
+                delayFrames={1}
+                style={{ top: -18, left: -20 }}
+              />
+              <KraftPaperTape
+                width={142}
+                height={36}
+                rotate={14}
+                delayFrames={3}
+                style={{ top: -16, right: -18 }}
+              />
+
+              {/* Header Row */}
+              <div
+                dir="rtl"
+                lang="ar"
+                style={{
+                  width: "100%",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 16,
+                  borderBottom: "1.5px solid rgba(243, 239, 230, 0.14)",
+                  paddingBottom: 14,
+                }}
+              >
+                <span
+                  style={{
+                    padding: "6px 18px",
+                    backgroundColor: palette.crimson,
+                    color: palette.parchment,
+                    fontFamily: ARABIC_FONT_FAMILIES.body,
+                    fontSize: 26,
+                    fontWeight: 700,
+                    lineHeight: 1.4,
+                    wordSpacing: "0.05em",
+                    borderRadius: 4,
+                  }}
+                >
+                  {stampLabel}
+                </span>
+                <span
+                  style={{
+                    fontFamily: ARABIC_FONT_FAMILIES.body,
+                    fontSize: 26,
+                    fontWeight: 600,
+                    color: palette.gold,
+                    lineHeight: 1.4,
+                    wordSpacing: "0.05em",
+                  }}
+                >
+                  {secondaryLabel}
+                </span>
+              </div>
+
+              {/* Archival Collage: Crumpled Checklist + 02:00 Vintage Clock */}
+              <div
+                dir="ltr"
+                style={{
+                  width: "100%",
+                  height: 455,
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  gap: 12,
+                  position: "relative",
+                }}
+              >
+                {resolvedAssets.secondaryCutout ? (
+                  <div style={{ marginRight: -16, zIndex: 5 }}>
+                    <PaperCutout
+                      src={resolvedAssets.secondaryCutout}
+                      motif="book"
+                      delayFrames={4}
+                      rotation={-4.5}
+                      maxWidth={365}
+                      maxHeight={420}
+                      shadowDepth="high"
+                    />
+                  </div>
+                ) : null}
+
+                <div style={{ zIndex: 10 }}>
+                  <PaperCutout
+                    src={resolvedAssets.heroCutout}
+                    motif={resolvedAssets.heroMotif || "watch"}
+                    delayFrames={0}
+                    rotation={3.2}
+                    maxWidth={385}
+                    maxHeight={435}
+                    annotation={{
+                      type: "circle",
+                      color: "crimson",
+                      startFrame: circleTrigger,
+                      durationFrames: 16,
+                      strokeWidth: 7,
+                      insetPct: 9,
+                      seed: 91,
+                    }}
+                    shadowDepth="high"
+                  />
+                </div>
+              </div>
+
+              {/* Pulsing 02:00 AM Badge Circled in Crimson Ink */}
+              <div
+                dir="ltr"
+                style={{
+                  position: "relative",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  padding: "12px 34px",
+                  backgroundColor: "rgba(243, 239, 230, 0.95)",
+                  borderRadius: 8,
+                  border: `2.5px solid ${palette.ink}`,
+                  boxShadow: "0 12px 26px rgba(0,0,0,0.55)",
+                  scale: `${badgePulse.toFixed(4)}`,
+                }}
+              >
+                <span
+                  style={{
+                    fontFamily: ARABIC_FONT_FAMILIES.body,
+                    fontSize: 40,
+                    fontWeight: 700,
+                    color: palette.ink,
+                    letterSpacing: "0.08em",
+                    fontVariantNumeric: "tabular-nums",
+                    lineHeight: 1.1,
+                  }}
+                >
+                  {clockLabel}
+                </span>
+
+                <svg
+                  viewBox="0 0 260 110"
+                  preserveAspectRatio="none"
+                  style={{
+                    position: "absolute",
+                    inset: "-14% -10%",
+                    width: "120%",
+                    height: "128%",
+                    pointerEvents: "none",
+                    overflow: "visible",
+                  }}
+                >
+                  <RoughAnnotation
+                    type="circle"
+                    x={12}
+                    y={10}
+                    width={236}
+                    height={90}
+                    color="crimson"
+                    strokeWidth={7}
+                    startFrame={circleTrigger}
+                    durationFrames={15}
+                    seed={202}
+                    nonScalingStroke
+                  />
+                </svg>
+              </div>
+            </div>
+          </div>
+
+          <div style={CAPTION_STAGE_STYLE}>
+            <LiveWordHighlighter
+              displayText={scene.displayText}
+              sceneWords={sceneWords}
+              sceneStartFrame={sceneStartFrame}
+              sceneDurationFrames={sceneDurationFrames}
+              highlightWords={scene.highlightWords}
+              fontRole="display"
+              fontSize={52}
+              surface="dark"
+            />
+          </div>
+        </SafeZoneBox>
+      }
+    />
+  );
+};
+
+/**
+ * Archetype 5 (`twist-card`):
+ * Torn parchment brain/balance collage with an animated crimson brush strikethrough
+ * slashing across the target word (`كسلك`) synced directly to its word timestamp.
+ */
+export const TwistCardScene: React.FC<SceneTemplateProps> = ({
+  scene,
+  sceneStartFrame,
+  sceneDurationFrames,
+  sceneWords,
+  resolvedAssets,
+  driftX = 0,
+  driftY = 0,
+}) => {
+  const frame = useCurrentFrame();
+  const { fps } = useVideoConfig();
+  const { palette } = BRAND_CONFIG;
+
+  const cardEnter = spring({
+    frame,
+    fps,
+    config: { damping: 14, stiffness: 165, mass: 0.8 },
+  });
+
+  const strikeWord = scene.strikeWord || "كسلك";
+  const strikeSpan = useMemo(
+    () =>
+      findPhraseFrameSpan(
+        strikeWord,
+        sceneWords,
+        sceneStartFrame,
+        sceneDurationFrames,
+        0.32,
+        14,
+      ),
+    [strikeWord, sceneWords, sceneStartFrame, sceneDurationFrames],
+  );
+  const localStrikeStart = Math.max(8, strikeSpan.startFrame - sceneStartFrame);
+  const slashProgress = interpolate(
+    frame,
+    [localStrikeStart, localStrikeStart + Math.max(8, Math.round(0.32 * fps))],
+    [0, 1],
+    {
+      extrapolateLeft: "clamp",
+      extrapolateRight: "clamp",
+      easing: Easing.out(Easing.cubic),
+    },
+  );
+  const strikeShake =
+    frame >= localStrikeStart && frame <= localStrikeStart + 5
+      ? Math.sin((frame - localStrikeStart) * 2.5) * 3.5
+      : 0;
+
+  const revealSpan = useMemo(
+    () =>
+      findPhraseFrameSpan(
+        "استهلك مكافأتك",
+        sceneWords,
+        sceneStartFrame,
+        sceneDurationFrames,
+        0.54,
+        18,
+      ),
+    [sceneWords, sceneStartFrame, sceneDurationFrames],
+  );
+  const localRevealStart = Math.max(localStrikeStart + 6, revealSpan.startFrame - sceneStartFrame - 2);
+  const revealEnter = spring({
+    frame: Math.max(0, frame - localRevealStart),
+    fps,
+    config: { damping: 13, stiffness: 190, mass: 0.75 },
+  });
+
+  const timeSec = frame / Math.max(1, fps);
+  const scaleRock = Math.sin(timeSec * 2.1) * 1.4 * cardEnter;
+  const headlinePrefix = scene.quoteText || "المشكلة ليست في";
+  const revealSubline = scene.secondaryText || "عقلك استهلك مكافأتك قبل أن تبدأ";
+  const badgeLabel = scene.stampText || "التفسير النفسي";
+
+  return (
+    <ParallaxStage
+      driftX={driftX}
+      driftY={driftY}
+      sceneDurationFrames={sceneDurationFrames}
+      backgroundBlurPx={resolvedAssets.backdrop ? 3.0 : 0}
+      background={
+        <EditorialBackdrop
+          src={resolvedAssets.backdrop}
+          spotlightColor="rgba(185, 28, 28, 0.19)"
+          spotlightY="42%"
+        />
+      }
+      midground={
+        <AbsoluteFill style={{ pointerEvents: "none" }}>
+          <TornParchmentLayer
+            top={300}
+            height={740}
+            rotate="2.3deg"
+            opacity={0.13}
+            accentColor={palette.crimson}
+          />
+          <TornParchmentLayer
+            top={520}
+            height={380}
+            rotate="-2.0deg"
+            opacity={0.09}
+            accentColor={palette.gold}
+            left={35}
+            right={35}
+          />
+        </AbsoluteFill>
+      }
+      foreground={
+        <SafeZoneBox>
+          <div style={HERO_CARD_STAGE_STYLE}>
+            <div
+              style={{
+                position: "relative",
+                width: "100%",
+                maxWidth: 868,
+                padding: "32px 36px 30px",
+                backgroundColor: palette.parchment,
+                backgroundImage:
+                  "repeating-linear-gradient(0deg, rgba(20,20,20,0.055) 0px, rgba(20,20,20,0.055) 1px, transparent 1px, transparent 42px)",
+                clipPath:
+                  "polygon(1% 2%, 21% 0%, 46% 2%, 74% 0%, 98% 2%, 100% 97%, 81% 100%, 54% 97%, 26% 100%, 2% 98%, 0% 95%)",
+                boxShadow:
+                  "0 30px 64px rgba(0,0,0,0.82), 10px 10px 0px rgba(185, 28, 28, 0.65)",
+                rotate: `${(0.8 + (1 - cardEnter) * -3).toFixed(2)}deg`,
+                translate: `${strikeShake.toFixed(1)}px ${((1 - cardEnter) * 44).toFixed(1)}px`,
+                scale: `${(0.92 + cardEnter * 0.08).toFixed(4)}`,
+                opacity: Math.min(1, cardEnter * 1.4),
+                display: "flex",
+                flexDirection: "column",
+                alignItems: "center",
+                gap: 18,
+              }}
+            >
+              <KraftPaperTape
+                width={148}
+                height={36}
+                rotate={-5}
+                delayFrames={2}
+                style={{ top: -16, left: "39%" }}
+              />
+
+              <div
+                dir="rtl"
+                lang="ar"
+                style={{
+                  width: "100%",
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  borderBottom: "2px solid rgba(20,20,20,0.14)",
+                  paddingBottom: 12,
+                }}
+              >
+                <span
+                  style={{
+                    padding: "6px 18px",
+                    backgroundColor: palette.crimson,
+                    color: palette.parchment,
+                    fontFamily: ARABIC_FONT_FAMILIES.body,
+                    fontSize: 26,
+                    fontWeight: 700,
+                    lineHeight: 1.4,
+                    wordSpacing: "0.05em",
+                    borderRadius: 4,
+                  }}
+                >
+                  {badgeLabel}
+                </span>
+                <span
+                  style={{
+                    fontFamily: ARABIC_FONT_FAMILIES.body,
+                    fontSize: 25,
+                    fontWeight: 700,
+                    color: "rgba(20, 20, 20, 0.68)",
+                  }}
+                >
+                  وهم الدوبامين
+                </span>
+              </div>
+
+              {/* Brain & Balance Engraving */}
+              <div
+                style={{
+                  width: "100%",
+                  height: 365,
+                  display: "flex",
+                  justifyContent: "center",
+                  alignItems: "center",
+                  rotate: `${scaleRock.toFixed(2)}deg`,
+                }}
+              >
+                <PaperCutout
+                  src={resolvedAssets.heroCutout}
+                  motif={resolvedAssets.heroMotif || "scale"}
+                  delayFrames={2}
+                  maxWidth={435}
+                  maxHeight={355}
+                  shadowDepth="medium"
+                />
+              </div>
+
+              {/* Bold Crimson Strikethrough across Strike Word */}
+              <div
+                dir="rtl"
+                lang="ar"
+                style={{
+                  width: "100%",
+                  backgroundColor: "rgba(20, 19, 17, 0.06)",
+                  borderRight: `6px solid ${palette.crimson}`,
+                  borderRadius: 4,
+                  padding: "18px 24px",
+                  display: "flex",
+                  flexDirection: "column",
+                  alignItems: "center",
+                  gap: 10,
+                  textAlign: "center",
+                }}
+              >
+                <div
+                  style={{
+                    fontFamily: ARABIC_FONT_FAMILIES.display,
+                    fontSize: 44,
+                    fontWeight: 700,
+                    color: palette.ink,
+                    lineHeight: 1.5,
+                    wordSpacing: "0.05em",
+                  }}
+                >
+                  <span>{headlinePrefix} </span>
+                  <span
+                    style={{
+                      position: "relative",
+                      display: "inline-block",
+                      paddingInline: 12,
+                      color: slashProgress > 0.3 ? "rgba(20, 20, 20, 0.45)" : palette.ink,
+                    }}
+                  >
+                    {strikeWord}
+                    {slashProgress > 0.02 ? (
+                      <svg
+                        viewBox="0 0 180 60"
+                        preserveAspectRatio="none"
+                        style={{
+                          position: "absolute",
+                          inset: "-8% -10%",
+                          width: "120%",
+                          height: "116%",
+                          pointerEvents: "none",
+                          overflow: "visible",
+                        }}
+                      >
+                        <path
+                          d="M174 26 Q90 36 6 24"
+                          fill="none"
+                          stroke={palette.crimson}
+                          strokeWidth={8.5}
+                          strokeLinecap="round"
+                          pathLength={1}
+                          strokeDasharray={slashProgress >= 0.995 ? undefined : "1 1"}
+                          strokeDashoffset={slashProgress >= 0.995 ? undefined : 1 - slashProgress}
+                        />
+                        <path
+                          d="M168 38 Q92 24 12 37"
+                          fill="none"
+                          stroke={palette.crimson}
+                          strokeWidth={5.5}
+                          strokeLinecap="round"
+                          opacity={0.78}
+                          pathLength={1}
+                          strokeDasharray={slashProgress >= 0.995 ? undefined : "1 1"}
+                          strokeDashoffset={
+                            slashProgress >= 0.995
+                              ? undefined
+                              : 1 - Math.max(0, (slashProgress - 0.25) / 0.75)
+                          }
+                        />
+                      </svg>
+                    ) : null}
+                  </span>
+                </div>
+
+                <div
+                  style={{
+                    fontFamily: ARABIC_FONT_FAMILIES.body,
+                    fontSize: 33,
+                    fontWeight: 700,
+                    color: "#7F1D1D",
+                    lineHeight: 1.48,
+                    opacity: frame >= localRevealStart - 1 ? Math.min(1, revealEnter * 1.4) : 0,
+                    translate: `0px ${frame >= localRevealStart - 1 ? ((1 - revealEnter) * 14).toFixed(1) : "14.0"}px`,
+                  }}
+                >
+                  {revealSubline}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div style={CAPTION_STAGE_STYLE}>
+            <LiveWordHighlighter
+              displayText={scene.displayText}
+              sceneWords={sceneWords}
+              sceneStartFrame={sceneStartFrame}
+              sceneDurationFrames={sceneDurationFrames}
+              highlightWords={scene.highlightWords}
+              fontRole="body"
+              fontSize={52}
+              surface="dark"
+            />
+          </div>
+        </SafeZoneBox>
+      }
+    />
+  );
+};
+
+/**
+ * Archetype 6 (`signature-outro`):
+ * High-contrast dark obsidian finale with animated crimson ink brush underline beneath
+ * the target punchline (`أول خمس دقائق`) and the refined `أَثَر` (`@athar.doc`) stamp settling at bottom.
+ */
+export const SignatureOutroScene: React.FC<SceneTemplateProps> = ({
+  scene,
+  sceneStartFrame,
+  sceneDurationFrames,
+  sceneWords,
+  resolvedAssets,
+  driftX = 0,
+  driftY = 0,
+}) => {
+  const frame = useCurrentFrame();
+  const { fps } = useVideoConfig();
+  const { palette, channelName, channelHandle } = BRAND_CONFIG;
+
+  const statementEnter = spring({
+    frame,
+    fps,
+    config: { damping: 14, stiffness: 165, mass: 0.85 },
+  });
+
+  const highlightPhrase = scene.highlightPhrase || "أول خمس دقائق";
+  const brushSpan = useMemo(
+    () =>
+      findPhraseFrameSpan(
+        highlightPhrase,
+        sceneWords,
+        sceneStartFrame,
+        sceneDurationFrames,
+        0.52,
+        Math.round(0.75 * fps),
+      ),
+    [highlightPhrase, sceneWords, sceneStartFrame, sceneDurationFrames, fps],
+  );
+  const brushStart = Math.max(12, brushSpan.startFrame - sceneStartFrame);
+  const brushEnd = Math.max(brushStart + 12, brushSpan.endFrame - sceneStartFrame);
+  const brushProgress = interpolate(frame, [brushStart, brushEnd], [0, 1], {
+    extrapolateLeft: "clamp",
+    extrapolateRight: "clamp",
+    easing: Easing.out(Easing.cubic),
+  });
+
+  const stampSettleStart = Math.max(12, Math.round(sceneDurationFrames * 0.22));
+  const stampEnter = spring({
+    frame: Math.max(0, frame - stampSettleStart),
+    fps,
+    config: { damping: 13, stiffness: 185, mass: 0.8 },
+  });
+
+  const quoteSource = scene.quoteText || scene.displayText;
+  const { line1Parts, line2Parts, hasLine2 } = useMemo(() => {
+    const { line1, line2 } = splitQuoteIntoTwoLines(quoteSource);
+    return {
+      line1Parts: matchHighlightInLine(line1, highlightPhrase),
+      line2Parts: line2 ? matchHighlightInLine(line2, highlightPhrase) : null,
+      hasLine2: Boolean(line2),
+    };
+  }, [quoteSource, highlightPhrase]);
+
+  const renderOutroLine = (parts: HighlightMatchParts) => (
+    <>
+      {parts.prefixWords.length > 0 ? <span>{parts.prefixWords.join(" ")} </span> : null}
+      {parts.matchWords.length > 0 ? (
+        <span
+          style={{
+            position: "relative",
+            display: "inline-block",
+            paddingInline: 8,
+            color: brushProgress > 0.25 ? "#FFFFFF" : palette.parchment,
+          }}
+        >
+          {parts.matchWords.join(" ")}
+          {brushProgress > 0.02 ? (
+            <svg
+              viewBox="0 0 320 26"
+              preserveAspectRatio="none"
+              style={{
+                position: "absolute",
+                left: -6,
+                right: -6,
+                bottom: -10,
+                width: "calc(100% + 12px)",
+                height: 20,
+                pointerEvents: "none",
+                overflow: "visible",
+              }}
+            >
+              <path
+                d="M312 10 Q165 4 8 14"
+                fill="none"
+                stroke={palette.crimson}
+                strokeWidth={9}
+                strokeLinecap="round"
+                pathLength={1}
+                strokeDasharray={brushProgress >= 0.995 ? undefined : "1 1"}
+                strokeDashoffset={brushProgress >= 0.995 ? undefined : 1 - brushProgress}
+              />
+              <path
+                d="M298 18 Q160 12 22 20"
+                fill="none"
+                stroke={palette.gold}
+                strokeWidth={3.5}
+                strokeLinecap="round"
+                opacity={0.8}
+                pathLength={1}
+                strokeDasharray={brushProgress >= 0.995 ? undefined : "1 1"}
+                strokeDashoffset={
+                  brushProgress >= 0.995
+                    ? undefined
+                    : 1 - Math.max(0, (brushProgress - 0.2) / 0.8)
+                }
+              />
+            </svg>
+          ) : null}
+        </span>
+      ) : null}
+      {parts.suffixWords.length > 0 ? <span> {parts.suffixWords.join(" ")}</span> : null}
+    </>
+  );
+
+  const eyebrowLabel = scene.stampText || "خلاصة الأثر";
+
+  return (
+    <ParallaxStage
+      driftX={driftX}
+      driftY={driftY}
+      sceneDurationFrames={sceneDurationFrames}
+      backgroundBlurPx={resolvedAssets.backdrop ? 3.0 : 0}
+      background={
+        <EditorialBackdrop
+          src={resolvedAssets.backdrop}
+          spotlightColor="rgba(201, 154, 46, 0.16)"
+          spotlightY="36%"
+          gridOpacity={0.045}
+        />
+      }
+      midground={
+        <AbsoluteFill style={{ pointerEvents: "none" }}>
+          <TornParchmentLayer
+            top={310}
+            height={520}
+            rotate="-1.6deg"
+            opacity={0.07}
+            accentColor={palette.gold}
+          />
+        </AbsoluteFill>
+      }
+      foreground={
+        <SafeZoneBox>
+          {/* Upper-Center High-Contrast Obsidian Finale Statement */}
+          <div
+            style={{
+              position: "absolute",
+              top: 195,
+              height: 495,
+              left: 0,
+              right: 0,
+              display: "flex",
+              flexDirection: "column",
+              alignItems: "center",
+              justifyContent: "center",
+              gap: 28,
+              opacity: Math.min(1, statementEnter * 1.35),
+              translate: `0px ${((1 - statementEnter) * 26).toFixed(1)}px`,
+            }}
+          >
+            <div
+              dir="rtl"
+              lang="ar"
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 14,
+              }}
+            >
+              <span
+                style={{
+                  width: 44,
+                  height: 2,
+                  backgroundColor: palette.gold,
+                  opacity: 0.75,
+                }}
+              />
+              <span
+                style={{
+                  fontFamily: ARABIC_FONT_FAMILIES.body,
+                  fontSize: 27,
+                  fontWeight: 700,
+                  color: palette.gold,
+                  wordSpacing: "0.06em",
+                }}
+              >
+                {eyebrowLabel}
+              </span>
+              <span
+                style={{
+                  width: 44,
+                  height: 2,
+                  backgroundColor: palette.gold,
+                  opacity: 0.75,
+                }}
+              />
+            </div>
+
+            <div
+              dir="rtl"
+              lang="ar"
+              style={{
+                maxWidth: 850,
+                fontFamily: ARABIC_FONT_FAMILIES.display,
+                fontSize: 56,
+                fontWeight: 700,
+                lineHeight: 1.78,
+                color: palette.parchment,
+                textAlign: "center",
+                display: "flex",
+                flexDirection: "column",
+                alignItems: "center",
+                gap: 12,
+                textShadow: "0 6px 26px rgba(0, 0, 0, 0.75)",
+              }}
+            >
+              <div>{renderOutroLine(line1Parts)}</div>
+              {hasLine2 && line2Parts ? <div>{renderOutroLine(line2Parts)}</div> : null}
+            </div>
+          </div>
+
+          {/* Synced Rolling Captions */}
+          <div
+            style={{
+              position: "absolute",
+              top: 745,
+              height: 195,
+              left: 0,
+              right: 0,
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              padding: "4px 12px",
+            }}
+          >
+            <LiveWordHighlighter
+              displayText={scene.displayText}
+              sceneWords={sceneWords}
+              sceneStartFrame={sceneStartFrame}
+              sceneDurationFrames={sceneDurationFrames}
+              highlightWords={scene.highlightWords}
+              fontRole="body"
+              fontSize={48}
+              surface="dark"
+            />
+          </div>
+
+          {/* Refined Bottom Editorial Brand Stamp (`أَثَر` + `@athar.doc`) */}
+          <div
+            style={{
+              position: "absolute",
+              top: 1005,
+              bottom: 60,
+              left: 0,
+              right: 0,
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+            }}
+          >
+            <div
+              dir="rtl"
+              lang="ar"
+              style={{
+                display: "inline-flex",
+                flexDirection: "column",
+                alignItems: "center",
+                gap: 8,
+                padding: "22px 58px 24px",
+                backgroundColor: "rgba(24, 22, 19, 0.96)",
+                backgroundImage:
+                  "radial-gradient(circle at 50% 45%, rgba(201, 154, 46, 0.14) 0%, rgba(24, 22, 19, 0) 75%)",
+                border: `2px solid rgba(201, 154, 46, 0.82)`,
+                borderTop: `4px solid ${palette.crimson}`,
+                borderRadius: 8,
+                boxShadow: "0 20px 52px rgba(0,0,0,0.85), 0 0 28px rgba(201, 154, 46, 0.16)",
+                opacity: Math.min(1, stampEnter * 1.45),
+                scale: `${(0.88 + stampEnter * 0.12).toFixed(4)}`,
+                translate: `0px ${((1 - stampEnter) * 20).toFixed(1)}px`,
+              }}
+            >
+              <span
+                style={{
+                  fontFamily: ARABIC_FONT_FAMILIES.accent,
+                  fontSize: 58,
+                  fontWeight: 700,
+                  color: palette.parchment,
+                  lineHeight: 1.2,
+                }}
+              >
+                {channelName || "أَثَر"}
+              </span>
+              <span
+                dir="ltr"
+                style={{
+                  fontFamily: ARABIC_FONT_FAMILIES.body,
+                  fontSize: 22,
+                  fontWeight: 700,
+                  letterSpacing: "0.08em",
+                  color: palette.gold,
+                }}
+              >
+                {channelHandle || "@athar.doc"}
+              </span>
+            </div>
           </div>
         </SafeZoneBox>
       }

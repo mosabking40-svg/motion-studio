@@ -1,0 +1,718 @@
+{
+  "slug": "midnight-motivation",
+  "voice": "ar-JO-TaimNeural",
+  "fps": 30,
+  "totalMs": 44167,
+  "audioDurationMs": 42945,
+  "loopTailFrames": 36,
+  "outroSettleFrames": 21,
+  "outroFadeFrames": 15,
+  "totalFrames": 1325,
+  "usedFallbackTimings": false,
+  "scenes": [
+    {
+      "sceneId": "Scene01",
+      "startMs": 0,
+      "endMs": 6575,
+      "startFrame": 0,
+      "endFrame": 197,
+      "durationFrames": 197,
+      "wordCount": 14
+    },
+    {
+      "sceneId": "Scene02",
+      "startMs": 6575,
+      "endMs": 12037,
+      "startFrame": 197,
+      "endFrame": 361,
+      "durationFrames": 164,
+      "wordCount": 11
+    },
+    {
+      "sceneId": "Scene03",
+      "startMs": 12037,
+      "endMs": 18226,
+      "startFrame": 361,
+      "endFrame": 547,
+      "durationFrames": 186,
+      "wordCount": 12
+    },
+    {
+      "sceneId": "Scene04",
+      "startMs": 18226,
+      "endMs": 28984,
+      "startFrame": 547,
+      "endFrame": 870,
+      "durationFrames": 323,
+      "wordCount": 16
+    },
+    {
+      "sceneId": "Scene05",
+      "startMs": 28984,
+      "endMs": 38254,
+      "startFrame": 870,
+      "endFrame": 1148,
+      "durationFrames": 278,
+      "wordCount": 17
+    },
+    {
+      "sceneId": "Scene06",
+      "startMs": 38254,
+      "endMs": 44167,
+      "startFrame": 1148,
+      "endFrame": 1325,
+      "durationFrames": 177,
+      "wordCount": 11
+    }
+  ],
+  "words": [
+    {
+      "word": "هَلْ",
+      "sceneId": "Scene01",
+      "startMs": 35,
+      "endMs": 154,
+      "startFrame": 1,
+      "endFrame": 5
+    },
+    {
+      "word": "لَاحَظْتَ",
+      "sceneId": "Scene01",
+      "startMs": 154,
+      "endMs": 583,
+      "startFrame": 5,
+      "endFrame": 17
+    },
+    {
+      "word": "أَنَّكَ",
+      "sceneId": "Scene01",
+      "startMs": 582,
+      "endMs": 903,
+      "startFrame": 17,
+      "endFrame": 27
+    },
+    {
+      "word": "تَتَحَمَّسُ",
+      "sceneId": "Scene01",
+      "startMs": 904,
+      "endMs": 1487,
+      "startFrame": 27,
+      "endFrame": 45
+    },
+    {
+      "word": "لِتَغْيِيرِ",
+      "sceneId": "Scene01",
+      "startMs": 1499,
+      "endMs": 1999,
+      "startFrame": 45,
+      "endFrame": 60
+    },
+    {
+      "word": "حَيَاتِكَ",
+      "sceneId": "Scene01",
+      "startMs": 1999,
+      "endMs": 2523,
+      "startFrame": 60,
+      "endFrame": 76
+    },
+    {
+      "word": "مُنْتَصَفَ",
+      "sceneId": "Scene01",
+      "startMs": 2523,
+      "endMs": 3059,
+      "startFrame": 76,
+      "endFrame": 92
+    },
+    {
+      "word": "اللَّيْلْ",
+      "sceneId": "Scene01",
+      "startMs": 3058,
+      "endMs": 3391,
+      "startFrame": 92,
+      "endFrame": 102
+    },
+    {
+      "word": "ثُمَّ",
+      "sceneId": "Scene01",
+      "startMs": 3677,
+      "endMs": 3939,
+      "startFrame": 110,
+      "endFrame": 118
+    },
+    {
+      "word": "تَسْتَيْقِظُ",
+      "sceneId": "Scene01",
+      "startMs": 3939,
+      "endMs": 4534,
+      "startFrame": 118,
+      "endFrame": 136
+    },
+    {
+      "word": "صَبَاحاً",
+      "sceneId": "Scene01",
+      "startMs": 4535,
+      "endMs": 5011,
+      "startFrame": 136,
+      "endFrame": 150
+    },
+    {
+      "word": "وَلَا",
+      "sceneId": "Scene01",
+      "startMs": 5011,
+      "endMs": 5237,
+      "startFrame": 150,
+      "endFrame": 157
+    },
+    {
+      "word": "تَفْعَلُ",
+      "sceneId": "Scene01",
+      "startMs": 5237,
+      "endMs": 5642,
+      "startFrame": 157,
+      "endFrame": 169
+    },
+    {
+      "word": "شَيْئاً",
+      "sceneId": "Scene01",
+      "startMs": 5642,
+      "endMs": 6142,
+      "startFrame": 169,
+      "endFrame": 184
+    },
+    {
+      "word": "المُشْكِلَةُ",
+      "sceneId": "Scene02",
+      "startMs": 6610,
+      "endMs": 7289,
+      "startFrame": 198,
+      "endFrame": 219
+    },
+    {
+      "word": "لَيْسَتْ",
+      "sceneId": "Scene02",
+      "startMs": 7300,
+      "endMs": 7610,
+      "startFrame": 219,
+      "endFrame": 228
+    },
+    {
+      "word": "فِي",
+      "sceneId": "Scene02",
+      "startMs": 7610,
+      "endMs": 7705,
+      "startFrame": 228,
+      "endFrame": 231
+    },
+    {
+      "word": "كَسَلِكْ",
+      "sceneId": "Scene02",
+      "startMs": 7752,
+      "endMs": 8133,
+      "startFrame": 233,
+      "endFrame": 244
+    },
+    {
+      "word": "عَقْلُكَ",
+      "sceneId": "Scene02",
+      "startMs": 8443,
+      "endMs": 8872,
+      "startFrame": 253,
+      "endFrame": 266
+    },
+    {
+      "word": "بِبَسَاطَةٍ",
+      "sceneId": "Scene02",
+      "startMs": 8872,
+      "endMs": 9503,
+      "startFrame": 266,
+      "endFrame": 285
+    },
+    {
+      "word": "اسْتَهْلَكَ",
+      "sceneId": "Scene02",
+      "startMs": 9526,
+      "endMs": 9990,
+      "startFrame": 286,
+      "endFrame": 300
+    },
+    {
+      "word": "مُكَافَأَتَكَ",
+      "sceneId": "Scene02",
+      "startMs": 9991,
+      "endMs": 10717,
+      "startFrame": 300,
+      "endFrame": 322
+    },
+    {
+      "word": "قَبْلَ",
+      "sceneId": "Scene02",
+      "startMs": 10717,
+      "endMs": 11027,
+      "startFrame": 322,
+      "endFrame": 331
+    },
+    {
+      "word": "أَنْ",
+      "sceneId": "Scene02",
+      "startMs": 11026,
+      "endMs": 11145,
+      "startFrame": 331,
+      "endFrame": 334
+    },
+    {
+      "word": "تَبْدَأْ",
+      "sceneId": "Scene02",
+      "startMs": 11145,
+      "endMs": 11574,
+      "startFrame": 334,
+      "endFrame": 347
+    },
+    {
+      "word": "فِي",
+      "sceneId": "Scene03",
+      "startMs": 12072,
+      "endMs": 12188,
+      "startFrame": 362,
+      "endFrame": 366
+    },
+    {
+      "word": "كِتَابِ",
+      "sceneId": "Scene03",
+      "startMs": 12278,
+      "endMs": 12729,
+      "startFrame": 368,
+      "endFrame": 382
+    },
+    {
+      "word": "أُمَّةِ",
+      "sceneId": "Scene03",
+      "startMs": 12729,
+      "endMs": 13129,
+      "startFrame": 382,
+      "endFrame": 394
+    },
+    {
+      "word": "الدُّوبَامِينْ",
+      "sceneId": "Scene03",
+      "startMs": 13141,
+      "endMs": 13760,
+      "startFrame": 394,
+      "endFrame": 413
+    },
+    {
+      "word": "تَشْرَحُ",
+      "sceneId": "Scene03",
+      "startMs": 14095,
+      "endMs": 14546,
+      "startFrame": 423,
+      "endFrame": 436
+    },
+    {
+      "word": "الطَّبِيبَةُ",
+      "sceneId": "Scene03",
+      "startMs": 14559,
+      "endMs": 15113,
+      "startFrame": 437,
+      "endFrame": 453
+    },
+    {
+      "word": "آنَا",
+      "sceneId": "Scene03",
+      "startMs": 15113,
+      "endMs": 15435,
+      "startFrame": 453,
+      "endFrame": 463
+    },
+    {
+      "word": "لِيمْبْكِي",
+      "sceneId": "Scene03",
+      "startMs": 15435,
+      "endMs": 15822,
+      "startFrame": 463,
+      "endFrame": 475
+    },
+    {
+      "word": "سِرَّ",
+      "sceneId": "Scene03",
+      "startMs": 15834,
+      "endMs": 16156,
+      "startFrame": 475,
+      "endFrame": 485
+    },
+    {
+      "word": "مِيزَانِ",
+      "sceneId": "Scene03",
+      "startMs": 16157,
+      "endMs": 16647,
+      "startFrame": 485,
+      "endFrame": 499
+    },
+    {
+      "word": "اللَّذَّةِ",
+      "sceneId": "Scene03",
+      "startMs": 16672,
+      "endMs": 17072,
+      "startFrame": 500,
+      "endFrame": 512
+    },
+    {
+      "word": "وَالأَلَمْ",
+      "sceneId": "Scene03",
+      "startMs": 17072,
+      "endMs": 17665,
+      "startFrame": 512,
+      "endFrame": 530
+    },
+    {
+      "word": "عِنْدَمَا",
+      "sceneId": "Scene04",
+      "startMs": 18261,
+      "endMs": 18738,
+      "startFrame": 548,
+      "endFrame": 562
+    },
+    {
+      "word": "تَتَخَيَّلُ",
+      "sceneId": "Scene04",
+      "startMs": 18737,
+      "endMs": 19356,
+      "startFrame": 562,
+      "endFrame": 581
+    },
+    {
+      "word": "نَجَاحَكَ",
+      "sceneId": "Scene04",
+      "startMs": 19369,
+      "endMs": 19923,
+      "startFrame": 581,
+      "endFrame": 598
+    },
+    {
+      "word": "لَيْلاً",
+      "sceneId": "Scene04",
+      "startMs": 19923,
+      "endMs": 20400,
+      "startFrame": 598,
+      "endFrame": 612
+    },
+    {
+      "word": "يَفْرِزُ",
+      "sceneId": "Scene04",
+      "startMs": 20773,
+      "endMs": 21237,
+      "startFrame": 623,
+      "endFrame": 637
+    },
+    {
+      "word": "عَقْلُكَ",
+      "sceneId": "Scene04",
+      "startMs": 21237,
+      "endMs": 21662,
+      "startFrame": 637,
+      "endFrame": 650
+    },
+    {
+      "word": "لَذَّةً",
+      "sceneId": "Scene04",
+      "startMs": 21663,
+      "endMs": 22075,
+      "startFrame": 650,
+      "endFrame": 662
+    },
+    {
+      "word": "مَجَّانِيَّةْ",
+      "sceneId": "Scene04",
+      "startMs": 22088,
+      "endMs": 22784,
+      "startFrame": 663,
+      "endFrame": 684
+    },
+    {
+      "word": "فَتَسْتَيْقِظُ",
+      "sceneId": "Scene04",
+      "startMs": 23067,
+      "endMs": 23853,
+      "startFrame": 692,
+      "endFrame": 716
+    },
+    {
+      "word": "صَبَاحاً",
+      "sceneId": "Scene04",
+      "startMs": 23853,
+      "endMs": 24368,
+      "startFrame": 716,
+      "endFrame": 731
+    },
+    {
+      "word": "بِلَا",
+      "sceneId": "Scene04",
+      "startMs": 24369,
+      "endMs": 24627,
+      "startFrame": 731,
+      "endFrame": 739
+    },
+    {
+      "word": "دَافِعْ",
+      "sceneId": "Scene04",
+      "startMs": 24627,
+      "endMs": 25104,
+      "startFrame": 739,
+      "endFrame": 753
+    },
+    {
+      "word": "التَّخْطِيطُ",
+      "sceneId": "Scene04",
+      "startMs": 26097,
+      "endMs": 26793,
+      "startFrame": 783,
+      "endFrame": 804
+    },
+    {
+      "word": "المُفْرِطُ",
+      "sceneId": "Scene04",
+      "startMs": 26806,
+      "endMs": 27270,
+      "startFrame": 804,
+      "endFrame": 818
+    },
+    {
+      "word": "تَخْدِيرٌ",
+      "sceneId": "Scene04",
+      "startMs": 27270,
+      "endMs": 27785,
+      "startFrame": 818,
+      "endFrame": 834
+    },
+    {
+      "word": "لِلضَّمِيرْ",
+      "sceneId": "Scene04",
+      "startMs": 27785,
+      "endMs": 28352,
+      "startFrame": 834,
+      "endFrame": 851
+    },
+    {
+      "word": "عَلَى",
+      "sceneId": "Scene05",
+      "startMs": 29019,
+      "endMs": 29304,
+      "startFrame": 871,
+      "endFrame": 879
+    },
+    {
+      "word": "أَرْضِ",
+      "sceneId": "Scene05",
+      "startMs": 29303,
+      "endMs": 29588,
+      "startFrame": 879,
+      "endFrame": 888
+    },
+    {
+      "word": "الوَاقِعِ",
+      "sceneId": "Scene05",
+      "startMs": 29600,
+      "endMs": 30046,
+      "startFrame": 888,
+      "endFrame": 901
+    },
+    {
+      "word": "اللَّيْلَةْ",
+      "sceneId": "Scene05",
+      "startMs": 30058,
+      "endMs": 30479,
+      "startFrame": 902,
+      "endFrame": 914
+    },
+    {
+      "word": "لَا",
+      "sceneId": "Scene05",
+      "startMs": 30850,
+      "endMs": 31036,
+      "startFrame": 926,
+      "endFrame": 931
+    },
+    {
+      "word": "تَكْتُبْ",
+      "sceneId": "Scene05",
+      "startMs": 31036,
+      "endMs": 31420,
+      "startFrame": 931,
+      "endFrame": 943
+    },
+    {
+      "word": "خُطَّةً",
+      "sceneId": "Scene05",
+      "startMs": 31420,
+      "endMs": 31878,
+      "startFrame": 943,
+      "endFrame": 956
+    },
+    {
+      "word": "جَدِيدَةْ",
+      "sceneId": "Scene05",
+      "startMs": 31927,
+      "endMs": 32509,
+      "startFrame": 958,
+      "endFrame": 975
+    },
+    {
+      "word": "اخْتَرْ",
+      "sceneId": "Scene05",
+      "startMs": 33362,
+      "endMs": 33709,
+      "startFrame": 1001,
+      "endFrame": 1011
+    },
+    {
+      "word": "مُهِمَّةً",
+      "sceneId": "Scene05",
+      "startMs": 33721,
+      "endMs": 34253,
+      "startFrame": 1012,
+      "endFrame": 1028
+    },
+    {
+      "word": "مُدَّتُهَا",
+      "sceneId": "Scene05",
+      "startMs": 34253,
+      "endMs": 34822,
+      "startFrame": 1028,
+      "endFrame": 1045
+    },
+    {
+      "word": "خَمْسُ",
+      "sceneId": "Scene05",
+      "startMs": 34822,
+      "endMs": 35107,
+      "startFrame": 1045,
+      "endFrame": 1053
+    },
+    {
+      "word": "دَقَائِقْ",
+      "sceneId": "Scene05",
+      "startMs": 35120,
+      "endMs": 35665,
+      "startFrame": 1054,
+      "endFrame": 1070
+    },
+    {
+      "word": "وَنَفِّذْهَا",
+      "sceneId": "Scene05",
+      "startMs": 35998,
+      "endMs": 36654,
+      "startFrame": 1080,
+      "endFrame": 1100
+    },
+    {
+      "word": "قَبْلَ",
+      "sceneId": "Scene05",
+      "startMs": 36654,
+      "endMs": 36976,
+      "startFrame": 1100,
+      "endFrame": 1109
+    },
+    {
+      "word": "لَمْسِ",
+      "sceneId": "Scene05",
+      "startMs": 36976,
+      "endMs": 37248,
+      "startFrame": 1109,
+      "endFrame": 1117
+    },
+    {
+      "word": "هَاتِفِكْ",
+      "sceneId": "Scene05",
+      "startMs": 37248,
+      "endMs": 37805,
+      "startFrame": 1117,
+      "endFrame": 1134
+    },
+    {
+      "word": "الأَثَرُ",
+      "sceneId": "Scene06",
+      "startMs": 38289,
+      "endMs": 38796,
+      "startFrame": 1149,
+      "endFrame": 1164
+    },
+    {
+      "word": "لَا",
+      "sceneId": "Scene06",
+      "startMs": 38808,
+      "endMs": 38907,
+      "startFrame": 1164,
+      "endFrame": 1167
+    },
+    {
+      "word": "يَصْنَعُهُ",
+      "sceneId": "Scene06",
+      "startMs": 38920,
+      "endMs": 39477,
+      "startFrame": 1168,
+      "endFrame": 1184
+    },
+    {
+      "word": "حَمَاسُ",
+      "sceneId": "Scene06",
+      "startMs": 39477,
+      "endMs": 39885,
+      "startFrame": 1184,
+      "endFrame": 1197
+    },
+    {
+      "word": "اللَّيْلْ",
+      "sceneId": "Scene06",
+      "startMs": 39910,
+      "endMs": 40244,
+      "startFrame": 1197,
+      "endFrame": 1207
+    },
+    {
+      "word": "بَلْ",
+      "sceneId": "Scene06",
+      "startMs": 40628,
+      "endMs": 40814,
+      "startFrame": 1219,
+      "endFrame": 1224
+    },
+    {
+      "word": "أَوَّلُ",
+      "sceneId": "Scene06",
+      "startMs": 40813,
+      "endMs": 41184,
+      "startFrame": 1224,
+      "endFrame": 1236
+    },
+    {
+      "word": "خَمْسِ",
+      "sceneId": "Scene06",
+      "startMs": 41185,
+      "endMs": 41457,
+      "startFrame": 1236,
+      "endFrame": 1244
+    },
+    {
+      "word": "دَقَائِقَ",
+      "sceneId": "Scene06",
+      "startMs": 41482,
+      "endMs": 42027,
+      "startFrame": 1244,
+      "endFrame": 1261
+    },
+    {
+      "word": "مِنْ",
+      "sceneId": "Scene06",
+      "startMs": 42026,
+      "endMs": 42150,
+      "startFrame": 1261,
+      "endFrame": 1265
+    },
+    {
+      "word": "صَبَاحِكْ",
+      "sceneId": "Scene06",
+      "startMs": 42150,
+      "endMs": 42707,
+      "startFrame": 1265,
+      "endFrame": 1281
+    }
+  ]
+}

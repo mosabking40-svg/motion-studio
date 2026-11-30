@@ -18,10 +18,10 @@ export interface ProgressWhisperBarProps {
 export const ProgressWhisperBar: React.FC<ProgressWhisperBarProps> = ({
   sceneTimings,
   totalScenes,
-  outroTailFrames = 36,
+  outroTailFrames = 27,
 }) => {
   const frame = useCurrentFrame();
-  const { durationInFrames } = useVideoConfig();
+  const { fps, durationInFrames } = useVideoConfig();
   const { tiktokSafeZone } = BRAND_CONFIG;
 
   const activeEndFrame = Math.max(1, durationInFrames - Math.max(0, outroTailFrames));
@@ -30,14 +30,42 @@ export const ProgressWhisperBar: React.FC<ProgressWhisperBarProps> = ({
     extrapolateRight: "clamp",
   });
 
-  let activeIdx = 0;
-  for (let i = 0; i < sceneTimings.length; i++) {
-    if (frame >= sceneTimings[i].startFrame) {
-      activeIdx = i;
-    }
-  }
   const safeTotal = Math.max(1, totalScenes || sceneTimings.length);
-  const currentLabel = String(Math.min(safeTotal, activeIdx + 1)).padStart(2, "0");
+  const panLeadMid = Math.max(0, Math.round(0.09 * fps));
+
+  let activeIdx = 0;
+  if (sceneTimings && sceneTimings.length >= safeTotal) {
+    // Ensure monotonic scene index resolution 0..(safeTotal-1), locking last scene through outro settle/fade
+    for (let i = 0; i < safeTotal; i++) {
+      const triggerFrame =
+        i === 0 ? 0 : Math.max(0, sceneTimings[i].startFrame - panLeadMid);
+      if (frame >= triggerFrame) {
+        activeIdx = i;
+      }
+    }
+    if (frame >= activeEndFrame) {
+      activeIdx = safeTotal - 1;
+    }
+  } else if (sceneTimings && sceneTimings.length > 0) {
+    for (let i = 0; i < sceneTimings.length; i++) {
+      const triggerFrame =
+        i === 0 ? 0 : Math.max(0, sceneTimings[i].startFrame - panLeadMid);
+      if (frame >= triggerFrame) {
+        activeIdx = i;
+      }
+    }
+    if (frame >= activeEndFrame) {
+      activeIdx = safeTotal - 1;
+    }
+  } else {
+    activeIdx = Math.min(
+      safeTotal - 1,
+      Math.max(0, Math.floor((frame / activeEndFrame) * safeTotal)),
+    );
+  }
+
+  const sceneNumber = Math.max(1, Math.min(safeTotal, activeIdx + 1));
+  const currentLabel = String(sceneNumber).padStart(2, "0");
   const totalLabel = String(safeTotal).padStart(2, "0");
 
   return (
@@ -84,11 +112,11 @@ export const ProgressWhisperBar: React.FC<ProgressWhisperBarProps> = ({
         dir="ltr"
         style={{
           fontFamily: ARABIC_FONT_FAMILIES.body,
-          fontSize: 19,
+          fontSize: 22,
           fontWeight: 700,
           letterSpacing: "0.08em",
           color: "#C99A2E",
-          opacity: 0.95,
+          opacity: 0.96,
           fontVariantNumeric: "tabular-nums",
           lineHeight: 1,
           flexShrink: 0,
