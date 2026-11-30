@@ -19,6 +19,8 @@ on:
     paths:
       - "src/videos/*/script.json"
       - "src/shared/**"
+      - "src/config/**"
+      - "src/Root.tsx"
       - "scripts/**"
       - "public/voice/**"
       - "public/sfx/music-bed.mp3"

@@ -117,10 +117,15 @@ def bare_char_weight(token: str) -> int:
     return max(2, len(bare))
 
 
-def split_arabic_clauses(spoken_text: str, max_words: int = 13, max_chars: int = 145) -> List[str]:
+def split_arabic_clauses(
+    spoken_text: str,
+    min_words: int = 6,
+    max_words: int = 18,
+    max_chars: int = 164,
+) -> List[str]:
     """
-    Splits a scene's spokenText into short natural Arabic clauses (max 12-15 words, <=145 chars)
-    along natural punctuation boundaries without breaking words or prepositional phrases.
+    Splits a scene's spokenText into cohesive natural Arabic clauses (~10-18 words where possible,
+    capped at <=164 chars for XTTS-v2 Arabic stability) without chopping into tiny 3-word fragments.
     """
     clean = strip_ssml(spoken_text)
     if not clean:
@@ -130,48 +135,68 @@ def split_arabic_clauses(spoken_text: str, max_words: int = 13, max_chars: int =
     if not raw_parts:
         raw_parts = [clean]
 
-    # Merge tiny trailing/leading fragments (<= 2 words) so XTTS never receives isolated fragments
+    # Greedily merge consecutive parts into cohesive ~10-18 word clauses
     merged: List[str] = []
     for part in raw_parts:
         words = part.split()
         if not words:
             continue
-        if (
-            merged
-            and len(words) <= 2
-            and len(merged[-1].split()) + len(words) <= max_words + 2
-            and len(merged[-1]) + 1 + len(part) <= max_chars
-        ):
-            merged[-1] = f"{merged[-1]} {part}"
-        elif (
-            merged
-            and len(merged[-1].split()) <= 2
-            and len(merged[-1].split()) + len(words) <= max_words + 2
-            and len(merged[-1]) + 1 + len(part) <= max_chars
-        ):
-            merged[-1] = f"{merged[-1]} {part}"
-        else:
-            merged.append(part)
+        if merged:
+            prev_words = merged[-1].split()
+            comb_words = len(prev_words) + len(words)
+            comb_chars = len(merged[-1]) + 1 + len(part)
+            ends_sentence = bool(re.search(r"[.؟!]$", merged[-1]))
+            # Merge across commas/colons freely up to max_words; also absorb short sentences (< min_words)
+            can_merge = (
+                comb_words <= max_words
+                and comb_chars <= max_chars
+                and (not ends_sentence or len(prev_words) < min_words or len(words) < min_words)
+            )
+            if can_merge:
+                merged[-1] = f"{merged[-1]} {part}"
+                continue
+        merged.append(part)
 
-    # Enforce hard max_words and max_chars caps without ever splitting inside a word
-    final_clauses: List[str] = []
+    # Rebalance or absorb any remaining tiny trailing/leading fragment (< min_words)
+    rebalanced: List[str] = []
     for clause in merged:
+        words = clause.split()
+        if (
+            rebalanced
+            and len(words) < min_words
+            and len(rebalanced[-1].split()) + len(words) <= max_words + 1
+            and len(rebalanced[-1]) + 1 + len(clause) <= max_chars + 10
+        ):
+            rebalanced[-1] = f"{rebalanced[-1]} {clause}"
+        else:
+            rebalanced.append(clause)
+
+    # Enforce hard caps without ever splitting inside a word or leaving tiny tail shards
+    final_clauses: List[str] = []
+    for clause in rebalanced:
         words = clause.split()
         if len(words) <= max_words and len(clause) <= max_chars:
             final_clauses.append(clause)
             continue
+        # Split oversized clause into balanced chunks instead of leaving a tiny remainder
+        target_chunks = max(2, math.ceil(max(len(words) / max_words, len(clause) / max_chars)))
+        chunk_target_words = max(min_words, math.ceil(len(words) / target_chunks))
         curr_words: List[str] = []
         for w in words:
             candidate = " ".join(curr_words + [w])
-            if curr_words and (len(curr_words) >= max_words or len(candidate) > max_chars):
+            if curr_words and (len(curr_words) >= chunk_target_words or len(candidate) > max_chars):
                 final_clauses.append(" ".join(curr_words))
                 curr_words = [w]
             else:
                 curr_words.append(w)
         if curr_words:
-            # Avoid leaving a 1-word orphan when previous chunk has room
-            if len(curr_words) == 1 and final_clauses and len(final_clauses[-1]) + 1 + len(curr_words[0]) <= max_chars + 15:
-                final_clauses[-1] = f"{final_clauses[-1]} {curr_words[0]}"
+            if (
+                len(curr_words) < min_words
+                and final_clauses
+                and len(final_clauses[-1].split()) + len(curr_words) <= max_words + 1
+                and len(final_clauses[-1]) + 1 + len(" ".join(curr_words)) <= max_chars + 10
+            ):
+                final_clauses[-1] = f"{final_clauses[-1]} {' '.join(curr_words)}"
             else:
                 final_clauses.append(" ".join(curr_words))
 
@@ -328,14 +353,70 @@ def get_scene_gap_ms(emotion: str, is_last: bool) -> int:
     return 235
 
 
+def stitch_wavs_with_acrossfade(
+    ffmpeg_bin: str,
+    ffprobe_bin: str,
+    wav_paths: List[str],
+    out_wav: str,
+    fade_ms: int = 30,
+) -> int:
+    """
+    Stitches multiple WAV clips smoothly using FFmpeg acrossfade (25ms-35ms) so clause
+    and scene boundaries have zero harsh splice clicks or unnatural dead gaps.
+    Returns total resulting duration in milliseconds.
+    """
+    if not wav_paths:
+        raise ValueError("No WAV inputs supplied to stitch_wavs_with_acrossfade")
+    if len(wav_paths) == 1:
+        shutil.copyfile(wav_paths[0], out_wav)
+        return probe_duration_ms(ffprobe_bin, out_wav)
+
+    durations_ms = [probe_duration_ms(ffprobe_bin, p) for p in wav_paths]
+    clamped_fade_ms = max(25, min(35, fade_ms))
+    safe_fade_ms = min(clamped_fade_ms, max(10, min(durations_ms) // 3))
+    fade_sec = safe_fade_ms / 1000.0
+
+    cmd: List[str] = [ffmpeg_bin, "-y"]
+    for p in wav_paths:
+        cmd.extend(["-i", p])
+
+    filter_parts: List[str] = []
+    prev_label = "[0:a]"
+    for idx in range(1, len(wav_paths)):
+        out_label = "[aout]" if idx == len(wav_paths) - 1 else f"[a{idx}]"
+        filter_parts.append(
+            f"{prev_label}[{idx}:a]acrossfade=d={fade_sec:.3f}:c1=tri:c2=tri{out_label}"
+        )
+        prev_label = out_label
+
+    cmd.extend(
+        [
+            "-filter_complex",
+            ";".join(filter_parts),
+            "-map",
+            "[aout]",
+            "-ac",
+            "1",
+            "-c:a",
+            "pcm_s16le",
+            out_wav,
+        ]
+    )
+    run_cmd(cmd)
+    return probe_duration_ms(ffprobe_bin, out_wav)
+
+
 def synthesize_xtts_scenes(
     script: Dict[str, Any],
     ref_wav_path: str,
     tmp_dir: Path,
+    ffmpeg_bin: str,
+    ffprobe_bin: str,
 ) -> Tuple[str, List[Dict[str, Any]]]:
     """
-    Step B: Synthesize every scene's short Arabic clauses on CPU with XTTS-v2,
-    preserving 140ms clause tails, 200-260ms inter-scene pauses, and 700ms outro settle tail.
+    Step B: Synthesize every scene's cohesive Arabic clauses (~10-18 words) on CPU with XTTS-v2,
+    stitching clauses and scenes cleanly with 30ms FFmpeg acrossfade, 200-260ms inter-scene pauses,
+    and 700ms outro settle tail.
     """
     from TTS.api import TTS
 
@@ -347,9 +428,10 @@ def synthesize_xtts_scenes(
         raise ValueError("No scenes found in script.json")
 
     sample_rate: Optional[int] = None
-    audio_chunks: List[np.ndarray] = []
+    scene_slot_wavs: List[str] = []
     scene_windows: List[Dict[str, Any]] = []
-    cursor_samples = 0
+    cursor_ms = 0
+    crossfade_ms = 30
 
     for idx, scene in enumerate(scenes):
         scene_id = scene["id"]
@@ -357,23 +439,24 @@ def synthesize_xtts_scenes(
         if not spoken_text:
             raise ValueError(f"Scene {scene_id} is missing spokenText/displayText")
 
-        clauses = split_arabic_clauses(spoken_text, max_words=13)
+        clauses = split_arabic_clauses(spoken_text, min_words=6, max_words=18, max_chars=164)
         if not clauses:
             raise ValueError(f"Scene {scene_id} produced no speakable clauses")
 
-        scene_start_samples = cursor_samples
         print(
-            f"[xtts-voice] Synthesizing {scene_id} ({len(clauses)} clause(s), emotion={scene.get('emotion', 'default')})...",
+            f"[xtts-voice] Synthesizing {scene_id} ({len(clauses)} cohesive clause(s), emotion={scene.get('emotion', 'default')})...",
             flush=True,
         )
 
+        clause_wavs: List[str] = []
         for c_idx, clause in enumerate(clauses):
-            clause_wav = str(tmp_dir / f"{scene_id}-c{c_idx}.wav")
+            raw_clause_wav = str(tmp_dir / f"{scene_id}-c{c_idx}-raw.wav")
+            clean_clause_wav = str(tmp_dir / f"{scene_id}-c{c_idx}-clean.wav")
             tts.tts_to_file(
                 text=clause,
                 speaker_wav=ref_wav_path,
                 language="ar",
-                file_path=clause_wav,
+                file_path=raw_clause_wav,
                 split_sentences=False,
                 temperature=0.65,
                 repetition_penalty=5.0,
@@ -381,47 +464,62 @@ def synthesize_xtts_scenes(
                 top_p=0.80,
                 speed=0.98,
             )
-            raw_audio, sr = read_wav_float32(clause_wav)
+            raw_audio, sr = read_wav_float32(raw_clause_wav)
             if sample_rate is None:
                 sample_rate = sr
             elif sr != sample_rate:
                 raise RuntimeError(f"Sample rate mismatch across clauses: {sr} vs {sample_rate}")
 
-            clean_clause = trim_and_pad_clause(raw_audio, sample_rate, min_tail_ms=145)
-            audio_chunks.append(clean_clause)
-            cursor_samples += len(clean_clause)
-
-            if c_idx < len(clauses) - 1:
-                clause_gap = np.zeros(int(sample_rate * 0.065), dtype=np.float32)
-                audio_chunks.append(clause_gap)
-                cursor_samples += len(clause_gap)
+            is_last_clause = c_idx == len(clauses) - 1
+            clean_clause = trim_and_pad_clause(
+                raw_audio,
+                sample_rate,
+                min_tail_ms=145 if is_last_clause else 90,
+            )
+            write_wav_float32(clean_clause_wav, clean_clause, sample_rate)
+            clause_wavs.append(clean_clause_wav)
 
         assert sample_rate is not None
-        speech_end_samples = cursor_samples
+        scene_speech_wav = str(tmp_dir / f"{scene_id}-speech.wav")
+        speech_dur_ms = stitch_wavs_with_acrossfade(
+            ffmpeg_bin, ffprobe_bin, clause_wavs, scene_speech_wav, fade_ms=crossfade_ms
+        )
+
         is_last = idx == len(scenes) - 1
         gap_ms = get_scene_gap_ms(str(scene.get("emotion") or ""), is_last)
-        if gap_ms > 0:
-            gap_samples = int(round((gap_ms / 1000.0) * sample_rate))
-            audio_chunks.append(np.zeros(gap_samples, dtype=np.float32))
-            cursor_samples += gap_samples
+        scene_slot_wav = str(tmp_dir / f"{scene_id}-slot.wav")
+        speech_audio, sr = read_wav_float32(scene_speech_wav)
 
+        if not is_last:
+            # Pad inter-scene breathing pause plus crossfade overlap compensation
+            pad_samples = int(round(((gap_ms + crossfade_ms) / 1000.0) * sr))
+            slot_audio = np.concatenate([speech_audio, np.zeros(pad_samples, dtype=np.float32)])
+        else:
+            # Append 700ms outro settle tail on final scene
+            settle_samples = int(round(0.700 * sr))
+            slot_audio = np.concatenate([speech_audio, np.zeros(settle_samples, dtype=np.float32)])
+
+        write_wav_float32(scene_slot_wav, slot_audio, sr)
+        slot_dur_ms = probe_duration_ms(ffprobe_bin, scene_slot_wav)
+        scene_slot_wavs.append(scene_slot_wav)
+
+        effective_slot_end_ms = (
+            cursor_ms + slot_dur_ms - (crossfade_ms if not is_last else 0)
+        )
         scene_windows.append(
             {
                 "sceneId": scene_id,
-                "startMs": int(round((scene_start_samples / sample_rate) * 1000)),
-                "speechEndMs": int(round((speech_end_samples / sample_rate) * 1000)),
-                "slotEndMs": int(round((cursor_samples / sample_rate) * 1000)),
+                "startMs": cursor_ms,
+                "speechEndMs": cursor_ms + speech_dur_ms,
+                "slotEndMs": effective_slot_end_ms,
             }
         )
-
-    assert sample_rate is not None
-    # 700ms settle tail at the very end of the voice track
-    settle_samples = int(round(0.700 * sample_rate))
-    audio_chunks.append(np.zeros(settle_samples, dtype=np.float32))
+        cursor_ms = effective_slot_end_ms
 
     stitched_wav = str(tmp_dir / "stitched_raw.wav")
-    full_audio = np.concatenate(audio_chunks)
-    write_wav_float32(stitched_wav, full_audio, sample_rate)
+    stitch_wavs_with_acrossfade(
+        ffmpeg_bin, ffprobe_bin, scene_slot_wavs, stitched_wav, fade_ms=crossfade_ms
+    )
     return stitched_wav, scene_windows
 
 
@@ -826,7 +924,9 @@ def main() -> None:
                 raise FileNotFoundError(f"Reference audio not found: {args.ref}")
             ref_wav = str(tmp_dir / "ref_norm.wav")
             prepare_reference_wav(ffmpeg_bin, ffprobe_bin, args.ref, ref_wav)
-            stitched_wav, scene_windows = synthesize_xtts_scenes(script, ref_wav, tmp_dir)
+            stitched_wav, scene_windows = synthesize_xtts_scenes(
+                script, ref_wav, tmp_dir, ffmpeg_bin, ffprobe_bin
+            )
             master_broadcast_mp3(ffmpeg_bin, stitched_wav, args.out_audio)
             audio_duration_ms = probe_duration_ms(ffprobe_bin, args.out_audio)
             has_embedded_settle_tail = True

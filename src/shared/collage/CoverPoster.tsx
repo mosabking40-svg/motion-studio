@@ -121,7 +121,12 @@ export const CoverPoster: React.FC<CoverPosterProps> = ({
               borderRadius: 4,
             }}
           >
-            ملف فلسفي
+            {script.scenes?.some((s) => {
+              const kind = s.archetype ?? s.type;
+              return kind === "book-card" || kind === "BookCardScene";
+            })
+              ? "مَلَفُّ كِتَاب"
+              : "ملف فلسفي"}
           </div>
 
           {showBrandBadge ? (
@@ -132,11 +137,12 @@ export const CoverPoster: React.FC<CoverPosterProps> = ({
                 alignItems: "center",
                 gap: 10,
                 backgroundColor: "rgba(20,20,20,0.85)",
+                border: `1px solid rgba(201,154,46,0.45)`,
                 color: palette.parchment,
                 padding: "8px 18px",
                 borderRadius: 999,
-                fontFamily: ARABIC_FONT_FAMILIES.body,
-                fontSize: 24,
+                fontFamily: ARABIC_FONT_FAMILIES.accent,
+                fontSize: 26,
               }}
             >
               {logoPath.trim() ? (
@@ -146,6 +152,18 @@ export const CoverPoster: React.FC<CoverPosterProps> = ({
                 />
               ) : null}
               <span>{channelName || channelHandle}</span>
+              {channelName.trim() && channelHandle.trim() ? (
+                <span
+                  dir="ltr"
+                  style={{
+                    fontFamily: ARABIC_FONT_FAMILIES.body,
+                    fontSize: 16,
+                    color: palette.gold,
+                  }}
+                >
+                  {channelHandle}
+                </span>
+              ) : null}
             </div>
           ) : null}
         </div>

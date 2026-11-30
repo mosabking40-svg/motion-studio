@@ -78,15 +78,12 @@ export const alignDisplayWordsToTimings = (
   let cursor = 0;
   const aligned: (AlignedDisplayWord | null)[] = displayWords.map((word) => {
     const targetNorm = normalizeArabicToken(word);
-    for (let j = cursor; j < Math.min(sceneWords.length, cursor + 4); j++) {
+    const searchEnd = Math.min(sceneWords.length, cursor + 12);
+    let fallbackSubIdx = -1;
+    for (let j = cursor; j < searchEnd; j++) {
       const candidateNorm = normalizeArabicToken(sceneWords[j].word);
-      if (
-        targetNorm &&
-        candidateNorm &&
-        (candidateNorm === targetNorm ||
-          candidateNorm.includes(targetNorm) ||
-          targetNorm.includes(candidateNorm))
-      ) {
+      if (!targetNorm || !candidateNorm) continue;
+      if (candidateNorm === targetNorm) {
         cursor = j + 1;
         return {
           word,
@@ -94,6 +91,23 @@ export const alignDisplayWordsToTimings = (
           endFrame: Math.max(sceneWords[j].startFrame + 2, sceneWords[j].endFrame),
         };
       }
+      if (
+        fallbackSubIdx === -1 &&
+        (candidateNorm.includes(targetNorm) || targetNorm.includes(candidateNorm))
+      ) {
+        fallbackSubIdx = j;
+      }
+    }
+    if (fallbackSubIdx !== -1) {
+      cursor = fallbackSubIdx + 1;
+      return {
+        word,
+        startFrame: sceneWords[fallbackSubIdx].startFrame,
+        endFrame: Math.max(
+          sceneWords[fallbackSubIdx].startFrame + 2,
+          sceneWords[fallbackSubIdx].endFrame,
+        ),
+      };
     }
     return null;
   });
@@ -126,6 +140,70 @@ export const alignDisplayWordsToTimings = (
       endFrame: Math.round(leftFrame + (posInGap / gapCount) * span),
     };
   });
+};
+
+/**
+ * Finds the exact global frame window [startFrame, endFrame] when a target Arabic phrase
+ * (e.g. a highlighted quote segment) is spoken in sceneWords.
+ */
+export const findPhraseFrameSpan = (
+  phrase: string | undefined,
+  sceneWords: WordTiming[],
+  sceneStartFrame: number,
+  sceneDurationFrames: number,
+  defaultStartProgress = 0.5,
+  defaultSpanFrames = 24,
+): { startFrame: number; endFrame: number } => {
+  const fallbackStart = sceneStartFrame + Math.round(sceneDurationFrames * defaultStartProgress);
+  const fallbackEnd = Math.min(
+    sceneStartFrame + sceneDurationFrames - 4,
+    fallbackStart + defaultSpanFrames,
+  );
+  if (!phrase || !sceneWords || sceneWords.length === 0) {
+    return { startFrame: fallbackStart, endFrame: Math.max(fallbackStart + 10, fallbackEnd) };
+  }
+
+  const targetTokens = phrase
+    .trim()
+    .split(/\s+/)
+    .map(normalizeArabicToken)
+    .filter(Boolean);
+  if (targetTokens.length === 0) {
+    return { startFrame: fallbackStart, endFrame: Math.max(fallbackStart + 10, fallbackEnd) };
+  }
+
+  const spokenNorms = sceneWords.map((w) => normalizeArabicToken(w.word));
+
+  // Search from end backward so repeated prepositions match the culminating phrase position
+  for (let i = spokenNorms.length - targetTokens.length; i >= 0; i--) {
+    let matched = true;
+    for (let k = 0; k < targetTokens.length; k++) {
+      const a = spokenNorms[i + k];
+      const b = targetTokens[k];
+      if (!a || !b || (a !== b && !a.includes(b) && !b.includes(a))) {
+        matched = false;
+        break;
+      }
+    }
+    if (matched) {
+      const startFrame = sceneWords[i].startFrame;
+      const lastWord = sceneWords[i + targetTokens.length - 1];
+      const endFrame = Math.max(startFrame + 14, lastWord.endFrame + 4);
+      return { startFrame, endFrame };
+    }
+  }
+
+  // Single-token fallback match on last content word of phrase
+  const lastTarget = targetTokens[targetTokens.length - 1];
+  for (let i = spokenNorms.length - 1; i >= 0; i--) {
+    if (spokenNorms[i] === lastTarget || spokenNorms[i].includes(lastTarget)) {
+      const startFrame = Math.max(sceneStartFrame + 6, sceneWords[i].startFrame - 8);
+      const endFrame = Math.max(startFrame + 14, sceneWords[i].endFrame + 4);
+      return { startFrame, endFrame };
+    }
+  }
+
+  return { startFrame: fallbackStart, endFrame: Math.max(fallbackStart + 10, fallbackEnd) };
 };
 
 export interface KineticBeat {
@@ -164,10 +242,11 @@ export const buildKineticBeats = (
         break;
       }
 
-      // Look for natural punctuation break keeping both current chunk >= 4 and remaining >= 3
+      // Look for natural punctuation break keeping current chunk >= 3 (colon/comma) or >= 4 and remaining >= 3
       let splitLen = 0;
-      for (let len = 4; len <= Math.min(6, remaining - 3); len++) {
-        if (CLAUSE_END_RE.test(alignedWords[i + len - 1].word)) {
+      for (let len = 3; len <= Math.min(6, remaining - 3); len++) {
+        const w = alignedWords[i + len - 1].word;
+        if (CLAUSE_END_RE.test(w) && (len >= 4 || /[:؛.؟!]$/.test(w))) {
           splitLen = len;
           break;
         }

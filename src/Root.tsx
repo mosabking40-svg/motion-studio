@@ -13,6 +13,8 @@ import { MainComposition as StoicControlComposition } from "./videos/stoic-contr
 import stoicScript from "./videos/stoic-control/script.json";
 import compoundHabitsScript from "./videos/compound-habits/script.json";
 import compoundHabitsTimings from "./videos/compound-habits/timings.json";
+import bookTest10sScript from "./videos/book-test-10s/script.json";
+import bookTest10sTimings from "./videos/book-test-10s/timings.json";
 
 export const RemotionRoot: React.FC = () => {
   return (
@@ -49,6 +51,30 @@ export const RemotionRoot: React.FC = () => {
         defaultProps={{
           slug: "compound-habits",
           script: compoundHabitsScript as VideoScriptSpec,
+        }}
+      />
+      <Composition
+        id="book-test-10s"
+        component={UniversalVideo}
+        durationInFrames={bookTest10sTimings.totalFrames}
+        fps={BRAND_CONFIG.canvas.fps}
+        width={BRAND_CONFIG.canvas.width}
+        height={BRAND_CONFIG.canvas.height}
+        calculateMetadata={calculateUniversalMetadata}
+        defaultProps={{
+          slug: "book-test-10s",
+          script: bookTest10sScript as VideoScriptSpec,
+          timings: bookTest10sTimings as VideoTimings,
+        }}
+      />
+      <Still
+        id="book-test-10s-cover"
+        component={CoverPoster}
+        width={BRAND_CONFIG.canvas.width}
+        height={BRAND_CONFIG.canvas.height}
+        defaultProps={{
+          slug: "book-test-10s",
+          script: bookTest10sScript as VideoScriptSpec,
         }}
       />
     </>

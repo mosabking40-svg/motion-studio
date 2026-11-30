@@ -10,6 +10,11 @@ import { PaperCutout } from "./PaperCutout";
 import type { CutoutAnnotationConfig } from "./PaperCutout";
 import { ParallaxStage } from "./ParallaxStage";
 import { SafeZoneBox } from "./SafeZoneBox";
+import {
+  AuthorQuoteScene,
+  BookCardScene,
+  RealWorldCardScene,
+} from "./BookDocumentaryScenes";
 import type { SceneAssetSpec, VideoSceneSpec, WordTiming } from "./types";
 
 export interface SceneTemplateProps {
@@ -92,7 +97,7 @@ export const resolveSceneAssetPaths = (
  * Extracts a subject-bound annotation config from scene.annotations (ignoring floating arrows).
  * Strictly honors explicit empty arrays (`annotations: []`) so circles are never forced on every scene.
  */
-const resolveHeroCutoutAnnotation = (
+export const resolveHeroCutoutAnnotation = (
   scene: VideoSceneSpec,
   sceneDurationFrames: number,
   fps: number,
@@ -126,7 +131,7 @@ const resolveHeroCutoutAnnotation = (
  * Rich tactile editorial backdrop: warm charcoal paper (#141311), subtle living radial spotlight,
  * faint architectural drafting grid + editorial paper texture.
  */
-const EditorialBackdrop: React.FC<{
+export const EditorialBackdrop: React.FC<{
   src?: string;
   spotlightColor?: string;
   spotlightY?: string;
@@ -173,7 +178,7 @@ const EditorialBackdrop: React.FC<{
 /**
  * Reusable layered torn-parchment archival accent card in midground parallax space.
  */
-const TornParchmentLayer: React.FC<{
+export const TornParchmentLayer: React.FC<{
   top: number | string;
   height: number | string;
   rotate?: string;
@@ -1248,7 +1253,17 @@ export const LoopTakeawayScene: React.FC<SceneTemplateProps> = ({
 };
 
 export const SceneRenderer: React.FC<SceneTemplateProps> = (props) => {
-  switch (props.scene.archetype) {
+  const archetype = props.scene.archetype ?? props.scene.type ?? "HookImpactScene";
+  switch (archetype) {
+    case "book-card":
+    case "BookCardScene":
+      return <BookCardScene {...props} />;
+    case "author-quote":
+    case "AuthorQuoteScene":
+      return <AuthorQuoteScene {...props} />;
+    case "real-world-card":
+    case "RealWorldCardScene":
+      return <RealWorldCardScene {...props} />;
     case "HookImpactScene":
       return <HookImpactScene {...props} />;
     case "SplitPhilosophyScene":

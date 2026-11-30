@@ -1,6 +1,7 @@
 import React from "react";
 import { AbsoluteFill, Img, staticFile, useCurrentFrame } from "remotion";
 import { BRAND_CONFIG } from "../../config/brand";
+import { ARABIC_FONT_FAMILIES } from "./ArabicKineticText";
 import { PAPER_GRAIN_PNG_DATA_URI } from "./paperGrain";
 
 export interface FilmAtmosphereProps {
@@ -99,35 +100,58 @@ export const FilmAtmosphere: React.FC<FilmAtmosphereProps> = ({
         }}
       />
 
-      {/* Optional brand watermark slot (strictly disabled when BRAND_CONFIG fields are empty/false) */}
+      {/* Optional corner archival watermark slot seated safely below ProgressWhisperBar */}
       {shouldRenderWatermark ? (
         <div
           dir="rtl"
+          lang="ar"
           style={{
             position: "absolute",
-            top: tiktokSafeZone.top + 8,
-            left: tiktokSafeZone.left + 8,
-            display: "flex",
+            top: Math.max(200, tiktokSafeZone.top + 50),
+            left: tiktokSafeZone.left + 6,
+            display: "inline-flex",
             alignItems: "center",
-            gap: 10,
-            padding: "6px 14px",
-            borderRadius: 999,
-            backgroundColor: "rgba(20, 20, 20, 0.65)",
-            border: `1px solid rgba(234, 179, 8, 0.35)`,
+            gap: 8,
+            padding: "4px 12px",
+            borderRadius: 6,
+            backgroundColor: "rgba(18, 17, 15, 0.42)",
+            border: "1px solid rgba(201, 154, 46, 0.36)",
             color: palette.parchment,
-            fontSize: 22,
-            fontWeight: 600,
+            opacity: 0.35,
+            boxShadow: "0 2px 10px rgba(0,0,0,0.35)",
           }}
         >
           {logoPath.trim() ? (
             <Img
               src={logoPath.startsWith("/") ? logoPath : staticFile(logoPath)}
-              style={{ width: 28, height: 28, borderRadius: "50%", objectFit: "cover" }}
+              style={{ width: 22, height: 22, borderRadius: "50%", objectFit: "cover" }}
             />
           ) : null}
-          {channelName.trim() ? <span>{channelName}</span> : null}
+          {channelName.trim() ? (
+            <span
+              style={{
+                fontFamily: ARABIC_FONT_FAMILIES.accent,
+                fontSize: 24,
+                fontWeight: 700,
+                lineHeight: 1.15,
+              }}
+            >
+              {channelName}
+            </span>
+          ) : null}
           {channelHandle.trim() ? (
-            <span style={{ color: palette.gold, fontSize: 18 }}>{channelHandle}</span>
+            <span
+              dir="ltr"
+              style={{
+                fontFamily: ARABIC_FONT_FAMILIES.body,
+                color: palette.gold,
+                fontSize: 13,
+                fontWeight: 600,
+                letterSpacing: "0.04em",
+              }}
+            >
+              {channelHandle}
+            </span>
           ) : null}
         </div>
       ) : null}

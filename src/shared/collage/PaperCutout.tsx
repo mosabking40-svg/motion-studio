@@ -119,6 +119,20 @@ export const FallbackMotifSvg: React.FC<{ motif?: string }> = ({ motif = "bust" 
     );
   }
 
+  if (key.includes("book")) {
+    return (
+      <svg viewBox="0 0 360 480" width="100%" height="100%">
+        <rect x="44" y="34" width="272" height="412" rx="10" fill="#1C1A17" stroke={palette.gold} strokeWidth="8" />
+        <rect x="64" y="54" width="232" height="372" rx="4" fill="none" stroke={palette.gold} strokeWidth="2.5" opacity="0.7" />
+        <line x1="76" y1="36" x2="76" y2="444" stroke={palette.gold} strokeWidth="4" opacity="0.55" />
+        <circle cx="192" cy="210" r="64" fill="none" stroke={palette.gold} strokeWidth="4" />
+        <ellipse cx="192" cy="210" rx="88" ry="28" fill="none" stroke={palette.parchment} strokeWidth="2.5" transform="rotate(-32 192 210)" />
+        <ellipse cx="192" cy="210" rx="88" ry="28" fill="none" stroke={palette.parchment} strokeWidth="2.5" transform="rotate(32 192 210)" />
+        <circle cx="192" cy="210" r="10" fill={palette.crimson} />
+      </svg>
+    );
+  }
+
   return (
     <svg viewBox="0 0 400 480" width="100%" height="100%">
       <defs>

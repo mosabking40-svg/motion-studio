@@ -9,6 +9,7 @@ export * from "./KineticAccent";
 export * from "./ProgressWhisperBar";
 export * from "./AudioRig";
 export * from "./FilmAtmosphere";
+export * from "./BookDocumentaryScenes";
 export * from "./SceneArchetypes";
 export * from "./InfiniteDeskCamera";
 export * from "./UniversalVideo";

@@ -114,6 +114,20 @@ const computeCameraPose = (
   });
   const snapZoom = 1 + (1 - snapSpring) * 0.22;
 
+  // Subtle kinetic landing zoom-punch when arriving on each subsequent scene card
+  let scenePunch = 1;
+  for (let i = 1; i < sceneStarts.length; i++) {
+    const arriveStart = sceneStarts[i] ?? i * fps * 4;
+    if (frame >= arriveStart && frame <= arriveStart + Math.round(0.65 * fps)) {
+      const punch = spring({
+        frame: Math.max(0, frame - arriveStart),
+        fps,
+        config: { damping: 14, stiffness: 190, mass: 0.75 },
+      });
+      scenePunch = Math.max(scenePunch, 1 + Math.sin(punch * Math.PI) * 0.032);
+    }
+  }
+
   // Smooth continuous documentary Dolly-In + handheld drift (fading to zero during outro settle)
   const step = BRAND_CONFIG.canvas.stopMotionStep;
   const steppedFrame = Math.floor(frame / step) * step;
@@ -148,7 +162,7 @@ const computeCameraPose = (
     x: x + driftX,
     y: y + driftY,
     rotation: rotation + driftRot,
-    scale: scale * snapZoom * gentleDolly,
+    scale: scale * snapZoom * scenePunch * gentleDolly,
     driftX,
     driftY,
     travelProgress: totalSegmentProgress / Math.max(1, nodes.length - 1),
@@ -234,15 +248,19 @@ export const InfiniteDeskCamera: React.FC<InfiniteDeskCameraProps> = ({
         overflow: "hidden",
       }}
     >
-      {/* Tactile warm charcoal desk surface + faint architectural grid (only rendered while panning between scene cards) */}
+      {/* Tactile warm charcoal desk surface + aged archival notebook grid (rendered while panning between scene cards) */}
       {velocity > 1.5 ? (
         <AbsoluteFill
           style={{
             backgroundColor: CHARCOAL_PAPER_BASE,
-            backgroundImage:
-              "radial-gradient(circle at 50% 45%, rgba(234,179,8,0.08) 0%, rgba(243,239,230,0.03) 42%, transparent 72%), linear-gradient(rgba(243,239,230,0.055) 1px, transparent 1px), linear-gradient(90deg, rgba(243,239,230,0.055) 1px, transparent 1px)",
-            backgroundSize: "100% 100%, 160px 160px, 160px 160px",
-            backgroundPosition: `0px 0px, ${viewportCenterX - pose.x}px ${viewportCenterY - pose.y}px, ${viewportCenterX - pose.x}px ${viewportCenterY - pose.y}px`,
+            backgroundImage: [
+              "radial-gradient(circle at 50% 45%, rgba(234,179,8,0.10) 0%, rgba(243,239,230,0.04) 42%, transparent 74%)",
+              "linear-gradient(rgba(243,239,230,0.07) 1px, transparent 1px)",
+              "linear-gradient(90deg, rgba(243,239,230,0.07) 1px, transparent 1px)",
+              "repeating-linear-gradient(0deg, rgba(201,154,46,0.03) 0px, rgba(201,154,46,0.03) 1px, transparent 1px, transparent 40px)",
+            ].join(", "),
+            backgroundSize: "100% 100%, 160px 160px, 160px 160px, 100% 100%",
+            backgroundPosition: `0px 0px, ${viewportCenterX - pose.x}px ${viewportCenterY - pose.y}px, ${viewportCenterX - pose.x}px ${viewportCenterY - pose.y}px, 0px ${viewportCenterY - pose.y}px`,
           }}
         />
       ) : null}

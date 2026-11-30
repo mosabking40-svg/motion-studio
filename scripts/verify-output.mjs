@@ -55,14 +55,14 @@ function main() {
     detail: voiceSize > 0 ? `${voiceSize} bytes` : "missing",
   });
 
-  // 2. timings.json valid JSON & totalFrames > 600
+  // 2. timings.json valid JSON & totalFrames >= 150 (>= 5s @ 30fps)
   let timingsPassed = false;
   let timingsDetail = "missing";
   if (fs.existsSync(timingsPath)) {
     try {
       const parsed = JSON.parse(fs.readFileSync(timingsPath, "utf8"));
       const tf = Number(parsed?.totalFrames || 0);
-      timingsPassed = Number.isFinite(tf) && tf > 600;
+      timingsPassed = Number.isFinite(tf) && tf >= 150;
       timingsDetail = `totalFrames=${tf}`;
     } catch (err) {
       timingsDetail = `invalid JSON: ${err.message}`;

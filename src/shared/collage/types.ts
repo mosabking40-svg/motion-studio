@@ -28,7 +28,29 @@ export type SceneArchetypeName =
   | "RealityTensionScene"
   | "QuestionCardScene"
   | "PracticalBlueprintScene"
-  | "LoopTakeawayScene";
+  | "LoopTakeawayScene"
+  | "book-card"
+  | "author-quote"
+  | "real-world-card"
+  | "BookCardScene"
+  | "AuthorQuoteScene"
+  | "RealWorldCardScene";
+
+export type MicroBeatKind =
+  | "stamp"
+  | "ink-draw"
+  | "highlighter"
+  | "zoom-punch"
+  | "card-slide"
+  | "pin-pop";
+
+export interface MicroBeatSpec {
+  type: MicroBeatKind;
+  atProgress?: number;
+  atSec?: number;
+  sfx?: SfxCueName;
+  volume?: number;
+}
 
 export type RoughAnnotationType =
   | "circle"
@@ -83,7 +105,8 @@ export interface KineticAccentSpec {
 
 export interface VideoSceneSpec {
   id: string;
-  archetype: SceneArchetypeName;
+  archetype?: SceneArchetypeName;
+  type?: SceneArchetypeName;
   displayText: string;
   spokenText: string;
   emotion: SceneEmotion;
@@ -100,6 +123,18 @@ export interface VideoSceneSpec {
   kineticAccent?: KineticAccentSpec;
   deskPosition?: DeskPosition;
   estimatedDurationSec?: number;
+  bookTitle?: string;
+  bookSubtitle?: string;
+  authorName?: string;
+  authorRole?: string;
+  quoteText?: string;
+  highlightPhrase?: string;
+  highlighterColor?: "crimson" | "gold";
+  stampText?: string;
+  dossierTag?: string;
+  fieldNoteLabel?: string;
+  fieldNoteAction?: string;
+  microBeats?: MicroBeatSpec[];
 }
 
 export interface ViralPostKit {

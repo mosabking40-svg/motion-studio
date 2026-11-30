@@ -39,10 +39,10 @@ export interface BrandConfig {
 }
 
 export const BRAND_CONFIG: BrandConfig = {
-  channelName: "",
-  channelHandle: "",
+  channelName: "أَثَر",
+  channelHandle: "@athar.doc",
   logoPath: "",
-  showWatermark: false,
+  showWatermark: true,
   palette: {
     obsidian: "#0A0A0A",
     parchment: "#F3EFE6",

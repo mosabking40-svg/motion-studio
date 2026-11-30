@@ -1,0 +1,96 @@
+{
+  "slug": "book-test-10s",
+  "title": "العادات الذرية",
+  "subtitle": "أنت لا ترتقي لمستوى أهدافك، بل تهبط لمستوى أنظمتك",
+  "voice": "ar-JO-TaimNeural",
+  "coverAsset": "book-cover.png",
+  "postKit": {
+    "caption": "من كتاب «العادات الذرية» لجيمس كلير: أنت لا ترتقي لمستوى أهدافك، بل تهبط لمستوى أنظمتك! على أرض الواقع: ضع كتابك فوق وسادتك قبل النوم لتقرأ تلقائياً.",
+    "hashtags": [
+      "#أثر",
+      "#العادات_الذرية",
+      "#جيمس_كلير",
+      "#كتب",
+      "#تطوير_الذات",
+      "#القراءة"
+    ],
+    "pinnedComment": "ما الكتاب الذي ستضعه فوق وسادتك الليلة؟ شاركنا اسمه في التعليقات."
+  },
+  "scenes": [
+    {
+      "id": "Scene01",
+      "archetype": "book-card",
+      "displayText": "في كتاب «العادات الذرية»",
+      "spokenText": "فِي كِتَابِ العَادَاتِ الذَّرِّيَّةِ،",
+      "bookTitle": "العَادَاتُ الذَّرِّيَّة",
+      "bookSubtitle": "جيمس كلير • مَلَفُّ الكِتَاب",
+      "stampText": "المَصْدَر",
+      "emotion": "hook",
+      "sfxCue": "bass-boom",
+      "highlightWords": ["«العادات", "الذرية»"],
+      "estimatedDurationSec": 3.5,
+      "assets": [
+        {
+          "id": "book-cover",
+          "filename": "book-cover.png",
+          "prompt": "vintage obsidian and gold-foil hardcover book cover for Atomic Habits",
+          "type": "cutout",
+          "motif": "book"
+        }
+      ],
+      "annotations": []
+    },
+    {
+      "id": "Scene02",
+      "archetype": "author-quote",
+      "displayText": "يقول جيمس كلير: «أنت تهبط لمستوى أنظمتك».",
+      "spokenText": "يَقُولُ جِيمْس كْلِير: أَنْتَ لَا تَرْتَقِي لِمُسْتَوَى أَهْدَافِكَ، بَلْ تَهْبِطُ لِمُسْتَوَى أَنْظِمَتِكَ.",
+      "authorName": "جِيمْس كْلِير",
+      "authorRole": "مُؤَلِّفُ كِتَابِ العَادَاتِ الذَّرِّيَّة",
+      "dossierTag": "المُقْتَبَسُ الأَسَاسِيّ",
+      "quoteText": "أَنْتَ لَا تَرْتَقِي لِمُسْتَوَى أَهْدَافِكَ، بَلْ تَهْبِطُ لِمُسْتَوَى أَنْظِمَتِكَ.",
+      "highlightPhrase": "لِمُسْتَوَى أَنْظِمَتِكَ",
+      "highlighterColor": "crimson",
+      "emotion": "revelation",
+      "sfxCue": "paper-tear",
+      "highlightWords": ["تهبط", "أنظمتك»."],
+      "estimatedDurationSec": 4.0,
+      "assets": [
+        {
+          "id": "james-clear",
+          "filename": "james-clear.png",
+          "prompt": "archival monochrome halftone engraving portrait of author James Clear",
+          "type": "cutout",
+          "motif": "bust",
+          "tint": "monochrome",
+          "bottomFeather": true
+        }
+      ],
+      "annotations": []
+    },
+    {
+      "id": "Scene03",
+      "archetype": "real-world-card",
+      "displayText": "على أرض الواقع: ضع كتابك فوق وسادتك قبل النوم.",
+      "spokenText": "عَلَى أَرْضِ الوَاقِعِ: ضَعْ كِتَابَكَ فَوْقَ وِسَادَتِكَ، لِتَقْرَأَ قَبْلَ النَّوْمِ تِلْقَائِيّاً.",
+      "stampText": "عَلَى أَرْضِ الوَاقِع",
+      "fieldNoteLabel": "خُطْوَةُ التَّطْبِيقِ اللّيْلَة",
+      "fieldNoteAction": "ضَعْ كِتَابَكَ فَوْقَ وِسَادَتِكَ قَبْلَ النَّوْمِ",
+      "emotion": "takeaway",
+      "sfxCue": "chime-gold",
+      "highlightWords": ["كتابك", "وسادتك", "النوم."],
+      "estimatedDurationSec": 3.5,
+      "assets": [
+        {
+          "id": "book-pillow",
+          "filename": "book-pillow.png",
+          "prompt": "minimalist vintage ink illustration of an open book resting on a pillow",
+          "type": "cutout",
+          "motif": "book",
+          "tint": "parchment"
+        }
+      ],
+      "annotations": []
+    }
+  ]
+}
