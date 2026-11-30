@@ -262,12 +262,20 @@ export const AudioRig: React.FC<AudioRigProps> = ({
             });
           });
         } else if (archetype === "book-card" || archetype === "BookCardScene") {
+          const titleSpan = findPhraseFrameSpan(
+            scene.bookTitle || "العادات الذرية",
+            sceneWords,
+            startFrame,
+            sceneDuration,
+            0.45,
+            Math.round(0.45 * fps),
+          );
           microBeatCues.push(
             { key: "book-slide", cue: "page-flip", from: startFrame + 2, vol: 0.11, dur: 16 },
             {
               key: "book-stamp",
               cue: "camera-click",
-              from: startFrame + Math.round(sceneDuration * 0.28),
+              from: startFrame + Math.min(10, Math.round(sceneDuration * 0.16)),
               vol: 0.12,
               dur: 12,
             },
@@ -276,7 +284,7 @@ export const AudioRig: React.FC<AudioRigProps> = ({
             microBeatCues.push({
               key: "book-ink",
               cue: "pen-scratch",
-              from: startFrame + Math.round(sceneDuration * 0.62),
+              from: Math.max(startFrame + 10, titleSpan.startFrame),
               vol: PEN_TICK_VOLUME,
               dur: 10,
             });
@@ -287,39 +295,63 @@ export const AudioRig: React.FC<AudioRigProps> = ({
             sceneWords,
             startFrame,
             sceneDuration,
-            0.55,
-            Math.round(0.7 * fps),
+            0.66,
+            Math.round(0.65 * fps),
           );
           microBeatCues.push(
             {
               key: "author-ink",
               cue: "pen-scratch",
-              from: startFrame + Math.round(sceneDuration * 0.16),
+              from: startFrame + 8,
               vol: PEN_TICK_VOLUME,
               dur: 10,
             },
             {
               key: "quote-highlight",
               cue: "pen-scratch",
-              from: Math.max(startFrame + 6, phraseSpan.startFrame),
+              from: Math.max(startFrame + 16, phraseSpan.startFrame),
               vol: 0.13,
               dur: 12,
             },
           );
         } else if (archetype === "real-world-card" || archetype === "RealWorldCardScene") {
+          const stampSpan = findPhraseFrameSpan(
+            scene.stampText || "على أرض الواقع",
+            sceneWords,
+            startFrame,
+            sceneDuration,
+            0.05,
+            12,
+          );
+          const finalClauseWords = scene.displayText
+            .split(/[،؛]/)
+            .map((p) => p.trim())
+            .filter(Boolean);
+          const pinTrigger =
+            finalClauseWords.length > 1
+              ? finalClauseWords[finalClauseWords.length - 1].split(/\s+/).slice(0, 3).join(" ")
+              : "لتقرأ قبل النوم";
+          const pinSpan = findPhraseFrameSpan(
+            pinTrigger,
+            sceneWords,
+            startFrame,
+            sceneDuration,
+            0.58,
+            Math.round(0.5 * fps),
+          );
           microBeatCues.push(
             { key: "field-flip", cue: "page-flip", from: startFrame + 1, vol: 0.12, dur: 16 },
             {
               key: "field-stamp",
               cue: "camera-click",
-              from: startFrame + Math.min(18, Math.round(sceneDuration * 0.09)),
+              from: startFrame + Math.max(2, Math.min(10, stampSpan.startFrame - startFrame)),
               vol: 0.13,
               dur: 12,
             },
             {
               key: "field-pin",
               cue: "pen-scratch",
-              from: startFrame + Math.round(sceneDuration * 0.58),
+              from: Math.max(startFrame + 14, pinSpan.startFrame),
               vol: 0.11,
               dur: 10,
             },

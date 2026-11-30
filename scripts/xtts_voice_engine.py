@@ -121,21 +121,26 @@ def split_arabic_clauses(
     spoken_text: str,
     min_words: int = 6,
     max_words: int = 18,
-    max_chars: int = 164,
+    max_chars: int = 185,
 ) -> List[str]:
     """
-    Splits a scene's spokenText into cohesive natural Arabic clauses (~10-18 words where possible,
-    capped at <=164 chars for XTTS-v2 Arabic stability) without chopping into tiny 3-word fragments.
+    Keeps complete short sentences (<= 18 words) intact per scene so XTTS-v2
+    maintains natural Arabic cadence without hesitant fragment joins. Only splits
+    if a clause exceeds 18 words (or 185 chars).
     """
     clean = strip_ssml(spoken_text)
     if not clean:
         return []
 
+    total_words = clean.split()
+    if len(total_words) <= max_words and len(clean) <= max_chars:
+        return [clean]
+
     raw_parts = [p.strip() for p in re.findall(r"[^،.;:؛!؟,?]+[،.;:؛!؟,?]*", clean) if p.strip()]
     if not raw_parts:
         raw_parts = [clean]
 
-    # Greedily merge consecutive parts into cohesive ~10-18 word clauses
+    # Greedily merge consecutive parts into cohesive clauses up to max_words
     merged: List[str] = []
     for part in raw_parts:
         words = part.split()
@@ -146,7 +151,6 @@ def split_arabic_clauses(
             comb_words = len(prev_words) + len(words)
             comb_chars = len(merged[-1]) + 1 + len(part)
             ends_sentence = bool(re.search(r"[.؟!]$", merged[-1]))
-            # Merge across commas/colons freely up to max_words; also absorb short sentences (< min_words)
             can_merge = (
                 comb_words <= max_words
                 and comb_chars <= max_chars
@@ -178,7 +182,6 @@ def split_arabic_clauses(
         if len(words) <= max_words and len(clause) <= max_chars:
             final_clauses.append(clause)
             continue
-        # Split oversized clause into balanced chunks instead of leaving a tiny remainder
         target_chunks = max(2, math.ceil(max(len(words) / max_words, len(clause) / max_chars)))
         chunk_target_words = max(min_words, math.ceil(len(words) / target_chunks))
         curr_words: List[str] = []
@@ -205,15 +208,15 @@ def split_arabic_clauses(
 
 def prepare_reference_wav(ffmpeg_bin: str, ffprobe_bin: str, ref_mp3: str, out_wav: str) -> str:
     """
-    Step A: Normalize reference voice to 22050Hz mono WAV, highpass 75Hz,
-    gentle loudnorm (-16 LUFS), and trim dead silence at start/end only.
+    Step A: Preprocess reference audio cleanly to 24000Hz mono WAV with ONLY
+    mild 65Hz highpass and gentle edge-silence trimming (no loudnorm/compression
+    so XTTS-v2 speaker embedding fidelity remains completely intact).
     """
     trim_filter = (
-        "highpass=f=75,"
-        "loudnorm=I=-16:TP=-1.5:LRA=11,"
-        "silenceremove=start_periods=1:start_duration=0.05:start_threshold=-46dB,"
+        "highpass=f=65,"
+        "silenceremove=start_periods=1:start_duration=0.05:start_threshold=-48dB,"
         "areverse,"
-        "silenceremove=start_periods=1:start_duration=0.05:start_threshold=-46dB,"
+        "silenceremove=start_periods=1:start_duration=0.05:start_threshold=-48dB,"
         "areverse"
     )
     run_cmd(
@@ -229,7 +232,7 @@ def prepare_reference_wav(ffmpeg_bin: str, ffprobe_bin: str, ref_mp3: str, out_w
             "-ac",
             "1",
             "-ar",
-            "22050",
+            "24000",
             "-c:a",
             "pcm_s16le",
             out_wav,
@@ -248,11 +251,11 @@ def prepare_reference_wav(ffmpeg_bin: str, ffprobe_bin: str, ref_mp3: str, out_w
                 "-t",
                 "30",
                 "-af",
-                "highpass=f=75,loudnorm=I=-16:TP=-1.5:LRA=11",
+                "highpass=f=65",
                 "-ac",
                 "1",
                 "-ar",
-                "22050",
+                "24000",
                 "-c:a",
                 "pcm_s16le",
                 out_wav,
@@ -342,15 +345,94 @@ def trim_and_pad_clause(audio: np.ndarray, sr: int, min_tail_ms: int = 140) -> n
     return out
 
 
+def clean_segment_with_ffmpeg(
+    ffmpeg_bin: str,
+    ffprobe_bin: str,
+    in_wav: str,
+    out_wav: str,
+    sample_rate: int,
+) -> None:
+    """
+    Trims leading/trailing breath/inhale noise and dead silence cleanly at -38dB
+    (using areverse for the trailing edge so internal speech pauses are never cut),
+    adds 50ms pad (apad=pad_dur=0.05), and applies smooth 15ms fade-in / fade-out
+    to eliminate breath gasps and splice clicks.
+    """
+    clean_filter = ",".join(
+        [
+            "silenceremove=start_periods=1:start_duration=0.03:start_threshold=-38dB:start_silence=0.04",
+            "areverse",
+            "silenceremove=start_periods=1:start_duration=0.03:start_threshold=-38dB:start_silence=0.06",
+            "areverse",
+            "apad=pad_dur=0.05",
+            "afade=t=in:st=0:d=0.015",
+            "areverse",
+            "afade=t=in:st=0:d=0.015",
+            "areverse",
+        ]
+    )
+    run_cmd(
+        [
+            ffmpeg_bin,
+            "-y",
+            "-i",
+            in_wav,
+            "-af",
+            clean_filter,
+            "-ac",
+            "1",
+            "-ar",
+            str(sample_rate),
+            "-c:a",
+            "pcm_s16le",
+            out_wav,
+        ]
+    )
+
+    raw_dur_ms = probe_duration_ms(ffprobe_bin, in_wav)
+    clean_dur_ms = probe_duration_ms(ffprobe_bin, out_wav)
+    if raw_dur_ms > 500 and clean_dur_ms < 220:
+        fallback_filter = ",".join(
+            [
+                "silenceremove=start_periods=1:start_duration=0.03:start_threshold=-48dB:start_silence=0.04",
+                "areverse",
+                "silenceremove=start_periods=1:start_duration=0.03:start_threshold=-48dB:start_silence=0.06",
+                "areverse",
+                "apad=pad_dur=0.05",
+                "afade=t=in:st=0:d=0.015",
+                "areverse",
+                "afade=t=in:st=0:d=0.015",
+                "areverse",
+            ]
+        )
+        run_cmd(
+            [
+                ffmpeg_bin,
+                "-y",
+                "-i",
+                in_wav,
+                "-af",
+                fallback_filter,
+                "-ac",
+                "1",
+                "-ar",
+                str(sample_rate),
+                "-c:a",
+                "pcm_s16le",
+                out_wav,
+            ]
+        )
+
+
 def get_scene_gap_ms(emotion: str, is_last: bool) -> int:
     if is_last:
         return 0
     emo = (emotion or "").lower().strip()
     if emo in ("philosophy", "revelation", "calm"):
-        return 260
+        return 200
     if emo in ("hook", "tension"):
-        return 205
-    return 235
+        return 160
+    return 180
 
 
 def stitch_wavs_with_acrossfade(
@@ -414,9 +496,9 @@ def synthesize_xtts_scenes(
     ffprobe_bin: str,
 ) -> Tuple[str, List[Dict[str, Any]]]:
     """
-    Step B: Synthesize every scene's cohesive Arabic clauses (~10-18 words) on CPU with XTTS-v2,
-    stitching clauses and scenes cleanly with 30ms FFmpeg acrossfade, 200-260ms inter-scene pauses,
-    and 700ms outro settle tail.
+    Step B: Synthesize every scene's complete Arabic clauses (keeping 6-18 word sentences intact)
+    on CPU with XTTS-v2, trimming breath/silence cleanly, stitching with 30ms FFmpeg acrossfade,
+    160-200ms inter-scene pauses, and 450ms outro settle tail.
     """
     from TTS.api import TTS
 
@@ -439,12 +521,12 @@ def synthesize_xtts_scenes(
         if not spoken_text:
             raise ValueError(f"Scene {scene_id} is missing spokenText/displayText")
 
-        clauses = split_arabic_clauses(spoken_text, min_words=6, max_words=18, max_chars=164)
+        clauses = split_arabic_clauses(spoken_text, min_words=6, max_words=18, max_chars=185)
         if not clauses:
             raise ValueError(f"Scene {scene_id} produced no speakable clauses")
 
         print(
-            f"[xtts-voice] Synthesizing {scene_id} ({len(clauses)} cohesive clause(s), emotion={scene.get('emotion', 'default')})...",
+            f"[xtts-voice] Synthesizing {scene_id} ({len(clauses)} clause(s), emotion={scene.get('emotion', 'default')})...",
             flush=True,
         )
 
@@ -458,25 +540,22 @@ def synthesize_xtts_scenes(
                 language="ar",
                 file_path=raw_clause_wav,
                 split_sentences=False,
-                temperature=0.65,
-                repetition_penalty=5.0,
-                top_k=40,
+                temperature=0.55,
+                repetition_penalty=2.2,
+                top_k=35,
                 top_p=0.80,
-                speed=0.98,
+                length_penalty=1.0,
+                speed=1.06,
             )
-            raw_audio, sr = read_wav_float32(raw_clause_wav)
+            _, sr = read_wav_float32(raw_clause_wav)
             if sample_rate is None:
                 sample_rate = sr
             elif sr != sample_rate:
                 raise RuntimeError(f"Sample rate mismatch across clauses: {sr} vs {sample_rate}")
 
-            is_last_clause = c_idx == len(clauses) - 1
-            clean_clause = trim_and_pad_clause(
-                raw_audio,
-                sample_rate,
-                min_tail_ms=145 if is_last_clause else 90,
+            clean_segment_with_ffmpeg(
+                ffmpeg_bin, ffprobe_bin, raw_clause_wav, clean_clause_wav, sample_rate
             )
-            write_wav_float32(clean_clause_wav, clean_clause, sample_rate)
             clause_wavs.append(clean_clause_wav)
 
         assert sample_rate is not None
@@ -491,12 +570,12 @@ def synthesize_xtts_scenes(
         speech_audio, sr = read_wav_float32(scene_speech_wav)
 
         if not is_last:
-            # Pad inter-scene breathing pause plus crossfade overlap compensation
+            # Pad crisp 160-200ms inter-scene pause plus crossfade overlap compensation
             pad_samples = int(round(((gap_ms + crossfade_ms) / 1000.0) * sr))
             slot_audio = np.concatenate([speech_audio, np.zeros(pad_samples, dtype=np.float32)])
         else:
-            # Append 700ms outro settle tail on final scene
-            settle_samples = int(round(0.700 * sr))
+            # Append crisp 450ms outro settle tail on final scene
+            settle_samples = int(round(0.450 * sr))
             slot_audio = np.concatenate([speech_audio, np.zeros(settle_samples, dtype=np.float32)])
 
         write_wav_float32(scene_slot_wav, slot_audio, sr)
@@ -525,16 +604,19 @@ def synthesize_xtts_scenes(
 
 def master_broadcast_mp3(ffmpeg_bin: str, in_wav: str, out_mp3: str) -> None:
     """
-    Step C: Warm documentary broadcast mastering chain -> public/assets/<slug>/voice.mp3.
+    Step C: Warm documentary broadcast mastering chain tuned to smooth XTTS-v2
+    vocoder harshness -> public/assets/<slug>/voice.mp3.
     """
     os.makedirs(os.path.dirname(os.path.abspath(out_mp3)), exist_ok=True)
     master_filter = ",".join(
         [
             "highpass=f=75",
-            "equalizer=f=150:width_type=o:width=1.4:g=2.5",
-            "equalizer=f=3000:width_type=o:width=1.2:g=-2.0",
-            "acompressor=threshold=-18dB:ratio=2.6:attack=15:release=140",
-            "loudnorm=I=-14:TP=-1.5:LRA=9",
+            "equalizer=f=135:t=q:w=1.2:g=3.0",
+            "equalizer=f=2800:t=q:w=1.5:g=-2.8",
+            "equalizer=f=5200:t=q:w=2.0:g=-2.0",
+            "equalizer=f=8500:t=q:w=1.0:g=1.5",
+            "acompressor=threshold=-18dB:ratio=2.4:attack=15:release=130",
+            "loudnorm=I=-14:TP=-1.5:LRA=8",
         ]
     )
     print(f"[xtts-voice] Mastering broadcast audio -> {out_mp3}...", flush=True)
@@ -789,9 +871,9 @@ def build_timings_json(
     scene_windows: List[Dict[str, Any]],
     whisper_words: List[Dict[str, Any]],
 ) -> Dict[str, Any]:
-    outro_settle_frames = int(round(0.7 * fps))  # 21 frames
+    outro_settle_frames = int(round(0.45 * fps)) if has_embedded_settle_tail else int(round(0.7 * fps))
     outro_fade_frames = int(round(0.5 * fps))    # 15 frames
-    # XTTS voice.mp3 already includes the 700ms settle tail, so loopTailFrames only adds the 0.5s fade
+    # XTTS voice.mp3 already includes the 450ms settle tail, so loopTailFrames only adds the 0.5s fade
     loop_tail_frames = outro_fade_frames if has_embedded_settle_tail else (outro_settle_frames + outro_fade_frames)
 
     audio_frames = int(math.ceil((audio_duration_ms / 1000.0) * fps))
@@ -810,14 +892,22 @@ def build_timings_json(
         s_slot_end_ms = int(win["slotEndMs"])
 
         display_text = strip_ssml(str(sc.get("displayText") or sc.get("spokenText") or ""))
+        spoken_text = strip_ssml(str(sc.get("spokenText") or sc.get("displayText") or ""))
         display_tokens = [w for w in display_text.split() if w]
+        spoken_tokens = [w for w in spoken_text.split() if w]
+        if spoken_tokens and len(display_tokens) != len(spoken_tokens):
+            print(
+                f"[xtts-voice] WARNING {sc['id']}: displayText ({len(display_tokens)}w) != spokenText ({len(spoken_tokens)}w); 1:1 parity is required for exact subtitle sync.",
+                file=sys.stderr,
+                flush=True,
+            )
         total_words += len(display_tokens)
 
         slice_words = [
             w
             for w in whisper_words
-            if ((w["startMs"] + w["endMs"]) * 0.5) >= (s_start_ms - 220)
-            and ((w["startMs"] + w["endMs"]) * 0.5) <= (s_speech_end_ms + 220)
+            if ((w["startMs"] + w["endMs"]) * 0.5) >= (s_start_ms - 75)
+            and ((w["startMs"] + w["endMs"]) * 0.5) <= (s_speech_end_ms + 75)
         ]
 
         aligned_spans, matched_count = align_words_dp(

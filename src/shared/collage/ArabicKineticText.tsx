@@ -34,7 +34,7 @@ export const normalizeArabicToken = (token: string): string => {
     .replace(/[أإآ]/g, "ا")
     .replace(/ة/g, "ه")
     .replace(/ى/g, "ي")
-    .replace(/[.,،؛:!؟"'«»()-]/g, "")
+    .replace(/[.,،؛:!؟"'«»()\-—–…]/g, "")
     .trim();
 };
 
@@ -253,8 +253,8 @@ export const buildKineticBeats = (
       }
 
       if (splitLen === 0) {
-        // Balance evenly between 4 and 6 words per beat
-        const beatsLeft = Math.ceil(remaining / 5);
+        // Balance evenly into 4-6 word rolling windows (paginating 7-12 word scenes into 2 beats)
+        const beatsLeft = Math.ceil(remaining / 6);
         splitLen = Math.max(4, Math.min(6, Math.ceil(remaining / beatsLeft)));
       }
 
@@ -265,28 +265,17 @@ export const buildKineticBeats = (
 
   const sceneEndFrame = sceneStartFrame + sceneDurationFrames;
 
-  return chunks.map((beatWords, bIdx) => {
-    const prevLastEnd =
-      bIdx > 0
-        ? chunks[bIdx - 1][chunks[bIdx - 1].length - 1].endFrame
-        : sceneStartFrame;
+  const switchStarts = chunks.map((beatWords, bIdx) => {
+    if (bIdx === 0) return sceneStartFrame;
+    const prevLastEnd = chunks[bIdx - 1][chunks[bIdx - 1].length - 1].endFrame;
     const currFirstStart = beatWords[0].startFrame;
+    return Math.min(currFirstStart, Math.max(prevLastEnd, currFirstStart - 2));
+  });
 
-    const switchStartFrame =
-      bIdx === 0
-        ? sceneStartFrame
-        : Math.max(prevLastEnd + 1, currFirstStart - 3);
-
-    const nextFirstStart =
-      bIdx < chunks.length - 1
-        ? chunks[bIdx + 1][0].startFrame
-        : sceneEndFrame;
-    const currLastEnd = beatWords[beatWords.length - 1].endFrame;
-
+  return chunks.map((beatWords, bIdx) => {
+    const switchStartFrame = switchStarts[bIdx];
     const switchEndFrame =
-      bIdx === chunks.length - 1
-        ? sceneEndFrame + 60
-        : Math.max(currLastEnd + 1, nextFirstStart - 3);
+      bIdx === chunks.length - 1 ? sceneEndFrame + 60 : switchStarts[bIdx + 1];
 
     // At most ONE hero keyword per beat
     let heroWordIndex = -1;
@@ -461,14 +450,14 @@ export const LiveWordHighlighter: React.FC<LiveWordHighlighterProps> = ({
 
   const isLight = surface === "light";
   const mutedColor = isLight
-    ? "rgba(20, 20, 20, 0.40)"
-    : "rgba(243, 239, 230, 0.45)";
-  const activeBrightColor = textColor || (isLight ? "#141414" : "#F8F5EE");
+    ? "rgba(20, 20, 20, 0.38)"
+    : "rgba(243, 239, 230, 0.42)";
+  const activeBrightColor = textColor || (isLight ? "#141414" : "#FFFFFF");
   const spokenSettledColor = isLight
-    ? "rgba(20, 20, 20, 0.86)"
-    : "rgba(248, 245, 238, 0.88)";
+    ? "rgba(20, 20, 20, 0.84)"
+    : "rgba(248, 245, 238, 0.85)";
   const activeHeroColor =
-    keywordColor || (isLight ? "#991B1B" : BRAND_CONFIG.palette.gold);
+    keywordColor || (isLight ? "#991B1B" : "#F3C64F");
   const underlineGoldColor = isLight ? "#B45309" : BRAND_CONFIG.palette.gold;
 
   const fontFamily = ARABIC_FONT_FAMILIES[fontRole];
@@ -493,7 +482,7 @@ export const LiveWordHighlighter: React.FC<LiveWordHighlighterProps> = ({
         fontFamily,
         fontSize,
         fontWeight: 700,
-        lineHeight: 1.52,
+        lineHeight: 1.54,
         textAlign: align,
         opacity: beatOpacity,
         translate: `0px ${beatLiftY.toFixed(1)}px`,
@@ -502,30 +491,38 @@ export const LiveWordHighlighter: React.FC<LiveWordHighlighterProps> = ({
     >
       {activeBeat.words.map((item, idx) => {
         const wordSpan = Math.max(4, item.endFrame - item.startFrame);
+        const nextStartFrame =
+          idx < activeBeat.words.length - 1
+            ? activeBeat.words[idx + 1].startFrame
+            : activeBeat.switchEndFrame;
+        const activeEnd = Math.max(
+          item.startFrame + 1,
+          Math.min(item.endFrame + 2, nextStartFrame - 1),
+        );
         const isSpokenNow =
-          globalFrame >= item.startFrame && globalFrame <= item.endFrame + 3;
-        const hasBeenSpoken = globalFrame > item.endFrame + 3;
+          globalFrame >= item.startFrame && globalFrame <= activeEnd;
+        const hasBeenSpoken = globalFrame > activeEnd;
         const isHeroKeyword = idx === activeBeat.heroWordIndex;
 
         const s0 = item.startFrame - 1;
         const s1 = item.startFrame + 1;
-        const s2 = Math.max(s1 + 1, item.endFrame);
-        const s3 = s2 + 3;
+        const s2 = Math.max(s1 + 1, activeEnd);
+        const s3 = s2 + 2;
         const scaleLift = interpolate(
           globalFrame,
           [s0, s1, s2, s3],
-          [1, 1.04, 1.04, 1],
+          [1, 1.06, 1.06, 1],
           { extrapolateLeft: "clamp", extrapolateRight: "clamp" },
         );
 
-        const underlineSpan = Math.min(Math.round(0.4 * fps), Math.max(5, wordSpan));
+        const underlineSpan = Math.min(Math.round(0.38 * fps), Math.max(5, wordSpan));
         const underlineProgress = isHeroKeyword
           ? interpolate(
-              globalFrame,
-              [item.startFrame, item.startFrame + underlineSpan],
-              [0, 1],
-              { extrapolateLeft: "clamp", extrapolateRight: "clamp" },
-            )
+            globalFrame,
+            [item.startFrame, item.startFrame + underlineSpan],
+            [0, 1],
+            { extrapolateLeft: "clamp", extrapolateRight: "clamp" },
+          )
           : 0;
 
         let wordColor = mutedColor;
@@ -541,12 +538,14 @@ export const LiveWordHighlighter: React.FC<LiveWordHighlighterProps> = ({
             style={{
               position: "relative",
               display: "inline-block",
-              padding: "0 2px",
+              padding: "0 3px",
               color: wordColor,
               scale: `${scaleLift.toFixed(3)}`,
               textShadow:
                 !isLight && isSpokenNow
-                  ? "0 2px 14px rgba(248, 245, 238, 0.22)"
+                  ? isHeroKeyword
+                    ? "0 2px 18px rgba(201, 154, 46, 0.48)"
+                    : "0 2px 16px rgba(255, 255, 255, 0.34)"
                   : undefined,
             }}
           >

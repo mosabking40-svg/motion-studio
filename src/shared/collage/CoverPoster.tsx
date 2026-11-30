@@ -125,7 +125,7 @@ export const CoverPoster: React.FC<CoverPosterProps> = ({
               const kind = s.archetype ?? s.type;
               return kind === "book-card" || kind === "BookCardScene";
             })
-              ? "مَلَفُّ كِتَاب"
+              ? "ملف كتاب"
               : "ملف فلسفي"}
           </div>
 
