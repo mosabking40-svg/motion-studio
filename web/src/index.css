@@ -1,0 +1,30 @@
+@import "tailwindcss";
+
+@theme {
+  --color-obsidian: #0a0a0a;
+  --color-charcoal: #141311;
+  --color-parchment: #f3efe6;
+  --color-gold: #c99a2e;
+  --color-crimson: #b91c1c;
+  --font-display: "Amiri", Georgia, serif;
+  --font-accent: "Aref Ruqaa", serif;
+  --font-sans: "IBM Plex Sans Arabic", system-ui, sans-serif;
+}
+
+@layer base {
+  html,
+  body {
+    font-family: var(--font-sans);
+    background-color: #0a0a0a;
+    color: #f3efe6;
+    -webkit-tap-highlight-color: transparent;
+  }
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-accent {
+  font-family: var(--font-accent);
+}

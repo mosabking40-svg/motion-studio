@@ -1,0 +1,266 @@
+#!/usr/bin/env python3
+"""
+Athar Studio Supabase REST & Storage Sync Helper:
+- `fetch`: fetches an episode row by UUID from `public.episodes`
+- `update`: updates status, script_json, titles, or error_log on `public.episodes`
+- `upload`: uploads video.mp4 + cover.png to Storage bucket `athar-outputs`
+            and saves their public URLs + actual_duration_sec back to `public.episodes`.
+
+Uses Python 3.11 stdlib only (`urllib`, `http.client`) with zero extra pip dependencies.
+"""
+
+import argparse
+import http.client
+import json
+import mimetypes
+import os
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+from typing import Any, Dict, Optional
+
+
+BUCKET_NAME = "athar-outputs"
+
+
+def get_supabase_config() -> tuple[str, str]:
+    url = os.environ.get("SUPABASE_URL", "").strip().rstrip("/")
+    key = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+    if not url or not key:
+        raise RuntimeError("SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY environment variables are required.")
+    return url, key
+
+
+def supabase_rest_request(
+    method: str,
+    full_url: str,
+    service_key: str,
+    body_dict: Optional[Dict[str, Any]] = None,
+) -> Any:
+    data = json.dumps(body_dict, ensure_ascii=False).encode("utf-8") if body_dict is not None else None
+    headers = {
+        "apikey": service_key,
+        "Authorization": f"Bearer {service_key}",
+        "Content-Type": "application/json; charset=utf-8",
+        "Prefer": "return=representation",
+    }
+    req = urllib.request.Request(full_url, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            raw = resp.read().decode("utf-8")
+            return json.loads(raw) if raw.strip() else None
+    except urllib.error.HTTPError as exc:
+        err_body = exc.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"Supabase REST {method} {full_url} failed ({exc.code}): {err_body}")
+
+
+def upload_storage_file(
+    supabase_url: str,
+    service_key: str,
+    object_path: str,
+    local_file: Path,
+    content_type: str,
+) -> str:
+    if not local_file.is_file():
+        raise FileNotFoundError(f"File to upload not found: {local_file}")
+
+    parsed = urllib.parse.urlparse(supabase_url)
+    host = parsed.netloc
+    base_path = parsed.path.rstrip("/")
+    target_path = f"{base_path}/storage/v1/object/{BUCKET_NAME}/{urllib.parse.quote(object_path, safe='/')}"
+    file_size = local_file.stat().st_size
+
+    last_err: Optional[Exception] = None
+    for attempt in range(1, 4):
+        conn = (
+            http.client.HTTPSConnection(host, timeout=300)
+            if parsed.scheme == "https"
+            else http.client.HTTPConnection(host, timeout=300)
+        )
+        try:
+            conn.putrequest("POST", target_path)
+            conn.putheader("apikey", service_key)
+            conn.putheader("Authorization", f"Bearer {service_key}")
+            conn.putheader("Content-Type", content_type)
+            conn.putheader("Content-Length", str(file_size))
+            conn.putheader("x-upsert", "true")
+            conn.putheader("cache-control", "60")
+            conn.endheaders()
+
+            with local_file.open("rb") as fh:
+                while True:
+                    chunk = fh.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    conn.send(chunk)
+
+            resp = conn.getresponse()
+            resp_body = resp.read().decode("utf-8", errors="replace")
+            if 200 <= resp.status < 300:
+                ts = int(time.time())
+                return f"{supabase_url}/storage/v1/object/public/{BUCKET_NAME}/{object_path}?v={ts}"
+            last_err = RuntimeError(
+                f"Storage upload HTTP {resp.status} for {object_path}: {resp_body[:500]}"
+            )
+            if resp.status >= 500 and attempt < 3:
+                time.sleep(2 * attempt)
+                continue
+            raise last_err
+        except Exception as exc:
+            last_err = exc
+            if attempt < 3:
+                time.sleep(2 * attempt)
+                continue
+            raise
+        finally:
+            conn.close()
+
+    raise last_err or RuntimeError(f"Upload failed for {object_path}")
+
+
+def cmd_fetch(args: argparse.Namespace) -> None:
+    supabase_url, service_key = get_supabase_config()
+    q = urllib.parse.urlencode({"id": f"eq.{args.episode_id}", "select": "*"})
+    rows = supabase_rest_request("GET", f"{supabase_url}/rest/v1/episodes?{q}", service_key)
+    if not rows or not isinstance(rows, list):
+        raise RuntimeError(f"Episode not found for id={args.episode_id}")
+
+    episode = rows[0]
+    if args.out:
+        out_path = Path(args.out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(json.dumps(episode, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    else:
+        print(json.dumps(episode, ensure_ascii=False, indent=2))
+
+
+def cmd_update(args: argparse.Namespace) -> None:
+    supabase_url, service_key = get_supabase_config()
+    payload: Dict[str, Any] = {}
+
+    if args.status:
+        payload["status"] = args.status
+    if args.title is not None:
+        payload["title"] = args.title
+    if args.caption is not None:
+        payload["caption"] = args.caption
+    if args.pinned_comment is not None:
+        payload["pinned_comment"] = args.pinned_comment
+    if args.cover_headline is not None:
+        payload["cover_headline"] = args.cover_headline
+    if args.video_url is not None:
+        payload["video_url"] = args.video_url
+    if args.cover_url is not None:
+        payload["cover_url"] = args.cover_url
+    if args.actual_duration_sec is not None:
+        payload["actual_duration_sec"] = args.actual_duration_sec
+    if args.error_log is not None:
+        payload["error_log"] = args.error_log[:8000]
+    if args.error_log_file and Path(args.error_log_file).is_file():
+        payload["error_log"] = Path(args.error_log_file).read_text(encoding="utf-8", errors="replace")[-8000:]
+    if args.clear_error:
+        payload["error_log"] = None
+    if args.script_json_file and Path(args.script_json_file).is_file():
+        payload["script_json"] = json.loads(Path(args.script_json_file).read_text(encoding="utf-8"))
+    if args.meta_file and Path(args.meta_file).is_file():
+        meta = json.loads(Path(args.meta_file).read_text(encoding="utf-8"))
+        for key in ("title", "cover_headline", "caption", "pinned_comment", "script_json"):
+            if key in meta and meta[key] is not None:
+                payload[key] = meta[key]
+
+    if not payload:
+        raise ValueError("No fields supplied to update.")
+
+    q = urllib.parse.urlencode({"id": f"eq.{args.episode_id}"})
+    supabase_rest_request("PATCH", f"{supabase_url}/rest/v1/episodes?{q}", service_key, payload)
+    print(f"[supabase-sync] Updated episode {args.episode_id}: keys={list(payload.keys())}", flush=True)
+
+
+def cmd_upload(args: argparse.Namespace) -> None:
+    supabase_url, service_key = get_supabase_config()
+    slug = args.slug.strip()
+    if not slug:
+        raise ValueError("--slug is required for upload")
+
+    patch_payload: Dict[str, Any] = {
+        "status": "completed",
+        "error_log": None,
+    }
+
+    if args.video:
+        video_path = Path(args.video)
+        ctype = mimetypes.guess_type(str(video_path))[0] or "video/mp4"
+        print(f"[supabase-sync] Uploading {video_path} ({video_path.stat().st_size} bytes)...", flush=True)
+        patch_payload["video_url"] = upload_storage_file(
+            supabase_url, service_key, f"{slug}/video.mp4", video_path, ctype
+        )
+
+    if args.cover:
+        cover_path = Path(args.cover)
+        ctype = mimetypes.guess_type(str(cover_path))[0] or "image/png"
+        print(f"[supabase-sync] Uploading {cover_path} ({cover_path.stat().st_size} bytes)...", flush=True)
+        patch_payload["cover_url"] = upload_storage_file(
+            supabase_url, service_key, f"{slug}/cover.png", cover_path, ctype
+        )
+
+    if args.actual_duration_sec is not None:
+        patch_payload["actual_duration_sec"] = args.actual_duration_sec
+
+    q = urllib.parse.urlencode({"id": f"eq.{args.episode_id}"})
+    supabase_rest_request("PATCH", f"{supabase_url}/rest/v1/episodes?{q}", service_key, patch_payload)
+    print(f"[supabase-sync] Completed upload & synced episode {args.episode_id}", flush=True)
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Supabase REST & Storage sync for Athar Studio")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_fetch = sub.add_parser("fetch", help="Fetch episode row by UUID")
+    p_fetch.add_argument("--episode-id", required=True)
+    p_fetch.add_argument("--out", default="")
+
+    p_update = sub.add_parser("update", help="Patch episode row fields")
+    p_update.add_argument("--episode-id", required=True)
+    p_update.add_argument("--status", default="")
+    p_update.add_argument("--title", default=None)
+    p_update.add_argument("--caption", default=None)
+    p_update.add_argument("--pinned-comment", default=None)
+    p_update.add_argument("--cover-headline", default=None)
+    p_update.add_argument("--video-url", default=None)
+    p_update.add_argument("--cover-url", default=None)
+    p_update.add_argument("--actual-duration-sec", type=float, default=None)
+    p_update.add_argument("--error-log", default=None)
+    p_update.add_argument("--error-log-file", default="")
+    p_update.add_argument("--clear-error", action="store_true")
+    p_update.add_argument("--script-json-file", default="")
+    p_update.add_argument("--meta-file", default="")
+
+    p_upload = sub.add_parser("upload", help="Upload MP4 + cover PNG and mark completed")
+    p_upload.add_argument("--episode-id", required=True)
+    p_upload.add_argument("--slug", required=True)
+    p_upload.add_argument("--video", default="")
+    p_upload.add_argument("--cover", default="")
+    p_upload.add_argument("--actual-duration-sec", type=float, default=None)
+
+    return parser.parse_args()
+
+
+def main() -> None:
+    args = parse_args()
+    if args.command == "fetch":
+        cmd_fetch(args)
+    elif args.command == "update":
+        cmd_update(args)
+    elif args.command == "upload":
+        cmd_upload(args)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as exc:
+        print(f"[supabase-sync] Error: {exc}", file=sys.stderr, flush=True)
+        sys.exit(1)

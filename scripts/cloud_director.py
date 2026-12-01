@@ -1,0 +1,834 @@
+#!/usr/bin/env python3
+"""
+Athar Studio Cloud Director:
+Uses Gemini 2.5 Flash (`GEMINI_API_KEY`) to generate complete Arabic documentary scripts
+for TikTok (9:16, 5-7 punchy scenes) or YouTube (16:9, 16-22 multi-chapter scenes),
+strictly enforcing 1-to-1 word parity between clean `displayText` and lightly vocalized
+`spokenText` (with natural Sukoon pauses / الوقف على السكون), plus viral metadata.
+"""
+
+import argparse
+import json
+import os
+import re
+import sys
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+
+DIACRITICS_RE = re.compile(r"[\u064B-\u065F\u0670\u06D6-\u06ED\u0640]")
+SSML_RE = re.compile(r"<[^>]+>")
+TRAILING_SHORT_VOWEL_BEFORE_PUNCT_RE = re.compile(r"([^\u0627\u0649\s])[\u064E\u064F\u0650\u064C\u064D]+([،,.:؛!؟]+)$")
+TRAILING_SHORT_VOWEL_AT_END_RE = re.compile(r"([^\u0627\u0649\s])[\u064E\u064F\u0650\u064C\u064D]+$")
+
+VALID_ARCHETYPES = {
+    "hook-card",
+    "twist-card",
+    "book-card",
+    "author-quote",
+    "real-world-card",
+    "signature-outro",
+    "HookImpactScene",
+    "SplitPhilosophyScene",
+    "RealityTensionScene",
+    "QuestionCardScene",
+    "PracticalBlueprintScene",
+    "LoopTakeawayScene",
+}
+
+VALID_EMOTIONS = {
+    "hook",
+    "tension",
+    "philosophy",
+    "revelation",
+    "calm",
+    "action",
+    "takeaway",
+    "loop",
+}
+
+VALID_SFX = {
+    "paper-tear",
+    "page-flip",
+    "whip-pan",
+    "pen-scratch",
+    "clock-tick",
+    "heartbeat",
+    "bass-boom",
+    "riser",
+    "camera-click",
+    "chime-gold",
+    "whoosh-soft",
+    "ambient-drone",
+}
+
+VALID_MOTIFS = {
+    "bust",
+    "watch",
+    "hourglass",
+    "compass",
+    "scale",
+    "book",
+    "chess",
+    "handshake",
+    "pen",
+    "brain",
+    "pillar",
+    "lantern",
+    "key",
+    "crown",
+    "scroll",
+    "ship",
+    "mirror",
+    "mountain",
+    "eye",
+    "heart",
+}
+
+
+def strip_diacritics(text: str) -> str:
+    return DIACRITICS_RE.sub("", text or "")
+
+
+def strip_ssml(text: str) -> str:
+    return re.sub(r"\s+", " ", SSML_RE.sub(" ", text or "")).strip()
+
+
+def clean_label(text: Optional[str]) -> str:
+    return re.sub(r"\s+", " ", strip_diacritics(strip_ssml(text or ""))).strip()
+
+
+def normalize_arabic(token: str) -> str:
+    t = strip_diacritics(token)
+    t = re.sub(r"[أإآ]", "ا", t)
+    t = t.replace("ة", "ه").replace("ى", "ي")
+    t = re.sub(r"""[.,،؛:!؟"'«»()\-—–…]""", "", t)
+    return t.strip()
+
+
+def apply_sukoon_pause_rule(spoken_text: str) -> str:
+    """
+    Enforces الوقف على السكون: removes trailing short vowel haraka before punctuation or
+    at the end of an utterance (while keeping tanween fath on alif like معروفاً / شيئاً intact).
+    """
+    tokens = strip_ssml(spoken_text).split()
+    out: List[str] = []
+    for idx, tok in enumerate(tokens):
+        is_last = idx == len(tokens) - 1
+        if re.search(r"[،,.:؛!؟]+$", tok):
+            tok = TRAILING_SHORT_VOWEL_BEFORE_PUNCT_RE.sub(r"\1\2", tok)
+        elif is_last:
+            tok = TRAILING_SHORT_VOWEL_AT_END_RE.sub(r"\1", tok)
+        out.append(tok)
+    return " ".join(out)
+
+
+def enforce_word_parity(display_text: str, spoken_text: str) -> Tuple[str, str]:
+    """
+    Guarantees exact 1-to-1 word count and word order parity between clean displayText
+    and lightly vocalized spokenText so faster-whisper & LiveWordHighlighter align 1:1.
+    """
+    clean_spoken = apply_sukoon_pause_rule(spoken_text)
+    clean_display = re.sub(r"\s+", " ", strip_diacritics(strip_ssml(display_text))).strip()
+
+    if not clean_spoken and clean_display:
+        clean_spoken = clean_display
+    if not clean_display and clean_spoken:
+        clean_display = strip_diacritics(clean_spoken)
+
+    spoken_tokens = clean_spoken.split()
+    display_tokens = clean_display.split()
+
+    if len(spoken_tokens) == len(display_tokens) and len(spoken_tokens) > 0:
+        # Ensure normalized tokens match 1:1; if any token diverged, sync from spoken token cleanly
+        reconciled_display: List[str] = []
+        for d_tok, s_tok in zip(display_tokens, spoken_tokens):
+            if normalize_arabic(d_tok) == normalize_arabic(s_tok):
+                reconciled_display.append(strip_diacritics(d_tok))
+            else:
+                reconciled_display.append(strip_diacritics(s_tok))
+        return " ".join(reconciled_display), " ".join(spoken_tokens)
+
+    # Reconstruct displayText directly from spoken_tokens preserving natural display punctuation
+    reconciled = [strip_diacritics(tok) for tok in spoken_tokens]
+    return " ".join(reconciled), " ".join(spoken_tokens)
+
+
+def compute_scene_plan(platform: str, target_duration_sec: int) -> Tuple[int, int]:
+    """Returns (target_scenes, target_total_words) scaled cleanly to platform and duration."""
+    dur = max(15, min(600, int(target_duration_sec)))
+    words_per_sec = 2.25
+    target_words = max(32, int(round(dur * words_per_sec)))
+
+    if platform == "youtube":
+        if dur >= 150:
+            scenes = max(16, min(22, int(round(dur / 16))))
+        else:
+            scenes = max(6, min(15, int(round(dur / 12))))
+    else:
+        if dur <= 35:
+            scenes = 5
+        elif dur <= 50:
+            scenes = 6
+        else:
+            scenes = max(5, min(8, int(round(dur / 8))))
+
+    return scenes, target_words
+
+
+def build_prompt(user_prompt: str, platform: str, target_duration_sec: int, slug: str) -> str:
+    scene_count, total_words = compute_scene_plan(platform, target_duration_sec)
+    words_per_scene = max(10, int(round(total_words / scene_count)))
+    is_youtube = platform == "youtube"
+    chapter_count = 4 if scene_count <= 18 else 5
+
+    archetype_guide = (
+        "Use a rich documentary mix of archetypes across scenes: "
+        "'hook-card' (Scene01), 'book-card', 'author-quote', 'SplitPhilosophyScene', "
+        "'RealityTensionScene', 'QuestionCardScene', 'twist-card', 'PracticalBlueprintScene', "
+        "'real-world-card', and end the final scene with 'signature-outro'."
+    )
+
+    chapter_instruction = (
+        f"""
+- Because platform='youtube', structure the {scene_count} scenes into {chapter_count} cohesive documentary chapters!
+- Every scene MUST include `"chapterNumber"` (1..{chapter_count}) and `"chapterTitle"` (clean bold Arabic chapter name, 2-5 words, ZERO diacritics), and mark the first scene of each chapter with `"isChapterStart": true` (others `false`).
+- Include at least 3 `"kineticAccent"` moments across the video (`counter`, `timeline`, or `badge`).
+"""
+        if is_youtube
+        else """
+- Include 1-2 `"kineticAccent"` moments (`counter`, `timeline`, or `badge`) where numbers or progression add impact.
+"""
+    )
+
+    return f"""You are the Lead Director & Psychological Scriptwriter for "أَثَر" (@athar.doc), a cinematic Arabic editorial philosophy & psychology documentary studio.
+
+TASK:
+Create a complete production JSON script for the following topic/book/idea:
+"{user_prompt}"
+
+TARGET FORMAT:
+- slug: "{slug}"
+- platform: "{platform}" ({'16:9 YouTube deep-dive multi-chapter documentary' if is_youtube else '9:16 TikTok/Reels viral documentary'})
+- target_duration_sec: {target_duration_sec} seconds
+- exact scene count: {scene_count} scenes (Scene01 .. Scene{scene_count:02d})
+- total Arabic narration words across all scenes: ~{total_words} words (~{words_per_scene} words per scene)
+
+NON-NEGOTIABLE ARABIC & ALIGNMENT RULES:
+1. EXACT 1:1 WORD PARITY: In EVERY scene, `displayText` and `spokenText` MUST contain the EXACT SAME Arabic words in the EXACT SAME order! They must differ ONLY by Tashkeel/diacritics. NEVER put `<break/>` tags, never omit words, never summarize, never reorder words between `displayText` and `spokenText`.
+2. CLEAN DISPLAY TEXT: `displayText`, `title`, `cover_headline`, `caption`, `pinned_comment`, and all card labels (`bookTitle`, `authorName`, `hookHeadline`, `quoteText`, `stampText`, `secondaryText`, `steps`, `chapterTitle`) MUST have ZERO cluttered diacritics/Tashkeel so Arabic typography renders razor-sharp.
+3. LIGHT VOCALIZATION & SUKOON STOPS IN `spokenText`: Give `spokenText` light, accurate vocalization (Tashkeel on key verbs/ambiguous words) and strictly follow `الوقف على السكون` (never place a short vowel haraka on the final letter before a comma, period, question mark, or end of sentence; keep tanween fath on alif like `معروفاً`, `شيئاً` when grammatically natural).
+4. PSYCHOLOGICAL HOOK & ZEIGARNIK LOOP:
+   - Scene01 MUST open with an irresistible counter-intuitive psychological hook (`archetype: "hook-card"`, `emotion: "hook"`, `sfxCue: "bass-boom"`).
+   - Final scene MUST deliver a complete, unforgettable closing insight (`archetype: "signature-outro"`, `emotion: "takeaway"`, `sfxCue: "chime-gold"` or `"bass-boom"`, `assets: []`) — NEVER end on a cut-off sentence.
+   - Reserve `sfxCue: "bass-boom"` ONLY for Scene01 and optionally the final scene; other scenes use `"chime-gold"`, `"paper-tear"`, `"page-flip"`, `"clock-tick"`, `"heartbeat"`, or `"pen-scratch"`.
+5. VISUALS & ARCHETYPE FIELDS:
+   - {archetype_guide}
+   - Each scene (except `signature-outro`) MUST define 1-2 items in `assets` with:
+     `id` (kebab-case ASCII), `filename` (`<id>.png`), `prompt` (concise English 19th-century archival ink engraving description), `type` (`"cutout"`), `motif` (choose strictly from: `bust`, `watch`, `hourglass`, `compass`, `scale`, `book`, `chess`, `handshake`, `pen`, `brain`, `pillar`, `lantern`, `key`, `crown`, `scroll`, `ship`, `mirror`, `mountain`, `eye`, `heart`).
+   - Provide relevant archetype fields when appropriate:
+     * `hook-card`: `hookHeadline` (3-6 Arabic words), `stampText`, `strikeWord` (or `clockLabel`)
+     * `book-card`: `bookTitle`, `bookSubtitle`, `stampText`
+     * `author-quote`: `authorName`, `authorRole`, `dossierTag`, `quoteText` (2 short lines separated by `\n`), `highlightPhrase`
+     * `twist-card`: `stampText`, `quoteText` (prefix), `strikeWord` (single word/short phrase in displayText), `secondaryText` (reveal subline)
+     * `real-world-card`: `stampText`, `fieldNoteLabel`, `fieldNoteAction`
+     * `PracticalBlueprintScene`: `steps` (array of 3 concise actionable Arabic bullets)
+   - `annotations`: keep empty `[]` on most scenes; use at most 2 intentional annotations total across the video (`circle` or `cross-out`).
+   - `highlightWords`: array of 2-4 exact words copied verbatim from `displayText`.
+{chapter_instruction}
+6. PUBLISHING KIT:
+   - `title`: crisp Arabic episode title (4-8 words, ZERO diacritics)
+   - `cover_headline`: ultra-punchy 3-5 word cover headline for thumbnail (ZERO diacritics)
+   - `subtitle`: 1 crisp Arabic subtitle sentence (ZERO diacritics)
+   - `caption`: engaging Arabic post description + 5-7 relevant Arabic hashtags (`#أثر ...`)
+   - `pinned_comment`: engaging Arabic discussion question for comments
+
+OUTPUT STRICTLY VALID JSON MATCHING THIS SCHEMA (NO markdown fences, NO commentary):
+{{
+  "title": "...",
+  "cover_headline": "...",
+  "subtitle": "...",
+  "caption": "...",
+  "pinned_comment": "...",
+  "hashtags": ["#أثر", "..."],
+  "coverPrompt": "concise English prompt for main archival engraving hero cutout",
+  "scenes": [
+    {{
+      "id": "Scene01",
+      "archetype": "hook-card",
+      "chapterNumber": 1,
+      "chapterTitle": "...",
+      "isChapterStart": true,
+      "displayText": "...",
+      "spokenText": "...",
+      "hookHeadline": "...",
+      "stampText": "...",
+      "secondaryText": "...",
+      "emotion": "hook",
+      "sfxCue": "bass-boom",
+      "highlightWords": ["...", "..."],
+      "estimatedDurationSec": 5.0,
+      "assets": [
+        {{
+          "id": "hero-object",
+          "filename": "hero-object.png",
+          "prompt": "archival 19th-century ink engraving of ...",
+          "type": "cutout",
+          "motif": "hourglass"
+        }}
+      ],
+      "annotations": []
+    }}
+  ]
+}}"""
+
+
+def call_gemini_flash(prompt: str, api_key: str) -> Dict[str, Any]:
+    url = (
+        "https://generativelanguage.googleapis.com/v1beta/models/"
+        f"gemini-2.5-flash:generateContent?key={api_key}"
+    )
+    body = {
+        "contents": [{"parts": [{"text": prompt}]}],
+        "generationConfig": {
+            "responseMimeType": "application/json",
+            "temperature": 0.65,
+        },
+    }
+    payload = json.dumps(body, ensure_ascii=False).encode("utf-8")
+
+    last_err: Optional[Exception] = None
+    for attempt in range(1, 4):
+        req = urllib.request.Request(
+            url,
+            data=payload,
+            headers={"Content-Type": "application/json; charset=utf-8"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=90) as resp:
+                raw = resp.read().decode("utf-8")
+            parsed = json.loads(raw)
+            text = (
+                parsed.get("candidates", [{}])[0]
+                .get("content", {})
+                .get("parts", [{}])[0]
+                .get("text", "")
+            ).strip()
+            if text.startswith("```"):
+                text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.DOTALL).strip()
+            return json.loads(text)
+        except urllib.error.HTTPError as exc:
+            err_body = exc.read().decode("utf-8", errors="replace")
+            last_err = RuntimeError(f"Gemini HTTP {exc.code}: {err_body[:600]}")
+            if exc.code in (429, 500, 502, 503, 504) and attempt < 3:
+                time.sleep(2.5 * attempt)
+                continue
+            raise last_err
+        except Exception as exc:
+            last_err = exc
+            if attempt < 3:
+                time.sleep(2.0 * attempt)
+                continue
+            raise
+
+    raise last_err or RuntimeError("Gemini generation failed")
+
+
+def pick_highlight_words(display_text: str, candidate_words: Any) -> List[str]:
+    tokens = display_text.split()
+    if not tokens:
+        return []
+
+    picked: List[str] = []
+    if isinstance(candidate_words, list):
+        for cand in candidate_words:
+            cand_norm = normalize_arabic(str(cand))
+            if not cand_norm:
+                continue
+            for tok in tokens:
+                if normalize_arabic(tok) == cand_norm and tok not in picked:
+                    picked.append(tok)
+                    break
+
+    if len(picked) >= 2:
+        return picked[:4]
+
+    # Pick strong content tokens (> 3 chars) evenly across scene
+    long_tokens = [t for t in tokens if len(normalize_arabic(t)) >= 4]
+    source = long_tokens if len(long_tokens) >= 2 else tokens
+    for idx in range(len(source)):
+        if len(picked) >= 3:
+            break
+        if source[idx] not in picked:
+            picked.append(source[idx])
+    return picked[:4]
+
+
+def sanitize_asset_id(raw_id: str, fallback: str) -> str:
+    cleaned = re.sub(r"[^a-z0-9-]+", "-", (raw_id or "").lower()).strip("-")
+    return cleaned or fallback
+
+
+def postprocess_director_output(
+    raw: Dict[str, Any],
+    slug: str,
+    platform: str,
+    target_duration_sec: int,
+    user_prompt: str,
+) -> Dict[str, Any]:
+    title = clean_label(raw.get("title")) or clean_label(user_prompt)[:60] or "حلقة أثر"
+    cover_headline = clean_label(raw.get("cover_headline")) or title
+    cover_headline_words = cover_headline.split()
+    if len(cover_headline_words) > 7:
+        cover_headline = " ".join(cover_headline_words[:6])
+
+    subtitle = clean_label(raw.get("subtitle"))
+    caption_raw = clean_label(raw.get("caption"))
+    hashtags_raw = raw.get("hashtags") if isinstance(raw.get("hashtags"), list) else []
+    hashtags = [
+        clean_label(str(h)) if str(h).startswith("#") else f"#{clean_label(str(h)).replace(' ', '_')}"
+        for h in hashtags_raw
+        if clean_label(str(h))
+    ]
+    if "#أثر" not in hashtags:
+        hashtags.insert(0, "#أثر")
+
+    caption = caption_raw
+    if hashtags:
+        missing_tags = [t for t in hashtags if t not in caption]
+        if missing_tags:
+            caption = f"{caption}\n\n{' '.join(missing_tags)}".strip()
+
+    pinned_comment = clean_label(raw.get("pinned_comment")) or "ما رأيك في هذه الفكرة؟ شاركنا في التعليقات."
+
+    raw_scenes = raw.get("scenes")
+    if not isinstance(raw_scenes, list) or len(raw_scenes) == 0:
+        raise ValueError("Gemini output contained no valid 'scenes' array.")
+
+    scenes: List[Dict[str, Any]] = []
+    total_annotations = 0
+    seen_filenames = set()
+    first_cutout_filename: Optional[str] = None
+    prev_chapter = ""
+
+    raw_words_total = 0
+    prelim_scenes: List[Dict[str, Any]] = []
+
+    for idx, sc in enumerate(raw_scenes):
+        if not isinstance(sc, dict):
+            continue
+        scene_id = f"Scene{idx + 1:02d}"
+        display_raw = str(sc.get("displayText") or sc.get("spokenText") or "").strip()
+        spoken_raw = str(sc.get("spokenText") or sc.get("displayText") or "").strip()
+        display_text, spoken_text = enforce_word_parity(display_raw, spoken_raw)
+        if not display_text:
+            continue
+
+        is_first = idx == 0
+        is_last = idx == len(raw_scenes) - 1
+
+        archetype = str(sc.get("archetype") or "").strip()
+        if archetype not in VALID_ARCHETYPES:
+            archetype = "hook-card" if is_first else ("signature-outro" if is_last else "SplitPhilosophyScene")
+        if is_first and archetype == "signature-outro":
+            archetype = "hook-card"
+        if is_last and archetype not in ("signature-outro", "SignatureOutroScene", "LoopTakeawayScene"):
+            archetype = "signature-outro"
+
+        emotion = str(sc.get("emotion") or "").strip().lower()
+        if emotion not in VALID_EMOTIONS:
+            emotion = "hook" if is_first else ("takeaway" if is_last else "philosophy")
+
+        sfx_cue = str(sc.get("sfxCue") or "").strip()
+        if sfx_cue not in VALID_SFX:
+            sfx_cue = "bass-boom" if is_first else ("chime-gold" if is_last else "page-flip")
+        if sfx_cue == "bass-boom" and not is_first and not is_last:
+            sfx_cue = "chime-gold"
+
+        assets_out: List[Dict[str, Any]] = []
+        if archetype not in ("signature-outro", "SignatureOutroScene"):
+            raw_assets = sc.get("assets") if isinstance(sc.get("assets"), list) else []
+            for a_idx, a in enumerate(raw_assets[:2]):
+                if not isinstance(a, dict):
+                    continue
+                aid = sanitize_asset_id(str(a.get("id") or ""), f"scene{idx + 1:02d}-asset-{a_idx + 1}")
+                fname = str(a.get("filename") or f"{aid}.png").strip()
+                if not fname.endswith(".png"):
+                    fname = f"{aid}.png"
+                if fname in seen_filenames:
+                    fname = f"{scene_id.lower()}-{fname}"
+                seen_filenames.add(fname)
+                motif = str(a.get("motif") or "bust").strip().lower()
+                if motif not in VALID_MOTIFS:
+                    motif = "bust"
+                atype = "backdrop" if a.get("type") == "backdrop" else "cutout"
+                if atype == "cutout" and first_cutout_filename is None:
+                    first_cutout_filename = fname
+                assets_out.append(
+                    {
+                        "id": aid,
+                        "filename": fname,
+                        "prompt": str(a.get("prompt") or f"archival 19th-century ink engraving of {motif}").strip(),
+                        "type": atype,
+                        "motif": motif,
+                        **({"tint": a["tint"]} if a.get("tint") in ("obsidian", "gold", "crimson", "parchment", "monochrome") else {}),
+                        **({"bottomFeather": True} if a.get("bottomFeather") or motif in ("bust", "pillar") else {}),
+                    }
+                )
+            if not assets_out:
+                default_motif = "watch" if is_first else ("book" if "book" in archetype.lower() else "bust")
+                fname = f"{scene_id.lower()}-{default_motif}.png"
+                seen_filenames.add(fname)
+                if first_cutout_filename is None:
+                    first_cutout_filename = fname
+                assets_out.append(
+                    {
+                        "id": f"{scene_id.lower()}-{default_motif}",
+                        "filename": fname,
+                        "prompt": f"archival 19th-century ink engraving of {default_motif}",
+                        "type": "cutout",
+                        "motif": default_motif,
+                    }
+                )
+
+        annotations_out: List[Dict[str, Any]] = []
+        raw_anns = sc.get("annotations") if isinstance(sc.get("annotations"), list) else []
+        for ann in raw_anns[:1]:
+            if total_annotations >= 2 or not isinstance(ann, dict):
+                break
+            atype = str(ann.get("type") or "")
+            if atype in ("circle", "underline", "cross-out", "bracket"):
+                annotations_out.append(
+                    {
+                        "type": atype,
+                        "color": ann.get("color") or "crimson",
+                        "atProgress": float(ann.get("atProgress") or 0.28),
+                        "strokeWidth": 7,
+                        "insetPct": 11,
+                    }
+                )
+                total_annotations += 1
+
+        word_count = max(1, len(display_text.split()))
+        raw_words_total += word_count
+
+        scene_obj: Dict[str, Any] = {
+            "id": scene_id,
+            "archetype": archetype,
+            "displayText": display_text,
+            "spokenText": spoken_text,
+            "emotion": emotion,
+            "sfxCue": sfx_cue,
+            "highlightWords": pick_highlight_words(display_text, sc.get("highlightWords")),
+            "assets": assets_out,
+            "annotations": annotations_out,
+            "_wordCount": word_count,
+        }
+
+        # Clean optional card/editorial fields
+        for str_key in (
+            "secondaryText",
+            "bookTitle",
+            "bookSubtitle",
+            "authorName",
+            "authorRole",
+            "quoteText",
+            "highlightPhrase",
+            "highlightCuePhrase",
+            "line2CuePhrase",
+            "hookHeadline",
+            "stampText",
+            "dossierTag",
+            "fieldNoteLabel",
+            "fieldNoteAction",
+            "strikeWord",
+            "clockLabel",
+            "illustrationCuePhrase",
+            "checkmarkCuePhrase",
+        ):
+            val = sc.get(str_key)
+            if isinstance(val, str) and val.strip():
+                if str_key == "quoteText":
+                    lines = [clean_label(l) for l in val.splitlines() if clean_label(l)]
+                    scene_obj[str_key] = "\n".join(lines[:2])
+                else:
+                    scene_obj[str_key] = clean_label(val)
+
+        if sc.get("highlighterColor") in ("crimson", "gold"):
+            scene_obj["highlighterColor"] = sc["highlighterColor"]
+
+        if isinstance(sc.get("steps"), list) and sc["steps"]:
+            cleaned_steps = [clean_label(str(s)) for s in sc["steps"] if clean_label(str(s))]
+            if cleaned_steps:
+                scene_obj["steps"] = cleaned_steps[:3]
+
+        ka = sc.get("kineticAccent")
+        if isinstance(ka, dict) and ka.get("type") in ("counter", "timeline", "badge"):
+            ka_clean: Dict[str, Any] = {"type": ka["type"]}
+            if ka.get("label"):
+                ka_clean["label"] = clean_label(str(ka["label"]))
+            if ka.get("from") is not None:
+                ka_clean["from"] = int(ka["from"])
+            if ka.get("to") is not None:
+                ka_clean["to"] = int(ka["to"])
+            if ka.get("prefix"):
+                ka_clean["prefix"] = str(ka["prefix"])
+            if ka.get("suffix"):
+                ka_clean["suffix"] = str(ka["suffix"])
+            if isinstance(ka.get("ticks"), list):
+                ka_clean["ticks"] = [clean_label(str(t)) for t in ka["ticks"][:4]]
+            ka_clean["atProgress"] = float(ka.get("atProgress") or 0.25)
+            scene_obj["kineticAccent"] = ka_clean
+
+        if platform == "youtube":
+            ch_title = clean_label(sc.get("chapterTitle")) or prev_chapter or "مدخل الفكرة"
+            ch_num = sc.get("chapterNumber")
+            is_ch_start = bool(sc.get("isChapterStart")) or (ch_title != prev_chapter) or is_first
+            if ch_title != prev_chapter or is_first:
+                prev_chapter = ch_title
+            scene_obj["chapterTitle"] = ch_title
+            if isinstance(ch_num, int) and ch_num > 0:
+                scene_obj["chapterNumber"] = ch_num
+            scene_obj["isChapterStart"] = is_ch_start
+
+        prelim_scenes.append(scene_obj)
+
+    if not prelim_scenes:
+        raise ValueError("No valid scenes remained after post-processing.")
+
+    # Scale estimatedDurationSec proportionally to target_duration_sec
+    for sc in prelim_scenes:
+        wc = sc.pop("_wordCount", 10)
+        sc["estimatedDurationSec"] = round(max(2.6, (wc / max(1, raw_words_total)) * target_duration_sec), 2)
+        scenes.append(sc)
+
+    cover_asset = "cover-hero.png" if raw.get("coverPrompt") else (first_cutout_filename or "cover-hero.png")
+    cover_prompt = str(raw.get("coverPrompt") or "").strip() or (
+        scenes[0]["assets"][0]["prompt"] if scenes[0].get("assets") else "archival 19th-century ink engraving bust of classical philosopher"
+    )
+
+    script_json: Dict[str, Any] = {
+        "slug": slug,
+        "platform": platform,
+        "targetDurationSec": int(target_duration_sec),
+        "title": title,
+        "coverHeadline": cover_headline,
+        "subtitle": subtitle or clean_label(scenes[0]["displayText"]),
+        "voice": "ar-JO-TaimNeural",
+        "coverPrompt": cover_prompt,
+        "coverAsset": cover_asset,
+        "postKit": {
+            "caption": caption_raw or caption,
+            "hashtags": hashtags,
+            "pinnedComment": pinned_comment,
+        },
+        "scenes": scenes,
+    }
+
+    return {
+        "title": title,
+        "cover_headline": cover_headline,
+        "caption": caption,
+        "pinned_comment": pinned_comment,
+        "script_json": script_json,
+    }
+
+
+def write_post_kit(out_dir: Path, slug: str, meta: Dict[str, Any]) -> None:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    post_path = out_dir / f"{slug}-post.txt"
+    content = (
+        f"TITLE:\n{meta['title']}\n\n"
+        f"COVER HEADLINE:\n{meta['cover_headline']}\n\n"
+        f"CAPTION:\n{meta['caption']}\n\n"
+        f"PINNED COMMENT:\n{meta['pinned_comment']}\n"
+    )
+    post_path.write_text(content, encoding="utf-8")
+
+
+def sync_existing_episode(ep: Dict[str, Any], out_script_path: Path, out_meta_path: Optional[Path]) -> None:
+    """
+    Validates & writes `src/videos/<slug>/script.json` and `out/<slug>-post.txt` from
+    an existing Supabase episode row (after mobile script review/editing).
+    """
+    slug = str(ep.get("slug") or out_script_path.parent.name).strip()
+    platform = str(ep.get("platform") or "tiktok").strip().lower()
+    if platform not in ("tiktok", "youtube"):
+        platform = "tiktok"
+    duration = int(ep.get("target_duration_sec") or 30)
+
+    script_json = ep.get("script_json")
+    if not isinstance(script_json, dict) or not isinstance(script_json.get("scenes"), list) or not script_json["scenes"]:
+        raise ValueError("Episode has no valid script_json.scenes to render.")
+
+    title = clean_label(ep.get("title") or script_json.get("title")) or "حلقة أثر"
+    cover_headline = clean_label(ep.get("cover_headline") or script_json.get("coverHeadline")) or title
+    caption = clean_label(ep.get("caption") or (script_json.get("postKit") or {}).get("caption"))
+    pinned_comment = clean_label(ep.get("pinned_comment") or (script_json.get("postKit") or {}).get("pinnedComment"))
+
+    script_json["slug"] = slug
+    script_json["platform"] = platform
+    script_json["targetDurationSec"] = duration
+    script_json["title"] = title
+    script_json["coverHeadline"] = cover_headline
+
+    post_kit = script_json.get("postKit")
+    if not isinstance(post_kit, dict):
+        post_kit = {}
+    if caption:
+        post_kit["caption"] = caption
+    if pinned_comment:
+        post_kit["pinnedComment"] = pinned_comment
+    if not isinstance(post_kit.get("hashtags"), list) or not post_kit["hashtags"]:
+        post_kit["hashtags"] = ["#أثر"]
+    script_json["postKit"] = post_kit
+
+    for sc in script_json["scenes"]:
+        d_txt = str(sc.get("displayText") or sc.get("spokenText") or "")
+        s_txt = str(sc.get("spokenText") or sc.get("displayText") or "")
+        d_clean, s_clean = enforce_word_parity(d_txt, s_txt)
+        sc["displayText"] = d_clean
+        sc["spokenText"] = s_clean
+        sc["highlightWords"] = pick_highlight_words(d_clean, sc.get("highlightWords"))
+
+    out_script_path.parent.mkdir(parents=True, exist_ok=True)
+    out_script_path.write_text(
+        json.dumps(script_json, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+    meta = {
+        "title": title,
+        "cover_headline": cover_headline,
+        "caption": caption or post_kit.get("caption", ""),
+        "pinned_comment": pinned_comment or post_kit.get("pinnedComment", ""),
+        "script_json": script_json,
+    }
+    write_post_kit(Path("out"), slug, meta)
+    if out_meta_path:
+        out_meta_path.parent.mkdir(parents=True, exist_ok=True)
+        out_meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def write_remotion_props(slug: str, script_path: Path, timings_path: Path, out_props_path: Path) -> None:
+    script = json.loads(script_path.read_text(encoding="utf-8"))
+    timings = json.loads(timings_path.read_text(encoding="utf-8")) if timings_path.is_file() else {}
+    props = {
+        "slug": slug,
+        "platform": script.get("platform", "tiktok"),
+        "targetDurationSec": script.get("targetDurationSec", 30),
+        "coverHeadline": script.get("coverHeadline") or script.get("title") or "",
+        "script": script,
+        "timings": timings,
+    }
+    out_props_path.parent.mkdir(parents=True, exist_ok=True)
+    out_props_path.write_text(json.dumps(props, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def parse_args() -> argparse.Namespace:
+    p = argparse.ArgumentParser(description="Generate Athar Studio script.json via Gemini 2.5 Flash")
+    p.add_argument("--episode-file", default="", help="Optional JSON file fetched from Supabase episodes table")
+    p.add_argument("--sync-existing", action="store_true", help="Sync existing script_json from --episode-file instead of calling Gemini")
+    p.add_argument("--write-props", default="", help="Write combined Remotion input props JSON from script.json + timings.json")
+    p.add_argument("--timings", default="", help="Path to timings.json when using --write-props")
+    p.add_argument("--prompt", default="", help="Episode prompt / book / idea")
+    p.add_argument("--platform", default="tiktok", choices=["tiktok", "youtube"])
+    p.add_argument("--duration", type=int, default=30, help="Target duration in seconds")
+    p.add_argument("--slug", default="", help="Episode slug")
+    p.add_argument("--out-script", default="", help="Path to write script.json")
+    p.add_argument("--out-meta", default="", help="Path to write full metadata + script_json JSON")
+    return p.parse_args()
+
+
+def main() -> None:
+    args = parse_args()
+
+    if args.write_props:
+        slug = args.slug.strip()
+        if not slug:
+            raise ValueError("--slug is required with --write-props")
+        script_p = Path(args.out_script) if args.out_script else Path("src") / "videos" / slug / "script.json"
+        timings_p = Path(args.timings) if args.timings else Path("src") / "videos" / slug / "timings.json"
+        write_remotion_props(slug, script_p, timings_p, Path(args.write_props))
+        print(f"[cloud-director] Wrote Remotion props -> {args.write_props}", flush=True)
+        return
+
+    if args.sync_existing:
+        if not args.episode_file:
+            raise ValueError("--episode-file is required with --sync-existing")
+        ep = json.loads(Path(args.episode_file).read_text(encoding="utf-8"))
+        slug = str(ep.get("slug") or args.slug).strip()
+        out_script_path = Path(args.out_script) if args.out_script else Path("src") / "videos" / slug / "script.json"
+        out_meta_path = Path(args.out_meta) if args.out_meta else None
+        sync_existing_episode(ep, out_script_path, out_meta_path)
+        print(f"[cloud-director] Synced existing episode '{slug}' -> {out_script_path}", flush=True)
+        return
+
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        raise RuntimeError("Missing GEMINI_API_KEY environment variable.")
+
+    prompt_text = args.prompt.strip()
+    platform = args.platform
+    duration = args.duration
+    slug = args.slug.strip()
+
+    if args.episode_file:
+        ep = json.loads(Path(args.episode_file).read_text(encoding="utf-8"))
+        prompt_text = str(ep.get("user_prompt") or prompt_text).strip()
+        platform = str(ep.get("platform") or platform).strip().lower()
+        if platform not in ("tiktok", "youtube"):
+            platform = "tiktok"
+        duration = int(ep.get("target_duration_sec") or duration)
+        slug = str(ep.get("slug") or slug).strip()
+
+    if not prompt_text:
+        raise ValueError("Episode prompt is empty.")
+    if not slug:
+        slug = f"athar-{int(time.time())}"
+
+    director_prompt = build_prompt(prompt_text, platform, duration, slug)
+    print(f"[cloud-director] Generating {platform} script ({duration}s) for '{slug}'...", flush=True)
+    raw = call_gemini_flash(director_prompt, api_key)
+    meta = postprocess_director_output(raw, slug, platform, duration, prompt_text)
+
+    out_script_path = Path(args.out_script) if args.out_script else Path("src") / "videos" / slug / "script.json"
+    out_script_path.parent.mkdir(parents=True, exist_ok=True)
+    out_script_path.write_text(
+        json.dumps(meta["script_json"], ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+    write_post_kit(Path("out"), slug, meta)
+
+    if args.out_meta:
+        meta_path = Path(args.out_meta)
+        meta_path.parent.mkdir(parents=True, exist_ok=True)
+        meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+    # Sanity check 1:1 parity summary
+    total_scenes = len(meta["script_json"]["scenes"])
+    mismatches = [
+        sc["id"]
+        for sc in meta["script_json"]["scenes"]
+        if len(sc["displayText"].split()) != len(sc["spokenText"].split())
+    ]
+    if mismatches:
+        raise RuntimeError(f"Word parity check failed on scenes: {mismatches}")
+
+    print(
+        f"[cloud-director] Generated '{meta['title']}' ({total_scenes} scenes, 1:1 word parity verified) -> {out_script_path}",
+        flush=True,
+    )
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as exc:
+        print(f"[cloud-director] Error: {exc}", file=sys.stderr, flush=True)
+        sys.exit(1)

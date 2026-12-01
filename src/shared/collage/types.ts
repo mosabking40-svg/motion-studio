@@ -1,3 +1,5 @@
+export type PlatformType = "tiktok" | "youtube";
+
 export type SceneEmotion =
   | "hook"
   | "tension"
@@ -148,6 +150,9 @@ export interface VideoSceneSpec {
   illustrationCuePhrase?: string;
   checkmarkCuePhrase?: string;
   microBeats?: MicroBeatSpec[];
+  chapterTitle?: string;
+  chapterNumber?: number;
+  isChapterStart?: boolean;
 }
 
 export interface ViralPostKit {
@@ -156,15 +161,25 @@ export interface ViralPostKit {
   pinnedComment: string;
 }
 
+export interface VideoChapterSpec {
+  index: number;
+  title: string;
+  startSceneId?: string;
+}
+
 export interface VideoScriptSpec {
   slug: string;
+  platform?: PlatformType;
+  targetDurationSec?: number;
   title: string;
+  coverHeadline?: string;
   subtitle?: string;
   voice?: string;
   voiceRate?: string;
   voicePitch?: string;
   coverPrompt?: string;
   coverAsset?: string;
+  chapters?: VideoChapterSpec[];
   postKit?: ViralPostKit;
   scenes: VideoSceneSpec[];
 }
@@ -205,12 +220,16 @@ export interface VideoTimings {
 
 export type UniversalVideoProps = {
   slug: string;
+  platform?: PlatformType;
+  targetDurationSec?: number;
   script: VideoScriptSpec;
   timings: VideoTimings;
 };
 
 export type CoverPosterProps = {
   slug: string;
+  platform?: PlatformType;
+  coverHeadline?: string;
   script: VideoScriptSpec;
   heroImagePath?: string;
 };

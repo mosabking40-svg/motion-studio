@@ -4,6 +4,7 @@ import { MyComposition } from "./Composition";
 import {
   CoverPoster,
   UniversalVideo,
+  calculateCoverMetadata,
   calculateUniversalMetadata,
   type VideoScriptSpec,
   type VideoTimings,
@@ -126,6 +127,35 @@ export const RemotionRoot: React.FC = () => {
         height={BRAND_CONFIG.canvas.height}
         defaultProps={{
           slug: "ben-franklin-effect",
+          script: benFranklinScript as VideoScriptSpec,
+        }}
+      />
+      <Composition
+        id="AtharFactoryVideo"
+        component={UniversalVideo}
+        durationInFrames={benFranklinTimings.totalFrames}
+        fps={BRAND_CONFIG.canvas.fps}
+        width={BRAND_CONFIG.canvas.width}
+        height={BRAND_CONFIG.canvas.height}
+        calculateMetadata={calculateUniversalMetadata}
+        defaultProps={{
+          slug: "ben-franklin-effect",
+          platform: "tiktok",
+          targetDurationSec: 30,
+          script: benFranklinScript as VideoScriptSpec,
+          timings: benFranklinTimings as VideoTimings,
+        }}
+      />
+      <Still
+        id="AtharCover"
+        component={CoverPoster}
+        width={BRAND_CONFIG.canvas.width}
+        height={BRAND_CONFIG.canvas.height}
+        calculateMetadata={calculateCoverMetadata}
+        defaultProps={{
+          slug: "ben-franklin-effect",
+          platform: "tiktok",
+          coverHeadline: benFranklinScript.title,
           script: benFranklinScript as VideoScriptSpec,
         }}
       />

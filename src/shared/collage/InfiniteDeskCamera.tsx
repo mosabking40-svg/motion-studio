@@ -5,6 +5,7 @@ import { createNoise2D } from "simplex-noise";
 import { BRAND_CONFIG } from "../../config/brand";
 import { RedThreadConnector } from "./RedThreadConnector";
 import { SceneRenderer, resolveSceneAssetPaths } from "./SceneArchetypes";
+import { YoutubeWidescreenScene } from "./YoutubeWidescreenScene";
 import type { DeskPosition, VideoSceneSpec, VideoTimings } from "./types";
 
 const AUTO_DESK_PRESETS: DeskPosition[] = [
@@ -18,7 +19,31 @@ const AUTO_DESK_PRESETS: DeskPosition[] = [
 
 const CHARCOAL_PAPER_BASE = "#141311";
 
-export const getSceneDeskPositions = (scenes: VideoSceneSpec[]): DeskPosition[] => {
+export const getSceneDeskPositions = (
+  scenes: VideoSceneSpec[],
+  isLandscape = false,
+): DeskPosition[] => {
+  if (isLandscape) {
+    return scenes.map((scene, idx) => {
+      if (scene.deskPosition) {
+        return {
+          x: scene.deskPosition.x,
+          y: scene.deskPosition.y,
+          rotation: scene.deskPosition.rotation ?? 0,
+          scale: scene.deskPosition.scale ?? 1,
+        };
+      }
+      const col = idx % 2 === 0 ? 1500 : 4050;
+      const row = 1400 + Math.floor(idx / 2) * 1550;
+      return {
+        x: col,
+        y: row,
+        rotation: idx % 2 === 0 ? -1.4 : 1.4,
+        scale: 1,
+      };
+    });
+  }
+
   return scenes.map((scene, idx) => {
     if (scene.deskPosition) {
       return {
@@ -187,26 +212,64 @@ export const InfiniteDeskCamera: React.FC<InfiniteDeskCameraProps> = ({
 }) => {
   const frame = useCurrentFrame();
   const { fps, width, height, durationInFrames } = useVideoConfig();
+  const isLandscape = width > height;
 
-  const nodes = useMemo(() => getSceneDeskPositions(scenes), [scenes]);
+  const nodes = useMemo(
+    () => getSceneDeskPositions(scenes, isLandscape),
+    [scenes, isLandscape],
+  );
   const sceneTimings = useMemo(() => {
     const map = new Map<string, (typeof timings.scenes)[number]>();
-    for (const s of timings.scenes) map.set(s.sceneId, s);
-    const defaultSpan = fps * 8;
+    for (const s of timings?.scenes ?? []) map.set(s.sceneId, s);
+    const totalEstimated = Math.max(
+      1,
+      scenes.reduce((sum, s) => sum + (s.estimatedDurationSec ?? 8), 0),
+    );
+    let cursorFrame = 0;
     return scenes.map((sc, idx) => {
       const found = map.get(sc.id);
       if (found) return found;
+      const weight = (sc.estimatedDurationSec ?? 8) / totalEstimated;
+      const startFrame = cursorFrame;
+      const endFrame =
+        idx === scenes.length - 1
+          ? durationInFrames
+          : Math.min(durationInFrames, Math.max(startFrame + 30, Math.round(startFrame + weight * durationInFrames)));
+      cursorFrame = endFrame;
       return {
         sceneId: sc.id,
-        startMs: idx * 8000,
-        endMs: (idx + 1) * 8000,
-        startFrame: idx * defaultSpan,
-        endFrame: (idx + 1) * defaultSpan,
-        durationFrames: defaultSpan,
+        startMs: Math.round((startFrame / Math.max(1, fps)) * 1000),
+        endMs: Math.round((endFrame / Math.max(1, fps)) * 1000),
+        startFrame,
+        endFrame,
+        durationFrames: Math.max(1, endFrame - startFrame),
         wordCount: sc.displayText.split(/\s+/).length,
       };
     });
-  }, [scenes, timings, fps]);
+  }, [scenes, timings, fps, durationInFrames]);
+
+  const chapterMeta = useMemo(() => {
+    let currentChapterNum = 0;
+    let prevTitle = "";
+    return scenes.map((sc, idx) => {
+      const rawTitle = (sc.chapterTitle || "").trim();
+      const explicitStart = Boolean(sc.isChapterStart);
+      const changedTitle = rawTitle.length > 0 && rawTitle !== prevTitle;
+      const isChapterStart =
+        explicitStart || changedTitle || (isLandscape && idx === 0 && rawTitle.length > 0);
+      if (isChapterStart) {
+        currentChapterNum = sc.chapterNumber ?? currentChapterNum + 1;
+      }
+      if (rawTitle) {
+        prevTitle = rawTitle;
+      }
+      return {
+        chapterNumber: sc.chapterNumber ?? (currentChapterNum > 0 ? currentChapterNum : undefined),
+        chapterTitle: rawTitle || prevTitle || undefined,
+        isChapterStart,
+      };
+    });
+  }, [scenes, isLandscape]);
 
   const sceneStarts = useMemo(
     () => sceneTimings.map((t) => t.startFrame),
@@ -308,6 +371,11 @@ export const InfiniteDeskCamera: React.FC<InfiniteDeskCameraProps> = ({
           const relLeft = pos.x - pose.x;
           const relTop = pos.y - pose.y;
 
+          const sceneDuration = isLastScene
+            ? Math.max(timing.durationFrames, durationInFrames - sequenceFrom)
+            : timing.durationFrames;
+          const chapterInfo = chapterMeta[idx];
+
           return (
             <div
               key={scene.id}
@@ -330,21 +398,34 @@ export const InfiniteDeskCamera: React.FC<InfiniteDeskCameraProps> = ({
                 layout="none"
                 name={scene.id}
               >
-                <SceneRenderer
-                  slug={slug}
-                  scene={scene}
-                  sceneIndex={idx}
-                  sceneStartFrame={sequenceFrom}
-                  sceneDurationFrames={
-                    isLastScene
-                      ? Math.max(timing.durationFrames, durationInFrames - sequenceFrom)
-                      : timing.durationFrames
-                  }
-                  sceneWords={sceneWords}
-                  resolvedAssets={resolvedAssets}
-                  driftX={pose.driftX}
-                  driftY={pose.driftY}
-                />
+                {isLandscape ? (
+                  <YoutubeWidescreenScene
+                    slug={slug}
+                    scene={scene}
+                    sceneIndex={idx}
+                    sceneStartFrame={sequenceFrom}
+                    sceneDurationFrames={sceneDuration}
+                    sceneWords={sceneWords}
+                    resolvedAssets={resolvedAssets}
+                    driftX={pose.driftX}
+                    driftY={pose.driftY}
+                    chapterNumber={chapterInfo?.chapterNumber}
+                    chapterTitle={chapterInfo?.chapterTitle}
+                    isChapterStart={chapterInfo?.isChapterStart}
+                  />
+                ) : (
+                  <SceneRenderer
+                    slug={slug}
+                    scene={scene}
+                    sceneIndex={idx}
+                    sceneStartFrame={sequenceFrom}
+                    sceneDurationFrames={sceneDuration}
+                    sceneWords={sceneWords}
+                    resolvedAssets={resolvedAssets}
+                    driftX={pose.driftX}
+                    driftY={pose.driftY}
+                  />
+                )}
               </Sequence>
             </div>
           );

@@ -1,8 +1,9 @@
 import React from "react";
-import { AbsoluteFill, Img, staticFile, useCurrentFrame } from "remotion";
+import { AbsoluteFill, Img, staticFile, useCurrentFrame, useVideoConfig } from "remotion";
 import { BRAND_CONFIG } from "../../config/brand";
 import { ARABIC_FONT_FAMILIES } from "./ArabicKineticText";
 import { PAPER_GRAIN_PNG_DATA_URI } from "./paperGrain";
+import { YOUTUBE_SAFE_ZONE } from "./SafeZoneBox";
 
 export interface FilmAtmosphereProps {
   /** Normalized 0..1 voice energy driving subtle ambient desk lamp flicker & halation */
@@ -20,6 +21,8 @@ export const FilmAtmosphere: React.FC<FilmAtmosphereProps> = ({
   grainStrength = 1,
 }) => {
   const frame = useCurrentFrame();
+  const { width, height } = useVideoConfig();
+  const isLandscape = width > height;
 
   const step = BRAND_CONFIG.canvas.stopMotionStep;
   const steppedTick = Math.floor(frame / step);
@@ -30,10 +33,12 @@ export const FilmAtmosphere: React.FC<FilmAtmosphereProps> = ({
   const grainOpacity = (0.065 + Math.sin(steppedTick * 1.9) * 0.015) * grainStrength;
 
   // Periodic subtle vertical celluloid scratch lines
+  const scratchMargin = Math.round(width * 0.12);
+  const scratchSpan = Math.max(200, Math.round(width * 0.76));
   const showScratchA = steppedTick % 7 === 0 || steppedTick % 11 === 0;
-  const scratchAX = 160 + ((steppedTick * 173) % 760);
+  const scratchAX = scratchMargin + ((steppedTick * 173) % scratchSpan);
   const showScratchB = steppedTick % 13 === 0;
-  const scratchBX = 120 + ((steppedTick * 241) % 840);
+  const scratchBX = scratchMargin + ((steppedTick * 241) % scratchSpan);
 
   // Voice-reactive ambient desk lamp flicker & warm halation bloom
   const lampPulse = 0.07 + voiceEnergy * 0.12 + Math.sin(steppedTick * 0.7) * 0.015;
@@ -107,8 +112,8 @@ export const FilmAtmosphere: React.FC<FilmAtmosphereProps> = ({
           lang="ar"
           style={{
             position: "absolute",
-            top: Math.max(200, tiktokSafeZone.top + 50),
-            left: tiktokSafeZone.left + 6,
+            top: isLandscape ? YOUTUBE_SAFE_ZONE.top : Math.max(200, tiktokSafeZone.top + 50),
+            left: isLandscape ? YOUTUBE_SAFE_ZONE.left : tiktokSafeZone.left + 6,
             display: "inline-flex",
             alignItems: "center",
             gap: 8,

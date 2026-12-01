@@ -2,26 +2,30 @@ import React from "react";
 import { interpolate, useCurrentFrame, useVideoConfig } from "remotion";
 import { BRAND_CONFIG } from "../../config/brand";
 import { ARABIC_FONT_FAMILIES } from "./ArabicKineticText";
-import type { SceneTiming } from "./types";
+import { YOUTUBE_SAFE_ZONE } from "./SafeZoneBox";
+import type { SceneTiming, VideoSceneSpec } from "./types";
 
 export interface ProgressWhisperBarProps {
   sceneTimings: SceneTiming[];
   totalScenes: number;
   outroTailFrames?: number;
+  scenes?: VideoSceneSpec[];
 }
 
 /**
  * Subtle Sunk-Cost Progress Whisper Bar:
  * Ultra-thin 3px matte-gold progress bar + minimalist chapter indicator (e.g. 01 / 06)
- * anchored cleanly inside the top TikTok safe zone (top: 155px).
+ * anchored cleanly inside TikTok (top: 155px) or YouTube widescreen (top: 34px) safe bounds.
  */
 export const ProgressWhisperBar: React.FC<ProgressWhisperBarProps> = ({
   sceneTimings,
   totalScenes,
   outroTailFrames = 27,
+  scenes,
 }) => {
   const frame = useCurrentFrame();
-  const { fps, durationInFrames } = useVideoConfig();
+  const { fps, durationInFrames, width, height } = useVideoConfig();
+  const isLandscape = width > height;
   const { tiktokSafeZone } = BRAND_CONFIG;
 
   const activeEndFrame = Math.max(1, durationInFrames - Math.max(0, outroTailFrames));
@@ -67,25 +71,45 @@ export const ProgressWhisperBar: React.FC<ProgressWhisperBarProps> = ({
   const sceneNumber = Math.max(1, Math.min(safeTotal, activeIdx + 1));
   const currentLabel = String(sceneNumber).padStart(2, "0");
   const totalLabel = String(safeTotal).padStart(2, "0");
+  const activeChapterNum = isLandscape ? scenes?.[activeIdx]?.chapterNumber : undefined;
 
   return (
     <div
       style={{
         position: "absolute",
-        top: Math.max(155, tiktokSafeZone.top + 5),
-        left: tiktokSafeZone.left,
-        right: tiktokSafeZone.right,
+        top: isLandscape ? 32 : Math.max(155, tiktokSafeZone.top + 5),
+        left: isLandscape ? YOUTUBE_SAFE_ZONE.left : tiktokSafeZone.left,
+        right: isLandscape ? YOUTUBE_SAFE_ZONE.right : tiktokSafeZone.right,
         display: "flex",
         alignItems: "center",
         gap: 16,
-        padding: "7px 14px",
+        padding: isLandscape ? "8px 18px" : "7px 14px",
         borderRadius: 999,
-        backgroundColor: "rgba(14, 13, 12, 0.54)",
-        border: "1px solid rgba(201, 154, 46, 0.24)",
+        backgroundColor: "rgba(14, 13, 12, 0.58)",
+        border: "1px solid rgba(201, 154, 46, 0.28)",
         pointerEvents: "none",
         zIndex: 450,
       }}
     >
+      {activeChapterNum ? (
+        <div
+          dir="ltr"
+          style={{
+            fontFamily: ARABIC_FONT_FAMILIES.body,
+            fontSize: 18,
+            fontWeight: 700,
+            color: BRAND_CONFIG.palette.gold,
+            paddingRight: 12,
+            borderRight: "1px solid rgba(201, 154, 46, 0.35)",
+            whiteSpace: "nowrap",
+            flexShrink: 0,
+            fontVariantNumeric: "tabular-nums",
+          }}
+        >
+          CH {String(activeChapterNum).padStart(2, "0")}
+        </div>
+      ) : null}
+
       {/* Ultra-thin 3px matte-gold progress whisper bar */}
       <div
         style={{

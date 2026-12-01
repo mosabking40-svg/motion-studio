@@ -1,18 +1,21 @@
-name: Render Arabic TikTok Video
+name: Athar Studio Cloud Render
 
 on:
   workflow_dispatch:
     inputs:
-      slug:
-        description: "Video composition slug (e.g. ben-franklin-effect)"
+      episode_id:
+        description: "Supabase episode UUID (for Athar Studio)"
         required: true
-        default: "ben-franklin-effect"
         type: string
-      regenerate_assets:
-        description: "Regenerate voiceover and AI visual assets before rendering"
-        required: false
-        default: false
-        type: boolean
+      mode:
+        description: "Pipeline execution mode"
+        required: true
+        default: "full_auto"
+        type: choice
+        options:
+          - full_auto
+          - generate_script_only
+          - render_existing_script
   push:
     branches:
       - main
@@ -29,13 +32,62 @@ on:
       - ".npmrc"
 
 jobs:
+  generate-script:
+    name: Generate Episode Script (Fast)
+    if: github.event_name == 'workflow_dispatch' && inputs.mode == 'generate_script_only'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Generate script via Gemini 2.5 Flash & sync to Supabase
+        shell: bash
+        run: |
+          set -o pipefail
+          {
+            python scripts/supabase_sync.py fetch --episode-id "${{ inputs.episode_id }}" --out /tmp/episode.json
+            python scripts/cloud_director.py --episode-file /tmp/episode.json --out-meta /tmp/director-meta.json
+            python scripts/supabase_sync.py update \
+              --episode-id "${{ inputs.episode_id }}" \
+              --status script_ready \
+              --clear-error \
+              --meta-file /tmp/director-meta.json
+          } 2>&1 | tee /tmp/pipeline-error.log
+
+      - name: Mark episode failed in Supabase on error
+        if: failure()
+        shell: bash
+        run: |
+          if [ ! -s /tmp/pipeline-error.log ]; then
+            echo "Script generation failed. See run ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" > /tmp/pipeline-error.log
+          fi
+          python scripts/supabase_sync.py update \
+            --episode-id "${{ inputs.episode_id }}" \
+            --status failed \
+            --error-log-file /tmp/pipeline-error.log
+
   render:
     name: Render Video Artifact
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.mode != 'generate_script_only')
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 60
     env:
       COQUI_TOS_AGREED: "1"
       TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD: "1"
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
 
     steps:
       - name: Checkout repository
@@ -43,13 +95,46 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Auto-detect target video slug
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Resolve target episode or slug
         id: detect
         shell: bash
         run: |
+          set -o pipefail
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            SLUG="${{ inputs.slug }}"
-            SCRIPT_UPDATED="${{ inputs.regenerate_assets }}"
+            {
+              python scripts/supabase_sync.py fetch --episode-id "${{ inputs.episode_id }}" --out /tmp/episode.json
+              python scripts/supabase_sync.py update --episode-id "${{ inputs.episode_id }}" --status rendering --clear-error
+
+              SLUG="$(python -c "import json; print(json.load(open('/tmp/episode.json', encoding='utf-8'))['slug'])")"
+              PLATFORM="$(python -c "import json; print(json.load(open('/tmp/episode.json', encoding='utf-8')).get('platform') or 'tiktok')")"
+              HAS_SCENES="$(python -c "import json; sj=json.load(open('/tmp/episode.json', encoding='utf-8')).get('script_json') or {}; print('true' if isinstance(sj, dict) and len(sj.get('scenes') or []) > 0 else 'false')")"
+
+              if [ "${{ inputs.mode }}" = "full_auto" ] || [ "$HAS_SCENES" = "false" ]; then
+                python scripts/cloud_director.py \
+                  --episode-file /tmp/episode.json \
+                  --out-script "src/videos/${SLUG}/script.json" \
+                  --out-meta /tmp/director-meta.json
+                python scripts/supabase_sync.py update \
+                  --episode-id "${{ inputs.episode_id }}" \
+                  --status rendering \
+                  --meta-file /tmp/director-meta.json
+              else
+                python scripts/cloud_director.py \
+                  --episode-file /tmp/episode.json \
+                  --sync-existing \
+                  --out-script "src/videos/${SLUG}/script.json"
+              fi
+
+              echo "slug=${SLUG}" >> "$GITHUB_OUTPUT"
+              echo "platform=${PLATFORM}" >> "$GITHUB_OUTPUT"
+              echo "script_updated=true" >> "$GITHUB_OUTPUT"
+              echo "is_cloud=true" >> "$GITHUB_OUTPUT"
+            } 2>&1 | tee -a /tmp/pipeline-error.log
           else
             BEFORE="${{ github.event.before }}"
             if [ -n "$BEFORE" ] && [ "$BEFORE" != "0000000000000000000000000000000000000000" ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
@@ -68,7 +153,6 @@ jobs:
               SLUG="$(echo "$CHANGED_SCRIPT" | sed -E 's|^src/videos/([^/]+)/script\.json$|\1|')"
               SCRIPT_UPDATED="true"
             else
-              # Default push target for shared engine/script changes
               if [ -f "src/videos/ben-franklin-effect/script.json" ]; then
                 SLUG="ben-franklin-effect"
               else
@@ -92,16 +176,19 @@ jobs:
               fi
               SCRIPT_UPDATED="false"
             fi
-          fi
 
-          if [ -z "$SLUG" ] || [ ! -f "src/videos/${SLUG}/script.json" ]; then
-            echo "Could not resolve valid script.json for slug: '${SLUG}'" >&2
-            exit 1
-          fi
+            if [ -z "$SLUG" ] || [ ! -f "src/videos/${SLUG}/script.json" ]; then
+              echo "Could not resolve valid script.json for slug: '${SLUG}'" >&2
+              exit 1
+            fi
 
-          echo "slug=${SLUG}" >> "$GITHUB_OUTPUT"
-          echo "script_updated=${SCRIPT_UPDATED}" >> "$GITHUB_OUTPUT"
-          echo "Resolved slug=${SLUG}, script_updated=${SCRIPT_UPDATED}"
+            PLATFORM="$(python -c "import json; print(json.load(open('src/videos/${SLUG}/script.json', encoding='utf-8')).get('platform') or 'tiktok')")"
+            echo "slug=${SLUG}" >> "$GITHUB_OUTPUT"
+            echo "platform=${PLATFORM}" >> "$GITHUB_OUTPUT"
+            echo "script_updated=${SCRIPT_UPDATED}" >> "$GITHUB_OUTPUT"
+            echo "is_cloud=false" >> "$GITHUB_OUTPUT"
+            echo "Resolved slug=${SLUG}, platform=${PLATFORM}, script_updated=${SCRIPT_UPDATED}"
+          fi
 
       - name: Setup Node.js 20
         uses: actions/setup-node@v4
@@ -112,12 +199,7 @@ jobs:
       - name: Install dependencies
         env:
           npm_config_onnxruntime_node_install_cuda: skip
-        run: npm ci --onnxruntime-node-install-cuda=skip
-
-      - name: Setup Python 3.11
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
+        run: npm ci --onnxruntime-node-install-cuda=skip 2>&1 | tee -a /tmp/pipeline-error.log
 
       - name: Cache XTTS-v2, Whisper, and pip packages
         uses: actions/cache@v4
@@ -132,58 +214,107 @@ jobs:
 
       - name: Install Python XTTS-v2 & faster-whisper (CPU)
         run: |
-          python -m pip install --upgrade pip
-          pip install --extra-index-url https://download.pytorch.org/whl/cpu "torch<2.6" "torchaudio<2.6" && pip install click soundfile coqui-tts "transformers==4.46.3" faster-whisper
-          python -c "import click, spacy, faster_whisper; from TTS.api import TTS; print('Python XTTS stack OK')"
+          set -o pipefail
+          {
+            python -m pip install --upgrade pip
+            pip install --extra-index-url https://download.pytorch.org/whl/cpu "torch<2.6" "torchaudio<2.6" && pip install click soundfile coqui-tts "transformers==4.46.3" faster-whisper
+            python -c "import click, spacy, faster_whisper; from TTS.api import TTS; print('Python XTTS stack OK')"
+          } 2>&1 | tee -a /tmp/pipeline-error.log
 
       - name: Ensure Remotion headless browser
-        run: npx remotion browser ensure
+        run: npx remotion browser ensure 2>&1 | tee -a /tmp/pipeline-error.log
 
       - name: Ensure 12-sound SFX library & documentary music bed exist
         run: |
-          node scripts/setup-sfx.mjs
-          if [ ! -f "public/sfx/music-bed.mp3" ]; then
-            node scripts/generate-music-bed.mjs
-          fi
+          set -o pipefail
+          {
+            node scripts/setup-sfx.mjs
+            if [ ! -f "public/sfx/music-bed.mp3" ]; then
+              node scripts/generate-music-bed.mjs
+            fi
+          } 2>&1 | tee -a /tmp/pipeline-error.log
 
-      - name: Generate voiceover and timings (XTTS-v2 clone or script update)
+      - name: Generate voiceover and timings (XTTS-v2 Haytham + faster-whisper)
         run: |
-          SLUG="${{ steps.detect.outputs.slug }}"
-          if [ -f "public/voice/voice-ref.mp3" ]; then
-            node scripts/generate-voice.mjs "${SLUG}" --force
-          elif [ "${{ inputs.regenerate_assets }}" = "true" ] || [ "${{ steps.detect.outputs.script_updated }}" = "true" ] || [ ! -f "public/assets/${SLUG}/voice.mp3" ] || [ ! -f "src/videos/${SLUG}/timings.json" ]; then
-            node scripts/generate-voice.mjs "${SLUG}"
-          else
-            echo "Voiceover and timings up to date for ${SLUG}, skipping."
-          fi
+          set -o pipefail
+          {
+            SLUG="${{ steps.detect.outputs.slug }}"
+            if [ -f "public/voice/voice-ref.mp3" ]; then
+              node scripts/generate-voice.mjs "${SLUG}" --force
+            elif [ "${{ steps.detect.outputs.script_updated }}" = "true" ] || [ ! -f "public/assets/${SLUG}/voice.mp3" ] || [ ! -f "src/videos/${SLUG}/timings.json" ]; then
+              node scripts/generate-voice.mjs "${SLUG}"
+            else
+              echo "Voiceover and timings up to date for ${SLUG}, skipping."
+            fi
+          } 2>&1 | tee -a /tmp/pipeline-error.log
 
       - name: Generate missing visual assets
         run: |
-          SLUG="${{ steps.detect.outputs.slug }}"
-          if [ "${{ inputs.regenerate_assets }}" = "true" ]; then
-            node scripts/generate-assets.mjs "${SLUG}" --force
-          else
-            node scripts/generate-assets.mjs "${SLUG}"
-          fi
+          set -o pipefail
+          {
+            SLUG="${{ steps.detect.outputs.slug }}"
+            if [ "${{ steps.detect.outputs.is_cloud }}" = "true" ]; then
+              python scripts/generate_scene_assets.py --slug "${SLUG}" --script "src/videos/${SLUG}/script.json" --remote
+            else
+              node scripts/generate-assets.mjs "${SLUG}"
+            fi
+          } 2>&1 | tee -a /tmp/pipeline-error.log
 
-      - name: Render final MP4 video (1080x1920 @ 30fps)
+      - name: Render final MP4 video & cover still
         run: |
-          mkdir -p out
-          SLUG="${{ steps.detect.outputs.slug }}"
-          npx remotion render "${SLUG}" "out/${SLUG}.mp4" --concurrency=50%
-
-      - name: Render cover poster still (1080x1920)
-        run: |
-          SLUG="${{ steps.detect.outputs.slug }}"
-          npx remotion still "${SLUG}-cover" "out/${SLUG}-cover.png"
+          set -o pipefail
+          {
+            mkdir -p out
+            SLUG="${{ steps.detect.outputs.slug }}"
+            if [ "${{ steps.detect.outputs.is_cloud }}" = "true" ]; then
+              python scripts/cloud_director.py \
+                --slug "${SLUG}" \
+                --out-script "src/videos/${SLUG}/script.json" \
+                --timings "src/videos/${SLUG}/timings.json" \
+                --write-props /tmp/remotion-props.json
+              npx remotion render AtharFactoryVideo "out/${SLUG}.mp4" --props="/tmp/remotion-props.json" --concurrency=50%
+              npx remotion still AtharCover "out/${SLUG}-cover.png" --props="/tmp/remotion-props.json"
+            else
+              npx remotion render "${SLUG}" "out/${SLUG}.mp4" --concurrency=50%
+              npx remotion still "${SLUG}-cover" "out/${SLUG}-cover.png"
+            fi
+          } 2>&1 | tee -a /tmp/pipeline-error.log
 
       - name: Verify output deliverables
-        run: node scripts/verify-output.mjs "${{ steps.detect.outputs.slug }}"
+        run: |
+          set -o pipefail
+          node scripts/verify-output.mjs "${{ steps.detect.outputs.slug }}" --platform="${{ steps.detect.outputs.platform }}" 2>&1 | tee -a /tmp/pipeline-error.log
+
+      - name: Upload video & cover to Supabase Storage
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          set -o pipefail
+          {
+            SLUG="${{ steps.detect.outputs.slug }}"
+            ACTUAL_SEC="$(python -c "import json; t=json.load(open('src/videos/${SLUG}/timings.json', encoding='utf-8')); print(round((t.get('totalMs') or t.get('audioDurationMs') or 0)/1000, 2))")"
+            python scripts/supabase_sync.py upload \
+              --episode-id "${{ inputs.episode_id }}" \
+              --slug "${SLUG}" \
+              --video "out/${SLUG}.mp4" \
+              --cover "out/${SLUG}-cover.png" \
+              --actual-duration-sec "${ACTUAL_SEC}"
+          } 2>&1 | tee -a /tmp/pipeline-error.log
+
+      - name: Mark episode failed in Supabase on error
+        if: failure() && github.event_name == 'workflow_dispatch'
+        run: |
+          if [ ! -s /tmp/pipeline-error.log ]; then
+            echo "Render workflow failed. Check Actions log: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" > /tmp/pipeline-error.log
+          fi
+          python scripts/supabase_sync.py update \
+            --episode-id "${{ inputs.episode_id }}" \
+            --status failed \
+            --error-log-file /tmp/pipeline-error.log
 
       - name: Upload video, cover poster, and publishing kit
         uses: actions/upload-artifact@v4
         with:
-          name: tiktok-video-${{ steps.detect.outputs.slug }}
+          name: athar-video-${{ steps.detect.outputs.slug }}
           path: |
             out/${{ steps.detect.outputs.slug }}.mp4
             out/${{ steps.detect.outputs.slug }}-cover.png

@@ -1,0 +1,91 @@
+-- Athar Studio (أَثَر) — Database & Storage Schema
+-- Paste and run this entire script in the Supabase SQL Editor.
+
+create extension if not exists pgcrypto;
+
+-- 1. Episodes table
+create table if not exists public.episodes (
+  id uuid primary key default gen_random_uuid(),
+  slug text unique not null,
+  platform text not null default 'tiktok' check (platform in ('tiktok', 'youtube')),
+  target_duration_sec int not null default 30 check (target_duration_sec > 0),
+  user_prompt text not null,
+  status text not null default 'drafting' check (status in ('drafting', 'script_ready', 'rendering', 'completed', 'failed')),
+  title text,
+  caption text,
+  pinned_comment text,
+  cover_headline text,
+  script_json jsonb,
+  video_url text,
+  cover_url text,
+  actual_duration_sec numeric,
+  error_log text,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_episodes_created_at
+  on public.episodes (created_at desc);
+
+create index if not exists idx_episodes_status
+  on public.episodes (status);
+
+-- 2. Row Level Security on public.episodes
+alter table public.episodes enable row level security;
+
+drop policy if exists "Public read episodes" on public.episodes;
+create policy "Public read episodes"
+  on public.episodes
+  for select
+  to anon, authenticated
+  using (true);
+
+drop policy if exists "Authenticated full CRUD episodes" on public.episodes;
+create policy "Authenticated full CRUD episodes"
+  on public.episodes
+  for all
+  to authenticated
+  using (true)
+  with check (true);
+
+-- 3. Storage bucket & policies for rendered outputs (athar-outputs)
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values (
+  'athar-outputs',
+  'athar-outputs',
+  true,
+  524288000,
+  array['video/mp4', 'image/png', 'image/jpeg', 'text/plain']
+)
+on conflict (id) do update
+set public = excluded.public,
+    file_size_limit = excluded.file_size_limit,
+    allowed_mime_types = excluded.allowed_mime_types;
+
+drop policy if exists "Public read athar-outputs" on storage.objects;
+create policy "Public read athar-outputs"
+  on storage.objects
+  for select
+  to public
+  using (bucket_id = 'athar-outputs');
+
+drop policy if exists "Service role upload athar-outputs" on storage.objects;
+create policy "Service role upload athar-outputs"
+  on storage.objects
+  for insert
+  to service_role
+  with check (bucket_id = 'athar-outputs');
+
+drop policy if exists "Service role update athar-outputs" on storage.objects;
+create policy "Service role update athar-outputs"
+  on storage.objects
+  for update
+  to service_role
+  using (bucket_id = 'athar-outputs')
+  with check (bucket_id = 'athar-outputs');
+
+drop policy if exists "Service role delete athar-outputs" on storage.objects;
+create policy "Service role delete athar-outputs"
+  on storage.objects
+  for delete
+  to service_role
+  using (bucket_id = 'athar-outputs');

@@ -39,7 +39,7 @@ const ArchivalDepthLayer: React.FC<{
   slowScale: number;
 }> = ({ driftX, driftY, slowScale }) => {
   const frame = useCurrentFrame();
-  const { fps } = useVideoConfig();
+  const { fps, width, height } = useVideoConfig();
   const sec = frame / Math.max(1, fps);
   const panX = Math.sin(sec * 0.38) * 18 + driftX * 0.55;
   const panY = -sec * 12 + driftY * 0.55;
@@ -72,6 +72,7 @@ const ArchivalDepthLayer: React.FC<{
       {/* Faint archival book-page / manuscript column texture */}
       <svg
         viewBox="0 0 1080 1920"
+        preserveAspectRatio="xMidYMid slice"
         width="100%"
         height="100%"
         style={{
@@ -103,8 +104,8 @@ const ArchivalDepthLayer: React.FC<{
 
       {/* Drifting light-catching dust motes */}
       {DUST_MOTES.map((m) => {
-        const mx = (m.baseX + sec * m.speedX + Math.sin(sec * 1.1 + m.phase) * 16 + 1080) % 1080;
-        const my = ((m.baseY + sec * m.speedY) % 1920 + 1920) % 1920;
+        const mx = (((m.baseX / 1080) * width + sec * m.speedX + Math.sin(sec * 1.1 + m.phase) * 16) % width + width) % width;
+        const my = (((m.baseY / 1920) * height + sec * m.speedY) % height + height) % height;
         const alpha = 0.14 + 0.16 * (0.5 + 0.5 * Math.sin(sec * 2.2 + m.phase));
         return (
           <div

@@ -11,6 +11,7 @@ export * from "./AudioRig";
 export * from "./FilmAtmosphere";
 export * from "./BookDocumentaryScenes";
 export * from "./SceneArchetypes";
+export * from "./YoutubeWidescreenScene";
 export * from "./InfiniteDeskCamera";
 export * from "./UniversalVideo";
 export * from "./CoverPoster";

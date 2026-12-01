@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useMemo } from "react";
 import { getAudioDurationInSeconds } from "@remotion/media-utils";
 import type { CalculateMetadataFunction } from "remotion";
 import { AbsoluteFill, interpolate, staticFile, useCurrentFrame, useVideoConfig } from "remotion";
@@ -7,17 +7,24 @@ import { AudioRig, useVoiceEnergy } from "./AudioRig";
 import { FilmAtmosphere } from "./FilmAtmosphere";
 import { InfiniteDeskCamera } from "./InfiniteDeskCamera";
 import { ProgressWhisperBar } from "./ProgressWhisperBar";
-import type { UniversalVideoProps } from "./types";
+import type { SceneTiming, UniversalVideoProps, VideoTimings } from "./types";
 
 /**
- * Computes exact composition duration dynamically from actual audio duration + outro settle/fade tail.
+ * Computes exact composition dimensions (9:16 TikTok vs 16:9 YouTube) and duration
+ * from actual voice.mp3 audio + outro tail, or scales gracefully to targetDurationSec.
  */
 export const calculateUniversalMetadata: CalculateMetadataFunction<
   UniversalVideoProps
 > = async ({ props }) => {
+  const platform = props.platform ?? props.script?.platform ?? "tiktok";
+  const isYoutube = platform === "youtube";
+  const width = isYoutube ? 1920 : BRAND_CONFIG.canvas.width;
+  const height = isYoutube ? 1080 : BRAND_CONFIG.canvas.height;
+
   const fps = props.timings?.fps || BRAND_CONFIG.canvas.fps;
-  const outroTailFrames = props.timings?.loopTailFrames ?? Math.round(1.2 * fps);
+  const outroTailFrames = props.timings?.loopTailFrames ?? Math.round(0.2 * fps);
   let durationInFrames = props.timings?.totalFrames ?? 0;
+  let hasRealAudio = false;
 
   try {
     const audioUrl = staticFile(`assets/${props.slug}/voice.mp3`);
@@ -25,34 +32,88 @@ export const calculateUniversalMetadata: CalculateMetadataFunction<
     if (Number.isFinite(audioSeconds) && audioSeconds > 0) {
       const audioDerivedFrames = Math.ceil(audioSeconds * fps) + outroTailFrames;
       durationInFrames = Math.max(durationInFrames, audioDerivedFrames);
+      hasRealAudio = true;
     }
   } catch {
-    // Fallback gracefully to timings.json when voice.mp3 is not yet generated
+    // Fallback gracefully to timings.json or targetDurationSec when voice.mp3 is not yet generated
   }
 
-  if (!durationInFrames || durationInFrames < 60) {
+  const targetSec = props.targetDurationSec ?? props.script?.targetDurationSec;
+  if (!hasRealAudio && (!durationInFrames || durationInFrames < 60)) {
     const estimatedSec = (props.script?.scenes ?? []).reduce(
       (sum, s) => sum + (s.estimatedDurationSec ?? 8),
       0,
     );
-    durationInFrames = Math.max(Math.round(20 * fps), Math.ceil(estimatedSec * fps) + outroTailFrames);
+    const desiredSec = targetSec && targetSec > 0 ? targetSec : estimatedSec;
+    durationInFrames = Math.max(Math.round(10 * fps), Math.ceil(desiredSec * fps) + outroTailFrames);
   }
 
   return {
     durationInFrames,
     fps,
-    width: BRAND_CONFIG.canvas.width,
-    height: BRAND_CONFIG.canvas.height,
+    width,
+    height,
     defaultOutName: props.slug,
+  };
+};
+
+const buildScaledFallbackTimings = (
+  props: UniversalVideoProps,
+  durationInFrames: number,
+  fps: number,
+): VideoTimings => {
+  const scenes = props.script?.scenes ?? [];
+  const totalEstimated = Math.max(
+    1,
+    scenes.reduce((sum, s) => sum + (s.estimatedDurationSec ?? 8), 0),
+  );
+  let cursorFrame = 0;
+  const sceneTimings: SceneTiming[] = scenes.map((sc, idx) => {
+    const weight = (sc.estimatedDurationSec ?? 8) / totalEstimated;
+    const startFrame = cursorFrame;
+    const endFrame =
+      idx === scenes.length - 1
+        ? durationInFrames
+        : Math.min(
+            durationInFrames,
+            Math.max(startFrame + 30, Math.round(startFrame + weight * durationInFrames)),
+          );
+    cursorFrame = endFrame;
+    return {
+      sceneId: sc.id,
+      startMs: Math.round((startFrame / fps) * 1000),
+      endMs: Math.round((endFrame / fps) * 1000),
+      startFrame,
+      endFrame,
+      durationFrames: Math.max(1, endFrame - startFrame),
+      wordCount: sc.displayText.trim().split(/\s+/).filter(Boolean).length,
+    };
+  });
+
+  return {
+    slug: props.slug,
+    voice: props.script?.voice || "ar-JO-TaimNeural",
+    fps,
+    totalMs: Math.round((durationInFrames / fps) * 1000),
+    audioDurationMs: Math.round((durationInFrames / fps) * 1000),
+    loopTailFrames: Math.round(0.2 * fps),
+    outroSettleFrames: Math.round(0.2 * fps),
+    outroFadeFrames: Math.round(0.15 * fps),
+    totalFrames: durationInFrames,
+    usedFallbackTimings: true,
+    scenes: sceneTimings,
+    words: [],
   };
 };
 
 /**
  * Data-driven master composition assembling InfiniteDeskCamera, ProgressWhisperBar,
- * AudioRig, FilmAtmosphere, and clean 0.5s outro fade-out.
+ * AudioRig, FilmAtmosphere, and clean outro fade-out for both 9:16 TikTok & 16:9 YouTube.
  */
 export const UniversalVideo: React.FC<UniversalVideoProps> = ({
   slug,
+  platform,
+  targetDurationSec,
   script,
   timings,
 }) => {
@@ -61,10 +122,21 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
   const voiceSrc = `assets/${slug}/voice.mp3`;
   const voiceEnergy = useVoiceEnergy(voiceSrc);
 
-  const outroFadeFrames = timings.outroFadeFrames ?? Math.round(0.5 * fps);
+  const effectiveTimings = useMemo(() => {
+    if (timings && Array.isArray(timings.scenes) && timings.scenes.length > 0) {
+      return timings;
+    }
+    return buildScaledFallbackTimings(
+      { slug, platform, targetDurationSec, script, timings },
+      durationInFrames,
+      fps,
+    );
+  }, [slug, platform, targetDurationSec, script, timings, durationInFrames, fps]);
+
+  const outroFadeFrames = effectiveTimings.outroFadeFrames ?? Math.round(0.5 * fps);
   const visualOutroTailFrames = Math.max(
-    timings.loopTailFrames ?? 0,
-    (timings.outroSettleFrames ?? 0) + outroFadeFrames,
+    effectiveTimings.loopTailFrames ?? 0,
+    (effectiveTimings.outroSettleFrames ?? 0) + outroFadeFrames,
   );
   const fadeOutAlpha = interpolate(
     frame,
@@ -78,20 +150,21 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
       <AudioRig
         voiceSrc={voiceSrc}
         scenes={script.scenes}
-        timings={timings}
+        timings={effectiveTimings}
         enableAmbientDrone
       />
 
       <InfiniteDeskCamera
         slug={slug}
         scenes={script.scenes}
-        timings={timings}
+        timings={effectiveTimings}
       />
 
       <ProgressWhisperBar
-        sceneTimings={timings.scenes}
+        sceneTimings={effectiveTimings.scenes}
         totalScenes={script.scenes.length}
         outroTailFrames={visualOutroTailFrames}
+        scenes={script.scenes}
       />
 
       <FilmAtmosphere voiceEnergy={voiceEnergy} />

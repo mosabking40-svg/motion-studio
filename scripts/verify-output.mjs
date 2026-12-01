@@ -31,13 +31,27 @@ function probeStreams(ffprobe, filePath) {
 }
 
 function main() {
-  const slug = process.argv[2];
+  const args = process.argv.slice(2);
+  const slug = args.find((a) => !a.startsWith("--"));
   if (!slug) {
-    console.error("Usage: node scripts/verify-output.mjs <slug>");
+    console.error("Usage: node scripts/verify-output.mjs <slug> [--platform=tiktok|youtube]");
     process.exit(1);
   }
 
   const root = process.cwd();
+  const scriptPath = path.join(root, "src", "videos", slug, "script.json");
+  let platform = args.find((a) => a.startsWith("--platform="))?.split("=")[1] || "";
+  if (!platform && fs.existsSync(scriptPath)) {
+    try {
+      const parsedScript = JSON.parse(fs.readFileSync(scriptPath, "utf8"));
+      platform = parsedScript?.platform || "tiktok";
+    } catch {
+      platform = "tiktok";
+    }
+  }
+  const expectedWidth = platform === "youtube" ? 1920 : 1080;
+  const expectedHeight = platform === "youtube" ? 1080 : 1920;
+
   const voicePath = path.join(root, "public", "assets", slug, "voice.mp3");
   const timingsPath = path.join(root, "src", "videos", slug, "timings.json");
   const mp4Path = path.join(root, "out", `${slug}.mp4`);
@@ -86,7 +100,8 @@ function main() {
       const streams = Array.isArray(probe?.streams) ? probe.streams : [];
       const video = streams.find((s) => s.codec_type === "video");
       const audio = streams.find((s) => s.codec_type === "audio");
-      const dimsOk = video && Number(video.width) === 1080 && Number(video.height) === 1920;
+      const dimsOk =
+        video && Number(video.width) === expectedWidth && Number(video.height) === expectedHeight;
       const audioOk = Boolean(audio);
       mp4Passed = Boolean(dimsOk && audioOk);
       mp4Detail = `size=${mp4Size}, video=${video ? `${video.width}x${video.height}` : "none"}, audio=${audio ? audio.codec_name : "none"}`;

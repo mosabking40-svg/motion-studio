@@ -1,5 +1,13 @@
 import React from "react";
+import { useVideoConfig } from "remotion";
 import { BRAND_CONFIG } from "../../config/brand";
+
+export const YOUTUBE_SAFE_ZONE = {
+  top: 96,
+  bottom: 52,
+  left: 84,
+  right: 84,
+} as const;
 
 export const SAFE_ZONE_BOUNDS = {
   top: BRAND_CONFIG.tiktokSafeZone.top,
@@ -24,7 +32,8 @@ export interface SafeZoneBoxProps {
 }
 
 /**
- * Constrains all critical typography and focal UI inside TikTok's non-occluded safe bounds.
+ * Constrains all critical typography and focal UI inside TikTok's 9:16 safe bounds
+ * or YouTube's 16:9 widescreen cinema safe margins.
  */
 export const SafeZoneBox: React.FC<SafeZoneBoxProps> = ({
   children,
@@ -32,7 +41,11 @@ export const SafeZoneBox: React.FC<SafeZoneBoxProps> = ({
   debugGuides = false,
   dir = "rtl",
 }) => {
-  const { top, bottom, left, right } = BRAND_CONFIG.tiktokSafeZone;
+  const { width, height } = useVideoConfig();
+  const isLandscape = width > height;
+  const { top, bottom, left, right } = isLandscape
+    ? YOUTUBE_SAFE_ZONE
+    : BRAND_CONFIG.tiktokSafeZone;
 
   return (
     <div
