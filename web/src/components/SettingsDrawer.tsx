@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import { CheckCircle2, Eye, EyeOff, KeyRound, LogOut, ShieldCheck, X } from "lucide-react";
+import { formatNetworkErrorAr } from "../lib/arabic";
 import { saveGitHubSettings, testGitHubConnection } from "../lib/github";
 import type { GitHubSettings } from "../types";
 
@@ -29,13 +30,9 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
-    saveGitHubSettings(draft);
-    onSave({
-      owner: draft.owner.trim() || "mosabking40-svg",
-      repo: draft.repo.trim() || "motion-studio",
-      branch: draft.branch.trim() || "main",
-      pat: draft.pat.trim(),
-    });
+    const cleaned = saveGitHubSettings(draft);
+    setDraft(cleaned);
+    onSave(cleaned);
     setStatusMsg({ ok: true, text: "تم حفظ إعدادات GitHub محلياً على جهازك بنجاح." });
   };
 
@@ -48,7 +45,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
     } catch (err) {
       setStatusMsg({
         ok: false,
-        text: err instanceof Error ? err.message : "فشل اختبار الاتصال",
+        text: formatNetworkErrorAr(err, "فشل اختبار الاتصال"),
       });
     } finally {
       setTesting(false);

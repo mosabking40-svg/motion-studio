@@ -13,7 +13,7 @@ import { LoginScreen } from "./components/LoginScreen";
 import { ProgressTracker } from "./components/ProgressTracker";
 import { ScriptEditor } from "./components/ScriptEditor";
 import { SettingsDrawer } from "./components/SettingsDrawer";
-import { buildEpisodeSlug, formatDurationAr } from "./lib/arabic";
+import { buildEpisodeSlug, formatDurationAr, formatNetworkErrorAr } from "./lib/arabic";
 import {
   getActionsUrl,
   isGitHubConfigured,
@@ -90,18 +90,22 @@ export const App: React.FC = () => {
 
   const fetchEpisodes = useCallback(async () => {
     if (!supabase || !session) return;
-    const { data, error } = await supabase
-      .from("episodes")
-      .select("*")
-      .order("created_at", { ascending: false })
-      .limit(25);
+    try {
+      const { data, error } = await supabase
+        .from("episodes")
+        .select("*")
+        .order("created_at", { ascending: false })
+        .limit(25);
 
-    if (error) {
-      setBannerError(error.message);
-      return;
+      if (error) {
+        setBannerError(formatNetworkErrorAr(error, "تعذر جلب الحلقات."));
+        return;
+      }
+      const rows = (data || []) as Episode[];
+      setEpisodes(rows);
+    } catch (err) {
+      setBannerError(formatNetworkErrorAr(err, "تعذر الاتصال بـ Supabase."));
     }
-    const rows = (data || []) as Episode[];
-    setEpisodes(rows);
   }, [session]);
 
   useEffect(() => {
@@ -213,16 +217,16 @@ export const App: React.FC = () => {
       try {
         await triggerAtharWorkflow(githubSettings, newEp.id, payload.mode);
       } catch (ghErr) {
-        const msg = ghErr instanceof Error ? ghErr.message : "فشل تشغيل GitHub Actions";
+        const msg = formatNetworkErrorAr(ghErr, "فشل تشغيل GitHub Actions");
         await supabase
           .from("episodes")
           .update({ status: "failed", error_log: msg })
           .eq("id", newEp.id);
         await fetchEpisodes();
-        throw ghErr;
+        throw new Error(msg);
       }
     } catch (err) {
-      setBannerError(err instanceof Error ? err.message : "حدث خطأ غير متوقع");
+      setBannerError(formatNetworkErrorAr(err, "حدث خطأ غير متوقع"));
     } finally {
       setBusy(false);
     }
@@ -253,7 +257,7 @@ export const App: React.FC = () => {
       if (error) throw error;
       await fetchEpisodes();
     } catch (err) {
-      setBannerError(err instanceof Error ? err.message : "تعذر حفظ المسودة");
+      setBannerError(formatNetworkErrorAr(err, "تعذر حفظ المسودة"));
     } finally {
       setBusy(false);
     }
@@ -294,16 +298,16 @@ export const App: React.FC = () => {
       try {
         await triggerAtharWorkflow(githubSettings, episodeId, "render_existing_script");
       } catch (ghErr) {
-        const msg = ghErr instanceof Error ? ghErr.message : "فشل تشغيل GitHub Actions";
+        const msg = formatNetworkErrorAr(ghErr, "فشل تشغيل GitHub Actions");
         await supabase
           .from("episodes")
           .update({ status: "failed", error_log: msg })
           .eq("id", episodeId);
         await fetchEpisodes();
-        throw ghErr;
+        throw new Error(msg);
       }
     } catch (err) {
-      setBannerError(err instanceof Error ? err.message : "تعذر بدء الرندر");
+      setBannerError(formatNetworkErrorAr(err, "تعذر بدء الرندر"));
     } finally {
       setBusy(false);
     }
@@ -327,7 +331,7 @@ export const App: React.FC = () => {
       await fetchEpisodes();
       await triggerAtharWorkflow(githubSettings, ep.id, mode);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "فشل إعادة التشغيل";
+      const msg = formatNetworkErrorAr(err, "فشل إعادة التشغيل");
       setBannerError(msg);
       await supabase.from("episodes").update({ status: "failed", error_log: msg }).eq("id", ep.id);
       await fetchEpisodes();
@@ -339,15 +343,19 @@ export const App: React.FC = () => {
   const handleDeleteEpisode = async (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
     if (!supabase) return;
-    const { error } = await supabase.from("episodes").delete().eq("id", id);
-    if (error) {
-      setBannerError(error.message);
-      return;
-    }
-    setEpisodes((prev) => prev.filter((item) => item.id !== id));
-    if (selectedId === id) {
-      setSelectedId(null);
-      setShowCreate(true);
+    try {
+      const { error } = await supabase.from("episodes").delete().eq("id", id);
+      if (error) {
+        setBannerError(formatNetworkErrorAr(error, "تعذر حذف الحلقة."));
+        return;
+      }
+      setEpisodes((prev) => prev.filter((item) => item.id !== id));
+      if (selectedId === id) {
+        setSelectedId(null);
+        setShowCreate(true);
+      }
+    } catch (err) {
+      setBannerError(formatNetworkErrorAr(err, "تعذر حذف الحلقة."));
     }
   };
 

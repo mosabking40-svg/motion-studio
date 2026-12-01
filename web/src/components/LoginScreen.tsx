@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import { Lock, Mail, Sparkles } from "lucide-react";
+import { formatNetworkErrorAr } from "../lib/arabic";
 import { supabase } from "../lib/supabase";
 
 interface LoginScreenProps {
@@ -27,7 +28,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onSuccess }) => {
       }
       onSuccess();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "فشل تسجيل الدخول";
+      const msg = formatNetworkErrorAr(err, "فشل تسجيل الدخول");
       setError(
         msg.includes("Invalid login credentials")
           ? "البريد الإلكتروني أو كلمة المرور غير صحيحة."

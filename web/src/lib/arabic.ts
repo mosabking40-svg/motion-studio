@@ -38,13 +38,29 @@ export function formatDurationAr(seconds: number | null | undefined): string {
   return `${mins} د ${rem} ث`;
 }
 
-export function buildStorageDownloadUrl(url: string, filename: string): string {
-  try {
-    const u = new URL(url);
-    u.searchParams.set("download", filename);
-    return u.toString();
-  } catch {
-    const sep = url.includes("?") ? "&" : "?";
-    return `${url}${sep}download=${encodeURIComponent(filename)}`;
+export function buildProxyDownloadUrl(
+  url: string,
+  name: string,
+  ext: "mp4" | "png",
+): string {
+  const params = new URLSearchParams({
+    url: (url || "").trim(),
+    name: (name || "athar-episode").trim(),
+    ext,
+  });
+  return `/api/download?${params.toString()}`;
+}
+
+export function formatNetworkErrorAr(err: unknown, fallback: string): string {
+  const msg =
+    err instanceof Error
+      ? err.message
+      : typeof err === "object" && err !== null && "message" in err
+        ? String((err as { message?: unknown }).message || "")
+        : String(err || "");
+
+  if (/failed to fetch|load failed|networkerror|fetch|invalid value/i.test(msg)) {
+    return "تعذّر الاتصال بالسيرفر — تأكد من الإنترنت أو أوقف مانع الإعلانات/Brave Shields لهذا الموقع ثم أعد المحاولة";
   }
+  return msg || fallback;
 }

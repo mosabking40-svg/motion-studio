@@ -1,3 +1,4 @@
+import { formatNetworkErrorAr } from "./arabic";
 import type { GitHubSettings, WorkflowMode } from "../types";
 
 const STORAGE_KEY = "athar_studio_github_settings";
@@ -10,39 +11,50 @@ export const DEFAULT_GITHUB_SETTINGS: GitHubSettings = {
   pat: "",
 };
 
+const sanitizeHeaderToken = (val: string | undefined): string =>
+  (val || "")
+    .replace(/[\r\n\t\u200B-\u200D\uFEFF]/g, "")
+    .replace(/[^\x21-\x7E]/g, "")
+    .trim();
+
 export function loadGitHubSettings(): GitHubSettings {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return DEFAULT_GITHUB_SETTINGS;
     const parsed = JSON.parse(raw) as Partial<GitHubSettings>;
     return {
-      owner: (parsed.owner || DEFAULT_GITHUB_SETTINGS.owner).trim(),
-      repo: (parsed.repo || DEFAULT_GITHUB_SETTINGS.repo).trim(),
-      branch: (parsed.branch || DEFAULT_GITHUB_SETTINGS.branch).trim(),
-      pat: (parsed.pat || "").trim(),
+      owner: sanitizeHeaderToken(parsed.owner) || DEFAULT_GITHUB_SETTINGS.owner,
+      repo: sanitizeHeaderToken(parsed.repo) || DEFAULT_GITHUB_SETTINGS.repo,
+      branch: sanitizeHeaderToken(parsed.branch) || DEFAULT_GITHUB_SETTINGS.branch,
+      pat: sanitizeHeaderToken(parsed.pat),
     };
   } catch {
     return DEFAULT_GITHUB_SETTINGS;
   }
 }
 
-export function saveGitHubSettings(settings: GitHubSettings): void {
+export function saveGitHubSettings(settings: GitHubSettings): GitHubSettings {
   const clean: GitHubSettings = {
-    owner: settings.owner.trim() || DEFAULT_GITHUB_SETTINGS.owner,
-    repo: settings.repo.trim() || DEFAULT_GITHUB_SETTINGS.repo,
-    branch: settings.branch.trim() || DEFAULT_GITHUB_SETTINGS.branch,
-    pat: settings.pat.trim(),
+    owner: sanitizeHeaderToken(settings.owner) || DEFAULT_GITHUB_SETTINGS.owner,
+    repo: sanitizeHeaderToken(settings.repo) || DEFAULT_GITHUB_SETTINGS.repo,
+    branch: sanitizeHeaderToken(settings.branch) || DEFAULT_GITHUB_SETTINGS.branch,
+    pat: sanitizeHeaderToken(settings.pat),
   };
   localStorage.setItem(STORAGE_KEY, JSON.stringify(clean));
+  return clean;
 }
 
 export function isGitHubConfigured(settings: GitHubSettings): boolean {
-  return Boolean(settings.owner.trim() && settings.repo.trim() && settings.pat.trim());
+  return Boolean(
+    sanitizeHeaderToken(settings.owner) &&
+      sanitizeHeaderToken(settings.repo) &&
+      sanitizeHeaderToken(settings.pat),
+  );
 }
 
 export function getActionsUrl(settings: GitHubSettings): string {
-  const owner = settings.owner.trim() || DEFAULT_GITHUB_SETTINGS.owner;
-  const repo = settings.repo.trim() || DEFAULT_GITHUB_SETTINGS.repo;
+  const owner = sanitizeHeaderToken(settings.owner) || DEFAULT_GITHUB_SETTINGS.owner;
+  const repo = sanitizeHeaderToken(settings.repo) || DEFAULT_GITHUB_SETTINGS.repo;
   return `https://github.com/${owner}/${repo}/actions/workflows/${WORKFLOW_FILE}`;
 }
 
@@ -50,15 +62,25 @@ export async function testGitHubConnection(settings: GitHubSettings): Promise<vo
   if (!isGitHubConfigured(settings)) {
     throw new Error("يرجى إدخال اسم المستخدم، اسم المستودع، ومفتاح GITHUB_PAT أولاً.");
   }
-  const url = `https://api.github.com/repos/${encodeURIComponent(settings.owner.trim())}/${encodeURIComponent(settings.repo.trim())}/actions/workflows/${WORKFLOW_FILE}`;
-  const res = await fetch(url, {
-    method: "GET",
-    headers: {
-      Accept: "application/vnd.github+json",
-      Authorization: `Bearer ${settings.pat.trim()}`,
-      "X-GitHub-Api-Version": "2022-11-28",
-    },
-  });
+  const owner = sanitizeHeaderToken(settings.owner);
+  const repo = sanitizeHeaderToken(settings.repo);
+  const pat = sanitizeHeaderToken(settings.pat);
+  const url = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/actions/workflows/${WORKFLOW_FILE}`;
+
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      method: "GET",
+      headers: {
+        Accept: "application/vnd.github+json",
+        Authorization: `Bearer ${pat}`,
+        "X-GitHub-Api-Version": "2022-11-28",
+      },
+    });
+  } catch (err) {
+    throw new Error(formatNetworkErrorAr(err, "تعذّر الاتصال بـ GitHub."));
+  }
+
   if (!res.ok) {
     const data = await res.json().catch(() => ({}));
     const msg = (data as { message?: string }).message || `HTTP ${res.status}`;
@@ -75,27 +97,33 @@ export async function triggerAtharWorkflow(
     throw new Error("لم يتم إعداد مفتاح GitHub PAT في الإعدادات. افتح الإعدادات وأدخل الرمز أولاً.");
   }
 
-  const owner = settings.owner.trim();
-  const repo = settings.repo.trim();
-  const ref = settings.branch.trim() || "main";
+  const owner = sanitizeHeaderToken(settings.owner);
+  const repo = sanitizeHeaderToken(settings.repo);
+  const ref = sanitizeHeaderToken(settings.branch) || "main";
+  const pat = sanitizeHeaderToken(settings.pat);
   const url = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/actions/workflows/${WORKFLOW_FILE}/dispatches`;
 
-  const res = await fetch(url, {
-    method: "POST",
-    headers: {
-      Accept: "application/vnd.github+json",
-      Authorization: `Bearer ${settings.pat.trim()}`,
-      "X-GitHub-Api-Version": "2022-11-28",
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      ref,
-      inputs: {
-        episode_id: episodeId,
-        mode,
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      method: "POST",
+      headers: {
+        Accept: "application/vnd.github+json",
+        Authorization: `Bearer ${pat}`,
+        "X-GitHub-Api-Version": "2022-11-28",
+        "Content-Type": "application/json",
       },
-    }),
-  });
+      body: JSON.stringify({
+        ref,
+        inputs: {
+          episode_id: episodeId,
+          mode,
+        },
+      }),
+    });
+  } catch (err) {
+    throw new Error(formatNetworkErrorAr(err, "تعذّر تشغيل GitHub Actions."));
+  }
 
   if (!res.ok) {
     const data = await res.json().catch(() => ({}));

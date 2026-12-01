@@ -8,7 +8,7 @@ import {
   PlayCircle,
   RotateCcw,
 } from "lucide-react";
-import { buildStorageDownloadUrl, formatDurationAr } from "../lib/arabic";
+import { buildProxyDownloadUrl, formatDurationAr } from "../lib/arabic";
 import type { Episode } from "../types";
 
 interface CompletedOutputCardProps {
@@ -46,8 +46,12 @@ export const CompletedOutputCard: React.FC<CompletedOutputCardProps> = ({
   };
 
   const isYoutube = episode.platform === "youtube";
+  const downloadLabel = episode.title?.trim() || episode.slug;
+  const videoDownloadHref = episode.video_url
+    ? buildProxyDownloadUrl(episode.video_url, downloadLabel, "mp4")
+    : "#";
   const coverDownloadHref = episode.cover_url
-    ? buildStorageDownloadUrl(episode.cover_url, `${episode.slug}-cover.png`)
+    ? buildProxyDownloadUrl(episode.cover_url, downloadLabel, "png")
     : "#";
 
   return (
@@ -129,9 +133,7 @@ export const CompletedOutputCard: React.FC<CompletedOutputCardProps> = ({
 
           {episode.video_url ? (
             <a
-              href={episode.video_url}
-              target="_blank"
-              rel="noopener noreferrer"
+              href={videoDownloadHref}
               className="w-full h-12 rounded-xl bg-[#C99A2E] hover:bg-[#d8a735] text-[#0A0A0A] font-extrabold text-sm flex items-center justify-center gap-2 shadow-lg transition"
             >
               <Download className="w-4 h-4" />
@@ -166,8 +168,6 @@ export const CompletedOutputCard: React.FC<CompletedOutputCardProps> = ({
           {episode.cover_url ? (
             <a
               href={coverDownloadHref}
-              target="_blank"
-              rel="noopener noreferrer"
               className="w-full h-12 rounded-xl bg-[#0A0A0A] hover:bg-[#1a1815] border border-[#C99A2E]/60 text-[#F3EFE6] font-bold text-sm flex items-center justify-center gap-2 transition"
             >
               <Download className="w-4 h-4 text-[#C99A2E]" />
