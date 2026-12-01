@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """
 Athar Studio Cloud Director:
-Uses Gemini 3.0 Flash (`GEMINI_API_KEY`) to generate complete Arabic documentary scripts
+Uses Gemini (`GEMINI_API_KEY`) with dynamic `ListModels` auto-discovery and automatic
+fallback across active Flash/Pro models to generate complete Arabic documentary scripts
 for TikTok (9:16, 5-7 punchy scenes) or YouTube (16:9, 16-22 multi-chapter scenes),
 strictly enforcing 1-to-1 word parity between clean `displayText` and lightly vocalized
 `spokenText` (with natural Sukoon pauses / الوقف على السكون), plus viral metadata.
@@ -286,56 +287,235 @@ OUTPUT STRICTLY VALID JSON MATCHING THIS SCHEMA (NO markdown fences, NO commenta
 }}"""
 
 
-def call_gemini_flash(prompt: str, api_key: str) -> Dict[str, Any]:
-    url = (
-        "https://generativelanguage.googleapis.com/v1beta/models/"
-        f"gemini-3.0-flash:generateContent?key={api_key}"
-    )
-    body = {
-        "contents": [{"parts": [{"text": prompt}]}],
-        "generationConfig": {
-            "responseMimeType": "application/json",
-            "temperature": 0.65,
-        },
-    }
-    payload = json.dumps(body, ensure_ascii=False).encode("utf-8")
+NON_TEXT_MODEL_KEYWORDS = (
+    "embedding",
+    "imagen",
+    "veo",
+    "tts",
+    "audio",
+    "robotics",
+    "computer-use",
+    "aqa",
+    "-image",
+    "image-generation",
+)
 
-    last_err: Optional[Exception] = None
-    for attempt in range(1, 4):
-        req = urllib.request.Request(
-            url,
-            data=payload,
-            headers={"Content-Type": "application/json; charset=utf-8"},
-            method="POST",
-        )
+
+def _fetch_models_for_version(api_version: str, api_key: str) -> List[str]:
+    models: List[str] = []
+    page_token = ""
+    for _ in range(5):
+        qs = f"key={api_key}&pageSize=100"
+        if page_token:
+            qs += f"&pageToken={page_token}"
+        url = f"https://generativelanguage.googleapis.com/{api_version}/models?{qs}"
+        req = urllib.request.Request(url, method="GET")
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        for m in data.get("models") or []:
+            methods = m.get("supportedGenerationMethods") or []
+            if "generateContent" not in methods:
+                continue
+            raw_name = str(m.get("name") or "")
+            short_name = re.sub(r"^models/", "", raw_name).strip()
+            low = short_name.lower()
+            if "gemini" not in low:
+                continue
+            if any(bad in low for bad in NON_TEXT_MODEL_KEYWORDS):
+                continue
+            models.append(short_name)
+        page_token = str(data.get("nextPageToken") or "").strip()
+        if not page_token:
+            break
+    return models
+
+
+def _rank_model(api_version: str, name: str) -> Tuple[int, int, int, str]:
+    low = name.lower()
+    is_lite = 1 if ("lite" in low or "8b" in low) else 0
+    ver_bonus = 0 if api_version == "v1beta" else 1
+
+    # Priority 1: Latest gemini-3 Flash models
+    if "gemini-3" in low and "flash" in low:
+        tier = 1
+    # Priority 2: gemini-flash-latest or gemini-2.5-flash variants
+    elif low == "gemini-flash-latest" or "gemini-2.5-flash" in low:
+        tier = 2
+    # Priority 3: Any other gemini-*-flash* model
+    elif "flash" in low:
+        tier = 3
+    # Priority 4: Any other gemini-3* or gemini-2.5* text model supporting generateContent
+    elif "gemini-3" in low or "gemini-2.5" in low:
+        tier = 4
+    else:
+        tier = 5
+
+    # Prefer gemini-3.0 / gemini-3 / gemini-2.5-flash over flash-latest / older versions inside same tier
+    sub_rank = 0
+    if "gemini-3" in low:
+        sub_rank = 0
+    elif "gemini-2.5" in low:
+        sub_rank = 1
+    elif "flash-latest" in low:
+        sub_rank = 2
+    elif "gemini-2.0" in low:
+        sub_rank = 3
+    else:
+        sub_rank = 4
+
+    return (tier, is_lite, sub_rank + ver_bonus, name)
+
+
+def discover_gemini_models(api_key: str) -> List[Tuple[str, str]]:
+    """
+    Dynamically queries Gemini ListModels on v1beta (and v1 fallback), filters to active
+    text generateContent models, prints them for CI logs, and ranks them by priority.
+    """
+    discovered: List[Tuple[str, str]] = []
+    seen_names = set()
+
+    for api_version in ("v1beta", "v1"):
         try:
-            with urllib.request.urlopen(req, timeout=90) as resp:
-                raw = resp.read().decode("utf-8")
-            parsed = json.loads(raw)
-            text = (
-                parsed.get("candidates", [{}])[0]
-                .get("content", {})
-                .get("parts", [{}])[0]
-                .get("text", "")
-            ).strip()
-            if text.startswith("```"):
-                text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.DOTALL).strip()
-            return json.loads(text)
-        except urllib.error.HTTPError as exc:
-            err_body = exc.read().decode("utf-8", errors="replace")
-            last_err = RuntimeError(f"Gemini HTTP {exc.code}: {err_body[:600]}")
-            if exc.code in (429, 500, 502, 503, 504) and attempt < 3:
-                time.sleep(2.5 * attempt)
-                continue
-            raise last_err
+            names = _fetch_models_for_version(api_version, api_key)
+            for name in names:
+                if name not in seen_names:
+                    seen_names.add(name)
+                    discovered.append((api_version, name))
         except Exception as exc:
-            last_err = exc
-            if attempt < 3:
-                time.sleep(2.0 * attempt)
-                continue
+            print(f"[cloud-director] ListModels {api_version} warning: {exc}", flush=True)
+
+    if not discovered:
+        print(
+            "[cloud-director] ListModels returned no candidates; using built-in fallback list.",
+            flush=True,
+        )
+        return [
+            ("v1beta", "gemini-3-flash-preview"),
+            ("v1beta", "gemini-flash-latest"),
+            ("v1beta", "gemini-2.5-flash"),
+            ("v1", "gemini-2.5-flash"),
+        ]
+
+    ranked = sorted(discovered, key=lambda item: _rank_model(item[0], item[1]))
+    print(
+        f"[cloud-director] Discovered Gemini generateContent models ({len(ranked)}): "
+        f"{[f'{v}/{m}' for v, m in ranked]}",
+        flush=True,
+    )
+    return ranked
+
+
+def _extract_json_from_response(parsed: Dict[str, Any]) -> Dict[str, Any]:
+    candidates = parsed.get("candidates") or []
+    if not candidates:
+        raise ValueError(f"Empty Gemini candidates: {str(parsed)[:400]}")
+    parts = (candidates[0].get("content") or {}).get("parts") or []
+    non_thought_texts = [
+        str(p.get("text") or "")
+        for p in parts
+        if isinstance(p, dict) and not p.get("thought") and p.get("text")
+    ]
+    text = (
+        "\n".join(non_thought_texts)
+        if non_thought_texts
+        else str((parts[-1] if parts else {}).get("text") or "")
+    ).strip()
+
+    if text.startswith("```"):
+        text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.DOTALL).strip()
+
+    try:
+        obj = json.loads(text)
+    except json.JSONDecodeError:
+        start = text.find("{")
+        end = text.rfind("}")
+        if start != -1 and end > start:
+            obj = json.loads(text[start : end + 1])
+        else:
             raise
 
-    raise last_err or RuntimeError("Gemini generation failed")
+    if not isinstance(obj, dict) or not isinstance(obj.get("scenes"), list):
+        raise ValueError("Parsed JSON is missing valid 'scenes' list")
+    return obj
+
+
+def _post_generate_content(
+    api_version: str,
+    model_name: str,
+    api_key: str,
+    prompt: str,
+    use_json_mime: bool,
+) -> Dict[str, Any]:
+    url = (
+        f"https://generativelanguage.googleapis.com/{api_version}/models/"
+        f"{model_name}:generateContent?key={api_key}"
+    )
+    gen_cfg: Dict[str, Any] = {"temperature": 0.65}
+    if use_json_mime:
+        gen_cfg["responseMimeType"] = "application/json"
+
+    body = {
+        "contents": [{"parts": [{"text": prompt}]}],
+        "generationConfig": gen_cfg,
+    }
+    payload = json.dumps(body, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=payload,
+        headers={"Content-Type": "application/json; charset=utf-8"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=110) as resp:
+        raw = resp.read().decode("utf-8")
+    return _extract_json_from_response(json.loads(raw))
+
+
+def call_gemini_flash(prompt: str, api_key: str) -> Dict[str, Any]:
+    candidates = discover_gemini_models(api_key)
+    errors: List[str] = []
+
+    for api_version, model_name in candidates:
+        print(f"[cloud-director] Trying {api_version}/{model_name}...", flush=True)
+        use_json_mime = True
+
+        for attempt in range(1, 4):
+            try:
+                result = _post_generate_content(
+                    api_version, model_name, api_key, prompt, use_json_mime=use_json_mime
+                )
+                print(f"[cloud-director] Success with {api_version}/{model_name}", flush=True)
+                return result
+            except urllib.error.HTTPError as exc:
+                err_body = exc.read().decode("utf-8", errors="replace")[:400]
+                msg = f"{api_version}/{model_name} HTTP {exc.code}: {err_body}"
+                print(f"[cloud-director] {msg}", flush=True)
+
+                # If model rejects responseMimeType with HTTP 400, retry once without it
+                if exc.code == 400 and use_json_mime:
+                    print(
+                        f"[cloud-director] Retrying {api_version}/{model_name} without responseMimeType...",
+                        flush=True,
+                    )
+                    use_json_mime = False
+                    continue
+
+                # Transient server error: one quick retry before moving to next candidate
+                if exc.code in (500, 502, 503, 504) and attempt == 1:
+                    time.sleep(2.0)
+                    continue
+
+                errors.append(msg)
+                break
+            except Exception as exc:
+                msg = f"{api_version}/{model_name} error: {exc}"
+                print(f"[cloud-director] {msg}", flush=True)
+                if attempt == 1:
+                    time.sleep(1.5)
+                    continue
+                errors.append(msg)
+                break
+
+    raise RuntimeError("All discovered Gemini models failed:\n" + "\n".join(errors[-8:]))
 
 
 def pick_highlight_words(display_text: str, candidate_words: Any) -> List[str]:
@@ -730,7 +910,7 @@ def write_remotion_props(slug: str, script_path: Path, timings_path: Path, out_p
 
 
 def parse_args() -> argparse.Namespace:
-    p = argparse.ArgumentParser(description="Generate Athar Studio script.json via Gemini 3.0 Flash")
+    p = argparse.ArgumentParser(description="Generate Athar Studio script.json via Gemini ListModels auto-discovery")
     p.add_argument("--episode-file", default="", help="Optional JSON file fetched from Supabase episodes table")
     p.add_argument("--sync-existing", action="store_true", help="Sync existing script_json from --episode-file instead of calling Gemini")
     p.add_argument("--write-props", default="", help="Write combined Remotion input props JSON from script.json + timings.json")

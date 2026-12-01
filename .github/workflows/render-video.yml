@@ -54,7 +54,7 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Generate script via Gemini 3.0 Flash & sync to Supabase
+      - name: Generate script via Gemini ListModels & sync to Supabase
         shell: bash
         run: |
           set -o pipefail
