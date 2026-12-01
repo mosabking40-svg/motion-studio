@@ -3,8 +3,9 @@
 Athar Studio Supabase REST & Storage Sync Helper:
 - `fetch`: fetches an episode row by UUID from `public.episodes`
 - `update`: updates status, script_json, titles, or error_log on `public.episodes`
-- `upload`: uploads video.mp4 + cover.png to Storage bucket `athar-outputs`
-            and saves their public URLs + actual_duration_sec back to `public.episodes`.
+- `upload`: uploads lightweight cover.png to Storage bucket `athar-outputs`,
+            accepts external GitHub Release `--video-url` (or uploads MP4 if `--video` is passed),
+            and saves URLs + actual_duration_sec back to `public.episodes`.
 
 Uses Python 3.11 stdlib only (`urllib`, `http.client`) with zero extra pip dependencies.
 """
@@ -190,7 +191,9 @@ def cmd_upload(args: argparse.Namespace) -> None:
         "error_log": None,
     }
 
-    if args.video:
+    if args.video_url:
+        patch_payload["video_url"] = args.video_url.strip()
+    elif args.video:
         video_path = Path(args.video)
         ctype = mimetypes.guess_type(str(video_path))[0] or "video/mp4"
         print(f"[supabase-sync] Uploading {video_path} ({video_path.stat().st_size} bytes)...", flush=True)
@@ -198,7 +201,9 @@ def cmd_upload(args: argparse.Namespace) -> None:
             supabase_url, service_key, f"{slug}/video.mp4", video_path, ctype
         )
 
-    if args.cover:
+    if args.cover_url:
+        patch_payload["cover_url"] = args.cover_url.strip()
+    elif args.cover:
         cover_path = Path(args.cover)
         ctype = mimetypes.guess_type(str(cover_path))[0] or "image/png"
         print(f"[supabase-sync] Uploading {cover_path} ({cover_path.stat().st_size} bytes)...", flush=True)
@@ -238,11 +243,13 @@ def parse_args() -> argparse.Namespace:
     p_update.add_argument("--script-json-file", default="")
     p_update.add_argument("--meta-file", default="")
 
-    p_upload = sub.add_parser("upload", help="Upload MP4 + cover PNG and mark completed")
+    p_upload = sub.add_parser("upload", help="Sync Release video URL + upload cover PNG and mark completed")
     p_upload.add_argument("--episode-id", required=True)
     p_upload.add_argument("--slug", required=True)
     p_upload.add_argument("--video", default="")
+    p_upload.add_argument("--video-url", default="")
     p_upload.add_argument("--cover", default="")
+    p_upload.add_argument("--cover-url", default="")
     p_upload.add_argument("--actual-duration-sec", type=float, default=None)
 
     return parser.parse_args()

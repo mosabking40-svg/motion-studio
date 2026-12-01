@@ -101,7 +101,7 @@ export const ProgressTracker: React.FC<ProgressTrackerProps> = ({
 
   const steps = isDrafting
     ? [
-        { label: "إرسال الفكرة للمخرج الذكي (Gemini 2.5 Flash)", active: true, done: false },
+        { label: "إرسال الفكرة للمخرج الذكي (Gemini 3.0 Flash)", active: true, done: false },
         { label: "ضبط التطابق الصوتي 1:1 والوقف على السكون", active: false, done: false },
         { label: "حفظ السكربت للمراجعة", active: false, done: false },
       ]

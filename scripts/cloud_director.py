@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Athar Studio Cloud Director:
-Uses Gemini 2.5 Flash (`GEMINI_API_KEY`) to generate complete Arabic documentary scripts
+Uses Gemini 3.0 Flash (`GEMINI_API_KEY`) to generate complete Arabic documentary scripts
 for TikTok (9:16, 5-7 punchy scenes) or YouTube (16:9, 16-22 multi-chapter scenes),
 strictly enforcing 1-to-1 word parity between clean `displayText` and lightly vocalized
 `spokenText` (with natural Sukoon pauses / الوقف على السكون), plus viral metadata.
@@ -289,7 +289,7 @@ OUTPUT STRICTLY VALID JSON MATCHING THIS SCHEMA (NO markdown fences, NO commenta
 def call_gemini_flash(prompt: str, api_key: str) -> Dict[str, Any]:
     url = (
         "https://generativelanguage.googleapis.com/v1beta/models/"
-        f"gemini-2.5-flash:generateContent?key={api_key}"
+        f"gemini-3.0-flash:generateContent?key={api_key}"
     )
     body = {
         "contents": [{"parts": [{"text": prompt}]}],
@@ -730,7 +730,7 @@ def write_remotion_props(slug: str, script_path: Path, timings_path: Path, out_p
 
 
 def parse_args() -> argparse.Namespace:
-    p = argparse.ArgumentParser(description="Generate Athar Studio script.json via Gemini 2.5 Flash")
+    p = argparse.ArgumentParser(description="Generate Athar Studio script.json via Gemini 3.0 Flash")
     p.add_argument("--episode-file", default="", help="Optional JSON file fetched from Supabase episodes table")
     p.add_argument("--sync-existing", action="store_true", help="Sync existing script_json from --episode-file instead of calling Gemini")
     p.add_argument("--write-props", default="", help="Write combined Remotion input props JSON from script.json + timings.json")

@@ -53,7 +53,7 @@ values (
   'athar-outputs',
   'athar-outputs',
   true,
-  524288000,
+  52428800,
   array['video/mp4', 'image/png', 'image/jpeg', 'text/plain']
 )
 on conflict (id) do update

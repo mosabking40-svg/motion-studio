@@ -46,9 +46,6 @@ export const CompletedOutputCard: React.FC<CompletedOutputCardProps> = ({
   };
 
   const isYoutube = episode.platform === "youtube";
-  const videoDownloadHref = episode.video_url
-    ? buildStorageDownloadUrl(episode.video_url, `${episode.slug}.mp4`)
-    : "#";
   const coverDownloadHref = episode.cover_url
     ? buildStorageDownloadUrl(episode.cover_url, `${episode.slug}-cover.png`)
     : "#";
@@ -132,8 +129,9 @@ export const CompletedOutputCard: React.FC<CompletedOutputCardProps> = ({
 
           {episode.video_url ? (
             <a
-              href={videoDownloadHref}
-              download={`${episode.slug}.mp4`}
+              href={episode.video_url}
+              target="_blank"
+              rel="noopener noreferrer"
               className="w-full h-12 rounded-xl bg-[#C99A2E] hover:bg-[#d8a735] text-[#0A0A0A] font-extrabold text-sm flex items-center justify-center gap-2 shadow-lg transition"
             >
               <Download className="w-4 h-4" />
@@ -168,7 +166,8 @@ export const CompletedOutputCard: React.FC<CompletedOutputCardProps> = ({
           {episode.cover_url ? (
             <a
               href={coverDownloadHref}
-              download={`${episode.slug}-cover.png`}
+              target="_blank"
+              rel="noopener noreferrer"
               className="w-full h-12 rounded-xl bg-[#0A0A0A] hover:bg-[#1a1815] border border-[#C99A2E]/60 text-[#F3EFE6] font-bold text-sm flex items-center justify-center gap-2 transition"
             >
               <Download className="w-4 h-4 text-[#C99A2E]" />

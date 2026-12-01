@@ -1,5 +1,8 @@
 name: Athar Studio Cloud Render
 
+permissions:
+  contents: write
+
 on:
   workflow_dispatch:
     inputs:
@@ -51,7 +54,7 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Generate script via Gemini 2.5 Flash & sync to Supabase
+      - name: Generate script via Gemini 3.0 Flash & sync to Supabase
         shell: bash
         run: |
           set -o pipefail
@@ -280,22 +283,57 @@ jobs:
             fi
           } 2>&1 | tee -a /tmp/pipeline-error.log
 
+      - name: Optimize MP4 for mobile playback (FFmpeg)
+        run: |
+          set -o pipefail
+          {
+            SLUG="${{ steps.detect.outputs.slug }}"
+            FFMPEG_BIN="$(command -v ffmpeg || echo "./node_modules/ffmpeg-static/ffmpeg")"
+            mv "out/${SLUG}.mp4" "out/${SLUG}-raw.mp4"
+            "${FFMPEG_BIN}" -y -hide_banner -loglevel warning -i "out/${SLUG}-raw.mp4" \
+              -c:v libx264 -crf 22 -preset medium -pix_fmt yuv420p \
+              -movflags +faststart -c:a aac -b:a 128k \
+              "out/${SLUG}.mp4"
+            rm -f "out/${SLUG}-raw.mp4"
+            ls -lh "out/${SLUG}.mp4"
+          } 2>&1 | tee -a /tmp/pipeline-error.log
+
       - name: Verify output deliverables
         run: |
           set -o pipefail
           node scripts/verify-output.mjs "${{ steps.detect.outputs.slug }}" --platform="${{ steps.detect.outputs.platform }}" 2>&1 | tee -a /tmp/pipeline-error.log
 
-      - name: Upload video & cover to Supabase Storage
+      - name: Publish MP4 & cover backup to GitHub Release
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -o pipefail
+          {
+            SLUG="${{ steps.detect.outputs.slug }}"
+            RELEASE_TAG="ep-${SLUG}"
+            if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+              gh release upload "${RELEASE_TAG}" "out/${SLUG}.mp4" "out/${SLUG}-cover.png" --clobber
+            else
+              gh release create "${RELEASE_TAG}" "out/${SLUG}.mp4" "out/${SLUG}-cover.png" \
+                --target "${{ github.sha }}" \
+                --title "Athar Episode: ${SLUG}" \
+                --notes "Athar Studio cloud render output for ${SLUG}"
+            fi
+          } 2>&1 | tee -a /tmp/pipeline-error.log
+
+      - name: Upload cover to Supabase Storage & save GitHub Release video URL
         if: github.event_name == 'workflow_dispatch'
         run: |
           set -o pipefail
           {
             SLUG="${{ steps.detect.outputs.slug }}"
+            VIDEO_URL="https://github.com/${{ github.repository }}/releases/download/ep-${SLUG}/${SLUG}.mp4"
             ACTUAL_SEC="$(python -c "import json; t=json.load(open('src/videos/${SLUG}/timings.json', encoding='utf-8')); print(round((t.get('totalMs') or t.get('audioDurationMs') or 0)/1000, 2))")"
             python scripts/supabase_sync.py upload \
               --episode-id "${{ inputs.episode_id }}" \
               --slug "${SLUG}" \
-              --video "out/${SLUG}.mp4" \
+              --video-url "${VIDEO_URL}" \
               --cover "out/${SLUG}-cover.png" \
               --actual-duration-sec "${ACTUAL_SEC}"
           } 2>&1 | tee -a /tmp/pipeline-error.log
