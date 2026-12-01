@@ -409,7 +409,7 @@ export const HookImpactScene: React.FC<SceneTemplateProps> = ({
               sceneDurationFrames={sceneDurationFrames}
               highlightWords={scene.highlightWords}
               fontRole="display"
-              fontSize={60}
+              fontSize={66}
               surface="dark"
             />
           </div>
@@ -593,7 +593,7 @@ export const SplitPhilosophyScene: React.FC<SceneTemplateProps> = ({
               sceneDurationFrames={sceneDurationFrames}
               highlightWords={scene.highlightWords}
               fontRole="display"
-              fontSize={58}
+              fontSize={64}
               surface="dark"
             />
           </div>
@@ -763,7 +763,7 @@ export const RealityTensionScene: React.FC<SceneTemplateProps> = ({
               sceneDurationFrames={sceneDurationFrames}
               highlightWords={scene.highlightWords}
               fontRole="body"
-              fontSize={54}
+              fontSize={60}
               surface="dark"
             />
           </div>
@@ -921,7 +921,7 @@ export const QuestionCardScene: React.FC<SceneTemplateProps> = ({
               sceneDurationFrames={sceneDurationFrames}
               highlightWords={scene.highlightWords}
               fontRole="display"
-              fontSize={54}
+              fontSize={60}
               surface="light"
             />
           </div>
@@ -1046,7 +1046,7 @@ export const PracticalBlueprintScene: React.FC<SceneTemplateProps> = ({
               sceneDurationFrames={sceneDurationFrames}
               highlightWords={scene.highlightWords}
               fontRole="body"
-              fontSize={52}
+              fontSize={58}
               surface="dark"
             />
           </div>
@@ -1245,7 +1245,7 @@ export const LoopTakeawayScene: React.FC<SceneTemplateProps> = ({
               sceneDurationFrames={sceneDurationFrames}
               highlightWords={scene.highlightWords}
               fontRole="display"
-              fontSize={56}
+              fontSize={62}
               surface="dark"
             />
           </div>

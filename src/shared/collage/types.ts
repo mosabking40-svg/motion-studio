@@ -135,7 +135,10 @@ export interface VideoSceneSpec {
   authorRole?: string;
   quoteText?: string;
   highlightPhrase?: string;
+  highlightCuePhrase?: string;
+  line2CuePhrase?: string;
   highlighterColor?: "crimson" | "gold";
+  hookHeadline?: string;
   stampText?: string;
   dossierTag?: string;
   fieldNoteLabel?: string;

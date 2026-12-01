@@ -120,13 +120,13 @@ def bare_char_weight(token: str) -> int:
 def split_arabic_clauses(
     spoken_text: str,
     min_words: int = 6,
-    max_words: int = 18,
-    max_chars: int = 185,
+    max_words: int = 24,
+    max_chars: int = 160,
 ) -> List[str]:
     """
-    Keeps complete short sentences (<= 18 words) intact per scene so XTTS-v2
-    maintains natural Arabic cadence without hesitant fragment joins. Only splits
-    if a clause exceeds 18 words (or 185 chars).
+    Keeps complete scenes intact (<= 24 words and <= 160 chars) so XTTS-v2
+    maintains smooth natural Arabic cadence without choppy fragments or unnecessary commas.
+    Only splits at natural sentence boundaries when a scene exceeds XTTS-v2's Arabic limit.
     """
     clean = strip_ssml(spoken_text)
     if not clean:
@@ -353,21 +353,21 @@ def clean_segment_with_ffmpeg(
     sample_rate: int,
 ) -> None:
     """
-    Trims leading/trailing breath/inhale noise and dead silence cleanly at -38dB
-    (using areverse for the trailing edge so internal speech pauses are never cut),
-    adds 50ms pad (apad=pad_dur=0.05), and applies smooth 15ms fade-in / fade-out
-    to eliminate breath gasps and splice clicks.
+    Compresses internal XTTS dead gaps (0.4s-0.7s -> <=0.14s) and trims leading/trailing
+    silence cleanly, then applies smooth post-synthesis atempo=1.08 pacing with 12ms
+    edge fades and a 20ms tail buffer.
     """
     clean_filter = ",".join(
         [
-            "silenceremove=start_periods=1:start_duration=0.03:start_threshold=-38dB:start_silence=0.04",
+            "silenceremove=start_periods=1:start_threshold=-38dB:start_silence=0.03:stop_periods=-1:stop_duration=0.14:stop_threshold=-36dB",
             "areverse",
-            "silenceremove=start_periods=1:start_duration=0.03:start_threshold=-38dB:start_silence=0.06",
+            "silenceremove=start_periods=1:start_duration=0.02:start_threshold=-38dB:start_silence=0.03",
             "areverse",
-            "apad=pad_dur=0.05",
-            "afade=t=in:st=0:d=0.015",
+            "atempo=1.08",
+            "apad=pad_dur=0.02",
+            "afade=t=in:st=0:d=0.012",
             "areverse",
-            "afade=t=in:st=0:d=0.015",
+            "afade=t=in:st=0:d=0.012",
             "areverse",
         ]
     )
@@ -394,14 +394,15 @@ def clean_segment_with_ffmpeg(
     if raw_dur_ms > 500 and clean_dur_ms < 220:
         fallback_filter = ",".join(
             [
-                "silenceremove=start_periods=1:start_duration=0.03:start_threshold=-48dB:start_silence=0.04",
+                "silenceremove=start_periods=1:start_threshold=-48dB:start_silence=0.03:stop_periods=-1:stop_duration=0.14:stop_threshold=-46dB",
                 "areverse",
-                "silenceremove=start_periods=1:start_duration=0.03:start_threshold=-48dB:start_silence=0.06",
+                "silenceremove=start_periods=1:start_duration=0.02:start_threshold=-48dB:start_silence=0.03",
                 "areverse",
-                "apad=pad_dur=0.05",
-                "afade=t=in:st=0:d=0.015",
+                "atempo=1.08",
+                "apad=pad_dur=0.02",
+                "afade=t=in:st=0:d=0.012",
                 "areverse",
-                "afade=t=in:st=0:d=0.015",
+                "afade=t=in:st=0:d=0.012",
                 "areverse",
             ]
         )
@@ -429,10 +430,10 @@ def get_scene_gap_ms(emotion: str, is_last: bool) -> int:
         return 0
     emo = (emotion or "").lower().strip()
     if emo in ("philosophy", "revelation", "calm"):
-        return 145
+        return 110
     if emo in ("hook", "tension"):
-        return 115
-    return 130
+        return 90
+    return 100
 
 
 def stitch_wavs_with_acrossfade(
@@ -496,9 +497,10 @@ def synthesize_xtts_scenes(
     ffprobe_bin: str,
 ) -> Tuple[str, List[Dict[str, Any]]]:
     """
-    Step B: Synthesize every scene's complete Arabic clauses (keeping 6-18 word sentences intact)
-    on CPU with XTTS-v2, trimming breath/silence cleanly, stitching with 30ms FFmpeg acrossfade,
-    115-145ms inter-scene pauses, and 400ms outro settle tail.
+    Step B: Synthesize every scene's complete Arabic speech on CPU with XTTS-v2
+    (speed=1.02, temperature=0.52, repetition_penalty=2.0), compress internal dead gaps
+    + apply post-synthesis atempo=1.08 via FFmpeg, stitch with 30ms acrossfade,
+    tighten inter-scene pauses to 90-110ms, and end with a crisp 200ms tail.
     """
     from TTS.api import TTS
 
@@ -521,7 +523,7 @@ def synthesize_xtts_scenes(
         if not spoken_text:
             raise ValueError(f"Scene {scene_id} is missing spokenText/displayText")
 
-        clauses = split_arabic_clauses(spoken_text, min_words=6, max_words=18, max_chars=185)
+        clauses = split_arabic_clauses(spoken_text, min_words=6, max_words=24, max_chars=160)
         if not clauses:
             raise ValueError(f"Scene {scene_id} produced no speakable clauses")
 
@@ -540,12 +542,12 @@ def synthesize_xtts_scenes(
                 language="ar",
                 file_path=raw_clause_wav,
                 split_sentences=False,
-                temperature=0.55,
-                repetition_penalty=2.2,
+                temperature=0.52,
+                repetition_penalty=2.0,
                 top_k=35,
                 top_p=0.80,
                 length_penalty=1.0,
-                speed=1.09,
+                speed=1.02,
             )
             _, sr = read_wav_float32(raw_clause_wav)
             if sample_rate is None:
@@ -570,12 +572,12 @@ def synthesize_xtts_scenes(
         speech_audio, sr = read_wav_float32(scene_speech_wav)
 
         if not is_last:
-            # Pad crisp 115-145ms inter-scene pause plus crossfade overlap compensation
+            # Pad crisp 90-110ms inter-scene pause plus crossfade overlap compensation
             pad_samples = int(round(((gap_ms + crossfade_ms) / 1000.0) * sr))
             slot_audio = np.concatenate([speech_audio, np.zeros(pad_samples, dtype=np.float32)])
         else:
-            # Append crisp 400ms outro settle tail on final scene
-            settle_samples = int(round(0.400 * sr))
+            # Append 152ms on top of the ~48ms post-speech edge pad -> crisp 200ms end tail
+            settle_samples = int(round(0.152 * sr))
             slot_audio = np.concatenate([speech_audio, np.zeros(settle_samples, dtype=np.float32)])
 
         write_wav_float32(scene_slot_wav, slot_audio, sr)
@@ -683,7 +685,10 @@ def token_similarity(a: str, b: str) -> float:
         return 0.0
     if a == b:
         return 1.0
-    if len(a) >= 2 and len(b) >= 2 and (a in b or b in a):
+    min_len = min(len(a), len(b))
+    max_len = max(len(a), len(b))
+    # Only grant substring bonus for content words (>= 3 chars) with comparable length
+    if min_len >= 3 and (min_len / max_len) >= 0.55 and (a in b or b in a):
         return 0.85
     return difflib.SequenceMatcher(None, a, b).ratio()
 
@@ -710,14 +715,21 @@ def align_words_dp(
     matched_count = 0
 
     if k > 0:
-        # DP table maximizing token similarity
+        # DP table maximizing token similarity with gentle positional prior
         dp = np.zeros((m + 1, k + 1), dtype=np.float64)
         back = np.zeros((m + 1, k + 1), dtype=np.int8)  # 1: match, 2: skip target, 3: skip whisper
 
         for i in range(1, m + 1):
             for j in range(1, k + 1):
                 sim = token_similarity(target_norms[i - 1], whisper_words[j - 1]["norm"])
-                score_match = dp[i - 1, j - 1] + (sim if sim >= 0.44 else -0.5)
+                pos_penalty = (
+                    0.18 * abs((i / m) - (j / k))
+                    if (m > 3 and k > 3)
+                    else 0.0
+                )
+                score_match = dp[i - 1, j - 1] + (
+                    (sim - pos_penalty) if sim >= 0.46 else -0.55
+                )
                 score_skip_t = dp[i - 1, j] - 0.05
                 score_skip_w = dp[i, j - 1] - 0.05
 
@@ -736,7 +748,7 @@ def align_words_dp(
             move = int(back[i, j])
             if move == 1:
                 sim = token_similarity(target_norms[i - 1], whisper_words[j - 1]["norm"])
-                if sim >= 0.44:
+                if sim >= 0.46:
                     ws = max(window_start_ms, min(window_end_ms - 50, whisper_words[j - 1]["startMs"]))
                     we = max(ws + 50, min(window_end_ms, whisper_words[j - 1]["endMs"]))
                     matched[i - 1] = (ws, we)
@@ -757,6 +769,21 @@ def align_words_dp(
             e = max(s + 45, min(window_end_ms, e))
             matched[idx] = (s, e)
             prev_end = e
+
+    # Guard against colliding leading anchors that would crush opening unmatched words
+    first_matched = next((idx for idx in range(m) if matched[idx] is not None), m)
+    if 0 < first_matched < m:
+        anchor_start = matched[first_matched][0]  # type: ignore[index]
+        if anchor_start - window_start_ms < first_matched * 75:
+            # Drop colliding early anchor(s) until opening words have plausible speaking room
+            idx = first_matched
+            while idx < m:
+                if matched[idx] is not None and matched[idx][0] - window_start_ms < idx * 75:  # type: ignore[index]
+                    matched[idx] = None
+                    matched_count = max(0, matched_count - 1)
+                    idx += 1
+                else:
+                    break
 
     # Interpolate unmatched gaps proportionally by bare Arabic character length
     resolved: List[Tuple[int, int]] = [(0, 0)] * m
@@ -871,10 +898,10 @@ def build_timings_json(
     scene_windows: List[Dict[str, Any]],
     whisper_words: List[Dict[str, Any]],
 ) -> Dict[str, Any]:
-    outro_settle_frames = int(round(0.40 * fps)) if has_embedded_settle_tail else int(round(0.7 * fps))
-    outro_fade_frames = int(round(0.5 * fps))    # 15 frames
-    # XTTS voice.mp3 already includes the 400ms settle tail, so loopTailFrames only adds the 0.5s fade
-    loop_tail_frames = outro_fade_frames if has_embedded_settle_tail else (outro_settle_frames + outro_fade_frames)
+    outro_settle_frames = int(round(0.20 * fps))  # 6 frames (200ms)
+    outro_fade_frames = max(3, int(round(0.15 * fps)))  # 4-5 frames quick crisp fade inside tail
+    # XTTS voice.mp3 already includes the crisp 200ms end tail, so loopTailFrames adds 0 extra frames
+    loop_tail_frames = 0 if has_embedded_settle_tail else outro_settle_frames
 
     audio_frames = int(math.ceil((audio_duration_ms / 1000.0) * fps))
     total_frames = audio_frames + loop_tail_frames
@@ -915,9 +942,16 @@ def build_timings_json(
         )
         total_matched += matched_count
 
+        is_last = idx == len(scenes) - 1
+        sc_start_frame = int(round((s_start_ms / 1000.0) * fps))
+        sc_end_ms = total_ms if is_last else s_slot_end_ms
+        sc_end_frame = total_frames if is_last else max(sc_start_frame + 2, int(round((s_slot_end_ms / 1000.0) * fps)))
+
+        prev_sf = sc_start_frame
         for tok, (w_start_ms, w_end_ms) in zip(display_tokens, aligned_spans):
-            sf = int(round((w_start_ms / 1000.0) * fps))
-            ef = max(sf + 2, int(round((w_end_ms / 1000.0) * fps)))
+            sf = max(prev_sf, min(sc_end_frame - 2, int(round((w_start_ms / 1000.0) * fps))))
+            ef = max(sf + 1, min(sc_end_frame, int(round((w_end_ms / 1000.0) * fps))))
+            prev_sf = sf
             all_word_timings.append(
                 {
                     "word": tok,
@@ -928,11 +962,6 @@ def build_timings_json(
                     "endFrame": ef,
                 }
             )
-
-        is_last = idx == len(scenes) - 1
-        sc_start_frame = int(round((s_start_ms / 1000.0) * fps))
-        sc_end_ms = total_ms if is_last else s_slot_end_ms
-        sc_end_frame = total_frames if is_last else int(round((s_slot_end_ms / 1000.0) * fps))
 
         scene_timings.append(
             {

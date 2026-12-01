@@ -1,0 +1,146 @@
+{
+  "slug": "ben-franklin-effect",
+  "title": "خدعة بنجامين فرانكلين",
+  "subtitle": "لا تساعده… اطلب منه!",
+  "voice": "ar-JO-TaimNeural",
+  "coverAsset": "you-are-not-so-smart-cover.png",
+  "postKit": {
+    "caption": "إذا أردت أن يحبك شخص يكرهك، لا تقدم له معروفاً بل اطلب منه معروفاً! في كتاب «أنت لست بهذا الذكاء» يكشف ديفيد ماكراني سر تأثير بنجامين فرانكلين والتنافر المعرفي. على أرض الواقع غداً: اطلب من الشخص المتوتر معك خدمة صغيرة كاستعارة قلم أو نصيحة سريعة.",
+    "hashtags": [
+      "#أثر",
+      "#خدعة_بنجامين_فرانكلين",
+      "#أنت_لست_بهذا_الذكاء",
+      "#علم_النفس",
+      "#التنافر_المعرفي",
+      "#ذكاء_اجتماعي",
+      "#كتب"
+    ],
+    "pinnedComment": "ما هي أصغر خدمة يمكنك طلبها غداً لكسر الجليد مع شخص متوتر؟ اكتبها في التعليقات."
+  },
+  "scenes": [
+    {
+      "id": "Scene01",
+      "archetype": "hook-card",
+      "displayText": "إذا أردت أن يحبك شخص يكرهك، لا تقدم له معروفاً، بل اطلب منه معروفاً.",
+      "spokenText": "إذا أرَدتَ أن يُحِبَّكَ شَخصٌ يَكرَهُك، لا تُقَدِّم لَهُ مَعروفاً بَل اطلُب مِنهُ مَعروفاً.",
+      "hookHeadline": "لا تساعده… اطلب منه!",
+      "stampText": "خدعة فرانكلين",
+      "secondaryText": "لا تساعده… اطلب منه!",
+      "strikeWord": "تقديم معروف",
+      "emotion": "hook",
+      "sfxCue": "bass-boom",
+      "highlightWords": ["يكرهك،", "معروفاً،", "اطلب"],
+      "estimatedDurationSec": 3.8,
+      "assets": [
+        {
+          "id": "chess-king",
+          "filename": "chess-king.png",
+          "prompt": "archival 19th-century ink engraving of a classical chess king piece",
+          "type": "cutout",
+          "motif": "chess"
+        },
+        {
+          "id": "handshake-engraving",
+          "filename": "handshake-engraving.png",
+          "prompt": "archival 19th-century ink engraving of two hands shaking",
+          "type": "cutout",
+          "motif": "handshake"
+        }
+      ],
+      "annotations": []
+    },
+    {
+      "id": "Scene02",
+      "archetype": "book-card",
+      "displayText": "في كتاب أنت لست بهذا الذكاء، يكشف ديفيد ماكراني خدعة بنجامين فرانكلين.",
+      "spokenText": "في كِتاب أنتَ لَستَ بِهذا الذَّكاء، يَكشِف ديفيد ماكراني خُدعَة بُنجامين فرانكلين.",
+      "bookTitle": "أنت لست بهذا الذكاء",
+      "bookSubtitle": "ديفيد ماكراني • علم النفس الاجتماعي",
+      "stampText": "المصدر",
+      "emotion": "philosophy",
+      "sfxCue": "chime-gold",
+      "highlightWords": ["الذكاء،", "ماكراني", "فرانكلين."],
+      "estimatedDurationSec": 4.6,
+      "assets": [
+        {
+          "id": "you-are-not-so-smart-cover",
+          "filename": "you-are-not-so-smart-cover.png",
+          "prompt": "dark gold-embossed editorial hardcover book cover for You Are Not So Smart",
+          "type": "cutout",
+          "motif": "book"
+        }
+      ],
+      "annotations": []
+    },
+    {
+      "id": "Scene03",
+      "archetype": "author-quote",
+      "displayText": "استعار فرانكلين كتاباً نادراً من عدوه اللدود، فتحوّل إلى أقرب أصدقائه. لأن عقلك يبرّر مساعدتك للناس بإقناع نفسه أنك تحبهم.",
+      "spokenText": "استَعارَ فرانكلين كِتاباً نادِراً مِن عَدُوِّه اللدود فَتَحَوَّل إلى أقرَب أصدِقائِه، لأنَّ عَقلَك يُبَرِّر مُساعَدَتَك لِلنّاس بِإقناعِ نَفسِه أنَّك تُحِبُّهُم.",
+      "authorName": "بنجامين فرانكلين",
+      "dossierTag": "تأثير بنجامين فرانكلين • التنافر المعرفي",
+      "authorRole": "سر الطلب الصغير",
+      "quoteText": "طلب معروف صغير يكسر العداوة\nعقلك يُقنع نفسه أنك تُحب من تساعده",
+      "line2CuePhrase": "لأن عقلك",
+      "highlightPhrase": "أنك تُحب من تساعده",
+      "highlightCuePhrase": "أنك تحبهم",
+      "highlighterColor": "crimson",
+      "emotion": "revelation",
+      "sfxCue": "paper-tear",
+      "highlightWords": ["اللدود،", "أصدقائه.", "عقلك", "تحبهم."],
+      "estimatedDurationSec": 9.0,
+      "assets": [
+        {
+          "id": "ben-franklin-portrait",
+          "filename": "ben-franklin-portrait.png",
+          "prompt": "archival monochrome halftone engraving portrait of Benjamin Franklin",
+          "type": "cutout",
+          "motif": "bust",
+          "tint": "monochrome",
+          "bottomFeather": true
+        }
+      ],
+      "annotations": []
+    },
+    {
+      "id": "Scene04",
+      "archetype": "real-world-card",
+      "displayText": "على أرض الواقع غداً: مع شخص متوتر معك، اطلب منه خدمة صغيرة جداً كاستعارة قلم أو نصيحة سريعة.",
+      "spokenText": "على أرضِ الواقِع غَداً، مَعَ شَخصٍ مُتَوَتِّر مَعَك اطلُب مِنهُ خِدمَةً صَغيرَةً جِدّاً كَاستِعارَة قَلَم أو نَصيحَة سَريعَة.",
+      "stampText": "على أرض الواقع",
+      "fieldNoteLabel": "تجربة تطبقها غداً",
+      "fieldNoteAction": "اطلب خدمة صغيرة • قلم أو نصيحة سريعة",
+      "illustrationCuePhrase": "خدمة صغيرة",
+      "checkmarkCuePhrase": "قلم أو نصيحة",
+      "emotion": "action",
+      "sfxCue": "pen-scratch",
+      "highlightWords": ["غداً:", "متوتر", "صغيرة", "سريعة."],
+      "estimatedDurationSec": 7.5,
+      "assets": [
+        {
+          "id": "fountain-pen-notebook",
+          "filename": "fountain-pen-notebook.png",
+          "prompt": "vintage ink engraving illustration of a classic fountain pen and small notebook",
+          "type": "cutout",
+          "motif": "book"
+        }
+      ],
+      "annotations": []
+    },
+    {
+      "id": "Scene05",
+      "archetype": "signature-outro",
+      "displayText": "الأثر الحقيقي يبدأ عندما تفهم كيف يفكر العقل، لا كيف تتمنى أن يفكر.",
+      "spokenText": "الأثَر الحَقيقي يَبدَأ عِندَما تَفهَم كَيفَ يُفَكِّر العَقل، لا كَيفَ تَتَمَنّى أن يُفَكِّر.",
+      "stampText": "خلاصة الأثر",
+      "quoteText": "الأثر الحقيقي يبدأ عندما تفهم كيف يفكر العقل،\nلا كيف تتمنى أن يفكر.",
+      "highlightPhrase": "كيف يفكر العقل",
+      "emotion": "takeaway",
+      "sfxCue": "chime-gold",
+      "highlightWords": ["الحقيقي", "العقل،", "يفكر."],
+      "estimatedDurationSec": 3.2,
+      "assets": [],
+      "annotations": []
+    }
+  ]
+}

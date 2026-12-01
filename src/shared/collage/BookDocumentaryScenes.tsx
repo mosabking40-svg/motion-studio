@@ -275,8 +275,8 @@ const HERO_CARD_STAGE_STYLE: React.CSSProperties = {
 
 const CAPTION_STAGE_STYLE: React.CSSProperties = {
   position: "absolute",
-  top: 1195,
-  height: 195,
+  top: 1175,
+  height: 235,
   left: 0,
   right: 0,
   display: "flex",
@@ -418,12 +418,14 @@ const AnimatedHighlighterSweep: React.FC<{
     },
   );
 
-  const { line1Parts, line2Parts, hasLine2 } = useMemo(() => {
+  const { line1Parts, line2Parts, hasLine2, quoteFontSize } = useMemo(() => {
     const { line1, line2 } = splitQuoteIntoTwoLines(quoteText);
+    const maxLen = Math.max(line1.length, line2.length);
     return {
       line1Parts: matchHighlightInLine(line1, highlightPhrase),
       line2Parts: line2 ? matchHighlightInLine(line2, highlightPhrase) : null,
       hasLine2: Boolean(line2),
+      quoteFontSize: maxLen > 32 ? 41 : 45,
     };
   }, [quoteText, highlightPhrase]);
 
@@ -481,7 +483,7 @@ const AnimatedHighlighterSweep: React.FC<{
       lang="ar"
       style={{
         fontFamily: ARABIC_FONT_FAMILIES.display,
-        fontSize: 45,
+        fontSize: quoteFontSize,
         fontWeight: 700,
         lineHeight: 1.72,
         wordSpacing: "0.04em",
@@ -799,7 +801,7 @@ export const BookCardScene: React.FC<SceneTemplateProps> = ({
               sceneDurationFrames={sceneDurationFrames}
               highlightWords={scene.highlightWords}
               fontRole="display"
-              fontSize={scene.displayText.trim().split(/\s+/).length > 6 ? 52 : 58}
+              fontSize={scene.displayText.trim().split(/\s+/).length > 6 ? 58 : 64}
               surface="dark"
             />
           </div>
@@ -842,40 +844,42 @@ export const AuthorQuoteScene: React.FC<SceneTemplateProps> = ({
   const quoteText = scene.quoteText || scene.displayText;
   const { line2: line2Text } = useMemo(() => splitQuoteIntoTwoLines(quoteText), [quoteText]);
 
+  const line2Cue = scene.line2CuePhrase || line2Text || quoteText;
   const line2Span = useMemo(
     () =>
       findPhraseFrameSpan(
-        line2Text || quoteText,
+        line2Cue,
         sceneWords,
         sceneStartFrame,
         sceneDurationFrames,
         0.5,
         Math.round(0.65 * fps),
       ),
-    [line2Text, quoteText, sceneWords, sceneStartFrame, sceneDurationFrames, fps],
+    [line2Cue, sceneWords, sceneStartFrame, sceneDurationFrames, fps],
   );
   const localLine2Start = line2Text
     ? Math.max(16, line2Span.startFrame - sceneStartFrame - 2)
     : 8;
 
-  // Sync highlighter sweep directly to the faster-whisper word timestamp for the target phrase/keyword (e.g. أنظمتك)
+  // Sync highlighter sweep directly to the faster-whisper word timestamp for the target phrase/keyword
   const highlightTargetPhrase = scene.highlightPhrase || line2Text || quoteText;
+  const highlightCue = scene.highlightCuePhrase || highlightTargetPhrase;
   const highlightLastWord = useMemo(() => {
-    const tokens = highlightTargetPhrase.trim().split(/\s+/).filter(Boolean);
-    return tokens.length > 0 ? tokens[tokens.length - 1] : highlightTargetPhrase;
-  }, [highlightTargetPhrase]);
+    const tokens = highlightCue.trim().split(/\s+/).filter(Boolean);
+    return tokens.length > 0 ? tokens[tokens.length - 1] : highlightCue;
+  }, [highlightCue]);
 
   const phraseSpan = useMemo(
     () =>
       findPhraseFrameSpan(
-        highlightTargetPhrase,
+        highlightCue,
         sceneWords,
         sceneStartFrame,
         sceneDurationFrames,
         0.66,
         Math.round(0.65 * fps),
       ),
-    [highlightTargetPhrase, sceneWords, sceneStartFrame, sceneDurationFrames, fps],
+    [highlightCue, sceneWords, sceneStartFrame, sceneDurationFrames, fps],
   );
   const targetWordSpan = useMemo(
     () =>
@@ -1054,7 +1058,7 @@ export const AuthorQuoteScene: React.FC<SceneTemplateProps> = ({
                       backgroundColor: palette.crimson,
                       color: palette.parchment,
                       fontFamily: ARABIC_FONT_FAMILIES.body,
-                      fontSize: 25,
+                      fontSize: (scene.dossierTag || "").length > 26 ? 23 : 25,
                       fontWeight: 700,
                       lineHeight: 1.45,
                       wordSpacing: "0.06em",
@@ -1146,7 +1150,7 @@ export const AuthorQuoteScene: React.FC<SceneTemplateProps> = ({
               sceneDurationFrames={sceneDurationFrames}
               highlightWords={scene.highlightWords}
               fontRole="body"
-              fontSize={52}
+              fontSize={58}
               surface="dark"
             />
           </div>
@@ -1173,7 +1177,7 @@ export const RealWorldCardScene: React.FC<SceneTemplateProps> = ({
 }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
-  const { palette, showWatermark, channelName, channelHandle } = BRAND_CONFIG;
+  const { palette } = BRAND_CONFIG;
 
   const flipEnter = spring({
     frame,
@@ -1457,47 +1461,6 @@ export const RealWorldCardScene: React.FC<SceneTemplateProps> = ({
 
                 <LiveCheckmarkPinPop triggerFrame={pinPopFrame} />
               </div>
-
-              {/* Subtle Brand Signature on the Field Note Footer */}
-              {showWatermark && channelName.trim() ? (
-                <div
-                  dir="rtl"
-                  lang="ar"
-                  style={{
-                    width: "100%",
-                    display: "flex",
-                    justifyContent: "flex-end",
-                    alignItems: "center",
-                    gap: 10,
-                    opacity: 0.58,
-                    paddingTop: 2,
-                  }}
-                >
-                  <span
-                    style={{
-                      fontFamily: ARABIC_FONT_FAMILIES.accent,
-                      fontSize: 25,
-                      fontWeight: 700,
-                      color: palette.ink,
-                    }}
-                  >
-                    {channelName}
-                  </span>
-                  {channelHandle.trim() ? (
-                    <span
-                      dir="ltr"
-                      style={{
-                        fontFamily: ARABIC_FONT_FAMILIES.body,
-                        fontSize: 16,
-                        fontWeight: 600,
-                        color: palette.crimson,
-                      }}
-                    >
-                      {channelHandle}
-                    </span>
-                  ) : null}
-                </div>
-              ) : null}
             </div>
           </div>
 
@@ -1510,7 +1473,7 @@ export const RealWorldCardScene: React.FC<SceneTemplateProps> = ({
               sceneDurationFrames={sceneDurationFrames}
               highlightWords={scene.highlightWords}
               fontRole="body"
-              fontSize={52}
+              fontSize={58}
               surface="dark"
             />
           </div>
@@ -1522,8 +1485,9 @@ export const RealWorldCardScene: React.FC<SceneTemplateProps> = ({
 
 /**
  * Archetype 4 (`hook-card`):
- * Dramatic dark archival desk collage pairing a 02:00 AM vintage clock + crumpled checklist,
- * pulsing crimson ink circle around 02:00, and subtle zoom punch in the first 12 frames.
+ * High-energy 3-second dark archival desk collage with frame-0 kinetic zoom-punch (1.08 -> 1.0),
+ * bold high-contrast hero hook headline banner, archival dual cutouts, and crimson ink slash/circle
+ * completing within the first 0.6s.
  */
 export const HookCardScene: React.FC<SceneTemplateProps> = ({
   scene,
@@ -1538,7 +1502,8 @@ export const HookCardScene: React.FC<SceneTemplateProps> = ({
   const { fps } = useVideoConfig();
   const { palette } = BRAND_CONFIG;
 
-  const zoomPunch = interpolate(frame, [0, 5, 12], [1.14, 0.985, 1.0], {
+  // Immediate frame-0 kinetic zoom-punch (1.08 -> 1.0)
+  const zoomPunch = interpolate(frame, [0, 4, 10], [1.08, 0.992, 1.0], {
     extrapolateLeft: "clamp",
     extrapolateRight: "clamp",
     easing: Easing.out(Easing.cubic),
@@ -1546,23 +1511,49 @@ export const HookCardScene: React.FC<SceneTemplateProps> = ({
   const cardEnter = spring({
     frame,
     fps,
-    config: { damping: 14, stiffness: 175, mass: 0.8 },
+    config: { damping: 14, stiffness: 210, mass: 0.72 },
   });
   const slowDrift = interpolate(frame, [0, Math.max(30, sceneDurationFrames)], [1.0, 1.045], {
     extrapolateLeft: "clamp",
     extrapolateRight: "clamp",
   });
 
-  const circleTrigger = Math.min(16, Math.round(sceneDurationFrames * 0.14));
+  // Crimson ink circle / slash finishes within the first 0.6s (18 frames @ 30fps)
+  const circleTrigger = 4;
+  const circleDuration = Math.max(8, Math.round(0.4 * fps));
+  const slashStart = 5;
+  const slashDuration = Math.max(8, Math.round(0.43 * fps));
+  const slashProgress = interpolate(
+    frame,
+    [slashStart, slashStart + slashDuration],
+    [0, 1],
+    {
+      extrapolateLeft: "clamp",
+      extrapolateRight: "clamp",
+      easing: Easing.out(Easing.cubic),
+    },
+  );
+
   const timeSec = frame / Math.max(1, fps);
   const badgePulse =
-    frame >= circleTrigger + 8
-      ? 1 + Math.sin((timeSec - (circleTrigger + 8) / fps) * 5.2) * 0.045
+    frame >= circleTrigger + circleDuration
+      ? 1 + Math.sin((timeSec - (circleTrigger + circleDuration) / fps) * 5.2) * 0.04
       : 1;
 
-  const clockLabel = scene.clockLabel || "02:00 AM";
-  const stampLabel = scene.stampText || "فخ منتصف الليل";
-  const secondaryLabel = scene.secondaryText || "حماس الليل مقابل صباح الواقع";
+  const heroHeadline = (scene.hookHeadline || scene.secondaryText || scene.stampText || "").trim();
+  const ellipsisIdx = heroHeadline.indexOf("…");
+  const headlineLead =
+    ellipsisIdx !== -1 ? heroHeadline.slice(0, ellipsisIdx + 1).trim() : heroHeadline;
+  const headlinePunch =
+    ellipsisIdx !== -1 ? heroHeadline.slice(ellipsisIdx + 1).trim() : "";
+
+  const clockLabel = scene.clockLabel;
+  const strikeWord = scene.strikeWord;
+  const bannerHighlightProgress = interpolate(frame, [2, Math.max(6, Math.round(0.45 * fps))], [0, 1], {
+    extrapolateLeft: "clamp",
+    extrapolateRight: "clamp",
+    easing: Easing.out(Easing.cubic),
+  });
 
   return (
     <ParallaxStage
@@ -1573,7 +1564,7 @@ export const HookCardScene: React.FC<SceneTemplateProps> = ({
       background={
         <EditorialBackdrop
           src={resolvedAssets.backdrop}
-          spotlightColor="rgba(185, 28, 28, 0.20)"
+          spotlightColor="rgba(185, 28, 28, 0.22)"
           spotlightY="40%"
         />
       }
@@ -1605,105 +1596,115 @@ export const HookCardScene: React.FC<SceneTemplateProps> = ({
                 position: "relative",
                 width: "100%",
                 maxWidth: 868,
-                padding: "30px 32px 28px",
-                backgroundColor: "rgba(24, 22, 19, 0.94)",
+                padding: "24px 28px 24px",
+                backgroundColor: "rgba(24, 22, 19, 0.95)",
                 backgroundImage: [
-                  "radial-gradient(circle at 50% 48%, rgba(201, 154, 46, 0.14) 0%, rgba(24, 22, 19, 0) 72%)",
+                  "radial-gradient(circle at 50% 48%, rgba(201, 154, 46, 0.16) 0%, rgba(24, 22, 19, 0) 72%)",
                   "repeating-linear-gradient(0deg, rgba(243,239,230,0.045) 0px, rgba(243,239,230,0.045) 1px, transparent 1px, transparent 42px)",
                 ].join(", "),
                 borderRadius: 6,
-                border: `2.5px solid rgba(201, 154, 46, 0.52)`,
+                border: `2.5px solid rgba(201, 154, 46, 0.56)`,
                 boxShadow:
-                  "0 30px 68px rgba(0,0,0,0.86), 10px 10px 0px rgba(185, 28, 28, 0.42)",
-                scale: `${(zoomPunch * slowDrift * (0.94 + cardEnter * 0.06)).toFixed(4)}`,
-                rotate: `${(-1.2 + (1 - cardEnter) * -2.5).toFixed(2)}deg`,
-                opacity: Math.min(1, cardEnter * 1.45),
+                  "0 30px 68px rgba(0,0,0,0.86), 10px 10px 0px rgba(185, 28, 28, 0.50)",
+                scale: `${(zoomPunch * slowDrift).toFixed(4)}`,
+                rotate: `${(-1.0 + (1 - cardEnter) * -1.4).toFixed(2)}deg`,
+                opacity: Math.min(1, 0.84 + cardEnter * 0.16),
                 display: "flex",
                 flexDirection: "column",
                 alignItems: "center",
-                gap: 18,
+                gap: 16,
               }}
             >
               <KraftPaperTape
                 width={150}
                 height={38}
                 rotate={-15}
-                delayFrames={1}
+                delayFrames={0}
                 style={{ top: -18, left: -20 }}
               />
               <KraftPaperTape
                 width={142}
                 height={36}
                 rotate={14}
-                delayFrames={3}
+                delayFrames={2}
                 style={{ top: -16, right: -18 }}
               />
 
-              {/* Header Row */}
+              {/* Bold High-Contrast Hero Hook Headline Banner */}
               <div
                 dir="rtl"
                 lang="ar"
                 style={{
                   width: "100%",
+                  backgroundColor: "rgba(10, 10, 10, 0.94)",
+                  border: `2px solid rgba(201, 154, 46, 0.65)`,
+                  borderRight: `8px solid ${palette.crimson}`,
+                  borderRadius: 6,
+                  padding: "16px 24px",
+                  boxShadow: "0 12px 28px rgba(0,0,0,0.62)",
                   display: "flex",
+                  flexDirection: "column",
                   alignItems: "center",
-                  justifyContent: "space-between",
-                  gap: 16,
-                  borderBottom: "1.5px solid rgba(243, 239, 230, 0.14)",
-                  paddingBottom: 14,
+                  justifyContent: "center",
+                  textAlign: "center",
+                  gap: 6,
                 }}
               >
-                <span
+                <div
                   style={{
-                    padding: "6px 18px",
-                    backgroundColor: palette.crimson,
-                    color: palette.parchment,
                     fontFamily: ARABIC_FONT_FAMILIES.body,
-                    fontSize: 26,
+                    fontSize: heroHeadline.length > 26 ? 40 : 48,
                     fontWeight: 700,
-                    lineHeight: 1.4,
-                    wordSpacing: "0.05em",
-                    borderRadius: 4,
+                    lineHeight: 1.36,
+                    color: "#FFFFFF",
+                    textShadow: "0 3px 14px rgba(0, 0, 0, 0.9)",
                   }}
                 >
-                  {stampLabel}
-                </span>
-                <span
-                  style={{
-                    fontFamily: ARABIC_FONT_FAMILIES.body,
-                    fontSize: 26,
-                    fontWeight: 600,
-                    color: palette.gold,
-                    lineHeight: 1.4,
-                    wordSpacing: "0.05em",
-                  }}
-                >
-                  {secondaryLabel}
-                </span>
+                  <span>{headlineLead}</span>
+                  {headlinePunch ? (
+                    <>
+                      {" "}
+                      <span
+                        style={{
+                          position: "relative",
+                          display: "inline-block",
+                          padding: "2px 14px 4px",
+                          color: "#F5C451",
+                          backgroundColor: "rgba(185, 28, 28, 0.88)",
+                          borderRadius: 4,
+                          boxShadow: "0 4px 14px rgba(185, 28, 28, 0.48)",
+                          clipPath: `inset(0 0 0 ${((1 - bannerHighlightProgress) * 100).toFixed(1)}%)`,
+                        }}
+                      >
+                        {headlinePunch}
+                      </span>
+                    </>
+                  ) : null}
+                </div>
               </div>
 
-              {/* Archival Collage: Crumpled Checklist + 02:00 Vintage Clock */}
+              {/* Archival Collage Cutouts */}
               <div
                 dir="ltr"
                 style={{
                   width: "100%",
-                  height: 455,
+                  height: 395,
                   display: "flex",
                   alignItems: "center",
                   justifyContent: "center",
-                  gap: 12,
+                  gap: 14,
                   position: "relative",
                 }}
               >
                 {resolvedAssets.secondaryCutout ? (
-                  <div style={{ marginRight: -16, zIndex: 5 }}>
+                  <div style={{ marginRight: -14, zIndex: 5 }}>
                     <PaperCutout
                       src={resolvedAssets.secondaryCutout}
                       motif="book"
-                      delayFrames={4}
+                      delayFrames={2}
                       rotation={-4.5}
-                      maxWidth={365}
-                      maxHeight={420}
+                      maxWidth={345}
+                      maxHeight={375}
                       shadowDepth="high"
                     />
                   </div>
@@ -1715,13 +1716,13 @@ export const HookCardScene: React.FC<SceneTemplateProps> = ({
                     motif={resolvedAssets.heroMotif || "watch"}
                     delayFrames={0}
                     rotation={3.2}
-                    maxWidth={385}
-                    maxHeight={435}
+                    maxWidth={360}
+                    maxHeight={385}
                     annotation={{
                       type: "circle",
                       color: "crimson",
                       startFrame: circleTrigger,
-                      durationFrames: 16,
+                      durationFrames: circleDuration,
                       strokeWidth: 7,
                       insetPct: 9,
                       seed: 91,
@@ -1731,63 +1732,137 @@ export const HookCardScene: React.FC<SceneTemplateProps> = ({
                 </div>
               </div>
 
-              {/* Pulsing 02:00 AM Badge Circled in Crimson Ink */}
-              <div
-                dir="ltr"
-                style={{
-                  position: "relative",
-                  display: "inline-flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  padding: "12px 34px",
-                  backgroundColor: "rgba(243, 239, 230, 0.95)",
-                  borderRadius: 8,
-                  border: `2.5px solid ${palette.ink}`,
-                  boxShadow: "0 12px 26px rgba(0,0,0,0.55)",
-                  scale: `${badgePulse.toFixed(4)}`,
-                }}
-              >
-                <span
+              {/* Fast Crimson Strikethrough Pill (e.g. تقديم معروف) OR Pulsing Clock Pill */}
+              {strikeWord ? (
+                <div
+                  dir="rtl"
+                  lang="ar"
                   style={{
-                    fontFamily: ARABIC_FONT_FAMILIES.body,
-                    fontSize: 40,
-                    fontWeight: 700,
-                    color: palette.ink,
-                    letterSpacing: "0.08em",
-                    fontVariantNumeric: "tabular-nums",
-                    lineHeight: 1.1,
+                    position: "relative",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    padding: "14px 40px",
+                    backgroundColor: "rgba(243, 239, 230, 0.97)",
+                    borderRadius: 8,
+                    border: `2.5px solid ${palette.ink}`,
+                    boxShadow: "0 12px 26px rgba(0,0,0,0.58)",
+                    scale: `${badgePulse.toFixed(4)}`,
                   }}
                 >
-                  {clockLabel}
-                </span>
+                  <span
+                    style={{
+                      position: "relative",
+                      display: "inline-block",
+                      fontFamily: ARABIC_FONT_FAMILIES.display,
+                      fontSize: 40,
+                      fontWeight: 700,
+                      color: slashProgress > 0.35 ? "rgba(20, 20, 20, 0.56)" : palette.ink,
+                      lineHeight: 1.42,
+                      paddingInline: 10,
+                    }}
+                  >
+                    {strikeWord}
+                    {slashProgress > 0.02 ? (
+                      <svg
+                        viewBox="0 0 220 64"
+                        preserveAspectRatio="none"
+                        style={{
+                          position: "absolute",
+                          inset: "-6% -8%",
+                          width: "116%",
+                          height: "112%",
+                          pointerEvents: "none",
+                          overflow: "visible",
+                        }}
+                      >
+                        <path
+                          d="M214 25 Q110 35 6 28"
+                          fill="none"
+                          stroke={palette.crimson}
+                          strokeWidth={7}
+                          strokeLinecap="round"
+                          pathLength={1}
+                          strokeDasharray={slashProgress >= 0.995 ? undefined : "1 1"}
+                          strokeDashoffset={slashProgress >= 0.995 ? undefined : 1 - slashProgress}
+                        />
+                        <path
+                          d="M206 39 Q110 27 14 42"
+                          fill="none"
+                          stroke={palette.crimson}
+                          strokeWidth={4.5}
+                          strokeLinecap="round"
+                          opacity={0.78}
+                          pathLength={1}
+                          strokeDasharray={slashProgress >= 0.995 ? undefined : "1 1"}
+                          strokeDashoffset={
+                            slashProgress >= 0.995
+                              ? undefined
+                              : 1 - Math.max(0, (slashProgress - 0.22) / 0.78)
+                          }
+                        />
+                      </svg>
+                    ) : null}
+                  </span>
+                </div>
+              ) : (
+                <div
+                  dir="ltr"
+                  style={{
+                    position: "relative",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    padding: "12px 34px",
+                    backgroundColor: "rgba(243, 239, 230, 0.95)",
+                    borderRadius: 8,
+                    border: `2.5px solid ${palette.ink}`,
+                    boxShadow: "0 12px 26px rgba(0,0,0,0.55)",
+                    scale: `${badgePulse.toFixed(4)}`,
+                  }}
+                >
+                  <span
+                    style={{
+                      fontFamily: ARABIC_FONT_FAMILIES.body,
+                      fontSize: 40,
+                      fontWeight: 700,
+                      color: palette.ink,
+                      letterSpacing: "0.08em",
+                      fontVariantNumeric: "tabular-nums",
+                      lineHeight: 1.1,
+                    }}
+                  >
+                    {clockLabel || "02:00 AM"}
+                  </span>
 
-                <svg
-                  viewBox="0 0 260 110"
-                  preserveAspectRatio="none"
-                  style={{
-                    position: "absolute",
-                    inset: "-14% -10%",
-                    width: "120%",
-                    height: "128%",
-                    pointerEvents: "none",
-                    overflow: "visible",
-                  }}
-                >
-                  <RoughAnnotation
-                    type="circle"
-                    x={12}
-                    y={10}
-                    width={236}
-                    height={90}
-                    color="crimson"
-                    strokeWidth={7}
-                    startFrame={circleTrigger}
-                    durationFrames={15}
-                    seed={202}
-                    nonScalingStroke
-                  />
-                </svg>
-              </div>
+                  <svg
+                    viewBox="0 0 260 110"
+                    preserveAspectRatio="none"
+                    style={{
+                      position: "absolute",
+                      inset: "-14% -10%",
+                      width: "120%",
+                      height: "128%",
+                      pointerEvents: "none",
+                      overflow: "visible",
+                    }}
+                  >
+                    <RoughAnnotation
+                      type="circle"
+                      x={12}
+                      y={10}
+                      width={236}
+                      height={90}
+                      color="crimson"
+                      strokeWidth={7}
+                      startFrame={circleTrigger}
+                      durationFrames={circleDuration}
+                      seed={202}
+                      nonScalingStroke
+                    />
+                  </svg>
+                </div>
+              )}
             </div>
           </div>
 
@@ -1799,7 +1874,7 @@ export const HookCardScene: React.FC<SceneTemplateProps> = ({
               sceneDurationFrames={sceneDurationFrames}
               highlightWords={scene.highlightWords}
               fontRole="display"
-              fontSize={52}
+              fontSize={58}
               surface="dark"
             />
           </div>
@@ -2119,7 +2194,7 @@ export const TwistCardScene: React.FC<SceneTemplateProps> = ({
               sceneDurationFrames={sceneDurationFrames}
               highlightWords={scene.highlightWords}
               fontRole="body"
-              fontSize={52}
+              fontSize={58}
               surface="dark"
             />
           </div>
@@ -2132,7 +2207,8 @@ export const TwistCardScene: React.FC<SceneTemplateProps> = ({
 /**
  * Archetype 6 (`signature-outro`):
  * High-contrast dark obsidian finale with animated crimson ink brush underline beneath
- * the target punchline (`أول خمس دقائق`) and the refined `أَثَر` (`@athar.doc`) stamp settling at bottom.
+ * the target punchline and the refined `أَثَر` (`@athar.doc`) stamp settling below
+ * (without duplicate bottom LiveWordHighlighter captions).
  */
 export const SignatureOutroScene: React.FC<SceneTemplateProps> = ({
   scene,
@@ -2150,7 +2226,7 @@ export const SignatureOutroScene: React.FC<SceneTemplateProps> = ({
   const statementEnter = spring({
     frame,
     fps,
-    config: { damping: 14, stiffness: 165, mass: 0.85 },
+    config: { damping: 14, stiffness: 175, mass: 0.8 },
   });
 
   const highlightPhrase = scene.highlightPhrase || "أول خمس دقائق";
@@ -2161,24 +2237,24 @@ export const SignatureOutroScene: React.FC<SceneTemplateProps> = ({
         sceneWords,
         sceneStartFrame,
         sceneDurationFrames,
-        0.52,
-        Math.round(0.75 * fps),
+        0.45,
+        Math.round(0.65 * fps),
       ),
     [highlightPhrase, sceneWords, sceneStartFrame, sceneDurationFrames, fps],
   );
-  const brushStart = Math.max(12, brushSpan.startFrame - sceneStartFrame);
-  const brushEnd = Math.max(brushStart + 12, brushSpan.endFrame - sceneStartFrame);
+  const brushStart = Math.max(6, brushSpan.startFrame - sceneStartFrame);
+  const brushEnd = Math.max(brushStart + 10, brushSpan.endFrame - sceneStartFrame);
   const brushProgress = interpolate(frame, [brushStart, brushEnd], [0, 1], {
     extrapolateLeft: "clamp",
     extrapolateRight: "clamp",
     easing: Easing.out(Easing.cubic),
   });
 
-  const stampSettleStart = Math.max(12, Math.round(sceneDurationFrames * 0.22));
+  const stampSettleStart = Math.max(6, Math.round(sceneDurationFrames * 0.18));
   const stampEnter = spring({
     frame: Math.max(0, frame - stampSettleStart),
     fps,
-    config: { damping: 13, stiffness: 185, mass: 0.8 },
+    config: { damping: 13, stiffness: 195, mass: 0.78 },
   });
 
   const quoteSource = scene.quoteText || scene.displayText;
@@ -2281,19 +2357,19 @@ export const SignatureOutroScene: React.FC<SceneTemplateProps> = ({
       }
       foreground={
         <SafeZoneBox>
-          {/* Upper-Center High-Contrast Obsidian Finale Statement */}
+          {/* Centered High-Contrast Obsidian Finale Statement */}
           <div
             style={{
               position: "absolute",
-              top: 195,
-              height: 495,
+              top: 230,
+              height: 590,
               left: 0,
               right: 0,
               display: "flex",
               flexDirection: "column",
               alignItems: "center",
               justifyContent: "center",
-              gap: 28,
+              gap: 32,
               opacity: Math.min(1, statementEnter * 1.35),
               translate: `0px ${((1 - statementEnter) * 26).toFixed(1)}px`,
             }}
@@ -2318,7 +2394,7 @@ export const SignatureOutroScene: React.FC<SceneTemplateProps> = ({
               <span
                 style={{
                   fontFamily: ARABIC_FONT_FAMILIES.body,
-                  fontSize: 27,
+                  fontSize: 28,
                   fontWeight: 700,
                   color: palette.gold,
                   wordSpacing: "0.06em",
@@ -2342,7 +2418,7 @@ export const SignatureOutroScene: React.FC<SceneTemplateProps> = ({
               style={{
                 maxWidth: 850,
                 fontFamily: ARABIC_FONT_FAMILIES.display,
-                fontSize: 56,
+                fontSize: 54,
                 fontWeight: 700,
                 lineHeight: 1.78,
                 color: palette.parchment,
@@ -2350,7 +2426,7 @@ export const SignatureOutroScene: React.FC<SceneTemplateProps> = ({
                 display: "flex",
                 flexDirection: "column",
                 alignItems: "center",
-                gap: 12,
+                gap: 14,
                 textShadow: "0 6px 26px rgba(0, 0, 0, 0.75)",
               }}
             >
@@ -2359,38 +2435,12 @@ export const SignatureOutroScene: React.FC<SceneTemplateProps> = ({
             </div>
           </div>
 
-          {/* Synced Rolling Captions */}
-          <div
-            style={{
-              position: "absolute",
-              top: 745,
-              height: 195,
-              left: 0,
-              right: 0,
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              padding: "4px 12px",
-            }}
-          >
-            <LiveWordHighlighter
-              displayText={scene.displayText}
-              sceneWords={sceneWords}
-              sceneStartFrame={sceneStartFrame}
-              sceneDurationFrames={sceneDurationFrames}
-              highlightWords={scene.highlightWords}
-              fontRole="body"
-              fontSize={48}
-              surface="dark"
-            />
-          </div>
-
           {/* Refined Bottom Editorial Brand Stamp (`أَثَر` + `@athar.doc`) */}
           <div
             style={{
               position: "absolute",
-              top: 1005,
-              bottom: 60,
+              top: 865,
+              bottom: 85,
               left: 0,
               right: 0,
               display: "flex",

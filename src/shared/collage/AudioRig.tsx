@@ -265,12 +265,13 @@ export const AudioRig: React.FC<AudioRigProps> = ({
           });
         } else if (archetype === "hook-card" || archetype === "HookCardScene") {
           microBeatCues.push(
-            { key: "hook-slide", cue: "page-flip", from: startFrame + 2, vol: PAPER_SLIDE_VOLUME, dur: 16 },
+            { key: "hook-whoosh", cue: "whoosh-soft", from: startFrame + 1, vol: 0.16, dur: 15 },
+            { key: "hook-snap", cue: "paper-tear", from: startFrame + 2, vol: 0.19, dur: 14 },
             {
-              key: "hook-circle",
+              key: "hook-slash",
               cue: "pen-scratch",
-              from: startFrame + Math.min(16, Math.round(sceneDuration * 0.14)),
-              vol: PEN_TICK_VOLUME,
+              from: startFrame + 4,
+              vol: 0.18,
               dur: 12,
             },
           );
@@ -323,7 +324,7 @@ export const AudioRig: React.FC<AudioRigProps> = ({
           }
         } else if (archetype === "author-quote" || archetype === "AuthorQuoteScene") {
           const phraseSpan = findPhraseFrameSpan(
-            scene.highlightPhrase,
+            scene.highlightCuePhrase || scene.highlightPhrase,
             sceneWords,
             startFrame,
             sceneDuration,
@@ -395,11 +396,11 @@ export const AudioRig: React.FC<AudioRigProps> = ({
             sceneWords,
             startFrame,
             sceneDuration,
-            0.52,
-            Math.round(0.75 * fps),
+            0.45,
+            Math.round(0.65 * fps),
           );
-          const brushStart = Math.max(startFrame + 12, brushSpan.startFrame);
-          const stampSettle = startFrame + Math.max(12, Math.round(sceneDuration * 0.22));
+          const brushStart = Math.max(startFrame + 6, brushSpan.startFrame);
+          const stampSettle = startFrame + Math.max(6, Math.round(sceneDuration * 0.18));
           microBeatCues.push(
             {
               key: "outro-brush",

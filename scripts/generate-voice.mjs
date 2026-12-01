@@ -8,13 +8,13 @@ import { MsEdgeTTS, OUTPUT_FORMAT } from "msedge-tts";
 import { Communicate } from "edge-tts-universal";
 
 const FPS = 30;
-const OUTRO_SETTLE_FRAMES = Math.round(0.7 * FPS); // 21 frames (0.7s clean visual settle)
-const OUTRO_FADE_FRAMES = Math.round(0.5 * FPS); // 15 frames (0.5s smooth fade-out)
-const LOOP_TAIL_FRAMES = OUTRO_SETTLE_FRAMES + OUTRO_FADE_FRAMES; // 36 frames (1.2s)
+const OUTRO_SETTLE_FRAMES = Math.round(0.20 * FPS); // 6 frames (200ms crisp settle)
+const OUTRO_FADE_FRAMES = Math.max(3, Math.round(0.15 * FPS)); // 5 frames crisp fade inside settle tail
+const LOOP_TAIL_FRAMES = OUTRO_SETTLE_FRAMES; // 6 frames (200ms total after speech)
 const DEFAULT_VOICE = "ar-JO-TaimNeural";
-const DEFAULT_RATE = "+1%";
+const DEFAULT_RATE = "+8%";
 const DEFAULT_PITCH = "-2Hz";
-const MIN_SENTENCE_TAIL_PAD_MS = 160; // >= 140ms trailing tail so final consonants are never swallowed
+const MIN_SENTENCE_TAIL_PAD_MS = 120;
 
 function getFfprobePath() {
   const p = typeof ffprobeStatic === "string" ? ffprobeStatic : ffprobeStatic?.path;
@@ -103,13 +103,13 @@ function resolveSceneProsody(scene, baseRate, basePitch, explicitRate, explicitP
   }
   const emotion = String(scene.emotion || "").toLowerCase();
   if (emotion === "hook" || emotion === "tension") {
-    return { rate: "+5%", pitch: "-1Hz" };
+    return { rate: "+10%", pitch: "-1Hz" };
   }
   if (emotion === "revelation" || emotion === "philosophy" || emotion === "calm") {
-    return { rate: "-3%", pitch: "-3Hz" };
+    return { rate: "+6%", pitch: "-3Hz" };
   }
   if (emotion === "action" || emotion === "takeaway" || emotion === "loop") {
-    return { rate: "+1%", pitch: "-2Hz" };
+    return { rate: "+8%", pitch: "-2Hz" };
   }
   return { rate: baseRate, pitch: basePitch };
 }
@@ -634,10 +634,10 @@ function alignHumanVoiceRecording({
 
 function getSceneGapMs(scene, isLast) {
   if (isLast) return 0;
-  if (scene.emotion === "revelation" || scene.emotion === "philosophy") return 340;
-  if (scene.emotion === "loop" || scene.emotion === "takeaway") return 280;
-  if (scene.emotion === "hook" || scene.emotion === "tension") return 230;
-  return 260;
+  if (scene.emotion === "revelation" || scene.emotion === "philosophy") return 110;
+  if (scene.emotion === "loop" || scene.emotion === "takeaway") return 100;
+  if (scene.emotion === "hook" || scene.emotion === "tension") return 90;
+  return 100;
 }
 
 async function main() {

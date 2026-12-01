@@ -68,11 +68,17 @@ export const alignDisplayWordsToTimings = (
 
   // Exact 1:1 token lock when displayText and spokenText produce identical word counts
   if (displayWords.length === sceneWords.length) {
-    return displayWords.map((word, idx) => ({
-      word,
-      startFrame: sceneWords[idx].startFrame,
-      endFrame: Math.max(sceneWords[idx].startFrame + 2, sceneWords[idx].endFrame),
-    }));
+    let prevStart = sceneStartFrame;
+    return displayWords.map((word, idx) => {
+      const sf = Math.max(prevStart, sceneWords[idx].startFrame);
+      const ef = Math.max(sf + 2, sceneWords[idx].endFrame);
+      prevStart = sf;
+      return {
+        word,
+        startFrame: sf,
+        endFrame: ef,
+      };
+    });
   }
 
   let cursor = 0;
@@ -87,12 +93,19 @@ export const alignDisplayWordsToTimings = (
         cursor = j + 1;
         return {
           word,
-          startFrame: sceneWords[j].startFrame,
-          endFrame: Math.max(sceneWords[j].startFrame + 2, sceneWords[j].endFrame),
+          startFrame: Math.max(sceneStartFrame, sceneWords[j].startFrame),
+          endFrame: Math.max(
+            Math.max(sceneStartFrame, sceneWords[j].startFrame) + 2,
+            sceneWords[j].endFrame,
+          ),
         };
       }
+      const minLen = Math.min(candidateNorm.length, targetNorm.length);
+      const maxLen = Math.max(candidateNorm.length, targetNorm.length);
       if (
         fallbackSubIdx === -1 &&
+        minLen >= 3 &&
+        minLen / maxLen >= 0.55 &&
         (candidateNorm.includes(targetNorm) || targetNorm.includes(candidateNorm))
       ) {
         fallbackSubIdx = j;
@@ -100,25 +113,36 @@ export const alignDisplayWordsToTimings = (
     }
     if (fallbackSubIdx !== -1) {
       cursor = fallbackSubIdx + 1;
+      const sf = Math.max(sceneStartFrame, sceneWords[fallbackSubIdx].startFrame);
       return {
         word,
-        startFrame: sceneWords[fallbackSubIdx].startFrame,
-        endFrame: Math.max(
-          sceneWords[fallbackSubIdx].startFrame + 2,
-          sceneWords[fallbackSubIdx].endFrame,
-        ),
+        startFrame: sf,
+        endFrame: Math.max(sf + 2, sceneWords[fallbackSubIdx].endFrame),
       };
     }
     return null;
   });
 
   // Fill any unmatched gap monotonically between nearest matched left/right neighbors
-  const firstFrame = sceneWords[0]?.startFrame ?? sceneStartFrame;
-  const lastFrame =
-    sceneWords[sceneWords.length - 1]?.endFrame ??
-    sceneStartFrame + sceneDurationFrames;
+  const firstFrame = Math.max(sceneStartFrame, sceneWords[0]?.startFrame ?? sceneStartFrame);
+  const lastFrame = Math.max(
+    firstFrame + displayWords.length * 2,
+    sceneWords[sceneWords.length - 1]?.endFrame ?? sceneStartFrame + sceneDurationFrames,
+  );
 
-  return displayWords.map((word, idx) => {
+  // Drop a colliding first matched anchor if it leaves < 3 frames per opening unmatched word
+  const firstMatchedIdx = aligned.findIndex((a) => a !== null);
+  if (firstMatchedIdx > 0 && aligned[firstMatchedIdx]!.startFrame - sceneStartFrame < firstMatchedIdx * 3) {
+    for (let i = firstMatchedIdx; i < aligned.length; i++) {
+      if (aligned[i] && aligned[i]!.startFrame - sceneStartFrame < i * 3) {
+        aligned[i] = null;
+      } else {
+        break;
+      }
+    }
+  }
+
+  const filled = displayWords.map((word, idx) => {
     const matched = aligned[idx];
     if (matched) return matched;
 
@@ -127,18 +151,30 @@ export const alignDisplayWordsToTimings = (
     let nextIdx = idx + 1;
     while (nextIdx < displayWords.length && !aligned[nextIdx]) nextIdx++;
 
-    const leftFrame = prevIdx >= 0 ? aligned[prevIdx]!.endFrame : firstFrame;
+    const leftFrame = prevIdx >= 0 ? aligned[prevIdx]!.endFrame : sceneStartFrame;
     const rightFrame =
-      nextIdx < displayWords.length ? aligned[nextIdx]!.startFrame : lastFrame;
+      nextIdx < displayWords.length
+        ? Math.max(leftFrame + (nextIdx - prevIdx) * 2, aligned[nextIdx]!.startFrame)
+        : Math.max(leftFrame + (displayWords.length - prevIdx) * 2, lastFrame);
     const gapCount = nextIdx - prevIdx;
     const posInGap = idx - prevIdx;
     const span = Math.max(gapCount * 2, rightFrame - leftFrame);
 
+    const sf = Math.round(leftFrame + ((posInGap - 1) / gapCount) * span);
+    const ef = Math.max(sf + 2, Math.round(leftFrame + (posInGap / gapCount) * span));
     return {
       word,
-      startFrame: Math.round(leftFrame + ((posInGap - 1) / gapCount) * span),
-      endFrame: Math.round(leftFrame + (posInGap / gapCount) * span),
+      startFrame: sf,
+      endFrame: ef,
     };
+  });
+
+  let monotonicEnd = sceneStartFrame;
+  return filled.map((item) => {
+    const sf = Math.max(monotonicEnd, item.startFrame);
+    const ef = Math.max(sf + 2, item.endFrame);
+    monotonicEnd = sf;
+    return { word: item.word, startFrame: sf, endFrame: ef };
   });
 };
 
@@ -263,14 +299,32 @@ export const buildKineticBeats = (
     }
   }
 
-  const sceneEndFrame = sceneStartFrame + sceneDurationFrames;
+  const sceneEndFrame = Math.max(
+    sceneStartFrame + chunks.length * 4,
+    sceneStartFrame + sceneDurationFrames,
+  );
 
-  const switchStarts = chunks.map((beatWords, bIdx) => {
-    if (bIdx === 0) return sceneStartFrame;
-    const prevLastEnd = chunks[bIdx - 1][chunks[bIdx - 1].length - 1].endFrame;
-    const currFirstStart = beatWords[0].startFrame;
-    return Math.min(currFirstStart, Math.max(prevLastEnd, currFirstStart - 2));
-  });
+  const switchStarts: number[] = [];
+  for (let bIdx = 0; bIdx < chunks.length; bIdx++) {
+    if (bIdx === 0) {
+      switchStarts.push(sceneStartFrame);
+      continue;
+    }
+    const prevBeat = chunks[bIdx - 1];
+    const prevLastEnd = prevBeat[prevBeat.length - 1].endFrame;
+    const currFirstStart = chunks[bIdx][0].startFrame;
+    const rawSwitch = Math.min(currFirstStart, Math.max(prevLastEnd, currFirstStart - 2));
+
+    // Strictly guarantee Beat 0 (and every beat) stays visible long enough for all words to render
+    const minBeatFrames = Math.min(
+      Math.max(4, prevBeat.length * 3),
+      Math.max(4, Math.floor(sceneDurationFrames / Math.max(1, chunks.length * 2))),
+    );
+    const minAllowed = switchStarts[bIdx - 1] + minBeatFrames;
+    const remainingBeatsAfter = chunks.length - 1 - bIdx;
+    const maxAllowed = Math.max(minAllowed, sceneEndFrame - remainingBeatsAfter * 4 - 2);
+    switchStarts.push(Math.min(maxAllowed, Math.max(minAllowed, rawSwitch)));
+  }
 
   return chunks.map((beatWords, bIdx) => {
     const switchStartFrame = switchStarts[bIdx];
@@ -298,17 +352,17 @@ export const buildKineticBeats = (
 
 const ThinGoldHeroUnderline: React.FC<{
   color: string;
+  accentColor?: string;
   progress: number;
   seed: number;
-}> = ({ color, progress, seed }) => {
+}> = ({ color, accentColor, progress, seed }) => {
   const paths = useMemo(() => {
     const gen = rough.generator({
       options: {
         seed,
-        roughness: 1.15,
-        bowing: 1.25,
+        roughness: 1.2,
         stroke: color,
-        strokeWidth: 3.5,
+        strokeWidth: 3.8,
         disableMultiStroke: true,
       },
     });
@@ -316,13 +370,13 @@ const ThinGoldHeroUnderline: React.FC<{
       seed,
       roughness: 1.2,
       stroke: color,
-      strokeWidth: 3.5,
+      strokeWidth: 3.8,
       disableMultiStroke: true,
     });
     return gen.toPaths(d);
   }, [color, seed]);
 
-  if (progress <= 0.02) return null;
+    if (progress <= 0.02) return null;
 
   return (
     <svg
@@ -332,9 +386,9 @@ const ThinGoldHeroUnderline: React.FC<{
         position: "absolute",
         left: 0,
         right: 0,
-        bottom: -6,
+        bottom: -7,
         width: "100%",
-        height: 12,
+        height: 13,
         pointerEvents: "none",
       }}
     >
@@ -342,40 +396,55 @@ const ThinGoldHeroUnderline: React.FC<{
         const clamped = Math.min(1, progress);
         const isDone = clamped >= 0.995;
         return (
-          <path
-            key={idx}
-            d={p.d}
-            pathLength={1}
-            fill="none"
-            stroke={color}
-            strokeWidth={3.5}
-            vectorEffect="non-scaling-stroke"
-            strokeLinecap="round"
-            strokeDasharray={isDone ? undefined : "1 1"}
-            strokeDashoffset={isDone ? undefined : 1 - clamped}
-          />
+          <React.Fragment key={idx}>
+            {accentColor ? (
+              <path
+                d={p.d}
+                pathLength={1}
+                fill="none"
+                stroke={accentColor}
+                strokeWidth={6}
+                opacity={0.78}
+                vectorEffect="non-scaling-stroke"
+                strokeLinecap="round"
+                strokeDasharray={isDone ? undefined : "1 1"}
+                strokeDashoffset={isDone ? undefined : 1 - clamped}
+              />
+            ) : null}
+            <path
+              d={p.d}
+              pathLength={1}
+              fill="none"
+              stroke={color}
+              strokeWidth={3.8}
+              vectorEffect="non-scaling-stroke"
+              strokeLinecap="round"
+              strokeDasharray={isDone ? undefined : "1 1"}
+              strokeDashoffset={isDone ? undefined : 1 - clamped}
+            />
+          </React.Fragment>
         );
       })}
     </svg>
   );
 };
 
-export interface LiveWordHighlighterProps {
-  displayText: string;
-  sceneWords: WordTiming[];
-  sceneStartFrame: number;
-  sceneDurationFrames: number;
-  highlightWords?: string[];
-  fontRole?: "display" | "accent" | "body";
-  fontSize?: number;
-  /** "dark" (warm charcoal) or "light" (parchment card) for figure-ground contrast */
-  surface?: "dark" | "light";
-  textColor?: string;
-  keywordColor?: string;
-  align?: "center" | "right" | "left";
-  maxWidth?: number;
-  style?: React.CSSProperties;
-}
+  export interface LiveWordHighlighterProps {
+    displayText: string;
+    sceneWords: WordTiming[];
+    sceneStartFrame: number;
+    sceneDurationFrames: number;
+    highlightWords?: string[];
+    fontRole?: "display" | "accent" | "body";
+    fontSize?: number;
+    /** "dark" (warm charcoal) or "light" (parchment card) for figure-ground contrast */
+    surface?: "dark" | "light";
+    textColor?: string;
+    keywordColor?: string;
+    align?: "center" | "right" | "left";
+    maxWidth?: number;
+    style?: React.CSSProperties;
+  }
 
 /**
  * Refined Vox/documentary Arabic RTL kinetic typography:
@@ -391,7 +460,7 @@ export const LiveWordHighlighter: React.FC<LiveWordHighlighterProps> = ({
   sceneDurationFrames,
   highlightWords = [],
   fontRole = "body",
-  fontSize = 56,
+  fontSize = 62,
   surface = "dark",
   textColor,
   keywordColor,
@@ -403,64 +472,61 @@ export const LiveWordHighlighter: React.FC<LiveWordHighlighterProps> = ({
   const { fps } = useVideoConfig();
   const globalFrame = localFrame + sceneStartFrame;
 
-  const alignedWords = useMemo(
-    () =>
-      alignDisplayWordsToTimings(
-        displayText,
-        sceneWords,
-        sceneStartFrame,
-        sceneDurationFrames,
-      ),
-    [displayText, sceneWords, sceneStartFrame, sceneDurationFrames],
-  );
+    const alignedWords = useMemo(
+      () =>
+        alignDisplayWordsToTimings(
+          displayText,
+          sceneWords,
+          sceneStartFrame,
+          sceneDurationFrames,
+        ),
+      [displayText, sceneWords, sceneStartFrame, sceneDurationFrames],
+    );
 
-  const beats = useMemo(
-    () =>
-      buildKineticBeats(
-        alignedWords,
-        highlightWords,
-        sceneStartFrame,
-        sceneDurationFrames,
-      ),
-    [alignedWords, highlightWords, sceneStartFrame, sceneDurationFrames],
-  );
+    const beats = useMemo(
+      () =>
+        buildKineticBeats(
+          alignedWords,
+          highlightWords,
+          sceneStartFrame,
+          sceneDurationFrames,
+        ),
+      [alignedWords, highlightWords, sceneStartFrame, sceneDurationFrames],
+    );
 
-  const activeBeatIndex = Math.max(
-    0,
-    beats.findIndex(
-      (b, idx) =>
-        globalFrame >= b.switchStartFrame &&
-        (globalFrame < b.switchEndFrame || idx === beats.length - 1),
-    ),
-  );
+  let activeBeatIndex = 0;
+  for (let b = 0; b < beats.length; b++) {
+    if (globalFrame >= beats[b].switchStartFrame) {
+      activeBeatIndex = b;
+    }
+  }
   const activeBeat = beats[activeBeatIndex];
   if (!activeBeat) return null;
 
   const beatLocalFrame = Math.max(0, globalFrame - activeBeat.switchStartFrame);
-  const fadeFrames = Math.max(4, Math.round(0.16 * fps));
-  const liftFrames = Math.max(5, Math.round(0.2 * fps));
-  const beatOpacity = interpolate(beatLocalFrame, [0, fadeFrames], [0.38, 1], {
+  const fadeFrames = Math.max(3, Math.round(0.11 * fps));
+  const liftFrames = Math.max(4, Math.round(0.15 * fps));
+  const beatOpacity = interpolate(beatLocalFrame, [0, fadeFrames], [0.78, 1], {
     extrapolateLeft: "clamp",
     extrapolateRight: "clamp",
   });
-  const beatLiftY = interpolate(beatLocalFrame, [0, liftFrames], [10, 0], {
+  const beatLiftY = interpolate(beatLocalFrame, [0, liftFrames], [7, 0], {
     extrapolateLeft: "clamp",
     extrapolateRight: "clamp",
   });
 
   const isLight = surface === "light";
   const mutedColor = isLight
-    ? "rgba(20, 20, 20, 0.38)"
-    : "rgba(243, 239, 230, 0.42)";
-  const activeBrightColor = textColor || (isLight ? "#141414" : "#FFFFFF");
-  const spokenSettledColor = isLight
-    ? "rgba(20, 20, 20, 0.84)"
-    : "rgba(248, 245, 238, 0.85)";
-  const activeHeroColor =
-    keywordColor || (isLight ? "#991B1B" : "#F3C64F");
-  const underlineGoldColor = isLight ? "#B45309" : BRAND_CONFIG.palette.gold;
+    ? "rgba(20, 20, 20, 0.58)"
+    : "rgba(243, 239, 230, 0.72)";
+  const activeGoldColor = keywordColor || (isLight ? "#991B1B" : "#F5C451");
+  const spokenSettledColor =
+    textColor ||
+    (isLight ? "rgba(20, 20, 20, 0.90)" : "rgba(248, 245, 238, 0.92)");
+  const underlineGoldColor = isLight ? "#B45309" : "#F5C451";
+  const underlineCrimsonAccent = isLight ? "#B91C1C" : BRAND_CONFIG.palette.crimson;
 
-  const fontFamily = ARABIC_FONT_FAMILIES[fontRole];
+const fontFamily = ARABIC_FONT_FAMILIES[fontRole];
 
   return (
     <div
@@ -482,7 +548,7 @@ export const LiveWordHighlighter: React.FC<LiveWordHighlighterProps> = ({
         fontFamily,
         fontSize,
         fontWeight: 700,
-        lineHeight: 1.54,
+        lineHeight: 1.5,
         textAlign: align,
         opacity: beatOpacity,
         translate: `0px ${beatLiftY.toFixed(1)}px`,
@@ -495,10 +561,11 @@ export const LiveWordHighlighter: React.FC<LiveWordHighlighterProps> = ({
           idx < activeBeat.words.length - 1
             ? activeBeat.words[idx + 1].startFrame
             : activeBeat.switchEndFrame;
-        const activeEnd = Math.max(
-          item.startFrame + 1,
-          Math.min(item.endFrame + 2, nextStartFrame - 1),
-        );
+        const gapToNext = nextStartFrame - item.endFrame;
+        const activeEnd =
+          gapToNext <= 4
+            ? Math.max(item.startFrame + 1, nextStartFrame - 1)
+            : Math.max(item.startFrame + 1, item.endFrame + 2);
         const isSpokenNow =
           globalFrame >= item.startFrame && globalFrame <= activeEnd;
         const hasBeenSpoken = globalFrame > activeEnd;
@@ -511,12 +578,13 @@ export const LiveWordHighlighter: React.FC<LiveWordHighlighterProps> = ({
         const scaleLift = interpolate(
           globalFrame,
           [s0, s1, s2, s3],
-          [1, 1.06, 1.06, 1],
+          [1, 1.07, 1.07, 1],
           { extrapolateLeft: "clamp", extrapolateRight: "clamp" },
         );
 
-        const underlineSpan = Math.min(Math.round(0.38 * fps), Math.max(5, wordSpan));
-        const underlineProgress = isHeroKeyword
+        const underlineSpan = Math.min(Math.round(0.28 * fps), Math.max(3, wordSpan));
+        const showUnderline = isSpokenNow || (isHeroKeyword && hasBeenSpoken);
+        const underlineProgress = showUnderline
           ? interpolate(
             globalFrame,
             [item.startFrame, item.startFrame + underlineSpan],
@@ -527,9 +595,9 @@ export const LiveWordHighlighter: React.FC<LiveWordHighlighterProps> = ({
 
         let wordColor = mutedColor;
         if (isSpokenNow) {
-          wordColor = isHeroKeyword ? activeHeroColor : activeBrightColor;
+          wordColor = activeGoldColor;
         } else if (hasBeenSpoken) {
-          wordColor = isHeroKeyword ? activeHeroColor : spokenSettledColor;
+          wordColor = isHeroKeyword ? activeGoldColor : spokenSettledColor;
         }
 
         return (
@@ -541,18 +609,18 @@ export const LiveWordHighlighter: React.FC<LiveWordHighlighterProps> = ({
               padding: "0 3px",
               color: wordColor,
               scale: `${scaleLift.toFixed(3)}`,
-              textShadow:
-                !isLight && isSpokenNow
-                  ? isHeroKeyword
-                    ? "0 2px 18px rgba(201, 154, 46, 0.48)"
-                    : "0 2px 16px rgba(255, 255, 255, 0.34)"
-                  : undefined,
+              textShadow: !isLight
+                ? isSpokenNow
+                  ? "0 3px 14px rgba(0, 0, 0, 0.96), 0 0 18px rgba(245, 196, 81, 0.36)"
+                  : "0 3px 12px rgba(0, 0, 0, 0.92), 0 1px 4px rgba(0, 0, 0, 0.85)"
+                : undefined,
             }}
           >
             {item.word}
-            {isHeroKeyword && underlineProgress > 0.02 ? (
+            {showUnderline && underlineProgress > 0.02 ? (
               <ThinGoldHeroUnderline
                 color={underlineGoldColor}
+                accentColor={isSpokenNow ? underlineCrimsonAccent : undefined}
                 progress={underlineProgress}
                 seed={activeBeatIndex * 31 + idx * 17 + 7}
               />

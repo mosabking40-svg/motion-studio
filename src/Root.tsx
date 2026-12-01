@@ -17,6 +17,8 @@ import bookTest10sScript from "./videos/book-test-10s/script.json";
 import bookTest10sTimings from "./videos/book-test-10s/timings.json";
 import midnightMotivationScript from "./videos/midnight-motivation/script.json";
 import midnightMotivationTimings from "./videos/midnight-motivation/timings.json";
+import benFranklinScript from "./videos/ben-franklin-effect/script.json";
+import benFranklinTimings from "./videos/ben-franklin-effect/timings.json";
 
 export const RemotionRoot: React.FC = () => {
   return (
@@ -101,6 +103,30 @@ export const RemotionRoot: React.FC = () => {
         defaultProps={{
           slug: "midnight-motivation",
           script: midnightMotivationScript as VideoScriptSpec,
+        }}
+      />
+      <Composition
+        id="ben-franklin-effect"
+        component={UniversalVideo}
+        durationInFrames={benFranklinTimings.totalFrames}
+        fps={BRAND_CONFIG.canvas.fps}
+        width={BRAND_CONFIG.canvas.width}
+        height={BRAND_CONFIG.canvas.height}
+        calculateMetadata={calculateUniversalMetadata}
+        defaultProps={{
+          slug: "ben-franklin-effect",
+          script: benFranklinScript as VideoScriptSpec,
+          timings: benFranklinTimings as VideoTimings,
+        }}
+      />
+      <Still
+        id="ben-franklin-effect-cover"
+        component={CoverPoster}
+        width={BRAND_CONFIG.canvas.width}
+        height={BRAND_CONFIG.canvas.height}
+        defaultProps={{
+          slug: "ben-franklin-effect",
+          script: benFranklinScript as VideoScriptSpec,
         }}
       />
     </>

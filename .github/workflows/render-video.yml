@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       slug:
-        description: "Video composition slug (e.g. midnight-motivation)"
+        description: "Video composition slug (e.g. ben-franklin-effect)"
         required: true
-        default: "midnight-motivation"
+        default: "ben-franklin-effect"
         type: string
       regenerate_assets:
         description: "Regenerate voiceover and AI visual assets before rendering"
@@ -69,8 +69,8 @@ jobs:
               SCRIPT_UPDATED="true"
             else
               # Default push target for shared engine/script changes
-              if [ -f "src/videos/midnight-motivation/script.json" ]; then
-                SLUG="midnight-motivation"
+              if [ -f "src/videos/ben-franklin-effect/script.json" ]; then
+                SLUG="ben-franklin-effect"
               else
                 LATEST_SCRIPT=""
                 LATEST_TS=0
@@ -87,7 +87,7 @@ jobs:
                 if [ -n "$LATEST_SCRIPT" ]; then
                   SLUG="$(basename "$(dirname "$LATEST_SCRIPT")")"
                 else
-                  SLUG="midnight-motivation"
+                  SLUG="ben-franklin-effect"
                 fi
               fi
               SCRIPT_UPDATED="false"
