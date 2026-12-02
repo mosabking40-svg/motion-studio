@@ -90,6 +90,17 @@ VALID_MOTIFS = {
 }
 
 
+ARABIC_CHAR_RE = re.compile(r"[\u0600-\u06FF]")
+PROMPT_NOISE_RE = re.compile(
+    r"\b(archival|engraving|vintage|19th[- ]century|hardcover|book cover|illustration|prompt|placeholder|fallback|monochrome|halftone|portrait)\b",
+    re.IGNORECASE,
+)
+DUPLICATE_PARTICLE_SET = {
+    "و", "ف", "ب", "ك", "ل", "ال", "في", "من", "على", "الى", "عن", "ان",
+    "ما", "لا", "قد", "لم", "لن", "او", "ثم", "بل", "هذا", "هذه", "التي", "الذي",
+}
+
+
 def strip_diacritics(text: str) -> str:
     return DIACRITICS_RE.sub("", text or "")
 
@@ -98,8 +109,87 @@ def strip_ssml(text: str) -> str:
     return re.sub(r"\s+", " ", SSML_RE.sub(" ", text or "")).strip()
 
 
+def sanitize_arabic_text(text: str, strip_tashkeel: bool = False) -> str:
+    """
+    Cleans Arabic narration & card copy before TTS/rendering:
+    - Removes tatweel/detached article stubs causing stutters (e.g. 'الـ اللطف' -> 'اللطف')
+    - Collapses consecutive duplicate particles (e.g. 'في في', 'من من')
+    - Fixes common typos ('تطبيق العملي' -> 'التطبيق العملي') and messy punctuation
+    """
+    s = strip_ssml(text)
+    if not s:
+        return ""
+
+    # Fix detached tatweel prefix stubs like 'الـ اللطف' or 'والـ لطف' before removing tatweel
+    s = re.sub(
+        r"(?<!\S)([وفبك])?ال\u0640+\s+(?=ال[\u0621-\u064A\u064B-\u065F])",
+        lambda m: m.group(1) or "",
+        s,
+    )
+    s = re.sub(
+        r"(?<!\S)([وفبك])?ال\u0640+\s+(?=[\u0621-\u064A\u064B-\u065F])",
+        lambda m: f"{m.group(1) or ''}ال",
+        s,
+    )
+    s = re.sub(
+        r"(?<!\S)([وفبكل])\u0640+\s+(?=[\u0621-\u064A\u064B-\u065F])",
+        lambda m: m.group(1),
+        s,
+    )
+    s = s.replace("\u0640", "")
+
+    # Also catch detached 'ال اللطف' / 'وال اللطف' without tatweel
+    s = re.sub(
+        r"(?<!\S)([وفبك])?ال\s+(?=ال[\u0621-\u064A\u064B-\u065F])",
+        lambda m: m.group(1) or "",
+        s,
+    )
+
+    # Fix common Arabic editorial typo
+    s = re.sub(r"(^|\s)تطبيق\s+العملي(?=\s|$)", r"\1التطبيق العملي", s)
+
+    # Normalize punctuation & spacing
+    s = re.sub(r"\.{3,}|…+", "، ", s)
+    s = re.sub(r"[،,]{2,}", "،", s)
+    s = re.sub(r"\.{2,}", ".", s)
+    s = re.sub(r"[؟?]{2,}", "؟", s)
+    s = re.sub(r"!{2,}", "!", s)
+    s = re.sub(r"\s+([،.؛!؟:])", r"\1", s)
+    s = re.sub(r"([،؛:])([^\s\d،.؛!؟:])", r"\1 \2", s)
+
+    # Collapse accidental consecutive duplicate particles
+    tokens = s.split()
+    deduped: List[str] = []
+    for tok in tokens:
+        norm = normalize_arabic(tok)
+        if deduped:
+            prev_norm = normalize_arabic(deduped[-1])
+            if norm and norm == prev_norm and norm in DUPLICATE_PARTICLE_SET:
+                # Prefer the token that carries punctuation if the previous lacked it
+                if re.search(r"[،.؛!؟:]$", tok) and not re.search(r"[،.؛!؟:]$", deduped[-1]):
+                    deduped[-1] = tok
+                continue
+        deduped.append(tok)
+
+    result = re.sub(r"\s+", " ", " ".join(deduped)).strip()
+    if strip_tashkeel:
+        result = strip_diacritics(result)
+    return result
+
+
 def clean_label(text: Optional[str]) -> str:
-    return re.sub(r"\s+", " ", strip_diacritics(strip_ssml(text or ""))).strip()
+    return sanitize_arabic_text(text or "", strip_tashkeel=True)
+
+
+def ensure_arabic_field(text: Optional[str], fallback: str = "") -> str:
+    cleaned = clean_label(text)
+    if not cleaned:
+        return fallback
+    if PROMPT_NOISE_RE.search(cleaned):
+        return fallback
+    if ARABIC_CHAR_RE.search(cleaned):
+        return cleaned
+    return fallback
 
 
 def normalize_arabic(token: str) -> str:
@@ -115,7 +205,7 @@ def apply_sukoon_pause_rule(spoken_text: str) -> str:
     Enforces الوقف على السكون: removes trailing short vowel haraka before punctuation or
     at the end of an utterance (while keeping tanween fath on alif like معروفاً / شيئاً intact).
     """
-    tokens = strip_ssml(spoken_text).split()
+    tokens = sanitize_arabic_text(spoken_text, strip_tashkeel=False).split()
     out: List[str] = []
     for idx, tok in enumerate(tokens):
         is_last = idx == len(tokens) - 1
@@ -133,7 +223,7 @@ def enforce_word_parity(display_text: str, spoken_text: str) -> Tuple[str, str]:
     and lightly vocalized spokenText so faster-whisper & LiveWordHighlighter align 1:1.
     """
     clean_spoken = apply_sukoon_pause_rule(spoken_text)
-    clean_display = re.sub(r"\s+", " ", strip_diacritics(strip_ssml(display_text))).strip()
+    clean_display = sanitize_arabic_text(display_text, strip_tashkeel=True)
 
     if not clean_spoken and clean_display:
         clean_spoken = clean_display
@@ -161,7 +251,7 @@ def enforce_word_parity(display_text: str, spoken_text: str) -> Tuple[str, str]:
 def compute_scene_plan(platform: str, target_duration_sec: int) -> Tuple[int, int]:
     """Returns (target_scenes, target_total_words) scaled cleanly to platform and duration."""
     dur = max(15, min(600, int(target_duration_sec)))
-    words_per_sec = 2.25
+    words_per_sec = 2.65
     target_words = max(32, int(round(dur * words_per_sec)))
 
     if platform == "youtube":
@@ -230,12 +320,12 @@ NON-NEGOTIABLE ARABIC & ALIGNMENT RULES:
    - {archetype_guide}
    - Each scene (except `signature-outro`) MUST define 1-2 items in `assets` with:
      `id` (kebab-case ASCII), `filename` (`<id>.png`), `prompt` (concise English 19th-century archival ink engraving description), `type` (`"cutout"`), `motif` (choose strictly from: `bust`, `watch`, `hourglass`, `compass`, `scale`, `book`, `chess`, `handshake`, `pen`, `brain`, `pillar`, `lantern`, `key`, `crown`, `scroll`, `ship`, `mirror`, `mountain`, `eye`, `heart`).
-   - Provide relevant archetype fields when appropriate:
-     * `hook-card`: `hookHeadline` (3-6 Arabic words), `stampText`, `strikeWord` (or `clockLabel`)
-     * `book-card`: `bookTitle`, `bookSubtitle`, `stampText`
-     * `author-quote`: `authorName`, `authorRole`, `dossierTag`, `quoteText` (2 short lines separated by `\n`), `highlightPhrase`
-     * `twist-card`: `stampText`, `quoteText` (prefix), `strikeWord` (single word/short phrase in displayText), `secondaryText` (reveal subline)
-     * `real-world-card`: `stampText`, `fieldNoteLabel`, `fieldNoteAction`
+   - Provide relevant archetype fields in CLEAN ARABIC ONLY (never English fallback or prompt text):
+     * `hook-card`: `hookHeadline` (3-6 Arabic words), `stampText`, and optionally `strikeWord` (1-3 Arabic words to slash out) or `hookKeyword` (2-3 Arabic word pill under the visual — NEVER English and NEVER times like "02:00 AM")
+     * `book-card`: `bookTitle` (clean Arabic book title, e.g. `كتاب الأمير` — NEVER English), `bookSubtitle` (Arabic author name & topic, e.g. `نيكولو مكيافيلي • الفلسفة السياسية`), `stampText` (e.g. `المصدر`)
+     * `author-quote`: `authorName`, `authorRole`, `dossierTag`, `quoteText` (2-3 concise Arabic lines/bullets separated by `\n`; final line holds the warning/key quote), `line2CuePhrase` (2-3 exact words from `displayText` marking when the final line starts), `highlightPhrase` (2-4 exact words copied verbatim from the final line of `quoteText`), `highlightCuePhrase` (2-3 exact words from `displayText` matching the highlight moment)
+     * `twist-card`: `stampText`, `dossierTag`, `quoteText` (prefix), `strikeWord` (single Arabic word/short phrase in displayText), `secondaryText` (reveal subline)
+     * `real-world-card`: `stampText` (e.g. `على أرض الواقع`), `fieldNoteLabel` (e.g. `خطوة التطبيق العملي` — always spell `التطبيق العملي` with `ال`), `fieldNoteAction`
      * `PracticalBlueprintScene`: `steps` (array of 3 concise actionable Arabic bullets)
    - `annotations`: keep empty `[]` on most scenes; use at most 2 intentional annotations total across the video (`circle` or `cross-out`).
    - `highlightWords`: array of 2-4 exact words copied verbatim from `displayText`.
@@ -709,7 +799,26 @@ def postprocess_director_output(
             "_wordCount": word_count,
         }
 
-        # Clean optional card/editorial fields
+        # Clean optional card/editorial fields (strictly Arabic for editorial labels; never English/prompt leakage)
+        arabic_strict_keys = {
+            "bookTitle",
+            "bookSubtitle",
+            "authorName",
+            "authorRole",
+            "quoteText",
+            "highlightPhrase",
+            "highlightCuePhrase",
+            "line2CuePhrase",
+            "hookHeadline",
+            "hookKeyword",
+            "stampText",
+            "dossierTag",
+            "fieldNoteLabel",
+            "fieldNoteAction",
+            "strikeWord",
+            "illustrationCuePhrase",
+            "checkmarkCuePhrase",
+        }
         for str_key in (
             "secondaryText",
             "bookTitle",
@@ -721,6 +830,7 @@ def postprocess_director_output(
             "highlightCuePhrase",
             "line2CuePhrase",
             "hookHeadline",
+            "hookKeyword",
             "stampText",
             "dossierTag",
             "fieldNoteLabel",
@@ -733,10 +843,55 @@ def postprocess_director_output(
             val = sc.get(str_key)
             if isinstance(val, str) and val.strip():
                 if str_key == "quoteText":
-                    lines = [clean_label(l) for l in val.splitlines() if clean_label(l)]
-                    scene_obj[str_key] = "\n".join(lines[:2])
+                    lines = [ensure_arabic_field(l) for l in val.splitlines()]
+                    lines = [l for l in lines if l]
+                    if lines:
+                        scene_obj[str_key] = "\n".join(lines[:3])
+                elif str_key == "clockLabel":
+                    cleaned_clock = clean_label(val)
+                    # Reject accidental 02:00 AM placeholder unless topic explicitly mentions 02:00/2 AM
+                    if re.search(r"0?2:00", cleaned_clock) and not re.search(
+                        r"0?2:00|2\s*am|الثانية", user_prompt, re.IGNORECASE
+                    ):
+                        continue
+                    if cleaned_clock:
+                        scene_obj[str_key] = cleaned_clock
+                elif str_key in arabic_strict_keys:
+                    cleaned_ar = ensure_arabic_field(val)
+                    if cleaned_ar:
+                        scene_obj[str_key] = cleaned_ar
                 else:
-                    scene_obj[str_key] = clean_label(val)
+                    cleaned_sec = clean_label(val)
+                    if cleaned_sec and not PROMPT_NOISE_RE.search(cleaned_sec):
+                        scene_obj[str_key] = cleaned_sec
+
+        # Guarantee book-card always carries a valid Arabic bookTitle & clean Arabic bookSubtitle
+        if archetype in ("book-card", "BookCardScene"):
+            if not scene_obj.get("bookTitle"):
+                m_book = re.search(
+                    r"(?:في\s+)?كتاب\s+([^\s،.؛:!؟]+(?:\s+[^\s،.؛:!؟]+){0,3})",
+                    display_text,
+                )
+                scene_obj["bookTitle"] = (
+                    f"كتاب {m_book.group(1).strip()}"
+                    if m_book and ARABIC_CHAR_RE.search(m_book.group(1))
+                    else (title if ARABIC_CHAR_RE.search(title) else "ملخص الكتاب")
+                )
+            if not scene_obj.get("bookSubtitle"):
+                scene_obj["bookSubtitle"] = "ملف الكتاب"
+
+        # Guarantee author-quote highlightPhrase matches words in quoteText (preferring final line)
+        if archetype in ("author-quote", "AuthorQuoteScene") and scene_obj.get("quoteText"):
+            q_lines = [l.strip() for l in scene_obj["quoteText"].splitlines() if l.strip()]
+            last_line = q_lines[-1] if q_lines else scene_obj["quoteText"]
+            hp = scene_obj.get("highlightPhrase", "")
+            hp_norms = [normalize_arabic(w) for w in hp.split() if normalize_arabic(w)]
+            q_norm_text = " ".join(normalize_arabic(w) for w in scene_obj["quoteText"].split())
+            if not hp_norms or not all(tok in q_norm_text for tok in hp_norms):
+                last_tokens = last_line.split()
+                tail_n = 3 if len(last_tokens) >= 4 else min(2, len(last_tokens))
+                if tail_n > 0:
+                    scene_obj["highlightPhrase"] = " ".join(last_tokens[-tail_n:])
 
         if sc.get("highlighterColor") in ("crimson", "gold"):
             scene_obj["highlighterColor"] = sc["highlighterColor"]
@@ -874,6 +1029,25 @@ def sync_existing_episode(ep: Dict[str, Any], out_script_path: Path, out_meta_pa
         sc["displayText"] = d_clean
         sc["spokenText"] = s_clean
         sc["highlightWords"] = pick_highlight_words(d_clean, sc.get("highlightWords"))
+        for k in (
+            "bookTitle",
+            "bookSubtitle",
+            "authorName",
+            "authorRole",
+            "hookHeadline",
+            "hookKeyword",
+            "stampText",
+            "dossierTag",
+            "fieldNoteLabel",
+            "fieldNoteAction",
+            "strikeWord",
+        ):
+            if isinstance(sc.get(k), str) and sc[k].strip():
+                cleaned_val = ensure_arabic_field(sc[k])
+                if cleaned_val:
+                    sc[k] = cleaned_val
+                else:
+                    sc.pop(k, None)
 
     out_script_path.parent.mkdir(parents=True, exist_ok=True)
     out_script_path.write_text(

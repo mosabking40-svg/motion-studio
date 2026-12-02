@@ -35,6 +35,7 @@ export interface SceneSpec {
   chapterNumber?: number;
   isChapterStart?: boolean;
   hookHeadline?: string;
+  hookKeyword?: string;
   stampText?: string;
   secondaryText?: string;
   bookTitle?: string;

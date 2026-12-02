@@ -10,11 +10,13 @@ import { Communicate } from "edge-tts-universal";
 const FPS = 30;
 const OUTRO_SETTLE_FRAMES = Math.round(0.20 * FPS); // 6 frames (200ms crisp settle)
 const OUTRO_FADE_FRAMES = Math.max(3, Math.round(0.15 * FPS)); // 5 frames crisp fade inside settle tail
-const LOOP_TAIL_FRAMES = OUTRO_SETTLE_FRAMES; // 6 frames (200ms total after speech)
+const LOOP_TAIL_FRAMES = 0; // voice.mp3 embeds explicit 200ms tail padding at the very end
+const FINAL_AUDIO_TAIL_PAD_MS = 200;
 const DEFAULT_VOICE = "ar-JO-TaimNeural";
-const DEFAULT_RATE = "+8%";
+const DEFAULT_RATE = "+15%";
 const DEFAULT_PITCH = "-2Hz";
 const MIN_SENTENCE_TAIL_PAD_MS = 120;
+const MAX_INTERNAL_SILENCE_MS = 135;
 
 function getFfprobePath() {
   const p = typeof ffprobeStatic === "string" ? ffprobeStatic : ffprobeStatic?.path;
@@ -76,11 +78,68 @@ function stripSsmlTags(text) {
   return text.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
 }
 
+const DUPLICATE_PARTICLES = new Set([
+  "و", "ف", "ب", "ك", "ل", "ال", "في", "من", "على", "الى", "عن", "ان",
+  "ما", "لا", "قد", "لم", "لن", "او", "ثم", "بل", "هذا", "هذه", "التي", "الذي",
+]);
+
+function normalizeArabicWord(token) {
+  return (token || "")
+    .replace(/[\u064B-\u065F\u0670\u06D6-\u06ED\u0640]/g, "")
+    .replace(/[أإآ]/g, "ا")
+    .replace(/ة/g, "ه")
+    .replace(/ى/g, "ي")
+    .replace(/[.,،؛:!؟"'«»()\-—–…]/g, "")
+    .trim();
+}
+
+function sanitizeArabicForTts(text) {
+  let s = stripSsmlTags(text || "");
+  if (!s) return "";
+
+  // Fix detached tatweel article stubs like "الـ اللطف" or "والـ لطف"
+  s = s.replace(/(?<!\S)([وفبك])?ال\u0640+\s+(?=ال[\u0621-\u064A\u064B-\u065F])/g, (_, p) => p || "");
+  s = s.replace(/(?<!\S)([وفبك])?ال\u0640+\s+(?=[\u0621-\u064A\u064B-\u065F])/g, (_, p) => `${p || ""}ال`);
+  s = s.replace(/(?<!\S)([وفبكل])\u0640+\s+(?=[\u0621-\u064A\u064B-\u065F])/g, (_, p) => p);
+  s = s.replace(/\u0640/g, "");
+  s = s.replace(/(?<!\S)([وفبك])?ال\s+(?=ال[\u0621-\u064A\u064B-\u065F])/g, (_, p) => p || "");
+  s = s.replace(/(^|\s)تطبيق\s+العملي(?=\s|$)/g, "$1التطبيق العملي");
+
+  // Clean messy punctuation that causes unnatural TTS pauses or glitches
+  s = s.replace(/\.{3,}|…+/g, "، ");
+  s = s.replace(/[،,]{2,}/g, "،");
+  s = s.replace(/\.{2,}/g, ".");
+  s = s.replace(/[؟?]{2,}/g, "؟");
+  s = s.replace(/!{2,}/g, "!");
+  s = s.replace(/[«»"'()]/g, "");
+  s = s.replace(/\s+([،.؛!؟:])/g, "$1");
+  s = s.replace(/([،؛:])([^\s\d،.؛!؟:])/g, "$1 $2");
+
+  // Collapse immediate consecutive duplicate particles (e.g. "في في", "من من")
+  const tokens = s.split(/\s+/).filter(Boolean);
+  const deduped = [];
+  for (const tok of tokens) {
+    const norm = normalizeArabicWord(tok);
+    if (deduped.length > 0) {
+      const prevNorm = normalizeArabicWord(deduped[deduped.length - 1]);
+      if (norm && norm === prevNorm && DUPLICATE_PARTICLES.has(norm)) {
+        if (/[،.؛!؟:]$/.test(tok) && !/[،.؛!؟:]$/.test(deduped[deduped.length - 1])) {
+          deduped[deduped.length - 1] = tok;
+        }
+        continue;
+      }
+    }
+    deduped.push(tok);
+  }
+  return deduped.join(" ").replace(/\s+/g, " ").trim();
+}
+
 function parseBreakMs(tag) {
   const match = /time\s*=\s*["']\s*(\d+(?:\.\d+)?)\s*(ms|s)\s*["']/i.exec(tag);
-  if (!match) return 300;
+  if (!match) return 150;
   const val = Number.parseFloat(match[1]);
-  return match[2].toLowerCase() === "s" ? Math.round(val * 1000) : Math.round(val);
+  const ms = match[2].toLowerCase() === "s" ? Math.round(val * 1000) : Math.round(val);
+  return Math.max(90, Math.min(165, ms));
 }
 
 function buildMasteringChain() {
@@ -103,13 +162,13 @@ function resolveSceneProsody(scene, baseRate, basePitch, explicitRate, explicitP
   }
   const emotion = String(scene.emotion || "").toLowerCase();
   if (emotion === "hook" || emotion === "tension") {
-    return { rate: "+10%", pitch: "-1Hz" };
+    return { rate: "+18%", pitch: "-1Hz" };
   }
   if (emotion === "revelation" || emotion === "philosophy" || emotion === "calm") {
-    return { rate: "+6%", pitch: "-3Hz" };
+    return { rate: "+13%", pitch: "-2Hz" };
   }
   if (emotion === "action" || emotion === "takeaway" || emotion === "loop") {
-    return { rate: "+8%", pitch: "-2Hz" };
+    return { rate: "+16%", pitch: "-2Hz" };
   }
   return { rate: baseRate, pitch: basePitch };
 }
@@ -260,6 +319,37 @@ async function synthesizePlainSegmentWithUniversal(cleanText, voice, rate, pitch
   }
 }
 
+function detectInternalSilencesMs(ffmpeg, audioPath, minStartMs, maxEndMs) {
+  const res = spawnSync(
+    ffmpeg,
+    ["-i", audioPath, "-af", "silencedetect=noise=-35dB:d=0.16", "-f", "null", "-"],
+    { encoding: "utf8" },
+  );
+  const stderr = res.stderr || "";
+  const silences = [];
+  let currentStartMs = null;
+  for (const line of stderr.split(/\r?\n/)) {
+    const startMatch = /silence_start:\s*([\d.]+)/.exec(line);
+    if (startMatch) {
+      currentStartMs = Math.round(Number.parseFloat(startMatch[1]) * 1000);
+    }
+    const endMatch = /silence_end:\s*([\d.]+)/.exec(line);
+    if (endMatch) {
+      const endMs = Math.round(Number.parseFloat(endMatch[1]) * 1000);
+      if (
+        currentStartMs !== null &&
+        currentStartMs > minStartMs + 40 &&
+        endMs < maxEndMs - 40 &&
+        endMs - currentStartMs > MAX_INTERNAL_SILENCE_MS + 25
+      ) {
+        silences.push({ startMs: currentStartMs, endMs });
+      }
+      currentStartMs = null;
+    }
+  }
+  return silences;
+}
+
 async function synthesizeSceneWithBreaks(
   spokenText,
   voice,
@@ -282,8 +372,8 @@ async function synthesizeSceneWithBreaks(
 
     if (/^<break\s+[^>]*\/?>$/i.test(token)) {
       const requestedGapMs = parseBreakMs(token);
-      // Account for 70ms tail already preserved on preceding segment
-      const gapMs = Math.max(70, requestedGapMs - 70);
+      // Account for 70ms tail already preserved on preceding segment -> tight 90-165ms total break
+      const gapMs = Math.max(50, requestedGapMs - 70);
       const gapWav = path.join(tmpDir, `${sceneId}-break-${i}.wav`);
       createSilenceWav(gapWav, gapMs);
       segWavFiles.push(gapWav);
@@ -291,10 +381,10 @@ async function synthesizeSceneWithBreaks(
       continue;
     }
 
-    const cleanSeg = stripSsmlTags(token);
+    const cleanSeg = sanitizeArabicForTts(token);
     if (!cleanSeg) continue;
 
-    const hasMoreSpokenTokens = tokens.slice(i + 1).some((t) => stripSsmlTags(t.trim()).length > 0);
+    const hasMoreSpokenTokens = tokens.slice(i + 1).some((t) => sanitizeArabicForTts(t.trim()).length > 0);
     const tailPadMs = hasMoreSpokenTokens ? 70 : MIN_SENTENCE_TAIL_PAD_MS;
 
     let segResult = null;
@@ -336,45 +426,115 @@ async function synthesizeSceneWithBreaks(
     const firstWordStartMs = segResult.wordEvents[0]?.startMs ?? leadEndMs;
     const lastWordEndMs = segResult.wordEvents[segResult.wordEvents.length - 1]?.endMs ?? trailStartMs;
 
-    // Gentle leading trim (keep 35ms pre-roll), NEVER clip final consonant (preserve >=140ms sentence tail)
+    // Gentle leading trim (keep 35ms pre-roll), NEVER clip final consonant (preserve >=120ms tail)
     const trimStartMs = Math.max(0, Math.min(leadEndMs, firstWordStartMs) - 35);
     const speechEndMs = Math.max(lastWordEndMs, trailStartMs);
     const targetEndMs = speechEndMs + tailPadMs;
     const trimEndMs = Math.min(rawDurMs, targetEndMs);
     const extraPadSec = Math.max(0, (targetEndMs - rawDurMs) / 1000);
 
-    const trimmedDurationSec = Math.max(0.12, (trimEndMs - trimStartMs) / 1000 + extraPadSec);
-    const fadeStartSec = Math.max(0.05, trimmedDurationSec - 0.025);
-    const segFilters = [
-      `atrim=start=${(trimStartMs / 1000).toFixed(3)}:end=${(trimEndMs / 1000).toFixed(3)}`,
-      "asetpts=PTS-STARTPTS",
-      extraPadSec > 0.005 ? `apad=pad_dur=${extraPadSec.toFixed(3)}` : null,
-      `afade=t=out:st=${fadeStartSec.toFixed(3)}:d=0.025`,
-    ]
-      .filter(Boolean)
-      .join(",");
+    // Compress excessive internal Edge-TTS silences (>160ms -> 135ms max) with exact timestamp mapping
+    const internalSilences = detectInternalSilencesMs(ffmpeg, segMp3, trimStartMs, trimEndMs);
+    const keptSpans = [];
+    const removedIntervals = [];
+    let spanStart = trimStartMs;
+    for (const sil of internalSilences) {
+      const keepUntil = Math.min(sil.endMs, sil.startMs + MAX_INTERNAL_SILENCE_MS);
+      if (keepUntil > spanStart + 30 && sil.endMs > keepUntil + 20) {
+        keptSpans.push({ startMs: spanStart, endMs: keepUntil });
+        removedIntervals.push({ cutStartMs: keepUntil, cutEndMs: sil.endMs });
+        spanStart = sil.endMs;
+      }
+    }
+    keptSpans.push({ startMs: spanStart, endMs: trimEndMs });
 
-    execFileSync(
-      ffmpeg,
-      [
-        "-y",
-        "-i",
-        segMp3,
-        "-af",
-        segFilters,
-        "-ac",
-        "1",
-        "-ar",
-        "44100",
-        segWav,
-      ],
-      { stdio: "pipe" },
-    );
+    const mapTimeMs = (tMs) => {
+      let removedBefore = 0;
+      for (const r of removedIntervals) {
+        if (tMs >= r.cutEndMs) {
+          removedBefore += r.cutEndMs - r.cutStartMs;
+        } else if (tMs > r.cutStartMs) {
+          removedBefore += tMs - r.cutStartMs;
+        }
+      }
+      return Math.max(0, tMs - trimStartMs - removedBefore);
+    };
+
+    const totalKeptMs =
+      keptSpans.reduce((acc, sp) => acc + Math.max(0, sp.endMs - sp.startMs), 0) +
+      Math.round(extraPadSec * 1000);
+    const trimmedDurationSec = Math.max(0.12, totalKeptMs / 1000);
+    const fadeStartSec = Math.max(0.05, trimmedDurationSec - 0.025);
+
+    if (keptSpans.length <= 1) {
+      const segFilters = [
+        `atrim=start=${(trimStartMs / 1000).toFixed(3)}:end=${(trimEndMs / 1000).toFixed(3)}`,
+        "asetpts=PTS-STARTPTS",
+        extraPadSec > 0.005 ? `apad=pad_dur=${extraPadSec.toFixed(3)}` : null,
+        `afade=t=out:st=${fadeStartSec.toFixed(3)}:d=0.025`,
+      ]
+        .filter(Boolean)
+        .join(",");
+
+      execFileSync(
+        ffmpeg,
+        [
+          "-y",
+          "-i",
+          segMp3,
+          "-af",
+          segFilters,
+          "-ac",
+          "1",
+          "-ar",
+          "44100",
+          segWav,
+        ],
+        { stdio: "pipe" },
+      );
+    } else {
+      const filterParts = [];
+      const labels = [];
+      keptSpans.forEach((sp, kIdx) => {
+        const lbl = `[k${kIdx}]`;
+        labels.push(lbl);
+        filterParts.push(
+          `[0:a]atrim=start=${(sp.startMs / 1000).toFixed(3)}:end=${(sp.endMs / 1000).toFixed(3)},asetpts=PTS-STARTPTS${lbl}`,
+        );
+      });
+      const tailFilters = [
+        extraPadSec > 0.005 ? `apad=pad_dur=${extraPadSec.toFixed(3)}` : null,
+        `afade=t=out:st=${fadeStartSec.toFixed(3)}:d=0.025`,
+      ]
+        .filter(Boolean)
+        .join(",");
+      filterParts.push(
+        `${labels.join("")}concat=n=${keptSpans.length}:v=0:a=1${tailFilters ? `[cat];[cat]${tailFilters}[out]` : "[out]"}`,
+      );
+      execFileSync(
+        ffmpeg,
+        [
+          "-y",
+          "-i",
+          segMp3,
+          "-filter_complex",
+          filterParts.join(";"),
+          "-map",
+          "[out]",
+          "-ac",
+          "1",
+          "-ar",
+          "44100",
+          segWav,
+        ],
+        { stdio: "pipe" },
+      );
+    }
 
     const segDurMs = probeDurationMs(ffprobe, segWav);
     for (const w of segResult.wordEvents) {
-      const shiftedStart = Math.max(0, w.startMs - trimStartMs);
-      const shiftedEnd = Math.max(shiftedStart + 50, w.endMs - trimStartMs);
+      const shiftedStart = mapTimeMs(w.startMs);
+      const shiftedEnd = Math.max(shiftedStart + 50, mapTimeMs(w.endMs));
       wordEvents.push({
         word: w.word,
         startMs: cursorMs + shiftedStart,
@@ -844,9 +1004,9 @@ async function main() {
       timelineCursorMs = sceneEndMs;
 
       const isLast = i === script.scenes.length - 1;
-      const gapMs = getSceneGapMs(scene, isLast);
+      const gapMs = isLast ? FINAL_AUDIO_TAIL_PAD_MS : getSceneGapMs(scene, isLast);
       if (gapMs > 0) {
-        const gapWavPath = path.join(tmpDir, `${scene.id}-gap.wav`);
+        const gapWavPath = path.join(tmpDir, `${scene.id}-${isLast ? "tail" : "gap"}.wav`);
         createSilenceWav(gapWavPath, gapMs);
         concatEntries.push(gapWavPath);
         timelineCursorMs += gapMs;

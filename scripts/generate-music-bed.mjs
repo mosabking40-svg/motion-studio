@@ -65,11 +65,11 @@ function addFeltPianoNote(bufL, bufR, startSec, freq, velocity = 0.25, pan = 0, 
  * Adds an ultra-warm bowed cello/viola ensemble pad chord wrapped circularly.
  * Uses pure cosine-windowed soft harmonics with slow organic bow vibrato (zero saw/buzz).
  */
-function addBowedPadChord(bufL, bufR, startSec, chordNotes, holdSec = 3.0, overlapSec = 1.6, velocity = 0.14) {
+function addBowedPadChord(bufL, bufR, startSec, chordNotes, holdSec = 3.0, overlapSec = 2.0, velocity = 0.18) {
   const totalDur = holdSec + overlapSec;
   const startIdx = Math.round(startSec * SAMPLE_RATE);
   const frames = Math.round(totalDur * SAMPLE_RATE);
-  const attackSec = 1.15;
+  const attackSec = 0.9;
   const releaseStart = holdSec - 0.15;
   const releaseDur = totalDur - releaseStart;
 
@@ -107,6 +107,64 @@ function addBowedPadChord(bufL, bufR, startSec, chordNotes, holdSec = 3.0, overl
     const idx = ((startIdx + i) % TOTAL_FRAMES + TOTAL_FRAMES) % TOTAL_FRAMES;
     bufL[idx] += sumL * env;
     bufR[idx] += sumR * env;
+  }
+}
+
+/**
+ * Adds a seamless continuous dark ambient documentary synth drone layer across the entire loop.
+ * Uses exact integer cycles over TOTAL_FRAMES so t=0 and t=loopEnd join phase-continuously with zero gaps.
+ */
+function addContinuousDarkAmbientLayer(bufL, bufR) {
+  const durationSec = TOTAL_FRAMES / SAMPLE_RATE;
+  const voices = [
+    { freq: 73.42, gain: 0.24, pan: -0.08, lfoCycles: 2 },   // D2 warm sub foundation
+    { freq: 110.0, gain: 0.20, pan: 0.14, lfoCycles: 3 },    // A2 dark fifth
+    { freq: 146.83, gain: 0.28, pan: -0.18, lfoCycles: 4 },  // D3 core body
+    { freq: 174.61, gain: 0.21, pan: 0.24, lfoCycles: 5 },   // F3 minor color
+    { freq: 220.0, gain: 0.15, pan: -0.26, lfoCycles: 6 },   // A3 airy halo
+    { freq: 261.63, gain: 0.11, pan: 0.28, lfoCycles: 7 },   // C4 subtle tension
+    { freq: 329.63, gain: 0.08, pan: -0.16, lfoCycles: 5 },  // E4 soft ninth
+  ].map((v, idx) => {
+    const baseCycles = Math.max(1, Math.round(v.freq * durationSec));
+    return {
+      ...v,
+      cyclesL: baseCycles,
+      cyclesR: baseCycles + (idx % 2 === 0 ? 1 : -1),
+      phase: idx * 0.85,
+      pL: Math.cos(((v.pan + 1) * Math.PI) / 4),
+      pR: Math.sin(((v.pan + 1) * Math.PI) / 4),
+    };
+  });
+
+  const baseLevel = 0.085;
+  for (let i = 0; i < TOTAL_FRAMES; i++) {
+    const progress = i / TOTAL_FRAMES;
+    // Slow global narrative breath (5 cycles = 12s per chord bar)
+    const macroBreath = 0.90 + 0.10 * Math.sin(2 * Math.PI * 5 * progress);
+    let sumL = 0;
+    let sumR = 0;
+
+    for (let v = 0; v < voices.length; v++) {
+      const voice = voices[v];
+      const shimmer = 0.78 + 0.22 * Math.sin(2 * Math.PI * voice.lfoCycles * progress + voice.phase);
+      const phaseL = 2 * Math.PI * voice.cyclesL * progress + voice.phase;
+      const phaseR = 2 * Math.PI * voice.cyclesR * progress + voice.phase * 1.15;
+
+      const oscL =
+        Math.sin(phaseL) +
+        0.22 * Math.sin(2 * phaseL + 0.4) +
+        0.04 * Math.sin(3 * phaseL);
+      const oscR =
+        Math.sin(phaseR) +
+        0.22 * Math.sin(2 * phaseR + 0.4) +
+        0.04 * Math.sin(3 * phaseR);
+
+      sumL += oscL * voice.gain * shimmer * voice.pL;
+      sumR += oscR * voice.gain * shimmer * voice.pR;
+    }
+
+    bufL[i] += sumL * baseLevel * macroBreath;
+    bufR[i] += sumR * baseLevel * macroBreath;
   }
 }
 
@@ -281,8 +339,8 @@ function buildDMinorDocumentaryProgression() {
         barStartSec,
         chord.pad,
         chordDur,
-        1.65,
-        0.13 * cycleIntensity,
+        2.0,
+        0.18 * cycleIntensity,
       );
 
       for (const note of chord.piano) {
@@ -293,7 +351,7 @@ function buildDMinorDocumentaryProgression() {
           dryR,
           barStartSec + note.beat + humanOffset,
           note.freq,
-          note.vel * cycleIntensity * velJitter,
+          note.vel * 0.42 * cycleIntensity * velJitter,
           note.pan,
           note.dur,
         );
@@ -307,7 +365,7 @@ function buildDMinorDocumentaryProgression() {
           dryR,
           barStartSec + 1.5,
           motifNotes[cIdx],
-          0.11 * cycleIntensity,
+          0.065 * cycleIntensity,
           cIdx % 2 === 0 ? 0.28 : -0.28,
           3.2,
         );
@@ -315,13 +373,14 @@ function buildDMinorDocumentaryProgression() {
     }
   }
 
+  addContinuousDarkAmbientLayer(dryL, dryR);
   return applyCircularHallReverb(dryL, dryR);
 }
 
 function masterWarmDocumentaryMp3(ffmpeg, rawWavPath, outMp3Path) {
   const preFilter = [
     "highpass=f=32",
-    "lowpass=f=980",
+    "lowpass=f=1550",
     "equalizer=f=180:width_type=o:width=1.4:g=2.0",
     "equalizer=f=420:width_type=o:width=1.3:g=-1.5",
   ].join(",");
@@ -332,7 +391,7 @@ function masterWarmDocumentaryMp3(ffmpeg, rawWavPath, outMp3Path) {
     "-i",
     rawWavPath,
     "-af",
-    `${preFilter},loudnorm=I=-24:TP=-2.0:LRA=7:print_format=json`,
+    `${preFilter},loudnorm=I=-20:TP=-2.0:LRA=5:print_format=json`,
     "-f",
     "null",
     "-",
@@ -341,12 +400,12 @@ function masterWarmDocumentaryMp3(ffmpeg, rawWavPath, outMp3Path) {
   const stderr = measureRes.stderr || "";
   const jsonMatch = /\{[\s\S]*"input_i"[\s\S]*\}/.exec(stderr);
 
-  let loudnormStage = "loudnorm=I=-24:TP=-2.0:LRA=7";
+  let loudnormStage = "loudnorm=I=-20:TP=-2.0:LRA=5";
   if (jsonMatch) {
     try {
       const m = JSON.parse(jsonMatch[0]);
       loudnormStage = [
-        "loudnorm=I=-24:TP=-2.0:LRA=7",
+        "loudnorm=I=-20:TP=-2.0:LRA=5",
         `measured_I=${m.input_i}`,
         `measured_TP=${m.input_tp}`,
         `measured_LRA=${m.input_lra}`,
@@ -385,14 +444,14 @@ function main() {
   const ffmpeg = ensureFfmpeg();
   fs.mkdirSync(path.dirname(OUT_PATH), { recursive: true });
 
-  console.log("[generate-music-bed] Synthesizing 60s D minor felt-piano & warm bowed pad...");
+  console.log("[generate-music-bed] Synthesizing 60s D minor dark ambient synth pad & felt-piano...");
   const { outL, outR } = buildDMinorDocumentaryProgression();
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "music-bed-"));
   const rawWavPath = path.join(tmpDir, "raw-music-bed.wav");
   try {
     writeStereoWav(rawWavPath, outL, outR);
-    console.log("[generate-music-bed] Mastering with warm <1kHz LPF + -24 LUFS two-pass loudnorm...");
+    console.log("[generate-music-bed] Mastering with warm <1.55kHz LPF + -20 LUFS two-pass loudnorm...");
     masterWarmDocumentaryMp3(ffmpeg, rawWavPath, OUT_PATH);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });

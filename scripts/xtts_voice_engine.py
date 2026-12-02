@@ -99,6 +99,12 @@ def probe_duration_ms(ffprobe_bin: str, audio_path: str) -> int:
     return int(round(sec * 1000))
 
 
+DUPLICATE_PARTICLE_SET = {
+    "و", "ف", "ب", "ك", "ل", "ال", "في", "من", "على", "الى", "عن", "ان",
+    "ما", "لا", "قد", "لم", "لن", "او", "ثم", "بل", "هذا", "هذه", "التي", "الذي",
+}
+
+
 def strip_ssml(text: str) -> str:
     return re.sub(r"\s+", " ", SSML_TAG_RE.sub(" ", text or "")).strip()
 
@@ -109,6 +115,64 @@ def normalize_arabic_token(token: str) -> str:
     t = t.replace("ة", "ه").replace("ى", "ي")
     t = PUNCT_STRIP_RE.sub("", t)
     return t.strip()
+
+
+def sanitize_arabic_for_tts(text: str) -> str:
+    """
+    Sanitizes Arabic script text prior to XTTS synthesis:
+    - Removes stray tatweel/detached article stubs causing stutters (e.g. 'الـ اللطف' -> 'اللطف')
+    - Collapses consecutive duplicate particles (e.g. 'في في', 'من من')
+    - Normalizes messy punctuation & common editorial typos
+    """
+    s = strip_ssml(text)
+    if not s:
+        return ""
+
+    s = re.sub(
+        r"(?<!\S)([وفبك])?ال\u0640+\s+(?=ال[\u0621-\u064A\u064B-\u065F])",
+        lambda m: m.group(1) or "",
+        s,
+    )
+    s = re.sub(
+        r"(?<!\S)([وفبك])?ال\u0640+\s+(?=[\u0621-\u064A\u064B-\u065F])",
+        lambda m: f"{m.group(1) or ''}ال",
+        s,
+    )
+    s = re.sub(
+        r"(?<!\S)([وفبكل])\u0640+\s+(?=[\u0621-\u064A\u064B-\u065F])",
+        lambda m: m.group(1),
+        s,
+    )
+    s = s.replace("\u0640", "")
+    s = re.sub(
+        r"(?<!\S)([وفبك])?ال\s+(?=ال[\u0621-\u064A\u064B-\u065F])",
+        lambda m: m.group(1) or "",
+        s,
+    )
+    s = re.sub(r"(^|\s)تطبيق\s+العملي(?=\s|$)", r"\1التطبيق العملي", s)
+
+    s = re.sub(r"\.{3,}|…+", "، ", s)
+    s = re.sub(r"[،,]{2,}", "،", s)
+    s = re.sub(r"\.{2,}", ".", s)
+    s = re.sub(r"[؟?]{2,}", "؟", s)
+    s = re.sub(r"!{2,}", "!", s)
+    s = re.sub(r"""[«»"'()]""", "", s)
+    s = re.sub(r"\s+([،.؛!؟:])", r"\1", s)
+    s = re.sub(r"([،؛:])([^\s\d،.؛!؟:])", r"\1 \2", s)
+
+    tokens = s.split()
+    deduped: List[str] = []
+    for tok in tokens:
+        norm = normalize_arabic_token(tok)
+        if deduped:
+            prev_norm = normalize_arabic_token(deduped[-1])
+            if norm and norm == prev_norm and norm in DUPLICATE_PARTICLE_SET:
+                if re.search(r"[،.؛!؟:]$", tok) and not re.search(r"[،.؛!؟:]$", deduped[-1]):
+                    deduped[-1] = tok
+                continue
+        deduped.append(tok)
+
+    return re.sub(r"\s+", " ", " ".join(deduped)).strip()
 
 
 def bare_char_weight(token: str) -> int:
@@ -353,18 +417,18 @@ def clean_segment_with_ffmpeg(
     sample_rate: int,
 ) -> None:
     """
-    Compresses internal XTTS dead gaps (0.4s-0.7s -> <=0.14s) and trims leading/trailing
-    silence cleanly, then applies smooth post-synthesis atempo=1.08 pacing with 12ms
-    edge fades and a 20ms tail buffer.
+    Compresses internal XTTS dead gaps (0.3s-0.7s -> <=0.13s) and trims leading/trailing
+    silence cleanly, then applies smooth post-synthesis atempo=1.18 pacing with 12ms
+    edge fades and a 35ms tail buffer so final Arabic letters never clip.
     """
     clean_filter = ",".join(
         [
-            "silenceremove=start_periods=1:start_threshold=-38dB:start_silence=0.03:stop_periods=-1:stop_duration=0.14:stop_threshold=-36dB",
+            "silenceremove=start_periods=1:start_threshold=-36dB:start_silence=0.025:stop_periods=-1:stop_duration=0.13:stop_threshold=-34dB",
             "areverse",
-            "silenceremove=start_periods=1:start_duration=0.02:start_threshold=-38dB:start_silence=0.03",
+            "silenceremove=start_periods=1:start_duration=0.02:start_threshold=-38dB:start_silence=0.035",
             "areverse",
-            "atempo=1.08",
-            "apad=pad_dur=0.02",
+            "atempo=1.18",
+            "apad=pad_dur=0.035",
             "afade=t=in:st=0:d=0.012",
             "areverse",
             "afade=t=in:st=0:d=0.012",
@@ -394,12 +458,12 @@ def clean_segment_with_ffmpeg(
     if raw_dur_ms > 500 and clean_dur_ms < 220:
         fallback_filter = ",".join(
             [
-                "silenceremove=start_periods=1:start_threshold=-48dB:start_silence=0.03:stop_periods=-1:stop_duration=0.14:stop_threshold=-46dB",
+                "silenceremove=start_periods=1:start_threshold=-46dB:start_silence=0.025:stop_periods=-1:stop_duration=0.13:stop_threshold=-45dB",
                 "areverse",
-                "silenceremove=start_periods=1:start_duration=0.02:start_threshold=-48dB:start_silence=0.03",
+                "silenceremove=start_periods=1:start_duration=0.02:start_threshold=-48dB:start_silence=0.035",
                 "areverse",
-                "atempo=1.08",
-                "apad=pad_dur=0.02",
+                "atempo=1.18",
+                "apad=pad_dur=0.035",
                 "afade=t=in:st=0:d=0.012",
                 "areverse",
                 "afade=t=in:st=0:d=0.012",
@@ -430,10 +494,10 @@ def get_scene_gap_ms(emotion: str, is_last: bool) -> int:
         return 0
     emo = (emotion or "").lower().strip()
     if emo in ("philosophy", "revelation", "calm"):
-        return 110
+        return 105
     if emo in ("hook", "tension"):
-        return 90
-    return 100
+        return 85
+    return 95
 
 
 def stitch_wavs_with_acrossfade(
@@ -519,7 +583,8 @@ def synthesize_xtts_scenes(
 
     for idx, scene in enumerate(scenes):
         scene_id = scene["id"]
-        spoken_text = str(scene.get("spokenText") or scene.get("displayText") or "").strip()
+        raw_spoken_text = str(scene.get("spokenText") or scene.get("displayText") or "").strip()
+        spoken_text = sanitize_arabic_for_tts(raw_spoken_text)
         if not spoken_text:
             raise ValueError(f"Scene {scene_id} is missing spokenText/displayText")
 
@@ -547,7 +612,7 @@ def synthesize_xtts_scenes(
                 top_k=35,
                 top_p=0.80,
                 length_penalty=1.0,
-                speed=1.02,
+                speed=1.07,
             )
             _, sr = read_wav_float32(raw_clause_wav)
             if sample_rate is None:
@@ -572,12 +637,12 @@ def synthesize_xtts_scenes(
         speech_audio, sr = read_wav_float32(scene_speech_wav)
 
         if not is_last:
-            # Pad crisp 90-110ms inter-scene pause plus crossfade overlap compensation
+            # Pad crisp 85-105ms inter-scene pause plus crossfade overlap compensation
             pad_samples = int(round(((gap_ms + crossfade_ms) / 1000.0) * sr))
             slot_audio = np.concatenate([speech_audio, np.zeros(pad_samples, dtype=np.float32)])
         else:
-            # Append 152ms on top of the ~48ms post-speech edge pad -> crisp 200ms end tail
-            settle_samples = int(round(0.152 * sr))
+            # Append 180ms on top of ~35ms edge buffer -> ~215ms end tail so last word is never clipped
+            settle_samples = int(round(0.180 * sr))
             slot_audio = np.concatenate([speech_audio, np.zeros(settle_samples, dtype=np.float32)])
 
         write_wav_float32(scene_slot_wav, slot_audio, sr)

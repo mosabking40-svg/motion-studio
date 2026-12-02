@@ -115,8 +115,8 @@ const BASS_BOOM_VOLUME = 0.25;
 const PEN_TICK_VOLUME = 0.17;
 const PAPER_SLIDE_VOLUME = 0.16;
 const STAMP_THUD_VOLUME = 0.19;
-const MUSIC_BED_IDLE_MAX = 0.22;
-const MUSIC_BED_DUCKED_MIN = 0.11;
+const MUSIC_BED_IDLE_MAX = 0.23;
+const MUSIC_BED_DUCKED_MIN = 0.13;
 
 const resolveMusicBedSrc = (): string => {
   if (typeof document !== "undefined") {
@@ -277,7 +277,7 @@ export const AudioRig: React.FC<AudioRigProps> = ({
           );
         } else if (archetype === "twist-card" || archetype === "TwistCardScene") {
           const strikeSpan = findPhraseFrameSpan(
-            scene.strikeWord || "كسلك",
+            scene.strikeWord || scene.displayText.split(/\s+/)[0] || "",
             sceneWords,
             startFrame,
             sceneDuration,
@@ -296,7 +296,7 @@ export const AudioRig: React.FC<AudioRigProps> = ({
           );
         } else if (archetype === "book-card" || archetype === "BookCardScene") {
           const titleSpan = findPhraseFrameSpan(
-            scene.bookTitle || "العادات الذرية",
+            scene.bookTitle || scene.displayText,
             sceneWords,
             startFrame,
             sceneDuration,
@@ -364,7 +364,7 @@ export const AudioRig: React.FC<AudioRigProps> = ({
             scene.checkmarkCuePhrase?.trim() ||
             (finalClauseWords.length > 1
               ? finalClauseWords[finalClauseWords.length - 1].split(/\s+/).slice(0, 3).join(" ")
-              : "لتقرأ قبل النوم");
+              : scene.displayText.split(/\s+/).slice(-3).join(" "));
           const pinSpan = findPhraseFrameSpan(
             pinTrigger,
             sceneWords,
@@ -392,7 +392,7 @@ export const AudioRig: React.FC<AudioRigProps> = ({
           );
         } else if (archetype === "signature-outro" || archetype === "SignatureOutroScene") {
           const brushSpan = findPhraseFrameSpan(
-            scene.highlightPhrase || "أول خمس دقائق",
+            scene.highlightPhrase || scene.displayText.split(/\s+/).slice(-3).join(" "),
             sceneWords,
             startFrame,
             sceneDuration,

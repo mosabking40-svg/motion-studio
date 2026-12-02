@@ -229,13 +229,23 @@ export const findPhraseFrameSpan = (
     }
   }
 
-  // Single-token fallback match on last content word of phrase
+  // Single-token fallback match on last content word of phrase (>= 3 chars so short particles never hijack)
   const lastTarget = targetTokens[targetTokens.length - 1];
-  for (let i = spokenNorms.length - 1; i >= 0; i--) {
-    if (spokenNorms[i] === lastTarget || spokenNorms[i].includes(lastTarget)) {
-      const startFrame = Math.max(sceneStartFrame + 6, sceneWords[i].startFrame - 8);
-      const endFrame = Math.max(startFrame + 14, sceneWords[i].endFrame + 4);
-      return { startFrame, endFrame };
+  if (lastTarget && lastTarget.length >= 3) {
+    const minFallbackStart =
+      defaultStartProgress >= 0.45
+        ? sceneStartFrame + Math.round(sceneDurationFrames * 0.22)
+        : sceneStartFrame;
+    for (let i = spokenNorms.length - 1; i >= 0; i--) {
+      if (
+        (spokenNorms[i] === lastTarget ||
+          (spokenNorms[i].length >= 3 && spokenNorms[i].includes(lastTarget))) &&
+        sceneWords[i].startFrame >= minFallbackStart
+      ) {
+        const startFrame = Math.max(sceneStartFrame + 6, sceneWords[i].startFrame - 8);
+        const endFrame = Math.max(startFrame + 14, sceneWords[i].endFrame + 4);
+        return { startFrame, endFrame };
+      }
     }
   }
 
@@ -299,10 +309,7 @@ export const buildKineticBeats = (
     }
   }
 
-  const sceneEndFrame = Math.max(
-    sceneStartFrame + chunks.length * 4,
-    sceneStartFrame + sceneDurationFrames,
-  );
+  const sceneEndFrame = Math.max(sceneStartFrame + chunks.length * 4, sceneStartFrame + sceneDurationFrames);
 
   const switchStarts: number[] = [];
   for (let bIdx = 0; bIdx < chunks.length; bIdx++) {
@@ -376,7 +383,7 @@ const ThinGoldHeroUnderline: React.FC<{
     return gen.toPaths(d);
   }, [color, seed]);
 
-    if (progress <= 0.02) return null;
+  if (progress <= 0.02) return null;
 
   return (
     <svg
@@ -429,22 +436,22 @@ const ThinGoldHeroUnderline: React.FC<{
   );
 };
 
-  export interface LiveWordHighlighterProps {
-    displayText: string;
-    sceneWords: WordTiming[];
-    sceneStartFrame: number;
-    sceneDurationFrames: number;
-    highlightWords?: string[];
-    fontRole?: "display" | "accent" | "body";
-    fontSize?: number;
-    /** "dark" (warm charcoal) or "light" (parchment card) for figure-ground contrast */
-    surface?: "dark" | "light";
-    textColor?: string;
-    keywordColor?: string;
-    align?: "center" | "right" | "left";
-    maxWidth?: number;
-    style?: React.CSSProperties;
-  }
+export interface LiveWordHighlighterProps {
+  displayText: string;
+  sceneWords: WordTiming[];
+  sceneStartFrame: number;
+  sceneDurationFrames: number;
+  highlightWords?: string[];
+  fontRole?: "display" | "accent" | "body";
+  fontSize?: number;
+  /** "dark" (warm charcoal) or "light" (parchment card) for figure-ground contrast */
+  surface?: "dark" | "light";
+  textColor?: string;
+  keywordColor?: string;
+  align?: "center" | "right" | "left";
+  maxWidth?: number;
+  style?: React.CSSProperties;
+}
 
 /**
  * Refined Vox/documentary Arabic RTL kinetic typography:
@@ -472,27 +479,27 @@ export const LiveWordHighlighter: React.FC<LiveWordHighlighterProps> = ({
   const { fps } = useVideoConfig();
   const globalFrame = localFrame + sceneStartFrame;
 
-    const alignedWords = useMemo(
-      () =>
-        alignDisplayWordsToTimings(
-          displayText,
-          sceneWords,
-          sceneStartFrame,
-          sceneDurationFrames,
-        ),
-      [displayText, sceneWords, sceneStartFrame, sceneDurationFrames],
-    );
+  const alignedWords = useMemo(
+    () =>
+      alignDisplayWordsToTimings(
+        displayText,
+        sceneWords,
+        sceneStartFrame,
+        sceneDurationFrames,
+      ),
+    [displayText, sceneWords, sceneStartFrame, sceneDurationFrames],
+  );
 
-    const beats = useMemo(
-      () =>
-        buildKineticBeats(
-          alignedWords,
-          highlightWords,
-          sceneStartFrame,
-          sceneDurationFrames,
-        ),
-      [alignedWords, highlightWords, sceneStartFrame, sceneDurationFrames],
-    );
+  const beats = useMemo(
+    () =>
+      buildKineticBeats(
+        alignedWords,
+        highlightWords,
+        sceneStartFrame,
+        sceneDurationFrames,
+      ),
+    [alignedWords, highlightWords, sceneStartFrame, sceneDurationFrames],
+  );
 
   let activeBeatIndex = 0;
   for (let b = 0; b < beats.length; b++) {
@@ -526,7 +533,7 @@ export const LiveWordHighlighter: React.FC<LiveWordHighlighterProps> = ({
   const underlineGoldColor = isLight ? "#B45309" : "#F5C451";
   const underlineCrimsonAccent = isLight ? "#B91C1C" : BRAND_CONFIG.palette.crimson;
 
-const fontFamily = ARABIC_FONT_FAMILIES[fontRole];
+  const fontFamily = ARABIC_FONT_FAMILIES[fontRole];
 
   return (
     <div
@@ -578,7 +585,7 @@ const fontFamily = ARABIC_FONT_FAMILIES[fontRole];
         const scaleLift = interpolate(
           globalFrame,
           [s0, s1, s2, s3],
-          [1, 1.07, 1.07, 1],
+          [1, 1.06, 1.06, 1],
           { extrapolateLeft: "clamp", extrapolateRight: "clamp" },
         );
 

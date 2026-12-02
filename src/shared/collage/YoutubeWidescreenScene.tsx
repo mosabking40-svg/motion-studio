@@ -33,7 +33,20 @@ export interface YoutubeWidescreenSceneProps extends SceneTemplateProps {
 }
 
 const stripDiacritics = (text: string): string =>
-  text.replace(/[\u064B-\u065F\u0670]/g, "");
+  text
+    .replace(/[\u064B-\u065F\u0670\u06D6-\u06ED\u0640]/g, "")
+    .replace(/(^|\s)تطبيق\s+العملي(?=\s|$)/g, "$1التطبيق العملي")
+    .trim();
+
+const ensureArabicDisplayText = (raw?: string, fallback = ""): string => {
+  const cleaned = stripDiacritics(raw || "");
+  if (!cleaned) return fallback;
+  if (!/[\u0600-\u06FF]/.test(cleaned)) return fallback;
+  if (/\b(archival|engraving|vintage|hardcover|book cover|prompt|fallback|placeholder)\b/i.test(cleaned)) {
+    return fallback;
+  }
+  return cleaned;
+};
 
 const renderQuoteWithHighlight = (
   quoteText: string,
@@ -533,16 +546,23 @@ export const YoutubeWidescreenScene: React.FC<YoutubeWidescreenSceneProps> = ({
                     gap: 10,
                   }}
                 >
-                  {scene.bookTitle ? (
+                  {ensureArabicDisplayText(scene.bookTitle) ? (
                     <div
                       style={{
+                        display: "inline-block",
+                        alignSelf: "flex-start",
+                        padding: "4px 16px",
+                        borderRadius: 4,
+                        background:
+                          "linear-gradient(95deg, rgba(234,179,8,0.42) 0%, rgba(245,196,81,0.75) 55%, rgba(201,154,46,0.44) 100%)",
+                        borderBottom: `3px solid ${palette.gold}`,
                         fontFamily: ARABIC_FONT_FAMILIES.display,
                         fontSize: 34,
                         fontWeight: 700,
-                        color: palette.crimson,
+                        color: palette.ink,
                       }}
                     >
-                      {stripDiacritics(scene.bookTitle)}
+                      {ensureArabicDisplayText(scene.bookTitle)}
                     </div>
                   ) : null}
 
@@ -564,7 +584,7 @@ export const YoutubeWidescreenScene: React.FC<YoutubeWidescreenSceneProps> = ({
                     </div>
                   ) : null}
 
-                  {scene.secondaryText || scene.bookSubtitle ? (
+                  {ensureArabicDisplayText(scene.bookSubtitle || scene.secondaryText) ? (
                     <div
                       style={{
                         fontFamily: ARABIC_FONT_FAMILIES.body,
@@ -573,7 +593,7 @@ export const YoutubeWidescreenScene: React.FC<YoutubeWidescreenSceneProps> = ({
                         color: "rgba(20,20,20,0.72)",
                       }}
                     >
-                      {stripDiacritics(scene.bookSubtitle || scene.secondaryText || "")}
+                      {ensureArabicDisplayText(scene.bookSubtitle || scene.secondaryText)}
                     </div>
                   ) : null}
                 </div>

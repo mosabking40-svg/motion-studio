@@ -200,7 +200,8 @@ def generate_procedural_engraving_svg(
           <ellipse cx="530" cy="480" rx="190" ry="62" fill="none" stroke="{paper}" stroke-width="5" transform="rotate(-32 530 480)" />
           <ellipse cx="530" cy="480" rx="190" ry="62" fill="none" stroke="{paper}" stroke-width="5" transform="rotate(32 530 480)" />
           <circle cx="530" cy="480" r="22" fill="#B91C1C" stroke="{paper}" stroke-width="5" />
-          <rect x="380" y="704" width="300" height="24" rx="4" fill="{accent}" opacity="0.85" />
+          <line x1="380" y1="718" x2="680" y2="718" stroke="{accent}" stroke-width="5" opacity="0.65" />
+          <line x1="430" y1="744" x2="630" y2="744" stroke="{paper}" stroke-width="3" opacity="0.45" />
         """
     elif "pen" in hint or "quill" in hint or "notebook" in hint or "fountain" in hint:
         motif_svg = f"""
@@ -591,7 +592,8 @@ def main() -> None:
         rendered = False
         source_label = "procedural-svg"
 
-        if args.remote and remote_used < args.max_remote and is_cutout:
+        # Skip Wikimedia random scraping for book covers so foreign/English cover scans never leak into Scene 2
+        if args.remote and remote_used < args.max_remote and is_cutout and job.get("motif") != "book":
             remote_used += 1
             remote_bytes = try_fetch_wikimedia_image(job["prompt"], job["motif"])
             if remote_bytes:
