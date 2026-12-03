@@ -3,7 +3,14 @@ import type { ThemeId } from "../../config/themes";
 export type PlatformType = "tiktok" | "youtube";
 export type { ThemeId };
 
-export type SceneTemplateName = "comparison" | "stat_timeline" | "peak_quote";
+export type SceneTemplateName =
+  | "hook"
+  | "comparison"
+  | "stat_timeline"
+  | "cutout_story"
+  | "book_reveal"
+  | "peak_quote"
+  | "practical";
 
 export type SceneEmotion =
   | "hook"
@@ -210,6 +217,14 @@ export interface ViralPostKit {
   pinnedComment: string;
 }
 
+export interface PublishKitSpec {
+  title: string;
+  cover_text_a: string;
+  cover_text_b: string;
+  caption: string;
+  pinned_comment: string;
+}
+
 export interface VideoChapterSpec {
   index: number;
   title: string;
@@ -220,6 +235,7 @@ export interface VideoScriptSpec {
   slug: string;
   platform?: PlatformType;
   theme?: ThemeId;
+  themeMode?: "auto" | "manual" | "resolved";
   targetDurationSec?: number;
   title: string;
   coverHeadline?: string;
@@ -235,10 +251,12 @@ export interface VideoScriptSpec {
   cover_search_query_en?: string;
   book_title_ar?: string;
   book_title_en?: string;
+  author_ar?: string;
   author_en?: string;
   bookCoverPath?: string;
   chapters?: VideoChapterSpec[];
   postKit?: ViralPostKit;
+  publish_kit?: PublishKitSpec;
   covers?: {
     coverAUrl?: string;
     coverBUrl?: string;

@@ -2,17 +2,23 @@ import React, { useEffect, useState } from "react";
 import {
   AlertCircle,
   Check,
+  Film,
+  Loader2,
   Play,
   RefreshCw,
   Save,
+  Scissors,
   Sparkles,
 } from "lucide-react";
 import { checkWordParity, stripHeavyDiacritics } from "../lib/arabic";
+import { PublishKitPanel, resolvePublishKit } from "./PublishKitPanel";
 import type { Episode, SceneSpec, ScriptJson } from "../types";
 
 interface ScriptEditorProps {
   episode: Episode;
   busy: boolean;
+  extractingShorts?: boolean;
+  childShorts?: Episode[];
   onSaveDraft: (patch: {
     title: string;
     cover_headline: string;
@@ -27,29 +33,49 @@ interface ScriptEditorProps {
     pinned_comment: string;
     script_json: ScriptJson;
   }) => Promise<void>;
+  onExtractShorts?: () => void;
+  onSelectEpisode?: (id: string) => void;
 }
 
 export const ScriptEditor: React.FC<ScriptEditorProps> = ({
   episode,
   busy,
+  extractingShorts = false,
+  childShorts = [],
   onSaveDraft,
   onApproveAndRender,
+  onExtractShorts,
+  onSelectEpisode,
 }) => {
-  const [title, setTitle] = useState(episode.title || "");
+  const initialKit = resolvePublishKit(episode);
+  const [title, setTitle] = useState(initialKit.title || "");
   const [coverHeadline, setCoverHeadline] = useState(
-    episode.cover_headline || episode.title || "",
+    episode.cover_headline || initialKit.cover_text_a || episode.title || "",
   );
-  const [caption, setCaption] = useState(episode.caption || "");
-  const [pinnedComment, setPinnedComment] = useState(episode.pinned_comment || "");
+  const [coverBHeadline, setCoverBHeadline] = useState(
+    episode.script_json?.cover_b_headline || initialKit.cover_text_b || "",
+  );
+  const [caption, setCaption] = useState(initialKit.caption || "");
+  const [pinnedComment, setPinnedComment] = useState(initialKit.pinned_comment || "");
   const [scenes, setScenes] = useState<SceneSpec[]>(episode.script_json?.scenes || []);
 
   useEffect(() => {
-    setTitle(episode.title || "");
-    setCoverHeadline(episode.cover_headline || episode.title || "");
-    setCaption(episode.caption || "");
-    setPinnedComment(episode.pinned_comment || "");
+    const nextKit = resolvePublishKit(episode);
+    setTitle(nextKit.title || "");
+    setCoverHeadline(episode.cover_headline || nextKit.cover_text_a || episode.title || "");
+    setCoverBHeadline(episode.script_json?.cover_b_headline || nextKit.cover_text_b || "");
+    setCaption(nextKit.caption || "");
+    setPinnedComment(nextKit.pinned_comment || "");
     setScenes(episode.script_json?.scenes || []);
-  }, [episode.id, episode.title, episode.cover_headline, episode.caption, episode.pinned_comment, episode.script_json]);
+  }, [
+    episode.id,
+    episode.title,
+    episode.cover_headline,
+    episode.caption,
+    episode.pinned_comment,
+    episode.publish_kit,
+    episode.script_json,
+  ]);
 
   const updateSceneField = (idx: number, patch: Partial<SceneSpec>) => {
     setScenes((prev) => prev.map((sc, i) => (i === idx ? { ...sc, ...patch } : sc)));
@@ -62,25 +88,36 @@ export const ScriptEditor: React.FC<ScriptEditorProps> = ({
   };
 
   const buildPatch = () => {
-    const cleanCover = stripHeavyDiacritics(coverHeadline || title);
+    const cleanCoverA = stripHeavyDiacritics(coverHeadline || title);
+    const cleanCoverB = stripHeavyDiacritics(coverBHeadline || cleanCoverA);
     const cleanTitle = stripHeavyDiacritics(title);
+    const publishKit = {
+      title: cleanTitle,
+      cover_text_a: cleanCoverA,
+      cover_text_b: cleanCoverB,
+      caption,
+      pinned_comment: pinnedComment,
+    };
     const nextScript: ScriptJson = {
       ...(episode.script_json || { slug: episode.slug, scenes: [] }),
       slug: episode.slug,
       platform: episode.platform,
       targetDurationSec: episode.target_duration_sec,
       title: cleanTitle,
-      coverHeadline: cleanCover,
+      coverHeadline: cleanCoverA,
+      cover_a_headline: cleanCoverA,
+      cover_b_headline: cleanCoverB,
       postKit: {
         ...(episode.script_json?.postKit || {}),
         caption,
         pinnedComment,
       },
+      publish_kit: publishKit,
       scenes,
     };
     return {
       title: cleanTitle,
-      cover_headline: cleanCover,
+      cover_headline: cleanCoverA,
       caption,
       pinned_comment: pinnedComment,
       script_json: nextScript,
@@ -119,6 +156,57 @@ export const ScriptEditor: React.FC<ScriptEditorProps> = ({
         </span>
       </div>
 
+      {/* One Book = Full Campaign on YouTube draft */}
+      {episode.platform === "youtube" && scenes.length > 0 && onExtractShorts ? (
+        <div className="p-3.5 rounded-xl bg-gradient-to-l from-[#B91C1C]/15 via-[#141311] to-[#C99A2E]/15 border border-[#C99A2E]/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="space-y-0.5">
+            <div className="text-xs sm:text-sm font-bold text-[#F3EFE6]">
+              حملة الكتاب الكاملة (16:9 → 3 مقاطع 9:16)
+            </div>
+            <div className="text-[11px] text-[#A3A3A3]">
+              حوّل هذا السكربت إلى 3 مقاطع تيك توك/شورتس منفصلة جاهزة للمراجعة والرندر.
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={busy || extractingShorts}
+            onClick={onExtractShorts}
+            className="h-10 px-4 rounded-xl bg-gradient-to-l from-[#B91C1C] via-[#C99A2E] to-[#C99A2E] text-[#0A0A0A] font-extrabold text-xs flex items-center justify-center gap-1.5 shrink-0 disabled:opacity-50 cursor-pointer"
+          >
+            {extractingShorts ? (
+              <>
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                <span>جاري الاستخراج...</span>
+              </>
+            ) : (
+              <>
+                <Scissors className="w-3.5 h-3.5" />
+                <span>استخراج 3 مقاطع قصيرة (تيك توك / شورتس)</span>
+              </>
+            )}
+          </button>
+        </div>
+      ) : null}
+
+      {childShorts.length > 0 && onSelectEpisode ? (
+        <div className="p-3 rounded-xl bg-[#0A0A0A] border border-[#C99A2E]/25 flex flex-wrap items-center gap-2">
+          <span className="text-xs font-bold text-[#C99A2E] flex items-center gap-1">
+            <Film className="w-3.5 h-3.5" />
+            <span>المقاطع المستخرجة:</span>
+          </span>
+          {childShorts.map((shortEp, i) => (
+            <button
+              key={shortEp.id}
+              type="button"
+              onClick={() => onSelectEpisode(shortEp.id)}
+              className="px-2.5 py-1 rounded-lg bg-[#141311] border border-white/15 hover:border-[#C99A2E] text-xs text-[#F3EFE6] cursor-pointer"
+            >
+              مقطع #{shortEp.script_json?.extractIndex || i + 1}: {shortEp.title || "..."}
+            </button>
+          ))}
+        </div>
+      ) : null}
+
       {/* Metadata Fields */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         <div className="space-y-1.5">
@@ -134,15 +222,30 @@ export const ScriptEditor: React.FC<ScriptEditorProps> = ({
         <div className="space-y-1.5">
           <div className="flex items-center justify-between">
             <label className="text-sm font-semibold text-[#F3EFE6]/90">
-              عنوان الغلاف (Cover Headline)
+              نص الغلاف A (خطاف الخسارة)
             </label>
-            <span className="text-[11px] text-[#A3A3A3]">بدون تشكيل كثيف</span>
+            <span className="text-[11px] text-[#A3A3A3]">3–5 كلمات حادة</span>
           </div>
           <input
             type="text"
             value={coverHeadline}
             onChange={(e) => setCoverHeadline(e.target.value)}
             className="w-full h-11 px-3.5 rounded-xl bg-[#0A0A0A] border border-[#C99A2E]/30 text-[#C99A2E] font-bold focus:outline-none focus:border-[#C99A2E]"
+          />
+        </div>
+
+        <div className="space-y-1.5 md:col-span-2">
+          <div className="flex items-center justify-between">
+            <label className="text-sm font-semibold text-[#F3EFE6]/90">
+              نص الغلاف B (خطاف الفضول مع الكتاب)
+            </label>
+            <span className="text-[11px] text-[#A3A3A3]">يظهر بجانب غلاف الكتاب الحقيقي</span>
+          </div>
+          <input
+            type="text"
+            value={coverBHeadline}
+            onChange={(e) => setCoverBHeadline(e.target.value)}
+            className="w-full h-11 px-3.5 rounded-xl bg-[#0A0A0A] border border-[#C99A2E]/30 text-[#F3EFE6] font-semibold focus:outline-none focus:border-[#C99A2E]"
           />
         </div>
 
@@ -170,6 +273,36 @@ export const ScriptEditor: React.FC<ScriptEditorProps> = ({
           />
         </div>
       </div>
+
+      {/* Live Ready-to-Publish Kit Panel */}
+      <PublishKitPanel
+        episode={{
+          ...episode,
+          title,
+          cover_headline: coverHeadline,
+          caption,
+          pinned_comment: pinnedComment,
+          publish_kit: {
+            title,
+            cover_text_a: coverHeadline,
+            cover_text_b: coverBHeadline,
+            caption,
+            pinned_comment: pinnedComment,
+          },
+          script_json: {
+            ...(episode.script_json || { slug: episode.slug, scenes }),
+            cover_a_headline: coverHeadline,
+            cover_b_headline: coverBHeadline,
+            publish_kit: {
+              title,
+              cover_text_a: coverHeadline,
+              cover_text_b: coverBHeadline,
+              caption,
+              pinned_comment: pinnedComment,
+            },
+          },
+        }}
+      />
 
       {/* Scenes List */}
       <div className="space-y-4">

@@ -1197,6 +1197,11 @@ export const LoopTakeawayScene: React.FC<SceneTemplateProps> = ({
 
 export const SceneRenderer: React.FC<SceneTemplateProps> = (props) => {
   const rawTemplate = (props.scene.template || "").trim().toLowerCase();
+  const archetype = props.scene.archetype ?? props.scene.type ?? "HookImpactScene";
+  const isOutro =
+    archetype === "signature-outro" ||
+    archetype === "SignatureOutroScene";
+
   if (rawTemplate === "comparison") {
     return <ComparisonScene {...props} />;
   }
@@ -1206,8 +1211,36 @@ export const SceneRenderer: React.FC<SceneTemplateProps> = (props) => {
   if (rawTemplate === "peak_quote") {
     return <PeakQuoteScene {...props} />;
   }
+  if (rawTemplate === "book_reveal" && !isOutro) {
+    return <BookCardScene {...props} />;
+  }
+  if (
+    rawTemplate === "practical" &&
+    !isOutro &&
+    archetype !== "PracticalBlueprintScene" &&
+    archetype !== "real-world-card" &&
+    archetype !== "RealWorldCardScene"
+  ) {
+    return props.scene.steps?.length ? (
+      <PracticalBlueprintScene {...props} />
+    ) : (
+      <RealWorldCardScene {...props} />
+    );
+  }
+  if (
+    rawTemplate === "hook" &&
+    !isOutro &&
+    archetype !== "hook-card" &&
+    archetype !== "HookCardScene" &&
+    archetype !== "HookImpactScene"
+  ) {
+    return props.scene.hookHeadline || props.scene.stampText ? (
+      <HookCardScene {...props} />
+    ) : (
+      <HookImpactScene {...props} />
+    );
+  }
 
-  const archetype = props.scene.archetype ?? props.scene.type ?? "HookImpactScene";
   switch (archetype) {
     case "comparison":
       return <ComparisonScene {...props} />;
@@ -1246,6 +1279,9 @@ export const SceneRenderer: React.FC<SceneTemplateProps> = (props) => {
     case "LoopTakeawayScene":
       return <LoopTakeawayScene {...props} />;
     default:
+      if (rawTemplate === "cutout_story") {
+        return <SplitPhilosophyScene {...props} />;
+      }
       return <HookImpactScene {...props} />;
   }
 };

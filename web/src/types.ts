@@ -1,5 +1,14 @@
 export type Platform = "tiktok" | "youtube";
 export type ThemeId = "power" | "mind" | "habits";
+export type ThemeSelection = ThemeId | "auto";
+
+export interface PublishKit {
+  title: string;
+  cover_text_a: string;
+  cover_text_b: string;
+  caption: string;
+  pinned_comment: string;
+}
 
 export type EpisodeStatus =
   | "drafting"
@@ -11,7 +20,8 @@ export type EpisodeStatus =
 export type WorkflowMode =
   | "generate_script_only"
   | "render_existing_script"
-  | "full_auto";
+  | "full_auto"
+  | "extract_shorts";
 
 export interface SceneAsset {
   id: string;
@@ -66,6 +76,9 @@ export interface ScriptJson {
   slug: string;
   platform?: Platform;
   theme?: ThemeId;
+  themeMode?: "auto" | "manual" | "resolved";
+  parentEpisodeId?: string;
+  extractIndex?: number;
   targetDurationSec?: number;
   title?: string;
   coverHeadline?: string;
@@ -79,6 +92,7 @@ export interface ScriptJson {
   coverAHeroPath?: string;
   book_title_ar?: string;
   book_title_en?: string;
+  author_ar?: string;
   author_en?: string;
   covers?: {
     coverAUrl?: string;
@@ -89,6 +103,7 @@ export interface ScriptJson {
     hashtags?: string[];
     pinnedComment?: string;
   };
+  publish_kit?: PublishKit;
   scenes: SceneSpec[];
 }
 
@@ -104,6 +119,7 @@ export interface Episode {
   caption: string | null;
   pinned_comment: string | null;
   cover_headline: string | null;
+  publish_kit?: PublishKit | null;
   script_json: ScriptJson | null;
   video_url: string | null;
   cover_url: string | null;

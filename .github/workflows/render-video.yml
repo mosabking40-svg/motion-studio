@@ -19,6 +19,12 @@ on:
           - full_auto
           - generate_script_only
           - render_existing_script
+          - extract_shorts
+      child_episode_ids:
+        description: "Optional comma-separated placeholder UUIDs for extract_shorts"
+        required: false
+        default: ""
+        type: string
   push:
     branches:
       - main
@@ -80,9 +86,53 @@ jobs:
             --status failed \
             --error-log-file /tmp/pipeline-error.log
 
+  extract-shorts:
+    name: Extract 3 Standalone Shorts (One Book = Full Campaign)
+    if: github.event_name == 'workflow_dispatch' && inputs.mode == 'extract_shorts'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Extract 3 vertical Shorts via Behavioral Director & save to Supabase
+        shell: bash
+        run: |
+          set -o pipefail
+          {
+            python scripts/supabase_sync.py fetch --episode-id "${{ inputs.episode_id }}" --out /tmp/yt-episode.json
+            python scripts/cloud_director.py --extract-shorts /tmp/yt-episode.json --out-shorts /tmp/shorts-bundle.json
+            python scripts/supabase_sync.py save-shorts \
+              --parent-id "${{ inputs.episode_id }}" \
+              --target-ids "${{ inputs.child_episode_ids }}" \
+              --shorts-file /tmp/shorts-bundle.json
+          } 2>&1 | tee /tmp/pipeline-error.log
+
+      - name: Mark draft Shorts failed in Supabase on error
+        if: failure() && inputs.child_episode_ids != ''
+        shell: bash
+        run: |
+          if [ ! -s /tmp/pipeline-error.log ]; then
+            echo "Extract 3 Shorts failed. See run ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" > /tmp/pipeline-error.log
+          fi
+          python scripts/supabase_sync.py update \
+            --episode-id "${{ inputs.child_episode_ids }}" \
+            --status failed \
+            --error-log-file /tmp/pipeline-error.log
+
   render:
     name: Render Video Artifact
-    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.mode != 'generate_script_only')
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.mode != 'generate_script_only' && inputs.mode != 'extract_shorts')
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:

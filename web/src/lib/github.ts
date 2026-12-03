@@ -92,6 +92,7 @@ export async function triggerAtharWorkflow(
   settings: GitHubSettings,
   episodeId: string,
   mode: WorkflowMode,
+  childEpisodeIds?: string[],
 ): Promise<void> {
   if (!isGitHubConfigured(settings)) {
     throw new Error("لم يتم إعداد مفتاح GitHub PAT في الإعدادات. افتح الإعدادات وأدخل الرمز أولاً.");
@@ -102,6 +103,14 @@ export async function triggerAtharWorkflow(
   const ref = sanitizeHeaderToken(settings.branch) || "main";
   const pat = sanitizeHeaderToken(settings.pat);
   const url = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/actions/workflows/${WORKFLOW_FILE}/dispatches`;
+
+  const inputs: Record<string, string> = {
+    episode_id: episodeId,
+    mode,
+  };
+  if (childEpisodeIds && childEpisodeIds.length > 0) {
+    inputs.child_episode_ids = childEpisodeIds.join(",");
+  }
 
   let res: Response;
   try {
@@ -115,10 +124,7 @@ export async function triggerAtharWorkflow(
       },
       body: JSON.stringify({
         ref,
-        inputs: {
-          episode_id: episodeId,
-          mode,
-        },
+        inputs,
       }),
     });
   } catch (err) {

@@ -1,0 +1,144 @@
+import React, { useState } from "react";
+import { Check, Copy, Sparkles } from "lucide-react";
+import type { Episode, PublishKit } from "../types";
+
+interface PublishKitPanelProps {
+  episode: Episode;
+}
+
+export function resolvePublishKit(episode: Episode): PublishKit {
+  const sj = episode.script_json;
+  const rawKit = episode.publish_kit || sj?.publish_kit;
+  const title = rawKit?.title || episode.title || sj?.title || "حلقة أثر";
+  const coverA =
+    rawKit?.cover_text_a ||
+    sj?.cover_a_headline ||
+    episode.cover_headline ||
+    sj?.coverHeadline ||
+    title;
+  const coverB =
+    rawKit?.cover_text_b ||
+    sj?.cover_b_headline ||
+    sj?.subtitle ||
+    coverA;
+  const caption =
+    rawKit?.caption ||
+    episode.caption ||
+    sj?.postKit?.caption ||
+    "";
+  const pinnedComment =
+    rawKit?.pinned_comment ||
+    episode.pinned_comment ||
+    sj?.postKit?.pinnedComment ||
+    "";
+
+  return {
+    title,
+    cover_text_a: coverA,
+    cover_text_b: coverB,
+    caption,
+    pinned_comment: pinnedComment,
+  };
+}
+
+export const PublishKitPanel: React.FC<PublishKitPanelProps> = ({ episode }) => {
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const kit = resolvePublishKit(episode);
+
+  const handleCopy = async (key: string, text: string | null | undefined) => {
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      document.body.removeChild(ta);
+    }
+    setCopiedKey(key);
+    window.setTimeout(() => {
+      setCopiedKey((prev) => (prev === key ? null : prev));
+    }, 2000);
+  };
+
+  const fields: Array<{
+    key: string;
+    label: string;
+    value: string;
+    multiline?: boolean;
+    fullWidth?: boolean;
+  }> = [
+    { key: "title", label: "عنوان الحلقة (CTR)", value: kit.title },
+    { key: "cover_text_a", label: "نص الغلاف A (نفسي / فضول)", value: kit.cover_text_a },
+    { key: "cover_text_b", label: "نص الغلاف B (مع الكتاب)", value: kit.cover_text_b },
+    { key: "caption", label: "الوصف والهاشتاقات", value: kit.caption, multiline: true },
+    {
+      key: "pinned_comment",
+      label: "التعليق المثبت للنقاش",
+      value: kit.pinned_comment,
+      multiline: true,
+    },
+  ];
+
+  return (
+    <div className="space-y-3 pt-3 border-t border-white/10">
+      <div className="flex items-center justify-between gap-2">
+        <h3 className="font-bold text-base text-[#C99A2E] flex items-center gap-2">
+          <Sparkles className="w-4 h-4" />
+          <span>عدّة النشر الجاهزة</span>
+        </h3>
+        <span className="text-[11px] text-[#A3A3A3]">نسخ سريع بلمسة واحدة للهاتف</span>
+      </div>
+
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+        {fields.map((field) => {
+          const copied = copiedKey === field.key;
+          return (
+            <div
+              key={field.key}
+              className="p-3.5 rounded-xl bg-[#0A0A0A] border border-white/10 flex flex-col justify-between gap-3"
+            >
+              <div className="space-y-1.5">
+                <div className="text-xs font-semibold text-[#A3A3A3]">{field.label}</div>
+                <div
+                  className={`text-sm font-medium text-[#F3EFE6] leading-relaxed ${
+                    field.multiline ? "whitespace-pre-line line-clamp-5" : "line-clamp-3 font-bold"
+                  }`}
+                >
+                  {field.value || "—"}
+                </div>
+              </div>
+
+              <button
+                type="button"
+                disabled={!field.value}
+                onClick={() => void handleCopy(field.key, field.value)}
+                className={`w-full h-10 rounded-lg border text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer disabled:opacity-40 ${
+                  copied
+                    ? "bg-emerald-950/60 border-emerald-500/50 text-emerald-300"
+                    : "bg-[#141311] border-[#C99A2E]/40 text-[#C99A2E] hover:bg-[#C99A2E]/10"
+                }`}
+              >
+                {copied ? (
+                  <>
+                    <Check className="w-3.5 h-3.5 text-emerald-400" />
+                    <span>تم النسخ ✓</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3.5 h-3.5" />
+                    <span>نسخ</span>
+                  </>
+                )}
+              </button>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+};

@@ -26,8 +26,9 @@ import type {
   EpisodeStatus,
   GitHubSettings,
   Platform,
+  PublishKit,
   ScriptJson,
-  ThemeId,
+  ThemeSelection,
   WorkflowMode,
 } from "./types";
 
@@ -69,6 +70,8 @@ export const App: React.FC = () => {
   const [forceEditorId, setForceEditorId] = useState<string | null>(null);
 
   const [busy, setBusy] = useState(false);
+  const [extractingShorts, setExtractingShorts] = useState(false);
+  const [bannerNotice, setBannerNotice] = useState<string | null>(null);
   const [bannerError, setBannerError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -119,6 +122,13 @@ export const App: React.FC = () => {
     () => episodes.find((e) => e.id === selectedId) || null,
     [episodes, selectedId],
   );
+
+  const activeEpisodeChildShorts = useMemo(() => {
+    if (!activeEpisode || activeEpisode.platform !== "youtube") return [];
+    return episodes.filter(
+      (item) => item.script_json?.parentEpisodeId === activeEpisode.id,
+    );
+  }, [episodes, activeEpisode]);
 
   // Auto-poll Supabase every 4 seconds while any drafting/rendering episode is active
   const hasInProgress = useMemo(() => {
@@ -175,13 +185,14 @@ export const App: React.FC = () => {
 
   const handleCreateEpisode = async (payload: {
     platform: Platform;
-    theme: ThemeId;
+    theme: ThemeSelection;
     targetDurationSec: number;
     userPrompt: string;
     mode: WorkflowMode;
   }) => {
     if (!supabase) return;
     setBannerError(null);
+    setBannerNotice(null);
     if (!githubReady) {
       setSettingsOpen(true);
       setBannerError("يرجى حفظ رمز GITHUB_PAT في الإعدادات أولاً قبل التشغيل.");
@@ -194,6 +205,11 @@ export const App: React.FC = () => {
       const initialStatus: EpisodeStatus =
         payload.mode === "generate_script_only" ? "drafting" : "rendering";
 
+      const scriptSkeleton =
+        payload.theme === "auto"
+          ? { slug, themeMode: "auto" as const, scenes: [] }
+          : { slug, theme: payload.theme, themeMode: "manual" as const, scenes: [] };
+
       const { data: inserted, error: insertErr } = await supabase
         .from("episodes")
         .insert({
@@ -202,11 +218,7 @@ export const App: React.FC = () => {
           target_duration_sec: payload.targetDurationSec,
           user_prompt: payload.userPrompt,
           status: initialStatus,
-          script_json: {
-            slug,
-            theme: payload.theme,
-            scenes: [],
-          },
+          script_json: scriptSkeleton,
         })
         .select("*")
         .single();
@@ -323,6 +335,7 @@ export const App: React.FC = () => {
   const handleRetryEpisode = async (ep: Episode) => {
     if (!supabase) return;
     setBannerError(null);
+    setBannerNotice(null);
     if (!githubReady) {
       setSettingsOpen(true);
       return;
@@ -344,6 +357,142 @@ export const App: React.FC = () => {
       await fetchEpisodes();
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleExtractThreeShorts = async (youtubeEp: Episode) => {
+    if (!supabase || youtubeEp.platform !== "youtube") return;
+    setBannerError(null);
+    setBannerNotice(null);
+    setExtractingShorts(true);
+
+    try {
+      type ExtractedShortPayload = {
+        slug: string;
+        platform: "tiktok";
+        theme: string;
+        target_duration_sec: number;
+        user_prompt: string;
+        status: "script_ready";
+        title: string;
+        cover_headline: string;
+        caption: string;
+        pinned_comment: string;
+        publish_kit: PublishKit;
+        script_json: ScriptJson;
+      };
+
+      // Try direct Cloudflare Pages Function first if GEMINI_API_KEY is configured on edge runtime
+      let edgeShorts: ExtractedShortPayload[] | null = null;
+
+      try {
+        const edgeRes = await fetch("/api/extract-shorts", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ episode: youtubeEp }),
+        });
+        if (edgeRes.ok) {
+          const edgeJson = (await edgeRes.json()) as {
+            ok?: boolean;
+            shorts?: ExtractedShortPayload[];
+          };
+          if (edgeJson.ok && Array.isArray(edgeJson.shorts) && edgeJson.shorts.length > 0) {
+            edgeShorts = edgeJson.shorts;
+          }
+        }
+      } catch {
+        // Ignore network/404 in dev preview and route cleanly to GitHub Actions workflow
+      }
+
+      if (edgeShorts && edgeShorts.length > 0) {
+        const insertPayloads = edgeShorts.map((item) => ({
+          slug: item.slug,
+          platform: "tiktok" as const,
+          target_duration_sec: item.target_duration_sec || 28,
+          user_prompt: item.user_prompt,
+          status: "script_ready" as const,
+          title: item.title,
+          cover_headline: item.cover_headline,
+          caption: item.caption,
+          pinned_comment: item.pinned_comment,
+          script_json: item.script_json,
+        }));
+
+        const { data: created, error: insertErr } = await supabase
+          .from("episodes")
+          .insert(insertPayloads)
+          .select("*");
+
+        if (insertErr) throw insertErr;
+        await fetchEpisodes();
+        if (created && created.length > 0) {
+          setSelectedId((created[0] as Episode).id);
+          setShowCreate(false);
+          setForceEditorId(null);
+        }
+        setBannerNotice("تم استخراج 3 مقاطع تيك توك/شورتس جاهزة للمراجعة والاعتماد ✓");
+        return;
+      }
+
+      // Standard GitHub Actions backend workflow using repository GEMINI_API_KEY secret
+      if (!githubReady) {
+        setSettingsOpen(true);
+        setBannerError("يرجى حفظ رمز GITHUB_PAT في الإعدادات أولاً لاستخراج المقاطع سحابياً.");
+        return;
+      }
+
+      const inheritedTheme = youtubeEp.theme || youtubeEp.script_json?.theme || "power";
+      const parentTitle = youtubeEp.title || youtubeEp.script_json?.title || youtubeEp.slug;
+      const placeholders = [1, 2, 3].map((idx) => {
+        const shortSlug = `${buildEpisodeSlug("tiktok")}-${idx}`;
+        return {
+          slug: shortSlug,
+          platform: "tiktok" as const,
+          target_duration_sec: 28,
+          user_prompt: `مقطع قصير (${idx}/3) مستخرج من: ${parentTitle}`,
+          status: "drafting" as const,
+          title: `مقطع #${idx} — جاري الاستخراج...`,
+          script_json: {
+            slug: shortSlug,
+            theme: inheritedTheme,
+            parentEpisodeId: youtubeEp.id,
+            extractIndex: idx,
+            scenes: [],
+          },
+        };
+      });
+
+      const { data: insertedDrafts, error: draftErr } = await supabase
+        .from("episodes")
+        .insert(placeholders)
+        .select("*");
+
+      if (draftErr || !insertedDrafts || insertedDrafts.length === 0) {
+        throw draftErr || new Error("تعذر إنشاء مسودات المقاطع القصيرة في Supabase");
+      }
+
+      const createdRows = insertedDrafts as Episode[];
+      const childIds = createdRows.map((row) => row.id);
+      setEpisodes((prev) => [...createdRows, ...prev]);
+
+      try {
+        await triggerAtharWorkflow(githubSettings, youtubeEp.id, "extract_shorts", childIds);
+        setBannerNotice(
+          "تم بدء استخراج 3 مقاطع قصيرة عبر المخرج السحابي — ستظهر في شريط الحلقات خلال ثوانٍ للمراجعة والرندر ✓",
+        );
+      } catch (ghErr) {
+        const msg = formatNetworkErrorAr(ghErr, "فشل تشغيل مهمة استخراج المقاطع");
+        await supabase
+          .from("episodes")
+          .update({ status: "failed", error_log: msg })
+          .in("id", childIds);
+        await fetchEpisodes();
+        throw new Error(msg);
+      }
+    } catch (err) {
+      setBannerError(formatNetworkErrorAr(err, "تعذر استخراج المقاطع القصيرة."));
+    } finally {
+      setExtractingShorts(false);
     }
   };
 
@@ -429,6 +578,19 @@ export const App: React.FC = () => {
       </header>
 
       <main className="max-w-5xl mx-auto px-4 pt-5 space-y-6">
+        {bannerNotice ? (
+          <div className="p-3.5 rounded-xl bg-emerald-950/60 border border-emerald-500/45 text-sm text-emerald-100 flex items-center justify-between gap-3">
+            <span>{bannerNotice}</span>
+            <button
+              type="button"
+              onClick={() => setBannerNotice(null)}
+              className="text-xs text-[#C99A2E] font-bold cursor-pointer"
+            >
+              إخفاء
+            </button>
+          </div>
+        ) : null}
+
         {bannerError ? (
           <div className="p-3.5 rounded-xl bg-[#B91C1C]/20 border border-[#B91C1C] text-sm text-[#F3EFE6] flex items-center justify-between gap-3">
             <span>{bannerError}</span>
@@ -486,8 +648,13 @@ export const App: React.FC = () => {
                     <div className="text-sm font-bold text-[#F3EFE6] line-clamp-1">
                       {ep.title || ep.user_prompt}
                     </div>
-                    <div className="text-[11px] text-[#A3A3A3] flex items-center justify-between">
-                      <span>{ep.platform === "youtube" ? "16:9 يوتيوب" : "9:16 تيك توك"}</span>
+                    <div className="text-[11px] text-[#A3A3A3] flex items-center justify-between gap-1">
+                      <span>
+                        {ep.platform === "youtube" ? "16:9 يوتيوب" : "9:16 تيك توك"}
+                        {ep.script_json?.parentEpisodeId
+                          ? ` • مقطع #${ep.script_json.extractIndex || ""}`
+                          : ""}
+                      </span>
                       <span>{formatDurationAr(ep.actual_duration_sec || ep.target_duration_sec)}</span>
                     </div>
                   </div>
@@ -524,8 +691,16 @@ export const App: React.FC = () => {
           <ScriptEditor
             episode={activeEpisode}
             busy={busy}
+            extractingShorts={extractingShorts}
+            childShorts={activeEpisodeChildShorts}
             onSaveDraft={(patch) => handleSaveDraft(activeEpisode.id, patch)}
             onApproveAndRender={(patch) => handleApproveAndRender(activeEpisode.id, patch)}
+            onExtractShorts={() => void handleExtractThreeShorts(activeEpisode)}
+            onSelectEpisode={(id) => {
+              setSelectedId(id);
+              setShowCreate(false);
+              setForceEditorId(null);
+            }}
           />
         ) : null}
 
@@ -536,8 +711,16 @@ export const App: React.FC = () => {
           <CompletedOutputCard
             episode={activeEpisode}
             busy={busy}
+            extractingShorts={extractingShorts}
+            childShorts={activeEpisodeChildShorts}
             onEditScript={() => setForceEditorId(activeEpisode.id)}
             onReRender={() => void handleRetryEpisode(activeEpisode)}
+            onExtractShorts={() => void handleExtractThreeShorts(activeEpisode)}
+            onSelectEpisode={(id) => {
+              setSelectedId(id);
+              setShowCreate(false);
+              setForceEditorId(null);
+            }}
           />
         ) : null}
       </main>

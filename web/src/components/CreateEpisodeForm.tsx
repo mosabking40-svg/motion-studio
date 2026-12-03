@@ -1,6 +1,6 @@
 import React, { useState } from "react";
 import { Clapperboard, Clock, FileText, MonitorPlay, Palette, Smartphone, Sparkles, Zap } from "lucide-react";
-import type { Platform, ThemeId, WorkflowMode } from "../types";
+import type { Platform, ThemeSelection, WorkflowMode } from "../types";
 
 interface CreateEpisodeFormProps {
   submitting: boolean;
@@ -8,7 +8,7 @@ interface CreateEpisodeFormProps {
   onOpenSettings: () => void;
   onSubmit: (payload: {
     platform: Platform;
-    theme: ThemeId;
+    theme: ThemeSelection;
     targetDurationSec: number;
     userPrompt: string;
     mode: WorkflowMode;
@@ -16,29 +16,36 @@ interface CreateEpisodeFormProps {
 }
 
 const THEME_PRESETS: Array<{
-  id: ThemeId;
+  id: ThemeSelection;
   label: string;
   desc: string;
   swatchPrimary: string;
   swatchSecondary: string;
 }> = [
   {
+    id: "auto",
+    label: "تلقائي حسب الكتاب",
+    desc: "يختار المخرج المزاج الأنسب تلقائياً",
+    swatchPrimary: "#C99A2E",
+    swatchSecondary: "#1D4ED8",
+  },
+  {
     id: "power",
-    label: "قوة وهيبة",
-    desc: "فحمي عميق + أحمر قرمزي",
+    label: "ملف القوة",
+    desc: "أحمر داكن + فحمي وهيبة",
     swatchPrimary: "#B91C1C",
     swatchSecondary: "#C99A2E",
   },
   {
     id: "mind",
-    label: "عقل وتحليل",
+    label: "ملف العقل",
     desc: "أزرق فولاذي + ذهبي مصقول",
     swatchPrimary: "#4A89B8",
     swatchSecondary: "#D4A843",
   },
   {
     id: "habits",
-    label: "عادات ونمو",
+    label: "ملف العادات",
     desc: "أخضر زمردي + كريمي دافئ",
     swatchPrimary: "#109668",
     swatchSecondary: "#E2C892",
@@ -66,7 +73,7 @@ export const CreateEpisodeForm: React.FC<CreateEpisodeFormProps> = ({
   onSubmit,
 }) => {
   const [platform, setPlatform] = useState<Platform>("tiktok");
-  const [theme, setTheme] = useState<ThemeId>("power");
+  const [theme, setTheme] = useState<ThemeSelection>("auto");
   const [durationPreset, setDurationPreset] = useState<number | "custom">(30);
   const [customSeconds, setCustomSeconds] = useState<number>(90);
   const [userPrompt, setUserPrompt] = useState("");
@@ -266,7 +273,7 @@ export const CreateEpisodeForm: React.FC<CreateEpisodeFormProps> = ({
           <Palette className="w-4 h-4 text-[#C99A2E]" />
           <span>مزاج الألوان (Theme)</span>
         </label>
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
           {THEME_PRESETS.map((preset) => {
             const active = theme === preset.id;
             return (

@@ -138,9 +138,32 @@ def cmd_fetch(args: argparse.Namespace) -> None:
         print(json.dumps(episode, ensure_ascii=False, indent=2))
 
 
+def _patch_episode_with_optional(
+    supabase_url: str,
+    service_key: str,
+    episode_id: str,
+    core_payload: Dict[str, Any],
+    optional_fields: Dict[str, Any],
+) -> None:
+    q = urllib.parse.urlencode({"id": f"eq.{episode_id}"})
+    merged = {**core_payload, **optional_fields} if optional_fields else core_payload
+    try:
+        supabase_rest_request("PATCH", f"{supabase_url}/rest/v1/episodes?{q}", service_key, merged)
+    except RuntimeError as exc:
+        if optional_fields and ("column" in str(exc).lower() or "400" in str(exc) or "pgrst" in str(exc).lower()):
+            print(
+                f"[supabase-sync] Optional columns unavailable on remote table; retrying core payload ({exc})",
+                flush=True,
+            )
+            supabase_rest_request("PATCH", f"{supabase_url}/rest/v1/episodes?{q}", service_key, core_payload)
+        else:
+            raise
+
+
 def cmd_update(args: argparse.Namespace) -> None:
     supabase_url, service_key = get_supabase_config()
     payload: Dict[str, Any] = {}
+    optional_fields: Dict[str, Any] = {}
 
     if args.status:
         payload["status"] = args.status
@@ -171,13 +194,92 @@ def cmd_update(args: argparse.Namespace) -> None:
         for key in ("title", "cover_headline", "caption", "pinned_comment", "script_json"):
             if key in meta and meta[key] is not None:
                 payload[key] = meta[key]
+        if meta.get("theme"):
+            optional_fields["theme"] = str(meta["theme"]).strip()
+        if isinstance(meta.get("publish_kit"), dict):
+            optional_fields["publish_kit"] = meta["publish_kit"]
 
-    if not payload:
+    if not payload and not optional_fields:
         raise ValueError("No fields supplied to update.")
 
-    q = urllib.parse.urlencode({"id": f"eq.{args.episode_id}"})
-    supabase_rest_request("PATCH", f"{supabase_url}/rest/v1/episodes?{q}", service_key, payload)
-    print(f"[supabase-sync] Updated episode {args.episode_id}: keys={list(payload.keys())}", flush=True)
+    target_ids = [eid.strip() for eid in str(args.episode_id or "").split(",") if eid.strip()]
+    if not target_ids:
+        raise ValueError("No valid episode IDs supplied to update.")
+
+    for eid in target_ids:
+        _patch_episode_with_optional(supabase_url, service_key, eid, payload, optional_fields)
+        print(f"[supabase-sync] Updated episode {eid}: keys={list(payload.keys())}", flush=True)
+
+
+def cmd_save_shorts(args: argparse.Namespace) -> None:
+    supabase_url, service_key = get_supabase_config()
+    bundle = json.loads(Path(args.shorts_file).read_text(encoding="utf-8"))
+    shorts = bundle.get("shorts") or []
+    if not isinstance(shorts, list) or not shorts:
+        raise ValueError("Shorts bundle JSON contains no valid 'shorts' list.")
+
+    target_ids = [tid.strip() for tid in str(args.target_ids or "").split(",") if tid.strip()]
+    saved_ids: list[str] = []
+
+    for idx, short in enumerate(shorts):
+        if not isinstance(short, dict):
+            continue
+        sj = short.get("script_json") if isinstance(short.get("script_json"), dict) else {}
+        if args.parent_id:
+            sj["parentEpisodeId"] = args.parent_id
+        sj["extractIndex"] = idx + 1
+
+        core_payload: Dict[str, Any] = {
+            "platform": "tiktok",
+            "target_duration_sec": int(short.get("target_duration_sec") or 28),
+            "user_prompt": str(short.get("user_prompt") or short.get("title") or "مقطع قصير"),
+            "status": "script_ready",
+            "title": short.get("title"),
+            "cover_headline": short.get("cover_headline"),
+            "caption": short.get("caption"),
+            "pinned_comment": short.get("pinned_comment"),
+            "script_json": sj,
+            "error_log": None,
+        }
+        optional_fields: Dict[str, Any] = {}
+        if short.get("theme"):
+            optional_fields["theme"] = str(short["theme"]).strip()
+        if isinstance(short.get("publish_kit"), dict):
+            optional_fields["publish_kit"] = short["publish_kit"]
+
+        if idx < len(target_ids):
+            tid = target_ids[idx]
+            resolved_slug = f"{str(short.get('slug') or f'athar-tt-{int(time.time())}-{idx + 1}')}-{tid[:4]}"
+            sj["slug"] = resolved_slug
+            core_payload["slug"] = resolved_slug
+            _patch_episode_with_optional(supabase_url, service_key, tid, core_payload, optional_fields)
+            saved_ids.append(tid)
+            print(f"[supabase-sync] Saved extracted Short #{idx + 1} -> existing episode {tid}", flush=True)
+        else:
+            insert_core = {**core_payload, "slug": str(short.get("slug") or f"athar-tt-{int(time.time())}-{idx + 1}")}
+            try:
+                rows = supabase_rest_request(
+                    "POST",
+                    f"{supabase_url}/rest/v1/episodes",
+                    service_key,
+                    {**insert_core, **optional_fields},
+                )
+            except RuntimeError as exc:
+                if optional_fields and ("column" in str(exc).lower() or "400" in str(exc) or "pgrst" in str(exc).lower()):
+                    rows = supabase_rest_request(
+                        "POST",
+                        f"{supabase_url}/rest/v1/episodes",
+                        service_key,
+                        insert_core,
+                    )
+                else:
+                    raise
+            if isinstance(rows, list) and rows:
+                new_id = str(rows[0].get("id") or "")
+                saved_ids.append(new_id)
+                print(f"[supabase-sync] Inserted extracted Short #{idx + 1} -> {new_id}", flush=True)
+
+    print(f"[supabase-sync] Saved {len(saved_ids)} extracted Shorts.", flush=True)
 
 
 def cmd_upload(args: argparse.Namespace) -> None:
@@ -260,25 +362,10 @@ def cmd_upload(args: argparse.Namespace) -> None:
         optional_fields["theme"] = args.theme.strip()
     elif isinstance(script_obj, dict) and script_obj.get("theme"):
         optional_fields["theme"] = str(script_obj["theme"]).strip()
+    if isinstance(script_obj, dict) and isinstance(script_obj.get("publish_kit"), dict):
+        optional_fields["publish_kit"] = script_obj["publish_kit"]
 
-    q = urllib.parse.urlencode({"id": f"eq.{args.episode_id}"})
-    try:
-        supabase_rest_request(
-            "PATCH",
-            f"{supabase_url}/rest/v1/episodes?{q}",
-            service_key,
-            {**patch_payload, **optional_fields},
-        )
-    except RuntimeError as exc:
-        # Backward compatibility if remote Supabase episodes table has not added cover_a_url/cover_b_url/theme columns yet
-        if optional_fields and ("column" in str(exc).lower() or "400" in str(exc)):
-            print(
-                f"[supabase-sync] Optional columns unavailable on remote table; retrying core payload ({exc})",
-                flush=True,
-            )
-            supabase_rest_request("PATCH", f"{supabase_url}/rest/v1/episodes?{q}", service_key, patch_payload)
-        else:
-            raise
+    _patch_episode_with_optional(supabase_url, service_key, args.episode_id, patch_payload, optional_fields)
     print(f"[supabase-sync] Completed upload & synced episode {args.episode_id}", flush=True)
 
 
@@ -319,6 +406,11 @@ def parse_args() -> argparse.Namespace:
     p_upload.add_argument("--theme", default="")
     p_upload.add_argument("--actual-duration-sec", type=float, default=None)
 
+    p_shorts = sub.add_parser("save-shorts", help="Save extracted 3 Shorts into Supabase episodes")
+    p_shorts.add_argument("--parent-id", default="")
+    p_shorts.add_argument("--target-ids", default="")
+    p_shorts.add_argument("--shorts-file", required=True)
+
     return parser.parse_args()
 
 
@@ -330,6 +422,8 @@ def main() -> None:
         cmd_update(args)
     elif args.command == "upload":
         cmd_upload(args)
+    elif args.command == "save-shorts":
+        cmd_save_shorts(args)
 
 
 if __name__ == "__main__":
