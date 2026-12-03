@@ -7,6 +7,7 @@ import {
 } from "./ArabicKineticText";
 import {
   ComparisonScene,
+  PauseDossierScene,
   PeakQuoteScene,
   StatTimelineScene,
 } from "./BehavioralSceneTemplates";
@@ -1211,6 +1212,9 @@ export const SceneRenderer: React.FC<SceneTemplateProps> = (props) => {
   if (rawTemplate === "peak_quote") {
     return <PeakQuoteScene {...props} />;
   }
+  if (rawTemplate === "pause_dossier") {
+    return <PauseDossierScene {...props} />;
+  }
   if (rawTemplate === "book_reveal" && !isOutro) {
     return <BookCardScene {...props} />;
   }
@@ -1248,6 +1252,8 @@ export const SceneRenderer: React.FC<SceneTemplateProps> = (props) => {
       return <StatTimelineScene {...props} />;
     case "peak_quote":
       return <PeakQuoteScene {...props} />;
+    case "pause_dossier":
+      return <PauseDossierScene {...props} />;
     case "hook-card":
     case "HookCardScene":
       return <HookCardScene {...props} />;

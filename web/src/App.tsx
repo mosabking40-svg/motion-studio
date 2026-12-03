@@ -15,7 +15,14 @@ import { FactoryLibraryView } from "./components/FactoryLibraryView";
 import { LoginScreen } from "./components/LoginScreen";
 import { SettingsDrawer } from "./components/SettingsDrawer";
 import { buildEpisodeSlug, formatNetworkErrorAr } from "./lib/arabic";
-import { deriveBookFolderInfo, loadChannelPlaybookSafe } from "./lib/factory";
+import {
+  computeNextFileNumber,
+  deriveBookFolderInfo,
+  formatDossierBadge,
+  insertEpisodeWithGrowthFallback,
+  loadChannelPlaybookSafe,
+  resolveFileNumber,
+} from "./lib/factory";
 import {
   getActionsUrl,
   isGitHubConfigured,
@@ -28,11 +35,14 @@ import type {
   ClonedWinnerIdea,
   Episode,
   EpisodeStatus,
+  ExploitMode,
   GitHubSettings,
   Platform,
+  ProductionMode,
   PublishKit,
   ScriptJson,
   ThemeSelection,
+  ToneIntensity,
   WorkflowMode,
 } from "./types";
 
@@ -55,6 +65,8 @@ export const App: React.FC = () => {
   const [busy, setBusy] = useState(false);
   const [extractingShorts, setExtractingShorts] = useState(false);
   const [cloningWinner, setCloningWinner] = useState(false);
+  const [exploitingMode, setExploitingMode] = useState<ExploitMode | null>(null);
+  const [createInitialMode, setCreateInitialMode] = useState<ProductionMode>("standard_30s");
   const [bannerNotice, setBannerNotice] = useState<string | null>(null);
   const [bannerError, setBannerError] = useState<string | null>(null);
 
@@ -175,6 +187,11 @@ export const App: React.FC = () => {
     targetDurationSec: number;
     userPrompt: string;
     mode: WorkflowMode;
+    productionMode?: ProductionMode;
+    seamlessLoop?: boolean;
+    toneIntensity?: ToneIntensity;
+    cliffhangerEnabled?: boolean;
+    cliffhangerRefFile?: number | null;
   }) => {
     if (!supabase) return;
     setBannerError(null);
@@ -190,30 +207,51 @@ export const App: React.FC = () => {
       const slug = buildEpisodeSlug(payload.platform);
       const initialStatus: EpisodeStatus =
         payload.mode === "generate_script_only" ? "drafting" : "rendering";
+      const nextFileNumber = computeNextFileNumber(episodes);
+      const resolvedPm: ProductionMode =
+        payload.productionMode ||
+        (payload.platform === "youtube"
+          ? "youtube_long"
+          : payload.targetDurationSec <= 18
+            ? "loop_shock_15s"
+            : "standard_30s");
+      const resolvedLoop =
+        payload.platform !== "youtube" &&
+        (resolvedPm === "loop_shock_15s" || Boolean(payload.seamlessLoop));
+      const resolvedTone: ToneIntensity =
+        payload.toneIntensity || (payload.platform === "tiktok" ? "sharp" : "balanced");
 
-      const scriptSkeleton =
-        payload.theme === "auto"
-          ? { slug, themeMode: "auto" as const, scenes: [] }
-          : { slug, theme: payload.theme, themeMode: "manual" as const, scenes: [] };
+      const scriptSkeleton: ScriptJson = {
+        slug,
+        themeMode: payload.theme === "auto" ? "auto" : "manual",
+        ...(payload.theme !== "auto" ? { theme: payload.theme } : {}),
+        production_mode: resolvedPm,
+        seamless_loop: resolvedLoop,
+        tone_intensity: resolvedTone,
+        file_number: nextFileNumber,
+        ...(payload.cliffhangerEnabled ? { cliffhangerEnabled: true } : {}),
+        ...(payload.cliffhangerRefFile ? { cliffhanger_ref_file: payload.cliffhangerRefFile } : {}),
+        scenes: [],
+      };
 
-      const { data: inserted, error: insertErr } = await supabase
-        .from("episodes")
-        .insert({
+      const newEp = await insertEpisodeWithGrowthFallback(
+        supabase,
+        {
           slug,
           platform: payload.platform,
           target_duration_sec: payload.targetDurationSec,
           user_prompt: payload.userPrompt,
           status: initialStatus,
           script_json: scriptSkeleton,
-        })
-        .select("*")
-        .single();
-
-      if (insertErr || !inserted) {
-        throw insertErr || new Error("تعذر حفظ الحلقة في Supabase");
-      }
-
-      const newEp = inserted as Episode;
+        },
+        {
+          file_number: nextFileNumber,
+          production_mode: resolvedPm,
+          seamless_loop: resolvedLoop,
+          tone_intensity: resolvedTone,
+          ...(payload.cliffhangerRefFile ? { cliffhanger_ref_file: payload.cliffhangerRefFile } : {}),
+        },
+      );
       setEpisodes((prev) => [newEp, ...prev]);
       setSelectedId(newEp.id);
       setTopView("workspace");
@@ -617,6 +655,168 @@ export const App: React.FC = () => {
     });
   };
 
+  const handleExploitWinner = async (winnerEp: Episode, mode: ExploitMode) => {
+    if (!supabase) return;
+    setExploitingMode(mode);
+    setBannerError(null);
+    setBannerNotice(null);
+    try {
+      const nextFileNumber = computeNextFileNumber(episodes);
+      const coveredTitles = episodes.map((item) => item.title || item.user_prompt).filter(Boolean);
+      const res = await fetch("/api/exploit-winner", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          episode: winnerEp,
+          exploitMode: mode,
+          nextFileNumber,
+          playbook,
+          coveredTitles,
+        }),
+      });
+
+      if (res.ok) {
+        const json = (await res.json()) as {
+          ok?: boolean;
+          draft?: {
+            slug: string;
+            platform: Platform;
+            theme: ThemeSelection;
+            target_duration_sec: number;
+            production_mode: ProductionMode;
+            seamless_loop: boolean;
+            tone_intensity: ToneIntensity;
+            file_number?: number | null;
+            cliffhanger_ref_file?: number | null;
+            source_episode_id?: string | null;
+            book_slug: string;
+            user_prompt: string;
+            status: EpisodeStatus;
+            title: string;
+            cover_headline: string;
+            caption: string;
+            pinned_comment: string;
+            publish_kit: PublishKit;
+            episode_dna: Episode["episode_dna"];
+            script_json: ScriptJson;
+          };
+        };
+        if (json.ok && json.draft) {
+          const d = json.draft;
+          const insertedEp = await insertEpisodeWithGrowthFallback(
+            supabase,
+            {
+              slug: d.slug,
+              platform: d.platform,
+              target_duration_sec: d.target_duration_sec,
+              user_prompt: d.user_prompt,
+              status: "script_ready",
+              title: d.title,
+              cover_headline: d.cover_headline,
+              caption: d.caption,
+              pinned_comment: d.pinned_comment,
+              script_json: d.script_json,
+            },
+            {
+              theme: d.theme,
+              book_slug: d.book_slug,
+              publish_kit: d.publish_kit,
+              episode_dna: d.episode_dna,
+              file_number: d.file_number ?? nextFileNumber,
+              production_mode: d.production_mode,
+              seamless_loop: d.seamless_loop,
+              tone_intensity: d.tone_intensity,
+              cliffhanger_ref_file: d.cliffhanger_ref_file ?? null,
+              source_episode_id: d.source_episode_id ?? winnerEp.id,
+            },
+          );
+          setEpisodes((prev) => [insertedEp, ...prev]);
+          setSelectedId(insertedEp.id);
+          setTopView("workspace");
+          const label =
+            mode === "promote_youtube"
+              ? "ترقية إلى حلقة يوتيوب 5 دقائق ✓"
+              : mode === "part2"
+                ? "الجزء الثاني المرتبط تسلسلياً ✓"
+                : "نسخة إعادة التدوير بزاوية أشرس ✓";
+          setBannerNotice(`تم توليد مسودة: ${label}`);
+          return;
+        }
+      }
+
+      if (!githubReady) {
+        setSettingsOpen(true);
+        throw new Error("يرجى حفظ رمز GITHUB_PAT في الإعدادات أولاً لتوليد مسودة الاستنزاف.");
+      }
+
+      const isPromote = mode === "promote_youtube";
+      const winnerPm =
+        winnerEp.production_mode || winnerEp.script_json?.production_mode || "standard_30s";
+      const targetPm: ProductionMode = isPromote
+        ? "youtube_long"
+        : winnerPm === "loop_shock_15s"
+          ? "loop_shock_15s"
+          : "standard_30s";
+      const targetPlatform: Platform = isPromote ? "youtube" : "tiktok";
+      const targetDuration = isPromote ? 300 : targetPm === "loop_shock_15s" ? 15 : 28;
+      const targetLoop =
+        !isPromote &&
+        (targetPm === "loop_shock_15s" ||
+          Boolean(winnerEp.seamless_loop || winnerEp.script_json?.seamless_loop));
+      const winnerFileNum = resolveFileNumber(winnerEp);
+      const cliffRef = mode === "part2" || isPromote ? winnerFileNum : null;
+      const placeholderSlug = buildEpisodeSlug(targetPlatform);
+      const placeholderPrompt =
+        mode === "promote_youtube"
+          ? `ترقية يوتيوب 5 دقائق من: ${winnerEp.title || winnerEp.user_prompt}`
+          : mode === "part2"
+            ? `الجزء الثاني من ${formatDossierBadge(winnerFileNum) || winnerEp.title || winnerEp.slug}`
+            : `إعادة تدوير أشرس من: ${winnerEp.title || winnerEp.user_prompt}`;
+
+      const placeholderEp = await insertEpisodeWithGrowthFallback(
+        supabase,
+        {
+          slug: placeholderSlug,
+          platform: targetPlatform,
+          target_duration_sec: targetDuration,
+          user_prompt: placeholderPrompt,
+          status: "drafting",
+          script_json: {
+            slug: placeholderSlug,
+            platform: targetPlatform,
+            production_mode: targetPm,
+            seamless_loop: targetLoop,
+            tone_intensity: "sharp",
+            file_number: nextFileNumber,
+            ...(cliffRef ? { cliffhanger_ref_file: cliffRef } : {}),
+            source_episode_id: winnerEp.id,
+            scenes: [],
+          },
+        },
+        {
+          file_number: nextFileNumber,
+          production_mode: targetPm,
+          seamless_loop: targetLoop,
+          tone_intensity: "sharp",
+          ...(cliffRef ? { cliffhanger_ref_file: cliffRef } : {}),
+          source_episode_id: winnerEp.id,
+        },
+      );
+
+      setEpisodes((prev) => [placeholderEp, ...prev]);
+      setSelectedId(placeholderEp.id);
+      setTopView("workspace");
+      await triggerAtharWorkflow(githubSettings, winnerEp.id, "exploit_winner", [
+        `${mode}:${placeholderEp.id}`,
+      ]);
+      setBannerNotice("تم إرسال سلاح استنزاف الفائز للمحرك السحابي — جاري تجهيز المسودة تلقائياً.");
+    } catch (err) {
+      setBannerError(formatNetworkErrorAr(err, "تعذّر تشغيل سلاح استنزاف الفائز."));
+    } finally {
+      setExploitingMode(null);
+    }
+  };
+
   const handleSignOut = async () => {
     if (!supabase) return;
     await supabase.auth.signOut();
@@ -681,6 +881,7 @@ export const App: React.FC = () => {
             <button
               type="button"
               onClick={() => {
+                setCreateInitialMode("standard_30s");
                 setTopView("create");
                 setSelectedId(null);
               }}
@@ -740,6 +941,8 @@ export const App: React.FC = () => {
           <CreateEpisodeForm
             submitting={busy}
             githubReady={githubReady}
+            initialProductionMode={createInitialMode}
+            priorEpisodes={episodes}
             onOpenSettings={() => setSettingsOpen(true)}
             onSubmit={handleCreateEpisode}
           />
@@ -760,6 +963,7 @@ export const App: React.FC = () => {
             busy={busy}
             extractingShorts={extractingShorts}
             cloningWinner={cloningWinner}
+            exploitingMode={exploitingMode}
             childShorts={activeEpisodeChildShorts}
             onBackToLibrary={() => {
               setTopView("library");
@@ -783,6 +987,7 @@ export const App: React.FC = () => {
             onTriggerForensicWorkflow={handleTriggerForensicWorkflow}
             onCloneWinnerEdge={handleCloneWinnerEdge}
             onStartIdeaProduction={handleStartIdeaProduction}
+            onExploitWinner={handleExploitWinner}
           />
         ) : (
           <FactoryLibraryView
@@ -793,7 +998,14 @@ export const App: React.FC = () => {
               setTopView("workspace");
             }}
             onDeleteEpisode={(id, e) => void handleDeleteEpisode(id, e)}
-            onCreateNew={() => setTopView("create")}
+            onCreateNew={() => {
+              setCreateInitialMode("standard_30s");
+              setTopView("create");
+            }}
+            onCreateLoopShock={() => {
+              setCreateInitialMode("loop_shock_15s");
+              setTopView("create");
+            }}
           />
         )}
       </main>

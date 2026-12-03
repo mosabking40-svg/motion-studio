@@ -377,7 +377,27 @@ async function main() {
     }
     console.log(`[setup-sfx] Ready ${spec.name} (${stat.size} bytes, src=${sourceLabel})`);
   }
-  console.log(`[setup-sfx] All ${specs.length} clean SFX files ready in ${SFX_DIR}`);
+
+  // Synthesize crisp 0.40s Pavlovian dossier ink-stamp WAV at public/sfx/athar_stamp.wav
+  const stampWavOut = path.join(SFX_DIR, "athar_stamp.wav");
+  const stampRng = createRng(20261203);
+  const stampBuf = renderWavBuffer(0.4, (t) => {
+    const attack = Math.min(1, t / 0.004);
+    const tailFade = Math.min(1, Math.max(0, (0.4 - t) / 0.03));
+    const thudFreq = 40 + 56 * Math.exp(-t * 28);
+    const thud = Math.sin(2 * Math.PI * thudFreq * t) * Math.exp(-t * 14) * 0.72;
+    const snapEnv = Math.exp(-t * 36);
+    const metallic =
+      (Math.sin(2 * Math.PI * 1760 * t) * 0.22 +
+        Math.sin(2 * Math.PI * 2940 * t) * 0.14) *
+      snapEnv;
+    const paperSnap = (stampRng() * 2 - 1) * Math.exp(-t * 48) * 0.2;
+    return (thud + metallic + paperSnap) * attack * tailFade * 0.92;
+  });
+  fs.writeFileSync(stampWavOut, stampBuf);
+  console.log(`[setup-sfx] Ready athar_stamp.wav (${stampBuf.length} bytes, src=pavlovian-stamp)`);
+
+  console.log(`[setup-sfx] All ${specs.length + 1} clean SFX files ready in ${SFX_DIR}`);
 }
 
 main().catch((err) => {

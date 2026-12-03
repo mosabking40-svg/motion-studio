@@ -1,6 +1,8 @@
 import type { ThemeId } from "../../config/themes";
 
 export type PlatformType = "tiktok" | "youtube";
+export type ProductionMode = "standard_30s" | "loop_shock_15s" | "youtube_long";
+export type ToneIntensity = "sharp" | "balanced";
 export type { ThemeId };
 
 export type SceneTemplateName =
@@ -10,7 +12,8 @@ export type SceneTemplateName =
   | "cutout_story"
   | "book_reveal"
   | "peak_quote"
-  | "practical";
+  | "practical"
+  | "pause_dossier";
 
 export type SceneEmotion =
   | "hook"
@@ -211,6 +214,8 @@ export interface VideoSceneSpec {
   author_en?: string;
   comparisonData?: ComparisonData;
   statData?: StatTimelineData;
+  dossier_items?: string[];
+  margin_note?: string;
   word_timings?: WordTimingEntry[];
 }
 
@@ -287,6 +292,12 @@ export interface VideoScriptSpec {
   book_slug?: string;
   bookCoverPath?: string;
   customBookCoverUrl?: string;
+  file_number?: number;
+  production_mode?: ProductionMode;
+  seamless_loop?: boolean;
+  tone_intensity?: ToneIntensity;
+  cliffhanger_ref_file?: number;
+  source_episode_id?: string;
   chapters?: VideoChapterSpec[];
   postKit?: ViralPostKit;
   publish_kit?: PublishKitSpec;
@@ -332,6 +343,7 @@ export interface VideoTimings {
   outroFadeFrames?: number;
   totalFrames: number;
   usedFallbackTimings: boolean;
+  seamlessLoop?: boolean;
   scenes: SceneTiming[];
   words: WordTiming[];
 }
@@ -340,6 +352,9 @@ export type UniversalVideoProps = {
   slug: string;
   platform?: PlatformType;
   theme?: ThemeId;
+  file_number?: number;
+  seamless_loop?: boolean;
+  production_mode?: ProductionMode;
   targetDurationSec?: number;
   script: VideoScriptSpec;
   timings: VideoTimings;
@@ -350,6 +365,7 @@ export type CoverPosterProps = {
   platform?: PlatformType;
   theme?: ThemeId;
   variant?: "A" | "B";
+  file_number?: number;
   coverHeadline?: string;
   coverHeadlineA?: string;
   coverHeadlineB?: string;

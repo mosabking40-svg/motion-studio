@@ -261,6 +261,7 @@ VALID_TEMPLATES = {
     "book_reveal",
     "peak_quote",
     "practical",
+    "pause_dossier",
 }
 
 DEFAULT_TEMPLATE_BY_ARCHETYPE = {
@@ -516,32 +517,39 @@ def compute_scene_plan(
     platform: str,
     target_duration_sec: int,
     user_prompt: str = "",
+    production_mode: str = "standard_30s",
 ) -> Tuple[int, int]:
     """
     Returns (target_scenes, target_total_words) enforcing:
+    - 30-38 Arabic words across 3 ultra-tight scenes for 15s Loop-Shock (9:16)
     - ~65-72 words for tight 24-28s Shorts (9:16)
     - ~135 words/minute (2.25 wps) for YouTube (16:9) & longer formats
     - Never truncating user-provided long scripts (>= 85 Arabic words)
     """
-    dur = max(15, min(1800, int(target_duration_sec)))
-    if platform == "tiktok" and 20 <= dur <= 32:
+    dur = max(12, min(1800, int(target_duration_sec)))
+    is_loop_shock = production_mode == "loop_shock_15s" or (platform == "tiktok" and dur <= 18)
+
+    if is_loop_shock:
+        target_words = 34
+        scenes = 3
+    elif platform == "tiktok" and 20 <= dur <= 32:
         target_words = 68
+        scenes = 5 if dur <= 28 else 6
     else:
         words_per_sec = 135.0 / 60.0  # 2.25 wps (~135 wpm)
         target_words = max(32, int(round(dur * words_per_sec)))
-
-    if platform == "youtube":
-        if dur >= 150:
-            scenes = max(16, min(30, int(round(dur / 15))))
+        if platform == "youtube":
+            if dur >= 150:
+                scenes = max(16, min(30, int(round(dur / 15))))
+            else:
+                scenes = max(6, min(15, int(round(dur / 12))))
         else:
-            scenes = max(6, min(15, int(round(dur / 12))))
-    else:
-        if dur <= 35:
-            scenes = 5 if dur <= 28 else 6
-        elif dur <= 50:
-            scenes = 6
-        else:
-            scenes = max(6, min(9, int(round(dur / 8))))
+            if dur <= 35:
+                scenes = 5 if dur <= 28 else 6
+            elif dur <= 50:
+                scenes = 6
+            else:
+                scenes = max(6, min(9, int(round(dur / 8))))
 
     # Never silently truncate user-provided long scripts
     prompt_ar_words = len([w for w in (user_prompt or "").split() if ARABIC_CHAR_RE.search(w)])
@@ -622,14 +630,23 @@ def fetch_learning_context_from_supabase() -> Tuple[Optional[Dict[str, Any]], Li
 
     memory: List[Dict[str, Any]] = []
     try:
-        q = urllib.parse.urlencode(
-            {
-                "select": "id,slug,title,platform,user_prompt,script_json",
-                "order": "created_at.desc",
-                "limit": "30",
-            }
-        )
-        ep_rows = _get(f"episodes?{q}")
+        ep_rows: Any = []
+        for select_cols in (
+            "id,slug,title,platform,user_prompt,file_number,book_slug,script_json",
+            "id,slug,title,platform,user_prompt,script_json",
+        ):
+            try:
+                q = urllib.parse.urlencode(
+                    {
+                        "select": select_cols,
+                        "order": "created_at.desc",
+                        "limit": "30",
+                    }
+                )
+                ep_rows = _get(f"episodes?{q}")
+                break
+            except Exception:
+                continue
         if isinstance(ep_rows, list):
             for ep in ep_rows:
                 if not isinstance(ep, dict):
@@ -640,11 +657,19 @@ def fetch_learning_context_from_supabase() -> Tuple[Optional[Dict[str, Any]], Li
                 book_ar = clean_label(dna.get("book_title_ar") or sj.get("book_title_ar") or "")
                 angle = clean_label(dna.get("psychological_angle") or dna.get("topic_summary") or "")
                 hook = clean_label(dna.get("hook_pattern") or "")
+                file_num = ep.get("file_number") or sj.get("file_number") or dna.get("file_number")
+                try:
+                    file_num_int = int(file_num) if file_num is not None else None
+                except Exception:
+                    file_num_int = None
                 if ep_title or book_ar:
                     memory.append(
                         {
+                            "id": str(ep.get("id") or ""),
                             "title": ep_title,
                             "book_title_ar": book_ar,
+                            "book_slug": str(ep.get("book_slug") or sj.get("book_slug") or ""),
+                            "file_number": file_num_int,
                             "angle": angle,
                             "hook_pattern": hook,
                             "platform": ep.get("platform"),
@@ -700,8 +725,31 @@ def build_prompt(
     preferred_theme: str = "",
     playbook_context: Optional[Dict[str, Any]] = None,
     content_memory: Optional[List[Dict[str, Any]]] = None,
+    production_mode: str = "standard_30s",
+    seamless_loop: bool = False,
+    tone_intensity: str = "",
+    file_number: Optional[int] = None,
+    cliffhanger_ref_file: Optional[int] = None,
 ) -> str:
-    scene_count, total_words = compute_scene_plan(platform, target_duration_sec, user_prompt=user_prompt)
+    resolved_mode = (
+        production_mode
+        if production_mode in ("standard_30s", "loop_shock_15s", "youtube_long")
+        else ("youtube_long" if platform == "youtube" else "standard_30s")
+    )
+    is_loop_shock = resolved_mode == "loop_shock_15s" or (platform == "tiktok" and target_duration_sec <= 18)
+    is_seamless = bool(seamless_loop or is_loop_shock) and platform != "youtube"
+    resolved_tone = (
+        tone_intensity
+        if tone_intensity in ("sharp", "balanced")
+        else ("sharp" if platform == "tiktok" else "balanced")
+    )
+
+    scene_count, total_words = compute_scene_plan(
+        platform,
+        target_duration_sec,
+        user_prompt=user_prompt,
+        production_mode="loop_shock_15s" if is_loop_shock else resolved_mode,
+    )
     words_per_scene = max(10, int(round(total_words / scene_count)))
     is_youtube = platform == "youtube"
     chapter_count = 4 if scene_count <= 18 else (5 if scene_count <= 26 else 6)
@@ -713,11 +761,12 @@ def build_prompt(
     )
 
     archetype_guide = (
-        "Pair each scene's `template` (`hook`, `book_reveal`, `comparison`, `stat_timeline`, `cutout_story`, `peak_quote`, `practical`) with an editorial `archetype`: "
-        "'hook-card' (Scene01), 'book-card' (Scene02 book reveal), 'author-quote', 'SplitPhilosophyScene', "
+        "Pair each scene's `template` (`hook`, `book_reveal`, `comparison`, `stat_timeline`, `cutout_story`, `peak_quote`, `practical`, `pause_dossier`) with an editorial `archetype`: "
+        "'hook-card' (Scene01), 'book-card' (Scene02 book reveal unless 3-scene 15s loop), 'author-quote', 'SplitPhilosophyScene', "
         "'RealityTensionScene', 'QuestionCardScene', 'twist-card', 'PracticalBlueprintScene', "
-        "'real-world-card', and end the final scene with 'signature-outro'. "
-        "Include 'comparison' and 'stat_timeline' alongside 'cutout_story', 'peak_quote', and 'practical' so consecutive scenes NEVER repeat the same `template`."
+        "'real-world-card', and end the final scene with "
+        + ("'LoopTakeawayScene' (incomplete grammatical loop lead-in)." if is_seamless else "'signature-outro'.")
+        + " Include 'comparison', 'stat_timeline', or 'pause_dossier' alongside 'cutout_story', 'peak_quote', and 'practical' so consecutive scenes NEVER repeat the same `template`."
     )
 
     theme_hint = (
@@ -728,24 +777,65 @@ def build_prompt(
         '`"habits"` (discipline/productivity/atomic habits/emerald+charcoal).'
     )
 
-    duration_guide = (
-        f"- Target narration budget: ~{total_words} Arabic words (~135 words/minute across {scene_count} scenes, ~{words_per_scene} words/scene)."
-        if is_youtube
-        else f"- Target narration budget: ~{total_words} Arabic words total across {scene_count} rapid scenes (~{words_per_scene} words/scene; tight 24-28s pacing for Shorts)."
-    )
+    if is_loop_shock:
+        duration_guide = (
+            f"- LOOP-SHOCK 15s ULTRA-TIGHT BUDGET: Strictly {total_words} Arabic words TOTAL (acceptable 30-38 words max) across {scene_count} rapid scenes (~{words_per_scene} words/scene, ~12-15 seconds total). Include ONE `pause_dossier` scene (Scene02) for Pause-Bait watch time!"
+        )
+    elif is_youtube:
+        duration_guide = f"- Target narration budget: ~{total_words} Arabic words (~135 words/minute across {scene_count} scenes, ~{words_per_scene} words/scene)."
+    else:
+        duration_guide = f"- Target narration budget: ~{total_words} Arabic words total across {scene_count} rapid scenes (~{words_per_scene} words/scene; tight 24-28s pacing for Shorts)."
+
+    loop_bridge_block = ""
+    if is_seamless:
+        loop_bridge_block = """
+SEAMLESS INFINITE LOOP BRIDGE PROTOCOL (MANDATORY — WATCH TIME > 100%):
+- STRICTLY FORBIDDEN closing phrases anywhere in the script: "في النهاية", "الخلاصة", "تذكّر", "تذكر", "أخيراً", "ختاماً". NEVER conclude or moralize.
+- Scene01 MUST open MID-CONSEQUENCE (e.g., "...وهذه هي اللحظة التي يكتشف فيها المدير أنك تهديد يجب إقصاؤه." or "...هكذا تخسر هيبتك دون أن تشعر.") — ZERO greetings, ZERO "في كتاب...".
+- Final Scene MUST use `"archetype": "LoopTakeawayScene"` and end with an INCOMPLETE grammatical lead-in clause suspended right before Scene01's first word so that looping to frame 0 forms one continuous seamless Arabic sentence (example end -> start: "...وحين تستعرض ذكاءك أمام الجميع، فأنت تصنع بيدك" -> "...هكذا تخسر هيبتك دون أن تشعر.").
+- Because the spoken ending flows grammatically into Scene01, place the polarizing debate question inside `pinned_comment` and optionally visual `secondaryText` — NEVER break the spoken grammatical loop with a closed sentence or sign-off!"""
+
+    tone_block = ""
+    if resolved_tone == "sharp":
+        tone_block = f"""
+ELITE TRIBE POSITIONING & CUNNINGHAM'S LAW COMMENT-WAR (TONE: SHARP & PROVOCATIVE):
+- Reject safe generic "everyone" phrasing. Speak directly to an observant minority ("معظم الناس يظنون... لكن القلة التي تقرأ المشهد تعرف...", "الأغلبية تقع في هذا الفخ كل يوم...").
+- Trigger Cunningham's Law in `{("pinned_comment" if is_seamless else "Final Scene narration AND pinned_comment")}`: assert a daring, polarizing hypothesis or stark binary dilemma that forces commenters to defend their ego or argue the opposite view!"""
+
+    pause_bait_block = """
+INTENTIONAL VISUAL FRICTION (`pause_dossier` PAUSE-BAIT CARD):
+- Assign `"template": "pause_dossier"` to AT LEAST ONE mid-episode scene (`Scene02` in 15s mode, or `Scene03`/`Scene04` in longer videos).
+- On a `pause_dossier` scene you MUST include:
+  * `"dossierTag"`: e.g. `"ملف مصنّف"` or `"سرّي للغاية"`
+  * `"dossier_items"`: array of 4 to 5 concise Arabic bullet clues (3-6 words each, ZERO diacritics) printed visually on the classified dossier sheet
+  * `"margin_note"`: sharp 3-6 word red margin warning written beside the list (ZERO diacritics)
+- While the visual card displays 4-5 numbered clues, the narrator's `displayText`/`spokenText` for that scene reads ONLY 1-2 of them briefly (~2 seconds), creating high visual friction that makes viewers pause to read all 5 clues!"""
+
+    dossier_block = ""
+    if file_number:
+        dossier_block += f"\n- NUMBERED DOSSIER IDENTITY: This episode is classified Dossier `ملف #{file_number:02d}` (preserve high-authority investigative continuity)."
+    if cliffhanger_ref_file:
+        dossier_block += f"\n- PROFILE-BINGE CLIFFHANGER: Naturally weave ONE sharp reference to earlier Dossier `ملف رقم {cliffhanger_ref_file}` (e.g., inside the final twist, `secondaryText`, or `caption` inviting viewers to open `ملف #{cliffhanger_ref_file}` on the profile to uncover the other half of the law!). Include top-level `\"cliffhanger_ref_file\": {cliffhanger_ref_file}`."
 
     chapter_instruction = (
         f"""
 - Because platform='youtube', structure the {scene_count} scenes into {chapter_count} cohesive documentary chapters!
 - Every scene MUST include `"chapterNumber"` (1..{chapter_count}) and `"chapterTitle"` (clean bold Arabic chapter name, 2-5 words, ZERO diacritics), and mark the first scene of each chapter with `"isChapterStart": true` (others `false`).
 - Open every chapter with a mini Zeigarnik curiosity re-hook every 60-90 seconds so long-form retention stays locked.
-- Include at least 3 `"kineticAccent"` moments across the video (`counter`, `timeline`, or `badge`).
+- Include at least 3 `"kineticAccent"` moments across the video (`counter`, `timeline`, or `badge`).{dossier_block}
 """
         if is_youtube
-        else """
-- End the final scene with a sharp polarizing either/or question in both narration (`displayText`/`spokenText`) and `pinned_comment` to ignite debate.
-- Include 1-2 `"kineticAccent"` moments (`counter`, `timeline`, or `badge`) where numbers or progression add impact.
+        else (
+            f"""
+- Maintain unbroken forward momentum into Frame 0 using the Seamless Infinite Loop Bridge (NO closing proverb, NO dead pause at the end).
+- Include 1 `"kineticAccent"` moment (`counter`, `timeline`, or `badge`) where numbers or progression add impact.{dossier_block}
 """
+            if is_seamless
+            else f"""
+- End the final scene with a sharp polarizing either/or question in both narration (`displayText`/`spokenText`) and `pinned_comment` to ignite debate.
+- Include 1-2 `"kineticAccent"` moments (`counter`, `timeline`, or `badge`) where numbers or progression add impact.{dossier_block}
+"""
+        )
     )
 
     return f"""You are the Lead Director & Behavioral Psychologist for "أَثَر" (@athar.doc), a premier Arabic editorial philosophy & psychology documentary studio.
@@ -756,13 +846,14 @@ Create a complete production JSON script for the following topic/book/idea:
 
 TARGET FORMAT:
 - slug: "{slug}"
-- platform: "{platform}" ({'16:9 YouTube multi-chapter documentary' if is_youtube else '9:16 TikTok/Reels/Shorts high-retention vertical documentary'})
+- platform: "{platform}" ({'16:9 YouTube multi-chapter documentary' if is_youtube else ('9:16 15s Loop-Shock viral vertical loop' if is_loop_shock else '9:16 TikTok/Reels/Shorts high-retention vertical documentary')})
+- production_mode: "{resolved_mode}" | seamless_loop: {str(is_seamless).lower()} | tone_intensity: "{resolved_tone}"{f' | file_number: {file_number}' if file_number else ''}
 - target_duration_sec: {target_duration_sec} seconds
 - exact scene count: {scene_count} scenes (Scene01 .. Scene{scene_count:02d})
 {duration_guide}{preserve_long_note}
 - {theme_hint}
 
-{BEHAVIORAL_CONSTITUTION_TEXT}{format_learning_prompt_block(playbook_context, content_memory or [])}
+{BEHAVIORAL_CONSTITUTION_TEXT}{pause_bait_block}{loop_bridge_block}{tone_block}{format_learning_prompt_block(playbook_context, content_memory or [])}
 
 NON-NEGOTIABLE ARABIC & TECHNICAL PARITY RULES:
 1. EXACT 1:1 WORD PARITY: In EVERY scene, `displayText` and `spokenText` MUST contain the EXACT SAME Arabic words in the EXACT SAME order! They must differ ONLY by light vocalization (Tashkeel) on `spokenText`. NEVER put `<break/>` tags, never omit words, never summarize, never reorder words between `displayText` and `spokenText`.
@@ -784,6 +875,7 @@ NON-NEGOTIABLE ARABIC & TECHNICAL PARITY RULES:
      * If `template === "comparison"`: `comparisonData`: `{{"sideALabel": "...", "sideAText": "...", "sideAQueryEn": "concrete 3-word photo query", "sideBLabel": "...", "sideBText": "...", "sideBQueryEn": "concrete 3-word photo query"}}`
      * If `template === "stat_timeline"`: `statData`: `{{"value": 1513, "from": 1450, "prefix": "", "suffix": "", "unitLabel": "...", "isYear": true, "timelineTicks": ["...", "..."]}}`
      * If `template === "peak_quote"`: `quoteText` (one unforgettable pivotal sentence), `authorName`, `highlightWords`
+     * If `template === "pause_dossier"`: `dossierTag` (`"ملف مصنّف"`), `dossier_items` (4-5 crisp Arabic bullet clues, 3-6 words each), `margin_note` (3-6 word red margin note warning)
    - Reserve `sfxCue: "bass-boom"` ONLY for Scene01 and optionally Final scene; others use `"chime-gold"`, `"paper-tear"`, `"page-flip"`, `"clock-tick"`, `"heartbeat"`, or `"pen-scratch"`.
    - `annotations`: `[]` on most scenes; at most 2 intentional `circle` or `cross-out` annotations across the entire script.
    - `highlightWords`: 2-4 exact words copied verbatim from `displayText`.
@@ -1201,10 +1293,35 @@ def postprocess_director_output(
     user_prompt: str,
     preferred_theme: str = "",
     used_queries: Optional[Set[str]] = None,
+    production_mode: str = "standard_30s",
+    seamless_loop: Optional[bool] = None,
+    tone_intensity: str = "",
+    file_number: Optional[int] = None,
+    cliffhanger_ref_file: Optional[int] = None,
+    source_episode_id: str = "",
 ) -> Dict[str, Any]:
     raw_theme = str(preferred_theme or raw.get("theme") or "power").strip().lower()
     theme = raw_theme if raw_theme in VALID_THEMES else "power"
     theme_mode = "manual" if preferred_theme in VALID_THEMES else "resolved"
+
+    raw_mode = str(production_mode or raw.get("production_mode") or "").strip()
+    if raw_mode not in ("standard_30s", "loop_shock_15s", "youtube_long"):
+        raw_mode = "youtube_long" if platform == "youtube" else ("loop_shock_15s" if target_duration_sec <= 18 else "standard_30s")
+    is_seamless = (bool(seamless_loop) if seamless_loop is not None else bool(raw.get("seamless_loop"))) or (raw_mode == "loop_shock_15s")
+    if platform == "youtube":
+        is_seamless = False
+    raw_tone = str(tone_intensity or raw.get("tone_intensity") or "").strip().lower()
+    resolved_tone = raw_tone if raw_tone in ("sharp", "balanced") else ("sharp" if platform == "tiktok" else "balanced")
+
+    def _to_pos_int(v: Any) -> Optional[int]:
+        try:
+            n = int(v)
+            return n if n > 0 else None
+        except Exception:
+            return None
+
+    resolved_file_number = _to_pos_int(file_number if file_number is not None else raw.get("file_number"))
+    resolved_cliff_ref = _to_pos_int(cliffhanger_ref_file if cliffhanger_ref_file is not None else raw.get("cliffhanger_ref_file"))
 
     raw_pk = raw.get("publish_kit") if isinstance(raw.get("publish_kit"), dict) else {}
 
@@ -1283,13 +1400,25 @@ def postprocess_director_output(
         is_first = idx == 0
         is_last = idx == len(raw_scenes) - 1
 
+        if is_seamless and is_last:
+            ban_re = re.compile(
+                r"^(?:و?\s*في\s+النهاية|و?\s*الخلاصة|خلاصة\s+القول|تذك[ّ\u0651]?ر\s+أن|تذكر\s+أن|أخيراً|ختاماً)[،,:؛\s\-]*"
+            )
+            d_stripped = ban_re.sub("", display_text).strip()
+            s_stripped = ban_re.sub("", spoken_text).strip()
+            if d_stripped and s_stripped:
+                display_text, spoken_text = enforce_word_parity(d_stripped, s_stripped)
+
         archetype = str(sc.get("archetype") or "").strip()
         if archetype not in VALID_ARCHETYPES:
-            archetype = "hook-card" if is_first else ("signature-outro" if is_last else "SplitPhilosophyScene")
+            archetype = "hook-card" if is_first else ("LoopTakeawayScene" if (is_last and is_seamless) else ("signature-outro" if is_last else "SplitPhilosophyScene"))
         if is_first and archetype in ("signature-outro", "SignatureOutroScene", "book-card", "BookCardScene"):
             archetype = "hook-card"
-        if is_last and archetype not in ("signature-outro", "SignatureOutroScene", "LoopTakeawayScene"):
-            archetype = "signature-outro"
+        if is_last:
+            if is_seamless:
+                archetype = "LoopTakeawayScene"
+            elif archetype not in ("signature-outro", "SignatureOutroScene", "LoopTakeawayScene"):
+                archetype = "signature-outro"
 
         emotion = str(sc.get("emotion") or "").strip().lower()
         if emotion not in VALID_EMOTIONS:
@@ -1487,6 +1616,15 @@ def postprocess_director_output(
             if cleaned_steps:
                 scene_obj["steps"] = cleaned_steps[:3]
 
+        if isinstance(sc.get("dossier_items"), list) and sc["dossier_items"]:
+            cleaned_items = [clean_label(str(it)) for it in sc["dossier_items"] if clean_label(str(it))]
+            if cleaned_items:
+                scene_obj["dossier_items"] = cleaned_items[:5]
+        if isinstance(sc.get("margin_note"), str) and sc["margin_note"].strip():
+            cleaned_mn = ensure_arabic_field(sc["margin_note"]) or clean_label(sc["margin_note"])
+            if cleaned_mn and not PROMPT_NOISE_RE.search(cleaned_mn):
+                scene_obj["margin_note"] = cleaned_mn
+
         ka = sc.get("kineticAccent")
         if isinstance(ka, dict) and ka.get("type") in ("counter", "timeline", "badge"):
             ka_clean: Dict[str, Any] = {"type": ka["type"]}
@@ -1576,6 +1714,25 @@ def postprocess_director_output(
             cand_tpl = "cutout_story"
         if cand_tpl == "stat_timeline" and "statData" not in scene_obj:
             cand_tpl = "cutout_story"
+        if cand_tpl == "pause_dossier":
+            if "dossier_items" not in scene_obj or len(scene_obj["dossier_items"]) < 3:
+                fallback_items = list(scene_obj.get("steps") or [])
+                chunks = [c.strip() for c in re.split(r"[،؛.!؟\n]+", display_text) if len(c.strip().split()) >= 2]
+                for ch in chunks:
+                    if len(fallback_items) >= 4:
+                        break
+                    cl = clean_label(ch)
+                    if cl and cl not in fallback_items:
+                        fallback_items.append(" ".join(cl.split()[:6]))
+                for pad in ("مؤشر الخطر الصامت", "القرار غير المعلن", "نقطة الانكسار الأولى", "القاعدة المخفية في السياق"):
+                    if len(fallback_items) >= 4:
+                        break
+                    fallback_items.append(pad)
+                scene_obj["dossier_items"] = fallback_items[:5]
+            if not scene_obj.get("margin_note"):
+                scene_obj["margin_note"] = "توقّف واقرأ البند الثالث بصمت"
+            if not scene_obj.get("dossierTag"):
+                scene_obj["dossierTag"] = "ملف مصنّف"
 
         if cand_tpl == prev_template:
             rotation = [
@@ -1619,15 +1776,16 @@ def postprocess_director_output(
         for i in range(len(prelim_scenes) - 2, 0, -1):
             prev_t = prelim_scenes[i - 1].get("template")
             next_t = prelim_scenes[i + 1].get("template") if i + 1 < len(prelim_scenes) else ""
-            if prev_t != "peak_quote" and next_t != "peak_quote" and prelim_scenes[i].get("template") not in ("comparison", "stat_timeline", "book_reveal"):
+            if prev_t != "peak_quote" and next_t != "peak_quote" and prelim_scenes[i].get("template") not in ("comparison", "stat_timeline", "book_reveal", "pause_dossier"):
                 prelim_scenes[i]["template"] = "peak_quote"
                 prelim_scenes[i].setdefault("quoteText", prelim_scenes[i]["displayText"])
                 break
 
     # Scale estimatedDurationSec proportionally to target_duration_sec
+    min_scene_sec = 2.0 if raw_mode == "loop_shock_15s" else 2.6
     for sc in prelim_scenes:
         wc = sc.pop("_wordCount", 10)
-        sc["estimatedDurationSec"] = round(max(2.6, (wc / max(1, raw_words_total)) * target_duration_sec), 2)
+        sc["estimatedDurationSec"] = round(max(min_scene_sec, (wc / max(1, raw_words_total)) * target_duration_sec), 2)
         scenes.append(sc)
 
     cover_asset = "cover-hero.png" if raw.get("coverPrompt") else (first_cutout_filename or "cover-hero.png")
@@ -1656,6 +1814,12 @@ def postprocess_director_output(
         **({"author_en": author_en} if author_en else {}),
         **({"cover_search_query_en": cover_search_query_en} if cover_search_query_en else {}),
         **({"episode_dna": raw_dna} if raw_dna else {}),
+        "production_mode": raw_mode,
+        "seamless_loop": is_seamless,
+        "tone_intensity": resolved_tone,
+        **({"file_number": resolved_file_number} if resolved_file_number else {}),
+        **({"cliffhanger_ref_file": resolved_cliff_ref} if resolved_cliff_ref else {}),
+        **({"source_episode_id": source_episode_id} if source_episode_id else {}),
         "postKit": {
             "caption": caption_raw or caption,
             "hashtags": hashtags,
@@ -1667,6 +1831,8 @@ def postprocess_director_output(
 
     book_slug = derive_book_slug(script_json)
     episode_dna = build_episode_dna(script_json, book_slug=book_slug)
+    if is_seamless:
+        episode_dna["ending_question_type"] = "حلقة لانهائية متصلة لغوياً بالافتتاحية (Seamless Loop)"
     timeline_map = build_timeline_map(script_json)
     script_json["book_slug"] = book_slug
     script_json["episode_dna"] = episode_dna
@@ -1676,6 +1842,12 @@ def postprocess_director_output(
         "title": title,
         "theme": theme,
         "book_slug": book_slug,
+        "production_mode": raw_mode,
+        "seamless_loop": is_seamless,
+        "tone_intensity": resolved_tone,
+        **({"file_number": resolved_file_number} if resolved_file_number else {}),
+        **({"cliffhanger_ref_file": resolved_cliff_ref} if resolved_cliff_ref else {}),
+        **({"source_episode_id": source_episode_id} if source_episode_id else {}),
         "cover_headline": cover_headline,
         "cover_a_headline": cover_a_headline,
         "cover_b_headline": cover_b_headline,
@@ -1773,7 +1945,10 @@ def write_post_kit(out_dir: Path, slug: str, meta: Dict[str, Any]) -> None:
     pk = meta.get("publish_kit") if isinstance(meta.get("publish_kit"), dict) else {}
     cover_a = pk.get("cover_text_a") or meta.get("cover_a_headline") or meta.get("cover_headline") or ""
     cover_b = pk.get("cover_text_b") or meta.get("cover_b_headline") or ""
+    fn = meta.get("file_number") or (meta.get("script_json") or {}).get("file_number")
+    dossier_line = f"DOSSIER:\nملف #{int(fn):02d}\n\n" if fn else ""
     content = (
+        f"{dossier_line}"
         f"TITLE:\n{pk.get('title') or meta.get('title', '')}\n\n"
         f"COVER TEXT A:\n{cover_a}\n\n"
         f"COVER TEXT B:\n{cover_b}\n\n"
@@ -1811,6 +1986,28 @@ def sync_existing_episode(ep: Dict[str, Any], out_script_path: Path, out_meta_pa
     raw_theme = str(script_json.get("theme") or ep.get("theme") or "power").strip().lower()
     resolved_theme = raw_theme if raw_theme in VALID_THEMES else "power"
     script_json["theme"] = resolved_theme
+
+    # Preserve Upgrade 4 growth engine flags cleanly
+    prod_mode = str(ep.get("production_mode") or script_json.get("production_mode") or ("youtube_long" if platform == "youtube" else ("loop_shock_15s" if duration <= 18 else "standard_30s"))).strip()
+    is_seamless = bool(ep.get("seamless_loop") or script_json.get("seamless_loop") or prod_mode == "loop_shock_15s") and platform != "youtube"
+    tone_val = str(ep.get("tone_intensity") or script_json.get("tone_intensity") or ("sharp" if platform == "tiktok" else "balanced")).strip()
+    script_json["production_mode"] = prod_mode
+    script_json["seamless_loop"] = is_seamless
+    script_json["tone_intensity"] = tone_val
+    file_num_raw = ep.get("file_number") if ep.get("file_number") is not None else script_json.get("file_number")
+    if file_num_raw is not None:
+        try:
+            script_json["file_number"] = int(file_num_raw)
+        except Exception:
+            pass
+    cliff_raw = ep.get("cliffhanger_ref_file") if ep.get("cliffhanger_ref_file") is not None else script_json.get("cliffhanger_ref_file")
+    if cliff_raw is not None:
+        try:
+            script_json["cliffhanger_ref_file"] = int(cliff_raw)
+        except Exception:
+            pass
+    if ep.get("source_episode_id") or script_json.get("source_episode_id"):
+        script_json["source_episode_id"] = str(ep.get("source_episode_id") or script_json.get("source_episode_id"))
 
     post_kit = script_json.get("postKit")
     if not isinstance(post_kit, dict):
@@ -1854,6 +2051,7 @@ def sync_existing_episode(ep: Dict[str, Any], out_script_path: Path, out_meta_pa
             "fieldNoteLabel",
             "fieldNoteAction",
             "strikeWord",
+            "margin_note",
         ):
             if isinstance(sc.get(k), str) and sc[k].strip():
                 cleaned_val = ensure_arabic_field(sc[k])
@@ -1861,6 +2059,10 @@ def sync_existing_episode(ep: Dict[str, Any], out_script_path: Path, out_meta_pa
                     sc[k] = cleaned_val
                 else:
                     sc.pop(k, None)
+        if isinstance(sc.get("dossier_items"), list):
+            cleaned_di = [clean_label(str(x)) for x in sc["dossier_items"] if clean_label(str(x))]
+            if cleaned_di:
+                sc["dossier_items"] = cleaned_di[:5]
 
     ep_folder_id = str(ep.get("id") or slug)
     ws_info = write_episode_workspace(script_json, episode_id=ep_folder_id)
@@ -1875,6 +2077,12 @@ def sync_existing_episode(ep: Dict[str, Any], out_script_path: Path, out_meta_pa
         "title": title,
         "theme": resolved_theme,
         "book_slug": ws_info["book_slug"],
+        "production_mode": prod_mode,
+        "seamless_loop": is_seamless,
+        "tone_intensity": tone_val,
+        **({"file_number": script_json["file_number"]} if script_json.get("file_number") else {}),
+        **({"cliffhanger_ref_file": script_json["cliffhanger_ref_file"]} if script_json.get("cliffhanger_ref_file") else {}),
+        **({"source_episode_id": script_json["source_episode_id"]} if script_json.get("source_episode_id") else {}),
         "cover_headline": cover_headline,
         "caption": caption or post_kit.get("caption", ""),
         "pinned_comment": pinned_comment or post_kit.get("pinnedComment", ""),
@@ -1918,6 +2126,9 @@ def write_remotion_props(
         "coverHeadlineA": script.get("cover_a_headline") or script.get("coverHeadline") or script.get("title") or "",
         "coverHeadlineB": script.get("cover_b_headline") or script.get("subtitle") or script.get("coverHeadline") or script.get("title") or "",
         "bookCoverPath": script.get("bookCoverPath") or "",
+        "production_mode": script.get("production_mode") or ("youtube_long" if script.get("platform") == "youtube" else "standard_30s"),
+        "seamless_loop": bool(script.get("seamless_loop") or script.get("production_mode") == "loop_shock_15s"),
+        **({"file_number": int(script["file_number"])} if script.get("file_number") else {}),
         "script": script,
         "timings": timings,
     }
@@ -1991,6 +2202,14 @@ def main() -> None:
     duration = args.duration
     slug = args.slug.strip()
     preferred_theme = ""
+    production_mode = "youtube_long" if platform == "youtube" else ("loop_shock_15s" if duration <= 18 else "standard_30s")
+    seamless_loop = production_mode == "loop_shock_15s"
+    tone_intensity = "sharp" if platform == "tiktok" else "balanced"
+    file_number: Optional[int] = None
+    cliffhanger_ref_file: Optional[int] = None
+    cliffhanger_enabled = False
+    source_episode_id = ""
+    ep: Dict[str, Any] = {}
 
     if args.episode_file:
         ep = json.loads(Path(args.episode_file).read_text(encoding="utf-8"))
@@ -2009,12 +2228,57 @@ def main() -> None:
             if cand_theme in VALID_THEMES:
                 preferred_theme = cand_theme
 
+        raw_pm = str(ep.get("production_mode") or sj.get("production_mode") or "").strip()
+        if raw_pm in ("standard_30s", "loop_shock_15s", "youtube_long"):
+            production_mode = raw_pm
+        else:
+            production_mode = "youtube_long" if platform == "youtube" else ("loop_shock_15s" if duration <= 18 else "standard_30s")
+        if production_mode == "loop_shock_15s" and platform == "tiktok":
+            duration = min(duration, 15) if duration > 18 else max(12, duration)
+        seamless_loop = bool(ep.get("seamless_loop") or sj.get("seamless_loop") or production_mode == "loop_shock_15s") and platform != "youtube"
+        raw_tone = str(ep.get("tone_intensity") or sj.get("tone_intensity") or "").strip().lower()
+        tone_intensity = raw_tone if raw_tone in ("sharp", "balanced") else ("sharp" if platform == "tiktok" else "balanced")
+
+        fn_raw = ep.get("file_number") if ep.get("file_number") is not None else sj.get("file_number")
+        try:
+            file_number = int(fn_raw) if fn_raw is not None and int(fn_raw) > 0 else None
+        except Exception:
+            file_number = None
+
+        cliff_raw = ep.get("cliffhanger_ref_file") if ep.get("cliffhanger_ref_file") is not None else sj.get("cliffhanger_ref_file")
+        try:
+            cliffhanger_ref_file = int(cliff_raw) if cliff_raw is not None and int(cliff_raw) > 0 else None
+        except Exception:
+            cliffhanger_ref_file = None
+        cliffhanger_enabled = bool(sj.get("cliffhangerEnabled") or sj.get("cliffhanger_enabled") or cliffhanger_ref_file)
+        source_episode_id = str(ep.get("source_episode_id") or sj.get("source_episode_id") or "").strip()
+
     if not prompt_text:
         raise ValueError("Episode prompt is empty.")
     if not slug:
         slug = f"athar-{int(time.time())}"
 
     playbook, memory = fetch_learning_context_from_supabase()
+    if file_number is None and memory:
+        max_fn = max((int(m["file_number"]) for m in memory if m.get("file_number")), default=len(memory))
+        file_number = max_fn + 1
+    if cliffhanger_enabled and cliffhanger_ref_file is None and memory:
+        prompt_low = prompt_text.lower()
+        for mem_item in memory:
+            mfn = mem_item.get("file_number")
+            if not mfn or mfn == file_number:
+                continue
+            mb = str(mem_item.get("book_title_ar") or "").strip()
+            if mb and mb in prompt_text:
+                cliffhanger_ref_file = int(mfn)
+                break
+        if cliffhanger_ref_file is None:
+            for mem_item in memory:
+                mfn = mem_item.get("file_number")
+                if mfn and mfn != file_number and (ep.get("id") != mem_item.get("id")):
+                    cliffhanger_ref_file = int(mfn)
+                    break
+
     director_prompt = build_prompt(
         prompt_text,
         platform,
@@ -2023,11 +2287,30 @@ def main() -> None:
         preferred_theme=preferred_theme,
         playbook_context=playbook,
         content_memory=memory,
+        production_mode=production_mode,
+        seamless_loop=seamless_loop,
+        tone_intensity=tone_intensity,
+        file_number=file_number,
+        cliffhanger_ref_file=cliffhanger_ref_file,
     )
-    print(f"[cloud-director] Generating {platform} script ({duration}s, theme={preferred_theme or 'auto'}, memory={len(memory)}) for '{slug}'...", flush=True)
+    print(
+        f"[cloud-director] Generating {platform} script (mode={production_mode}, loop={seamless_loop}, tone={tone_intensity}, file=#{file_number or '?'}, {duration}s, theme={preferred_theme or 'auto'}, memory={len(memory)}) for '{slug}'...",
+        flush=True,
+    )
     raw = call_gemini_flash(director_prompt, api_key)
     meta = postprocess_director_output(
-        raw, slug, platform, duration, prompt_text, preferred_theme=preferred_theme
+        raw,
+        slug,
+        platform,
+        duration,
+        prompt_text,
+        preferred_theme=preferred_theme,
+        production_mode=production_mode,
+        seamless_loop=seamless_loop,
+        tone_intensity=tone_intensity,
+        file_number=file_number,
+        cliffhanger_ref_file=cliffhanger_ref_file,
+        source_episode_id=source_episode_id,
     )
     if args.episode_file:
         ep_id_val = str(ep.get("id") or slug)

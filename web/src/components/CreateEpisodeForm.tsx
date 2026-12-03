@@ -1,10 +1,32 @@
-import React, { useState } from "react";
-import { Clapperboard, Clock, FileText, MonitorPlay, Palette, Smartphone, Sparkles, Zap } from "lucide-react";
-import type { Platform, ThemeSelection, WorkflowMode } from "../types";
+import React, { useEffect, useMemo, useState } from "react";
+import {
+  Clapperboard,
+  Clock,
+  FileText,
+  Flame,
+  Infinity as InfinityIcon,
+  Link2,
+  MonitorPlay,
+  Palette,
+  Smartphone,
+  Sparkles,
+  Zap,
+} from "lucide-react";
+import { formatDossierBadge, resolveFileNumber } from "../lib/factory";
+import type {
+  Episode,
+  Platform,
+  ProductionMode,
+  ThemeSelection,
+  ToneIntensity,
+  WorkflowMode,
+} from "../types";
 
 interface CreateEpisodeFormProps {
   submitting: boolean;
   githubReady: boolean;
+  initialProductionMode?: ProductionMode;
+  priorEpisodes?: Episode[];
   onOpenSettings: () => void;
   onSubmit: (payload: {
     platform: Platform;
@@ -12,6 +34,11 @@ interface CreateEpisodeFormProps {
     targetDurationSec: number;
     userPrompt: string;
     mode: WorkflowMode;
+    productionMode: ProductionMode;
+    seamlessLoop: boolean;
+    toneIntensity: ToneIntensity;
+    cliffhangerEnabled: boolean;
+    cliffhangerRefFile: number | null;
   }) => Promise<void>;
 }
 
@@ -53,6 +80,7 @@ const THEME_PRESETS: Array<{
 ];
 
 const DURATION_PRESETS = [
+  { label: "15 ثانية (صدمة)", value: 15 },
   { label: "30 ثانية", value: 30 },
   { label: "45 ثانية", value: 45 },
   { label: "3 دقائق", value: 180 },
@@ -69,25 +97,89 @@ const IDEA_CHIPS = [
 export const CreateEpisodeForm: React.FC<CreateEpisodeFormProps> = ({
   submitting,
   githubReady,
+  initialProductionMode = "standard_30s",
+  priorEpisodes = [],
   onOpenSettings,
   onSubmit,
 }) => {
-  const [platform, setPlatform] = useState<Platform>("tiktok");
+  const [productionMode, setProductionMode] = useState<ProductionMode>(initialProductionMode);
+  const [platform, setPlatform] = useState<Platform>(
+    initialProductionMode === "youtube_long" ? "youtube" : "tiktok",
+  );
   const [theme, setTheme] = useState<ThemeSelection>("auto");
-  const [durationPreset, setDurationPreset] = useState<number | "custom">(30);
+  const [durationPreset, setDurationPreset] = useState<number | "custom">(
+    initialProductionMode === "youtube_long"
+      ? 180
+      : initialProductionMode === "loop_shock_15s"
+        ? 15
+        : 30,
+  );
   const [customSeconds, setCustomSeconds] = useState<number>(90);
+  const [seamlessLoop, setSeamlessLoop] = useState<boolean>(
+    initialProductionMode === "loop_shock_15s",
+  );
+  const [toneIntensity, setToneIntensity] = useState<ToneIntensity>(
+    initialProductionMode === "youtube_long" ? "balanced" : "sharp",
+  );
+  const [cliffhangerEnabled, setCliffhangerEnabled] = useState<boolean>(false);
+  const [cliffhangerRefFile, setCliffhangerRefFile] = useState<number | null>(null);
   const [userPrompt, setUserPrompt] = useState("");
   const [mode, setMode] = useState<WorkflowMode>("generate_script_only");
 
-  const resolvedDuration =
-    durationPreset === "custom" ? Math.max(15, Math.min(600, customSeconds || 30)) : durationPreset;
+  const priorNumberedDossiers = useMemo(
+    () =>
+      priorEpisodes
+        .map((ep) => ({
+          id: ep.id,
+          title: ep.title || ep.user_prompt,
+          fileNumber: resolveFileNumber(ep),
+        }))
+        .filter((x): x is { id: string; title: string; fileNumber: number } => Boolean(x.fileNumber)),
+    [priorEpisodes],
+  );
 
-  const handlePlatformSwitch = (next: Platform) => {
-    setPlatform(next);
-    if (next === "youtube" && (durationPreset === 30 || durationPreset === 45)) {
+  useEffect(() => {
+    if (initialProductionMode === "loop_shock_15s") {
+      setProductionMode("loop_shock_15s");
+      setPlatform("tiktok");
+      setDurationPreset(15);
+      setSeamlessLoop(true);
+      setToneIntensity("sharp");
+    } else if (initialProductionMode === "youtube_long") {
+      setProductionMode("youtube_long");
+      setPlatform("youtube");
       setDurationPreset(180);
-    } else if (next === "tiktok" && (durationPreset === 180 || durationPreset === 300)) {
-      setDurationPreset(30);
+      setSeamlessLoop(false);
+    }
+  }, [initialProductionMode]);
+
+  const resolvedDuration =
+    productionMode === "loop_shock_15s"
+      ? 15
+      : durationPreset === "custom"
+        ? Math.max(15, Math.min(600, customSeconds || 30))
+        : durationPreset;
+
+  const selectProductionMode = (nextMode: ProductionMode) => {
+    setProductionMode(nextMode);
+    if (nextMode === "youtube_long") {
+      setPlatform("youtube");
+      if (durationPreset === 15 || durationPreset === 30 || durationPreset === 45) {
+        setDurationPreset(180);
+      }
+      setSeamlessLoop(false);
+      setToneIntensity("balanced");
+    } else if (nextMode === "loop_shock_15s") {
+      setPlatform("tiktok");
+      setDurationPreset(15);
+      setSeamlessLoop(true);
+      setToneIntensity("sharp");
+    } else {
+      setPlatform("tiktok");
+      if (durationPreset === 15 || durationPreset === 180 || durationPreset === 300) {
+        setDurationPreset(30);
+      }
+      setToneIntensity("sharp");
     }
   };
 
@@ -100,6 +192,11 @@ export const CreateEpisodeForm: React.FC<CreateEpisodeFormProps> = ({
       targetDurationSec: resolvedDuration,
       userPrompt: userPrompt.trim(),
       mode,
+      productionMode,
+      seamlessLoop: productionMode === "loop_shock_15s" ? true : platform === "youtube" ? false : seamlessLoop,
+      toneIntensity,
+      cliffhangerEnabled,
+      cliffhangerRefFile: cliffhangerEnabled ? cliffhangerRefFile : null,
     });
   };
 
@@ -137,24 +234,42 @@ export const CreateEpisodeForm: React.FC<CreateEpisodeFormProps> = ({
         </div>
       ) : null}
 
-      {/* Platform Selector */}
+      {/* Production Mode & Platform Selector */}
       <div className="space-y-2">
-        <label className="block text-sm font-semibold text-[#F3EFE6]/90">المنصة والأبعاد</label>
-        <div className="grid grid-cols-2 gap-3">
+        <label className="block text-sm font-semibold text-[#F3EFE6]/90">نمط الإنتاج والأبعاد</label>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <button
             type="button"
-            onClick={() => handlePlatformSwitch("tiktok")}
+            onClick={() => selectProductionMode("loop_shock_15s")}
             className={`p-3.5 rounded-xl border text-right transition flex items-center gap-3 cursor-pointer ${
-              platform === "tiktok"
+              productionMode === "loop_shock_15s"
+                ? "bg-[#B91C1C]/20 border-[#C99A2E] text-[#F3EFE6] shadow-[0_0_24px_rgba(185,28,28,0.2)]"
+                : "bg-[#0A0A0A] border-white/10 text-[#A3A3A3] hover:border-[#C99A2E]/45"
+            }`}
+          >
+            <InfinityIcon
+              className={`w-5 h-5 shrink-0 ${productionMode === "loop_shock_15s" ? "text-[#C99A2E]" : ""}`}
+            />
+            <div>
+              <div className="font-bold text-sm">صدمة 15 ثانية (حلقة لانهائية)</div>
+              <div className="text-[11px] opacity-85">9:16 • 30–38 كلمة • إعادة مشاهدة &gt; 100%</div>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => selectProductionMode("standard_30s")}
+            className={`p-3.5 rounded-xl border text-right transition flex items-center gap-3 cursor-pointer ${
+              productionMode === "standard_30s"
                 ? "bg-[#C99A2E]/15 border-[#C99A2E] text-[#F3EFE6] shadow-[0_0_20px_rgba(201,154,46,0.12)]"
                 : "bg-[#0A0A0A] border-white/10 text-[#A3A3A3] hover:border-[#C99A2E]/40"
             }`}
           >
             <Smartphone
-              className={`w-5 h-5 shrink-0 ${platform === "tiktok" ? "text-[#C99A2E]" : ""}`}
+              className={`w-5 h-5 shrink-0 ${productionMode === "standard_30s" ? "text-[#C99A2E]" : ""}`}
             />
             <div>
-              <div className="font-bold text-sm">تيك توك / ريلز</div>
+              <div className="font-bold text-sm">تيك توك / ريلز (30ث قياسي)</div>
               <div className="text-xs opacity-80" dir="ltr">
                 9:16 • 1080×1920
               </div>
@@ -163,18 +278,18 @@ export const CreateEpisodeForm: React.FC<CreateEpisodeFormProps> = ({
 
           <button
             type="button"
-            onClick={() => handlePlatformSwitch("youtube")}
+            onClick={() => selectProductionMode("youtube_long")}
             className={`p-3.5 rounded-xl border text-right transition flex items-center gap-3 cursor-pointer ${
-              platform === "youtube"
+              productionMode === "youtube_long"
                 ? "bg-[#C99A2E]/15 border-[#C99A2E] text-[#F3EFE6] shadow-[0_0_20px_rgba(201,154,46,0.12)]"
                 : "bg-[#0A0A0A] border-white/10 text-[#A3A3A3] hover:border-[#C99A2E]/40"
             }`}
           >
             <MonitorPlay
-              className={`w-5 h-5 shrink-0 ${platform === "youtube" ? "text-[#C99A2E]" : ""}`}
+              className={`w-5 h-5 shrink-0 ${productionMode === "youtube_long" ? "text-[#C99A2E]" : ""}`}
             />
             <div>
-              <div className="font-bold text-sm">يوتيوب طويل</div>
+              <div className="font-bold text-sm">يوتيوب طويل (16:9)</div>
               <div className="text-xs opacity-80" dir="ltr">
                 16:9 • 1920×1080
               </div>
@@ -195,12 +310,18 @@ export const CreateEpisodeForm: React.FC<CreateEpisodeFormProps> = ({
 
         <div className="flex flex-wrap gap-2">
           {DURATION_PRESETS.map((p) => {
-            const active = durationPreset === p.value;
+            const active =
+              productionMode === "loop_shock_15s" ? p.value === 15 : durationPreset === p.value;
             return (
               <button
                 key={p.value}
                 type="button"
-                onClick={() => setDurationPreset(p.value)}
+                onClick={() => {
+                  setDurationPreset(p.value);
+                  if (p.value === 15) selectProductionMode("loop_shock_15s");
+                  else if (p.value >= 180) selectProductionMode("youtube_long");
+                  else if (productionMode === "loop_shock_15s") setProductionMode("standard_30s");
+                }}
                 className={`px-3.5 py-2 rounded-xl text-sm font-semibold border transition cursor-pointer ${
                   active
                     ? "bg-[#C99A2E] text-[#0A0A0A] border-[#C99A2E]"
@@ -211,17 +332,19 @@ export const CreateEpisodeForm: React.FC<CreateEpisodeFormProps> = ({
               </button>
             );
           })}
-          <button
-            type="button"
-            onClick={() => setDurationPreset("custom")}
-            className={`px-3.5 py-2 rounded-xl text-sm font-semibold border transition cursor-pointer ${
-              durationPreset === "custom"
-                ? "bg-[#C99A2E] text-[#0A0A0A] border-[#C99A2E]"
-                : "bg-[#0A0A0A] text-[#F3EFE6]/80 border-white/10 hover:border-[#C99A2E]/45"
-            }`}
-          >
-            مخصص
-          </button>
+          {productionMode !== "loop_shock_15s" ? (
+            <button
+              type="button"
+              onClick={() => setDurationPreset("custom")}
+              className={`px-3.5 py-2 rounded-xl text-sm font-semibold border transition cursor-pointer ${
+                durationPreset === "custom"
+                  ? "bg-[#C99A2E] text-[#0A0A0A] border-[#C99A2E]"
+                  : "bg-[#0A0A0A] text-[#F3EFE6]/80 border-white/10 hover:border-[#C99A2E]/45"
+              }`}
+            >
+              مخصص
+            </button>
+          ) : null}
         </div>
 
         {durationPreset === "custom" ? (
@@ -300,6 +423,98 @@ export const CreateEpisodeForm: React.FC<CreateEpisodeFormProps> = ({
               </button>
             );
           })}
+        </div>
+      </div>
+
+      {/* Growth Weapons: Tone Intensity + Seamless Loop + Cliffhanger */}
+      <div className="p-3.5 rounded-xl bg-[#0A0A0A] border border-white/10 space-y-3.5">
+        <div className="space-y-2">
+          <label className="text-xs sm:text-sm font-semibold text-[#F3EFE6]/90 flex items-center gap-1.5">
+            <Flame className="w-4 h-4 text-[#B91C1C]" />
+            <span>أسلوب الطرح النفسي (النخبة والجدل)</span>
+          </label>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <button
+              type="button"
+              onClick={() => setToneIntensity("sharp")}
+              className={`p-3 rounded-xl border text-right transition cursor-pointer ${
+                toneIntensity === "sharp"
+                  ? "bg-[#B91C1C]/20 border-[#C99A2E] text-[#F3EFE6]"
+                  : "bg-[#141311] border-white/10 text-[#A3A3A3] hover:border-[#C99A2E]/40"
+              }`}
+            >
+              <div className="font-bold text-xs sm:text-sm">حاد ومستفز فكرياً — موصى به للشورتس</div>
+              <div className="text-[11px] opacity-80">نخبة واعية ضد القطيع + قانون كانينغهام للتعليقات</div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setToneIntensity("balanced")}
+              className={`p-3 rounded-xl border text-right transition cursor-pointer ${
+                toneIntensity === "balanced"
+                  ? "bg-[#C99A2E]/15 border-[#C99A2E] text-[#F3EFE6]"
+                  : "bg-[#141311] border-white/10 text-[#A3A3A3] hover:border-[#C99A2E]/40"
+              }`}
+            >
+              <div className="font-bold text-xs sm:text-sm">متزن ووثائقي هادئ</div>
+              <div className="text-[11px] opacity-80">طرح تحليلي رصين مناسب للحلقات الطويلة</div>
+            </button>
+          </div>
+        </div>
+
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1 border-t border-white/10">
+          {platform === "tiktok" ? (
+            <label className="flex items-center gap-2 text-xs font-semibold text-[#F3EFE6]/90 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={productionMode === "loop_shock_15s" ? true : seamlessLoop}
+                disabled={productionMode === "loop_shock_15s"}
+                onChange={(e) => setSeamlessLoop(e.target.checked)}
+                className="accent-[#C99A2E] w-4 h-4"
+              />
+              <span>
+                حلقة لانهائية بلا توقف (Seamless Loop){" "}
+                {productionMode === "loop_shock_15s" ? "(مفعّل تلقائياً)" : ""}
+              </span>
+            </label>
+          ) : (
+            <span className="text-[11px] text-[#A3A3A3]">يدعم نظام الفصول والختام الوثائقي (16:9)</span>
+          )}
+
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="flex items-center gap-2 text-xs font-semibold text-[#F3EFE6]/90 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={cliffhangerEnabled}
+                onChange={(e) => {
+                  const next = e.target.checked;
+                  setCliffhangerEnabled(next);
+                  if (!next) setCliffhangerRefFile(null);
+                  else if (priorNumberedDossiers.length > 0 && cliffhangerRefFile === null) {
+                    setCliffhangerRefFile(priorNumberedDossiers[0].fileNumber);
+                  }
+                }}
+                className="accent-[#C99A2E] w-4 h-4"
+              />
+              <Link2 className="w-3.5 h-3.5 text-[#C99A2E]" />
+              <span>ربط متسلسل (Cliffhanger)</span>
+            </label>
+
+            {cliffhangerEnabled && priorNumberedDossiers.length > 0 ? (
+              <select
+                value={cliffhangerRefFile ?? ""}
+                onChange={(e) => setCliffhangerRefFile(e.target.value ? Number(e.target.value) : null)}
+                className="h-8 px-2 rounded-lg bg-[#141311] border border-[#C99A2E]/40 text-xs text-[#C99A2E] focus:outline-none"
+              >
+                <option value="">اختيار تلقائي لملف مرتبط</option>
+                {priorNumberedDossiers.slice(0, 12).map((d) => (
+                  <option key={d.id} value={d.fileNumber}>
+                    {formatDossierBadge(d.fileNumber)} — {d.title.slice(0, 30)}
+                  </option>
+                ))}
+              </select>
+            ) : null}
+          </div>
         </div>
       </div>
 

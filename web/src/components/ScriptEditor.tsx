@@ -416,6 +416,47 @@ export const ScriptEditor: React.FC<ScriptEditorProps> = ({
                     />
                   </div>
                 ) : null}
+
+                {scene.template === "pause_dossier" || scene.dossier_items?.length || scene.margin_note !== undefined ? (
+                  <div className="p-3 rounded-xl bg-[#B91C1C]/10 border border-[#B91C1C]/40 space-y-2">
+                    <div className="text-xs font-bold text-[#C99A2E]">
+                      بطاقة التوقّف والقراءة (Pause-Bait Dossier)
+                    </div>
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-2.5">
+                      <div className="space-y-1">
+                        <label className="text-[11px] text-[#A3A3A3]">
+                          بنود الملف السري (سطر لكل بند — 4 إلى 5 بنود)
+                        </label>
+                        <textarea
+                          rows={4}
+                          value={(scene.dossier_items || []).join("\n")}
+                          onChange={(e) =>
+                            updateSceneField(idx, {
+                              dossier_items: e.target.value
+                                .split("\n")
+                                .map((l) => l.trim())
+                                .filter(Boolean)
+                                .slice(0, 5),
+                            })
+                          }
+                          className="w-full p-2 rounded-lg bg-[#141311] border border-white/10 text-xs text-[#F3EFE6] leading-relaxed focus:outline-none focus:border-[#C99A2E]"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-[11px] text-[#A3A3A3]">
+                          ملاحظة الهامش الحمراء (Margin Note)
+                        </label>
+                        <input
+                          type="text"
+                          value={scene.margin_note || ""}
+                          onChange={(e) => updateSceneField(idx, { margin_note: e.target.value })}
+                          placeholder="مثال: توقّف واقرأ البند الثالث بصمت"
+                          className="w-full h-9 px-3 rounded-lg bg-[#141311] border border-[#B91C1C]/45 text-xs text-red-200 focus:outline-none focus:border-[#C99A2E]"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                ) : null}
               </div>
             );
           })}

@@ -1,13 +1,15 @@
 import React, { useMemo } from "react";
 import { getAudioDurationInSeconds } from "@remotion/media-utils";
 import type { CalculateMetadataFunction } from "remotion";
-import { AbsoluteFill, interpolate, staticFile, useCurrentFrame, useVideoConfig } from "remotion";
+import { AbsoluteFill, interpolate, spring, staticFile, useCurrentFrame, useVideoConfig } from "remotion";
 import { BRAND_CONFIG } from "../../config/brand";
 import { resolveTheme } from "../../config/themes";
+import { ARABIC_FONT_FAMILIES } from "./ArabicKineticText";
 import { AudioRig, useVoiceEnergy } from "./AudioRig";
 import { FilmAtmosphere } from "./FilmAtmosphere";
 import { InfiniteDeskCamera } from "./InfiniteDeskCamera";
 import { ProgressWhisperBar } from "./ProgressWhisperBar";
+import { YOUTUBE_SAFE_ZONE } from "./SafeZoneBox";
 import { ThemeProvider } from "./ThemeContext";
 import { ChapterBumperOverlay, YoutubeChaptersBar } from "./YoutubeChaptersBar";
 import type { SceneTiming, UniversalVideoProps, VideoTimings } from "./types";
@@ -25,7 +27,16 @@ export const calculateUniversalMetadata: CalculateMetadataFunction<
   const height = isYoutube ? 1080 : BRAND_CONFIG.canvas.height;
 
   const fps = props.timings?.fps || BRAND_CONFIG.canvas.fps;
-  const outroTailFrames = props.timings?.loopTailFrames ?? Math.round(0.2 * fps);
+  const targetSec = props.targetDurationSec ?? props.script?.targetDurationSec;
+  const isSeamlessLoop = Boolean(
+    props.seamless_loop ||
+      props.script?.seamless_loop ||
+      (props.production_mode ?? props.script?.production_mode) === "loop_shock_15s" ||
+      props.timings?.seamlessLoop,
+  );
+  const outroTailFrames = isSeamlessLoop
+    ? 0
+    : (props.timings?.loopTailFrames ?? Math.round(0.2 * fps));
   let durationInFrames = props.timings?.totalFrames ?? 0;
   let hasRealAudio = false;
 
@@ -41,14 +52,13 @@ export const calculateUniversalMetadata: CalculateMetadataFunction<
     // Fallback gracefully to timings.json or targetDurationSec when voice.mp3 is not yet generated
   }
 
-  const targetSec = props.targetDurationSec ?? props.script?.targetDurationSec;
   if (!hasRealAudio && (!durationInFrames || durationInFrames < 60)) {
     const estimatedSec = (props.script?.scenes ?? []).reduce(
       (sum, s) => sum + (s.estimatedDurationSec ?? 8),
       0,
     );
     const desiredSec = targetSec && targetSec > 0 ? targetSec : estimatedSec;
-    durationInFrames = Math.max(Math.round(10 * fps), Math.ceil(desiredSec * fps) + outroTailFrames);
+    durationInFrames = Math.max(Math.round(8 * fps), Math.ceil(desiredSec * fps) + outroTailFrames);
   }
 
   return {
@@ -117,12 +127,16 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
   slug,
   platform,
   theme,
+  file_number,
+  seamless_loop,
+  production_mode,
   targetDurationSec,
   script,
   timings,
 }) => {
   const frame = useCurrentFrame();
-  const { fps, durationInFrames } = useVideoConfig();
+  const { fps, durationInFrames, width, height } = useVideoConfig();
+  const isLandscape = width > height;
   const voiceSrc = `assets/${slug}/voice.mp3`;
   const voiceEnergy = useVoiceEnergy(voiceSrc);
   const resolvedThemeId = theme ?? script?.theme ?? "power";
@@ -139,17 +153,44 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
     );
   }, [slug, platform, resolvedThemeId, targetDurationSec, script, timings, durationInFrames, fps]);
 
-  const outroFadeFrames = effectiveTimings.outroFadeFrames ?? Math.round(0.5 * fps);
-  const visualOutroTailFrames = Math.max(
-    effectiveTimings.loopTailFrames ?? 0,
-    (effectiveTimings.outroSettleFrames ?? 0) + outroFadeFrames,
+  const isSeamlessLoop = Boolean(
+    seamless_loop ||
+      script?.seamless_loop ||
+      (production_mode ?? script?.production_mode) === "loop_shock_15s" ||
+      effectiveTimings.seamlessLoop,
   );
-  const fadeOutAlpha = interpolate(
+
+  const outroFadeFrames = isSeamlessLoop
+    ? 0
+    : (effectiveTimings.outroFadeFrames ?? Math.round(0.5 * fps));
+  const visualOutroTailFrames = isSeamlessLoop
+    ? 0
+    : Math.max(
+        effectiveTimings.loopTailFrames ?? 0,
+        (effectiveTimings.outroSettleFrames ?? 0) + outroFadeFrames,
+      );
+  const fadeOutAlpha =
+    outroFadeFrames > 0
+      ? interpolate(
+          frame,
+          [Math.max(0, durationInFrames - outroFadeFrames), durationInFrames],
+          [0, 1],
+          { extrapolateLeft: "clamp", extrapolateRight: "clamp" },
+        )
+      : 0;
+
+  // Pavlovian 0.35s rubber ink-stamp entrance at frame 0 + numbered dossier badge
+  const resolvedFileNum = file_number ?? script?.file_number;
+  const stampEntrance = spring({
     frame,
-    [Math.max(0, durationInFrames - outroFadeFrames), durationInFrames],
-    [0, 1],
-    { extrapolateLeft: "clamp", extrapolateRight: "clamp" },
-  );
+    fps,
+    durationInFrames: Math.max(9, Math.round(0.35 * fps)),
+    config: { damping: 12, stiffness: 280, mass: 0.65 },
+  });
+  const fileBadgeLabel =
+    resolvedFileNum && resolvedFileNum > 0
+      ? `ملف أَثَر #${String(resolvedFileNum).padStart(2, "0")}`
+      : "ملف أَثَر";
 
   return (
     <ThemeProvider themeId={resolvedThemeId}>
@@ -159,6 +200,7 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
           scenes={script.scenes}
           timings={effectiveTimings}
           enableAmbientDrone
+          seamlessLoop={isSeamlessLoop}
         />
 
         <InfiniteDeskCamera
@@ -174,6 +216,33 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
           outroTailFrames={visualOutroTailFrames}
           scenes={script.scenes}
         />
+
+        {/* Sleek Top Safe-Zone Classified Dossier Badge with 0.35s Ink-Stamp Entrance */}
+        <div
+          dir="rtl"
+          lang="ar"
+          style={{
+            position: "absolute",
+            top: isLandscape ? 88 : Math.max(204, BRAND_CONFIG.tiktokSafeZone.top + 54),
+            right: isLandscape ? YOUTUBE_SAFE_ZONE.right : BRAND_CONFIG.tiktokSafeZone.right,
+            padding: isLandscape ? "5px 14px" : "6px 14px",
+            borderRadius: 6,
+            backgroundColor: "rgba(18, 17, 15, 0.84)",
+            border: `1.5px solid ${resolvedTheme.crimson}`,
+            borderRight: `4px solid ${resolvedTheme.gold}`,
+            color: resolvedTheme.parchment,
+            fontFamily: ARABIC_FONT_FAMILIES.body,
+            fontSize: isLandscape ? 19 : 21,
+            fontWeight: 800,
+            boxShadow: "0 8px 20px rgba(0,0,0,0.55)",
+            scale: `${(1.42 - stampEntrance * 0.42).toFixed(3)}`,
+            opacity: Math.min(0.95, stampEntrance * 1.2),
+            pointerEvents: "none",
+            zIndex: 445,
+          }}
+        >
+          {fileBadgeLabel}
+        </div>
 
         <YoutubeChaptersBar
           scenes={script.scenes}

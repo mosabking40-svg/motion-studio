@@ -9,7 +9,13 @@ import {
   Megaphone,
   PlayCircle,
 } from "lucide-react";
-import { deriveBookFolderInfo, getPerformanceBadge } from "../lib/factory";
+import {
+  deriveBookFolderInfo,
+  formatDossierBadge,
+  getPerformanceBadge,
+  resolveFileNumber,
+  resolveProductionMode,
+} from "../lib/factory";
 import { CompletedOutputCard } from "./CompletedOutputCard";
 import { ForensicAnalyticsTab } from "./ForensicAnalyticsTab";
 import { MediaSwapStudio } from "./MediaSwapStudio";
@@ -20,6 +26,7 @@ import type {
   ChannelPlaybook,
   ClonedWinnerIdea,
   Episode,
+  ExploitMode,
   ScriptJson,
 } from "../types";
 
@@ -67,6 +74,8 @@ interface EpisodeFolderWorkspaceProps {
   ) => Promise<void>;
   onCloneWinnerEdge: (ep: Episode) => Promise<ClonedWinnerIdea[] | null>;
   onStartIdeaProduction: (idea: ClonedWinnerIdea) => Promise<void>;
+  onExploitWinner?: (ep: Episode, mode: ExploitMode) => Promise<void>;
+  exploitingMode?: ExploitMode | null;
 }
 
 const TABS: Array<{ id: EpisodeWorkspaceTab; label: string; icon: React.ReactNode }> = [
@@ -98,6 +107,8 @@ export const EpisodeFolderWorkspace: React.FC<EpisodeFolderWorkspaceProps> = ({
   onTriggerForensicWorkflow,
   onCloneWinnerEdge,
   onStartIdeaProduction,
+  onExploitWinner,
+  exploitingMode = null,
 }) => {
   const defaultTab: EpisodeWorkspaceTab =
     episode.status === "completed"
@@ -121,6 +132,12 @@ export const EpisodeFolderWorkspace: React.FC<EpisodeFolderWorkspaceProps> = ({
   const { bookSlug, folderTitle } = deriveBookFolderInfo(episode);
   const perf = getPerformanceBadge(episode);
   const dna = episode.episode_dna || episode.script_json?.episode_dna;
+  const dossierTag = formatDossierBadge(resolveFileNumber(episode));
+  const prodMode = resolveProductionMode(episode);
+  const isSeamlessLoop = Boolean(
+    prodMode === "loop_shock_15s" || episode.seamless_loop || episode.script_json?.seamless_loop,
+  );
+  const cliffRef = episode.cliffhanger_ref_file ?? episode.script_json?.cliffhanger_ref_file ?? null;
 
   return (
     <div className="space-y-5">
@@ -143,9 +160,26 @@ export const EpisodeFolderWorkspace: React.FC<EpisodeFolderWorkspaceProps> = ({
             </span>
           </div>
 
-          <span className={`px-2.5 py-0.5 rounded-full text-xs font-bold border ${perf.cls}`}>
-            {perf.label}
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            {dossierTag ? (
+              <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-[#B91C1C]/25 text-[#F3EFE6] border border-[#B91C1C]/60">
+                {dossierTag}
+              </span>
+            ) : null}
+            {isSeamlessLoop ? (
+              <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-[#C99A2E]/20 text-[#C99A2E] border border-[#C99A2E]/50">
+                {prodMode === "loop_shock_15s" ? "صدمة 15ث ∞" : "حلقة لانهائية ∞"}
+              </span>
+            ) : null}
+            {cliffRef ? (
+              <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-white/5 text-[#F3EFE6]/90 border border-white/15">
+                امتداد لـ {formatDossierBadge(cliffRef)}
+              </span>
+            ) : null}
+            <span className={`px-2.5 py-0.5 rounded-full text-xs font-bold border ${perf.cls}`}>
+              {perf.label}
+            </span>
+          </div>
         </div>
 
         <div className="flex flex-wrap items-baseline justify-between gap-2">
@@ -304,10 +338,12 @@ export const EpisodeFolderWorkspace: React.FC<EpisodeFolderWorkspaceProps> = ({
           allEpisodes={allEpisodes}
           playbook={playbook}
           cloningWinner={cloningWinner}
+          exploitingMode={exploitingMode}
           onRefreshEpisodes={onRefresh}
           onTriggerWorkflowFallback={onTriggerForensicWorkflow}
           onCloneWinnerEdge={onCloneWinnerEdge}
           onStartIdeaProduction={onStartIdeaProduction}
+          onExploitWinner={onExploitWinner}
         />
       ) : null}
     </div>

@@ -16,6 +16,7 @@ import {
 } from "./ArabicKineticText";
 import {
   ComparisonScene,
+  PauseDossierScene,
   PeakQuoteScene,
   StatTimelineScene,
 } from "./BehavioralSceneTemplates";
@@ -134,6 +135,9 @@ export const YoutubeWidescreenScene: React.FC<YoutubeWidescreenSceneProps> = (pr
   }
   if (rawTemplate === "peak_quote" || archetype === "peak_quote") {
     return <PeakQuoteScene {...props} />;
+  }
+  if (rawTemplate === "pause_dossier" || archetype === "pause_dossier") {
+    return <PauseDossierScene {...props} />;
   }
   return <YoutubeStandardWidescreenScene {...props} />;
 };

@@ -24,11 +24,14 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from cloud_director import (
+    build_prompt,
+    call_gemini_flash,
     clean_label,
     discover_gemini_models,
     fetch_learning_context_from_supabase,
+    postprocess_director_output,
 )
-from factory_paths import build_episode_dna, build_timeline_map, derive_book_slug, get_episode_workspace
+from factory_paths import build_episode_dna, build_timeline_map, derive_book_slug, get_episode_workspace, write_episode_workspace
 
 
 def _extract_arbitrary_json(parsed: Dict[str, Any]) -> Dict[str, Any]:
@@ -465,6 +468,181 @@ OUTPUT STRICT JSON:
     return {"ideas": ideas[:3], "source_episode_id": str(winner_ep.get("id") or "")}
 
 
+def exploit_winner_episode(
+    winner_ep: Dict[str, Any],
+    exploit_mode: str,
+    api_key: str,
+    supa_url: str = "",
+    supa_key: str = "",
+    target_id: str = "",
+) -> Dict[str, Any]:
+    """
+    Executes one of the 3 Outlier Exploitation weapons on a high-performing episode:
+    - `remix`: Re-packs the winning insight with a sharper hook, fresh micro-scenario & new visuals
+    - `part2`: Generates a sequenced dark/counter sequel linking back to `ملف #<N>` via cliffhanger_ref_file
+    - `promote_youtube`: Expands a winning 9:16 Short into a 5-minute (300s) multi-chapter 16:9 documentary
+    """
+    mode = exploit_mode if exploit_mode in ("remix", "part2", "promote_youtube") else "remix"
+    sj = winner_ep.get("script_json") if isinstance(winner_ep.get("script_json"), dict) else {}
+    dna = winner_ep.get("episode_dna") or sj.get("episode_dna") or {}
+    diag = winner_ep.get("forensic_diagnosis") or sj.get("forensic_diagnosis") or {}
+    winner_id = str(winner_ep.get("id") or "")
+    winner_title = clean_label(winner_ep.get("title") or sj.get("title") or "حلقة فائزة")
+    winner_book_ar = clean_label(sj.get("book_title_ar") or dna.get("book_title_ar") or "")
+    winner_book_en = str(sj.get("book_title_en") or "").strip()
+    winner_author_ar = clean_label(sj.get("author_ar") or "")
+    winner_theme = str(winner_ep.get("theme") or sj.get("theme") or "power").strip().lower()
+    winner_file_num = winner_ep.get("file_number") or sj.get("file_number") or dna.get("file_number")
+    try:
+        winner_file_int = int(winner_file_num) if winner_file_num is not None and int(winner_file_num) > 0 else None
+    except Exception:
+        winner_file_int = None
+
+    scenes_preview = "\n".join(
+        f"- {sc.get('id')}: [{sc.get('template')}] {clean_label(sc.get('displayText') or '')}"
+        for sc in (sj.get("scenes") or [])[:8]
+        if isinstance(sc, dict)
+    )
+    playbook, memory = fetch_learning_context_from_supabase()
+    max_fn = max((int(m["file_number"]) for m in memory if m.get("file_number")), default=len(memory))
+    next_file_num = max_fn + 1
+
+    book_ctx = f"الكتاب: {winner_book_ar} ({winner_book_en}) للمؤلف {winner_author_ar}" if winner_book_ar else "فكرة/ظاهرة سلوكية مستقلة"
+
+    if mode == "promote_youtube":
+        target_platform = "youtube"
+        target_duration = 300
+        prod_mode = "youtube_long"
+        is_seamless = False
+        tone_val = "sharp"
+        cliff_ref = winner_file_int
+        new_slug = f"athar-yt-{hex(int(time.time()))[2:]}"
+        weapon_prompt = (
+            f"ترقية هذه الحلقة الفائزة إلى حلقة يوتيوب وثائقية متكاملة (5 دقائق / 6-7 فصول / ~700 كلمة عربية):\n"
+            f"الحلقة الأصلية: {winner_title} | {book_ctx}\n"
+            f"الزاوية النفسية الفائزة: {clean_label(dna.get('psychological_angle') or '')}\n"
+            f"نقاط القوة المكتشفة: {json.dumps(diag.get('success_pinpoint') or {}, ensure_ascii=False)}\n"
+            f"مشاهد الفيديو القصير الأصلي:\n{scenes_preview}\n\n"
+            f"المطلوب: التوسع في الجذر التاريخي والنفسي، تشريح 3 سيناريوهات واقعية في العمل والعلاقات، بطاقة `pause_dossier` للأدلة الخفية، ومقارنة `comparison` حاسمة."
+        )
+    elif mode == "part2":
+        target_platform = "tiktok"
+        orig_pm = str(winner_ep.get("production_mode") or sj.get("production_mode") or "standard_30s")
+        target_duration = 15 if orig_pm == "loop_shock_15s" else 28
+        prod_mode = "loop_shock_15s" if target_duration <= 18 else "standard_30s"
+        is_seamless = prod_mode == "loop_shock_15s" or bool(winner_ep.get("seamless_loop") or sj.get("seamless_loop"))
+        tone_val = "sharp"
+        cliff_ref = winner_file_int
+        new_slug = f"athar-tt-{hex(int(time.time()))[2:]}"
+        ref_txt = f"ملف رقم {winner_file_int}" if winner_file_int else f"الحلقة السابقة ({winner_title})"
+        weapon_prompt = (
+            f"الجزء الثاني / الوجه الآخر (Sequel & Counter-Angle) للحلقة الفائزة:\n"
+            f"المرجع الأساسي: {ref_txt} بعنوان «{winner_title}» | {book_ctx}\n"
+            f"ملخص ما طُرح في الجزء الأول:\n{scenes_preview}\n\n"
+            f"المطلوب: كشف الوجه المظلم أو الاستثناء الخطير الذي لم يُقل في {ref_txt}، مع دعوة بصرية/سردية طبيعية للعودة إلى {ref_txt} على الحساب لاستكمال الملف الكامل."
+        )
+    else:  # remix
+        target_platform = "tiktok"
+        orig_pm = str(winner_ep.get("production_mode") or sj.get("production_mode") or "standard_30s")
+        target_duration = 15 if orig_pm == "loop_shock_15s" else 28
+        prod_mode = "loop_shock_15s" if target_duration <= 18 else "standard_30s"
+        is_seamless = prod_mode == "loop_shock_15s" or bool(winner_ep.get("seamless_loop") or sj.get("seamless_loop"))
+        tone_val = "sharp"
+        cliff_ref = None
+        new_slug = f"athar-tt-{hex(int(time.time()))[2:]}"
+        weapon_prompt = (
+            f"إعادة تدوير بزاوية أشرس (High-Retention Remix لنشرها بعد 14-21 يوماً) لفكرة الحلقة الفائزة:\n"
+            f"الحلقة الفائزة: «{winner_title}» | {book_ctx}\n"
+            f"النص الأصلي:\n{scenes_preview}\n\n"
+            f"المطلوب: الحفاظ على جوهر القاعدة السلوكية الفائزة، لكن مع خطاف (Hook) أشرس بخسارة غير مرئية مختلفة كلياً، ومثال يومي جديد تماماً، ومشاهد بصرية جديدة كلياً (`visual_search_query_en` غير مكررة) مع بطاقة `pause_dossier` لرفع التوقّف والمشاهدة."
+        )
+
+    director_prompt = build_prompt(
+        weapon_prompt,
+        platform=target_platform,
+        target_duration_sec=target_duration,
+        slug=new_slug,
+        preferred_theme=winner_theme,
+        playbook_context=playbook,
+        content_memory=memory,
+        production_mode=prod_mode,
+        seamless_loop=is_seamless,
+        tone_intensity=tone_val,
+        file_number=next_file_num,
+        cliffhanger_ref_file=cliff_ref,
+    )
+    raw = call_gemini_flash(director_prompt, api_key)
+    meta = postprocess_director_output(
+        raw,
+        slug=new_slug,
+        platform=target_platform,
+        target_duration_sec=target_duration,
+        user_prompt=weapon_prompt,
+        preferred_theme=winner_theme,
+        production_mode=prod_mode,
+        seamless_loop=is_seamless,
+        tone_intensity=tone_val,
+        file_number=next_file_num,
+        cliffhanger_ref_file=cliff_ref,
+        source_episode_id=winner_id,
+    )
+    sj_out = meta["script_json"]
+    core_payload: Dict[str, Any] = {
+        "slug": new_slug,
+        "platform": target_platform,
+        "target_duration_sec": target_duration,
+        "user_prompt": weapon_prompt[:600],
+        "status": "script_ready",
+        "title": meta["title"],
+        "cover_headline": meta["cover_headline"],
+        "caption": meta["caption"],
+        "pinned_comment": meta["pinned_comment"],
+        "script_json": sj_out,
+        "error_log": None,
+    }
+    optional_fields: Dict[str, Any] = {
+        "theme": meta["theme"],
+        "book_slug": meta["book_slug"],
+        "publish_kit": meta["publish_kit"],
+        "episode_dna": meta["episode_dna"],
+        "timeline_map": meta["timeline_map"],
+        "production_mode": prod_mode,
+        "seamless_loop": is_seamless,
+        "tone_intensity": tone_val,
+        "file_number": next_file_num,
+        **({"cliffhanger_ref_file": cliff_ref} if cliff_ref else {}),
+        **({"source_episode_id": winner_id} if winner_id else {}),
+    }
+
+    created_ep_id = target_id.strip()
+    if supa_url and supa_key:
+        if created_ep_id:
+            q = urllib.parse.urlencode({"id": f"eq.{created_ep_id}"})
+            try:
+                _supa_req("PATCH", f"{supa_url}/rest/v1/episodes?{q}", supa_key, {**core_payload, **optional_fields})
+            except Exception:
+                _supa_req("PATCH", f"{supa_url}/rest/v1/episodes?{q}", supa_key, core_payload)
+        else:
+            try:
+                rows = _supa_req("POST", f"{supa_url}/rest/v1/episodes", supa_key, {**core_payload, **optional_fields})
+            except Exception:
+                rows = _supa_req("POST", f"{supa_url}/rest/v1/episodes", supa_key, core_payload)
+            if isinstance(rows, list) and rows:
+                created_ep_id = str(rows[0].get("id") or "")
+
+    write_episode_workspace(sj_out, episode_id=created_ep_id or new_slug)
+    return {
+        "exploit_mode": mode,
+        "source_episode_id": winner_id,
+        "created_episode_id": created_ep_id,
+        "slug": new_slug,
+        "platform": target_platform,
+        "production_mode": prod_mode,
+        "file_number": next_file_num,
+        "title": meta["title"],
+    }
+
+
 def _persist_diagnosis_to_supabase(
     supa_url: str,
     service_key: str,
@@ -512,8 +690,10 @@ def _persist_diagnosis_to_supabase(
 
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Athar Studio Forensic Analytics & Self-Learning Engine")
-    p.add_argument("action", choices=["extract", "diagnose", "clone-winner", "recompute-playbook"])
+    p.add_argument("action", choices=["extract", "diagnose", "clone-winner", "exploit-winner", "recompute-playbook"])
     p.add_argument("--episode-file", required=True)
+    p.add_argument("--exploit-mode", default="remix", choices=["remix", "part2", "promote_youtube"])
+    p.add_argument("--target-id", default="")
     p.add_argument("--metrics-json", default="")
     p.add_argument("--images", default="")
     p.add_argument("--snapshot-hours", type=int, default=24)
@@ -598,6 +778,16 @@ def main() -> None:
             q = urllib.parse.urlencode({"id": f"eq.{ep['id']}"})
             _supa_req("PATCH", f"{supa_url}/rest/v1/episodes?{q}", supa_key, {"script_json": sj})
         out_obj = cloned
+
+    elif args.action == "exploit-winner":
+        out_obj = exploit_winner_episode(
+            ep,
+            exploit_mode=args.exploit_mode,
+            api_key=api_key,
+            supa_url=supa_url,
+            supa_key=supa_key,
+            target_id=args.target_id,
+        )
 
     elif args.action == "recompute-playbook":
         if not (supa_url and supa_key):

@@ -219,6 +219,7 @@ export const CoverPoster: React.FC<CoverPosterProps> = ({
   slug,
   theme,
   variant = "A",
+  file_number,
   coverHeadline,
   coverHeadlineA,
   coverHeadlineB,
@@ -252,7 +253,12 @@ export const CoverPoster: React.FC<CoverPosterProps> = ({
       : script.subtitle || script.scenes?.[0]?.displayText || "",
   );
 
-  const categoryLabel = isVariantB
+  const resolvedFileNum = file_number ?? script.file_number;
+  const fileTag =
+    resolvedFileNum && resolvedFileNum > 0
+      ? `ملف #${String(resolvedFileNum).padStart(2, "0")}`
+      : "";
+  const baseLabel = isVariantB
     ? "السر المخفي في الكتاب"
     : script.scenes?.some((s) => {
           const kind = (s.archetype ?? s.type ?? "").toLowerCase();
@@ -260,6 +266,7 @@ export const CoverPoster: React.FC<CoverPosterProps> = ({
         })
       ? "ملف كتاب"
       : "ملف فلسفي";
+  const categoryLabel = fileTag ? `${fileTag} • ${baseLabel}` : baseLabel;
 
   const renderVisual = (targetW: number, targetH: number) => {
     if (isVariantB) {

@@ -1,6 +1,9 @@
 export type Platform = "tiktok" | "youtube";
 export type ThemeId = "power" | "mind" | "habits";
 export type ThemeSelection = ThemeId | "auto";
+export type ProductionMode = "standard_30s" | "loop_shock_15s" | "youtube_long";
+export type ToneIntensity = "sharp" | "balanced";
+export type ExploitMode = "remix" | "part2" | "promote_youtube";
 
 export interface PublishKit {
   title: string;
@@ -24,7 +27,8 @@ export type WorkflowMode =
   | "extract_shorts"
   | "analyze_analytics"
   | "run_forensic"
-  | "clone_winner";
+  | "clone_winner"
+  | "exploit_winner";
 
 export type PerformanceTier = "viral" | "strong" | "average" | "underperforming";
 
@@ -40,6 +44,11 @@ export interface EpisodeDna {
   actual_duration_sec?: number | null;
   word_count: number;
   topic_summary: string;
+  file_number?: number | null;
+  production_mode?: ProductionMode;
+  seamless_loop?: boolean;
+  tone_intensity?: ToneIntensity;
+  cliffhanger_ref_file?: number | null;
 }
 
 export interface TimelineMapEntry {
@@ -211,6 +220,8 @@ export interface SceneSpec {
   fieldNoteLabel?: string;
   fieldNoteAction?: string;
   steps?: string[];
+  dossier_items?: string[];
+  margin_note?: string;
   assets?: SceneAsset[];
   annotations?: Array<Record<string, unknown>>;
   kineticAccent?: Record<string, unknown>;
@@ -224,6 +235,13 @@ export interface ScriptJson {
   parentEpisodeId?: string;
   extractIndex?: number;
   targetDurationSec?: number;
+  production_mode?: ProductionMode;
+  seamless_loop?: boolean;
+  tone_intensity?: ToneIntensity;
+  file_number?: number | null;
+  cliffhanger_ref_file?: number | null;
+  cliffhangerEnabled?: boolean;
+  source_episode_id?: string | null;
   title?: string;
   coverHeadline?: string;
   cover_a_headline?: string;
@@ -267,6 +285,12 @@ export interface Episode {
   platform: Platform;
   theme?: ThemeId | null;
   target_duration_sec: number;
+  production_mode?: ProductionMode | null;
+  seamless_loop?: boolean | null;
+  tone_intensity?: ToneIntensity | null;
+  file_number?: number | null;
+  cliffhanger_ref_file?: number | null;
+  source_episode_id?: string | null;
   user_prompt: string;
   status: EpisodeStatus;
   title: string | null;

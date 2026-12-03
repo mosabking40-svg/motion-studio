@@ -359,7 +359,12 @@ async function synthesizeSceneWithBreaks(
   ffprobe,
   tmpDir,
   sceneId,
+  opts = {},
 ) {
+  const leadKeepMs = Number.isFinite(opts.leadKeepMs) ? opts.leadKeepMs : 35;
+  const finalTailPadMs = Number.isFinite(opts.finalTailPadMs)
+    ? opts.finalTailPadMs
+    : MIN_SENTENCE_TAIL_PAD_MS;
   // Support optional SSML <break/> tags while keeping single-utterance flow when only punctuation is used
   const tokens = spokenText.split(/(<break\s+[^>]*\/?>)/gi).filter(Boolean);
   const segWavFiles = [];
@@ -385,7 +390,7 @@ async function synthesizeSceneWithBreaks(
     if (!cleanSeg) continue;
 
     const hasMoreSpokenTokens = tokens.slice(i + 1).some((t) => sanitizeArabicForTts(t.trim()).length > 0);
-    const tailPadMs = hasMoreSpokenTokens ? 70 : MIN_SENTENCE_TAIL_PAD_MS;
+    const tailPadMs = hasMoreSpokenTokens ? 70 : finalTailPadMs;
 
     let segResult = null;
     let primaryErr = null;
@@ -426,8 +431,8 @@ async function synthesizeSceneWithBreaks(
     const firstWordStartMs = segResult.wordEvents[0]?.startMs ?? leadEndMs;
     const lastWordEndMs = segResult.wordEvents[segResult.wordEvents.length - 1]?.endMs ?? trailStartMs;
 
-    // Gentle leading trim (keep 35ms pre-roll), NEVER clip final consonant (preserve >=120ms tail)
-    const trimStartMs = Math.max(0, Math.min(leadEndMs, firstWordStartMs) - 35);
+    const segLeadKeep = i === 0 ? leadKeepMs : 35;
+    const trimStartMs = Math.max(0, Math.min(leadEndMs, firstWordStartMs) - segLeadKeep);
     const speechEndMs = Math.max(lastWordEndMs, trailStartMs);
     const targetEndMs = speechEndMs + tailPadMs;
     const trimEndMs = Math.min(rawDurMs, targetEndMs);
@@ -1057,6 +1062,9 @@ async function main() {
     const allWordTimings = [];
     let timelineCursorMs = 0;
     const isYoutube = script.platform === "youtube";
+    const isSeamlessLoop = Boolean(
+      script.seamless_loop || script.production_mode === "loop_shock_15s",
+    );
     let prevChapterTitle = "";
 
     for (let i = 0; i < script.scenes.length; i++) {
@@ -1097,6 +1105,7 @@ async function main() {
         `[generate-voice] Synthesizing ${scene.id} (${voice}, emotion=${scene.emotion || "default"}, rate=${sceneRate}, pitch=${scenePitch}${bumperMs ? `, bumper=${bumperMs}ms` : ""})...`,
       );
 
+      const isLastScene = i === script.scenes.length - 1;
       const { sceneWav: normWavPath, wordEvents: rawWords } =
         await synthesizeSceneWithBreaks(
           spokenText,
@@ -1107,6 +1116,12 @@ async function main() {
           ffprobe,
           tmpDir,
           scene.id,
+          isSeamlessLoop
+            ? {
+                leadKeepMs: i === 0 ? 8 : 25,
+                finalTailPadMs: isLastScene ? 22 : 65,
+              }
+            : {},
         );
 
       const sceneDurationMs = probeDurationMs(ffprobe, normWavPath);
@@ -1160,7 +1175,11 @@ async function main() {
       timelineCursorMs = sceneEndMs;
 
       const isLast = i === script.scenes.length - 1;
-      const gapMs = isLast ? FINAL_AUDIO_TAIL_PAD_MS : getSceneGapMs(scene, isLast);
+      const gapMs = isLast
+        ? isSeamlessLoop
+          ? 0
+          : FINAL_AUDIO_TAIL_PAD_MS
+        : getSceneGapMs(scene, isLast);
       if (gapMs > 0) {
         const gapWavPath = path.join(tmpDir, `${scene.id}-${isLast ? "tail" : "gap"}.wav`);
         createSilenceWav(gapWavPath, gapMs);
@@ -1253,10 +1272,11 @@ async function main() {
       totalMs: Math.round((totalFrames / FPS) * 1000),
       audioDurationMs,
       loopTailFrames: LOOP_TAIL_FRAMES,
-      outroSettleFrames: OUTRO_SETTLE_FRAMES,
-      outroFadeFrames: OUTRO_FADE_FRAMES,
+      outroSettleFrames: isSeamlessLoop ? 0 : OUTRO_SETTLE_FRAMES,
+      outroFadeFrames: isSeamlessLoop ? 0 : OUTRO_FADE_FRAMES,
       totalFrames,
       usedFallbackTimings,
+      ...(isSeamlessLoop ? { seamlessLoop: true } : {}),
       scenes: sceneTimings,
       words: allWordTimings,
     };

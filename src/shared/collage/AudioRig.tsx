@@ -108,10 +108,12 @@ export interface AudioRigProps {
   scenes: VideoSceneSpec[];
   timings: VideoTimings;
   enableAmbientDrone?: boolean;
+  seamlessLoop?: boolean;
 }
 
-const SFX_VOLUME_CAP = 0.25;
-const BASS_BOOM_VOLUME = 0.25;
+const SFX_VOLUME_CAP = 0.30;
+const ATHAR_STAMP_VOLUME = 0.28; // -11dB Pavlovian signature stamp at frame 0
+const BASS_BOOM_VOLUME = 0.16;
 const MICRO_SFX_LOW_VOL = 0.095; // ~-20.4dB
 const MICRO_SFX_MID_VOL = 0.115; // ~-18.8dB
 const MICRO_SFX_MAX_VOL = 0.125; // ~-18.0dB
@@ -189,6 +191,7 @@ export const AudioRig: React.FC<AudioRigProps> = ({
   scenes,
   timings,
   enableAmbientDrone = true,
+  seamlessLoop = false,
 }) => {
   const frame = useCurrentFrame();
   const { fps, durationInFrames, width, height } = useVideoConfig();
@@ -222,14 +225,18 @@ export const AudioRig: React.FC<AudioRigProps> = ({
   }, [timings.scenes, frame, transitionHalfWindow]);
 
   // Automatic voiceover ducking: ~0.085 under speech, rising subtly up to ~0.20 in transitions & pauses
+  const isSeamlessLoop = Boolean(seamlessLoop || timings.seamlessLoop);
   const isSpeakingFactor = Math.min(1, Math.max(0, (speechActivity - 0.025) / 0.18)) * (1 - 0.55 * transitionLift);
-  const outroFadeFrames = timings.outroFadeFrames ?? Math.round(0.5 * fps);
-  const outroAudioFade = interpolate(
-    frame,
-    [Math.max(0, durationInFrames - outroFadeFrames), durationInFrames],
-    [1, 0],
-    { extrapolateLeft: "clamp", extrapolateRight: "clamp" },
-  );
+  const outroFadeFrames = isSeamlessLoop ? 0 : (timings.outroFadeFrames ?? Math.round(0.5 * fps));
+  const outroAudioFade =
+    outroFadeFrames > 0
+      ? interpolate(
+          frame,
+          [Math.max(0, durationInFrames - outroFadeFrames), durationInFrames],
+          [1, 0],
+          { extrapolateLeft: "clamp", extrapolateRight: "clamp" },
+        )
+      : 1;
   const musicBedVolume =
     (MUSIC_BED_IDLE_MAX - isSpeakingFactor * (MUSIC_BED_IDLE_MAX - MUSIC_BED_DUCKED_MIN)) *
     outroAudioFade;
@@ -254,7 +261,11 @@ export const AudioRig: React.FC<AudioRigProps> = ({
         />
       ) : null}
 
-      {/* Pattern Interrupt 0.0s sub-bass impact */}
+      {/* Pavlovian 0.40s Signature Stamp at frame 0 + subtle opening sub-bass impact */}
+      <Sequence durationInFrames={Math.max(13, Math.round(0.45 * fps))} name="Pavlovian-Athar-Stamp">
+        <Audio src={staticFile("sfx/athar_stamp.wav")} volume={ATHAR_STAMP_VOLUME} />
+      </Sequence>
+
       <SfxTrigger
         cue="bass-boom"
         from={0}

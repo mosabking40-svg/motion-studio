@@ -125,6 +125,8 @@ def _infer_behavioral_role(scene: Dict[str, Any], idx: int, total: int) -> str:
         return "Concrete numerical/historical proof anchor"
     if tpl == "peak_quote":
         return "Peak-End Rule emotional spotlight statement"
+    if tpl == "pause_dossier":
+        return "Intentional visual friction Pause-Bait dossier card"
     if idx == total - 1 or "outro" in arch:
         return "Closing takeaway / binary cognitive dissonance debate question"
     if tpl == "practical" or "real-world" in arch or "practical" in arch:
@@ -258,6 +260,11 @@ def build_episode_dna(
         "actual_duration_sec": actual_sec,
         "word_count": int(total_words),
         "topic_summary": clean_ar(raw_dna.get("topic_summary") or script.get("title") or script.get("subtitle") or ""),
+        **({"file_number": int(script["file_number"])} if script.get("file_number") else {}),
+        **({"production_mode": str(script["production_mode"])} if script.get("production_mode") else {}),
+        **({"seamless_loop": bool(script.get("seamless_loop"))} if script.get("seamless_loop") is not None else {}),
+        **({"tone_intensity": str(script["tone_intensity"])} if script.get("tone_intensity") else {}),
+        **({"cliffhanger_ref_file": int(script["cliffhanger_ref_file"])} if script.get("cliffhanger_ref_file") else {}),
     }
 
 
@@ -301,6 +308,9 @@ def write_episode_workspace(
         "platform": str(script.get("platform") or "tiktok"),
         "theme": str(script.get("theme") or "power"),
         "title": str(script.get("title") or ""),
+        **({"file_number": int(script["file_number"])} if script.get("file_number") else {}),
+        **({"production_mode": str(script["production_mode"])} if script.get("production_mode") else {}),
+        **({"seamless_loop": bool(script.get("seamless_loop"))} if script.get("seamless_loop") is not None else {}),
         "episode_dna": dna,
         "timeline_count": len(timeline),
         "updated_at": int(time.time()),

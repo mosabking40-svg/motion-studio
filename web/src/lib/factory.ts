@@ -7,6 +7,9 @@ import type {
   ForensicDiagnosis,
   MediaCandidate,
   PerformanceTier,
+  ProductionMode,
+  ScriptJson,
+  ToneIntensity,
 } from "../types";
 
 const KNOWN_BOOK_SLUGS: Record<string, { slug: string; titleAr: string }> = {
@@ -493,4 +496,98 @@ export async function loadChannelPlaybookSafe(
     covered_topics_memory: covered,
     diagnosed_count: diagnosed.length,
   };
+}
+
+export function resolveFileNumber(ep: Episode): number | null {
+  const raw =
+    ep.file_number ??
+    ep.script_json?.file_number ??
+    ep.episode_dna?.file_number ??
+    ep.script_json?.episode_dna?.file_number ??
+    null;
+  return typeof raw === "number" && Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : null;
+}
+
+export function formatDossierBadge(fileNumber: number | null | undefined): string | null {
+  if (typeof fileNumber !== "number" || !Number.isFinite(fileNumber) || fileNumber <= 0) {
+    return null;
+  }
+  return `ملف #${String(Math.floor(fileNumber)).padStart(2, "0")}`;
+}
+
+export function resolveProductionMode(ep: Episode): ProductionMode {
+  const pm = ep.production_mode || ep.script_json?.production_mode;
+  if (pm === "loop_shock_15s" || pm === "standard_30s" || pm === "youtube_long") return pm;
+  if (ep.platform === "youtube") return "youtube_long";
+  return Number(ep.target_duration_sec || 30) <= 18 ? "loop_shock_15s" : "standard_30s";
+}
+
+export function computeNextFileNumber(episodes: Episode[]): number {
+  let maxNum = episodes.length;
+  for (const ep of episodes) {
+    const n = resolveFileNumber(ep);
+    if (n !== null && n > maxNum) maxNum = n;
+  }
+  return maxNum + 1;
+}
+
+export function needsPatternInterruptNudge(episodes: Episode[]): {
+  show: boolean;
+  streakCount: number;
+} {
+  const shorts = episodes.filter((ep) => ep.platform === "tiktok");
+  if (shorts.length < 4) return { show: false, streakCount: 0 };
+
+  let streakCount = 0;
+  for (const ep of shorts) {
+    if (resolveProductionMode(ep) === "loop_shock_15s") break;
+    streakCount += 1;
+  }
+  return { show: streakCount >= 4, streakCount };
+}
+
+export interface EpisodeInsertCore {
+  slug: string;
+  platform: "tiktok" | "youtube";
+  target_duration_sec: number;
+  user_prompt: string;
+  status: Episode["status"];
+  title?: string | null;
+  cover_headline?: string | null;
+  caption?: string | null;
+  pinned_comment?: string | null;
+  script_json: ScriptJson;
+  error_log?: string | null;
+}
+
+export interface EpisodeInsertGrowthExtras {
+  theme?: string | null;
+  book_slug?: string | null;
+  publish_kit?: Episode["publish_kit"];
+  episode_dna?: Episode["episode_dna"];
+  file_number?: number | null;
+  production_mode?: ProductionMode;
+  seamless_loop?: boolean;
+  tone_intensity?: ToneIntensity;
+  cliffhanger_ref_file?: number | null;
+  source_episode_id?: string | null;
+}
+
+export async function insertEpisodeWithGrowthFallback(
+  supabase: SupabaseClient,
+  core: EpisodeInsertCore,
+  extras: EpisodeInsertGrowthExtras,
+): Promise<Episode> {
+  const merged = { ...core, ...extras };
+  const first = await supabase.from("episodes").insert(merged).select("*").single();
+  if (!first.error && first.data) {
+    return first.data as Episode;
+  }
+
+  // Graceful fallback if optional Upgrade 003/004 columns haven't been migrated on live Supabase
+  const fallback = await supabase.from("episodes").insert(core).select("*").single();
+  if (fallback.error || !fallback.data) {
+    throw fallback.error || first.error || new Error("تعذر حفظ الحلقة في Supabase");
+  }
+  return fallback.data as Episode;
 }

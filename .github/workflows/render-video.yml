@@ -23,6 +23,7 @@ on:
           - analyze_analytics
           - run_forensic
           - clone_winner
+          - exploit_winner
       child_episode_ids:
         description: "Optional comma-separated placeholder UUIDs for extract_shorts"
         required: false
@@ -134,8 +135,8 @@ jobs:
             --error-log-file /tmp/pipeline-error.log
 
   forensic-analytics:
-    name: Forensic Analytics / Clone Winner (Fast)
-    if: github.event_name == 'workflow_dispatch' && (inputs.mode == 'analyze_analytics' || inputs.mode == 'run_forensic' || inputs.mode == 'clone_winner')
+    name: Forensic Analytics / Clone & Exploit Winner (Fast)
+    if: github.event_name == 'workflow_dispatch' && (inputs.mode == 'analyze_analytics' || inputs.mode == 'run_forensic' || inputs.mode == 'clone_winner' || inputs.mode == 'exploit_winner')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
@@ -152,7 +153,7 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Run Forensic / Vision / Clone Winner Engine
+      - name: Run Forensic / Vision / Clone / Exploit Winner Engine
         shell: bash
         run: |
           set -o pipefail
@@ -162,14 +163,37 @@ jobs:
               python scripts/forensic_engine.py extract --episode-file /tmp/episode.json --images "${{ inputs.child_episode_ids }}"
             elif [ "${{ inputs.mode }}" = "run_forensic" ]; then
               python scripts/forensic_engine.py diagnose --episode-file /tmp/episode.json
+            elif [ "${{ inputs.mode }}" = "exploit_winner" ]; then
+              EXPLOIT_SPEC="${{ inputs.child_episode_ids }}"
+              EXPLOIT_MODE="${EXPLOIT_SPEC%%:*}"
+              TARGET_EP_ID=""
+              if [[ "$EXPLOIT_SPEC" == *:* ]]; then TARGET_EP_ID="${EXPLOIT_SPEC#*:}"; fi
+              if [ -z "$EXPLOIT_MODE" ]; then EXPLOIT_MODE="remix"; fi
+              python scripts/forensic_engine.py exploit-winner --episode-file /tmp/episode.json --exploit-mode "${EXPLOIT_MODE}" --target-id "${TARGET_EP_ID}"
             else
               python scripts/forensic_engine.py clone-winner --episode-file /tmp/episode.json
             fi
           } 2>&1 | tee /tmp/pipeline-error.log
 
+      - name: Mark draft Exploit episode failed in Supabase on error
+        if: failure() && inputs.mode == 'exploit_winner' && contains(inputs.child_episode_ids, ':')
+        shell: bash
+        run: |
+          EXPLOIT_SPEC="${{ inputs.child_episode_ids }}"
+          TARGET_EP_ID="${EXPLOIT_SPEC#*:}"
+          if [ -n "$TARGET_EP_ID" ]; then
+            if [ ! -s /tmp/pipeline-error.log ]; then
+              echo "Exploit winner generation failed. See run ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" > /tmp/pipeline-error.log
+            fi
+            python scripts/supabase_sync.py update \
+              --episode-id "${TARGET_EP_ID}" \
+              --status failed \
+              --error-log-file /tmp/pipeline-error.log
+          fi
+
   render:
     name: Render Video Artifact
-    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.mode != 'generate_script_only' && inputs.mode != 'extract_shorts' && inputs.mode != 'analyze_analytics' && inputs.mode != 'run_forensic' && inputs.mode != 'clone_winner')
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.mode != 'generate_script_only' && inputs.mode != 'extract_shorts' && inputs.mode != 'analyze_analytics' && inputs.mode != 'run_forensic' && inputs.mode != 'clone_winner' && inputs.mode != 'exploit_winner')
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:

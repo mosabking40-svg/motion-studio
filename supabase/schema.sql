@@ -28,6 +28,12 @@ create table if not exists public.episodes (
   forensic_diagnosis jsonb,
   performance_tier text,
   composite_score numeric,
+  file_number integer,
+  production_mode text default 'standard_30s',
+  seamless_loop boolean default false,
+  tone_intensity text default 'sharp',
+  cliffhanger_ref_file integer,
+  source_episode_id uuid,
   actual_duration_sec numeric,
   error_log text,
   created_at timestamptz not null default now()
@@ -44,6 +50,12 @@ alter table public.episodes add column if not exists timeline_map jsonb;
 alter table public.episodes add column if not exists forensic_diagnosis jsonb;
 alter table public.episodes add column if not exists performance_tier text;
 alter table public.episodes add column if not exists composite_score numeric;
+alter table public.episodes add column if not exists file_number integer;
+alter table public.episodes add column if not exists production_mode text default 'standard_30s';
+alter table public.episodes add column if not exists seamless_loop boolean default false;
+alter table public.episodes add column if not exists tone_intensity text default 'sharp';
+alter table public.episodes add column if not exists cliffhanger_ref_file integer;
+alter table public.episodes add column if not exists source_episode_id uuid;
 
 create index if not exists idx_episodes_created_at
   on public.episodes (created_at desc);

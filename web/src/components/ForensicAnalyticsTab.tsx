@@ -6,15 +6,20 @@ import {
   CheckCircle2,
   Clock,
   CopyPlus,
+  Flame,
+  Link2,
   Loader2,
+  MonitorPlay,
   Sparkles,
   TrendingUp,
   UploadCloud,
 } from "lucide-react";
 import {
   fetchEpisodeSnapshotsSafe,
+  formatDossierBadge,
   isHighPerformingEpisode,
   resolveEpisodeDiagnosis,
+  resolveFileNumber,
   saveEpisodeAnalyticsAndDiagnosis,
   uploadEpisodeAssetOrFallback,
 } from "../lib/factory";
@@ -25,6 +30,7 @@ import type {
   ClonedWinnerIdea,
   Episode,
   EpisodeAnalyticsSnapshot,
+  ExploitMode,
   ForensicDiagnosis,
   TimelineMapEntry,
 } from "../types";
@@ -34,6 +40,7 @@ interface ForensicAnalyticsTabProps {
   allEpisodes: Episode[];
   playbook: ChannelPlaybook | null;
   cloningWinner: boolean;
+  exploitingMode?: ExploitMode | null;
   onRefreshEpisodes: () => Promise<void>;
   onTriggerWorkflowFallback: (
     mode: "analyze_analytics" | "run_forensic" | "clone_winner",
@@ -42,6 +49,7 @@ interface ForensicAnalyticsTabProps {
   ) => Promise<void>;
   onCloneWinnerEdge: (episode: Episode) => Promise<ClonedWinnerIdea[] | null>;
   onStartIdeaProduction: (idea: ClonedWinnerIdea) => Promise<void>;
+  onExploitWinner?: (episode: Episode, mode: ExploitMode) => Promise<void>;
 }
 
 const SCORE_PILLAR_LABELS: Array<{
@@ -59,10 +67,12 @@ export const ForensicAnalyticsTab: React.FC<ForensicAnalyticsTabProps> = ({
   allEpisodes,
   playbook,
   cloningWinner,
+  exploitingMode = null,
   onRefreshEpisodes,
   onTriggerWorkflowFallback,
   onCloneWinnerEdge,
   onStartIdeaProduction,
+  onExploitWinner,
 }) => {
   const [snapshotHours, setSnapshotHours] = useState<number>(24);
   const [uploadedScreenshots, setUploadedScreenshots] = useState<string[]>([]);
@@ -676,6 +686,71 @@ export const ForensicAnalyticsTab: React.FC<ForensicAnalyticsTabProps> = ({
                   </button>
                 </div>
               ))}
+            </div>
+          ) : null}
+
+          {onExploitWinner ? (
+            <div className="pt-4 border-t border-white/15 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-sm font-bold text-[#F3EFE6] flex items-center gap-2">
+                  <Flame className="w-4 h-4 text-[#B91C1C]" />
+                  <span>استنزاف الفائز (Outlier Exploitation — 3 أسلحة متقدمة)</span>
+                </div>
+                <span className="text-[11px] text-[#A3A3A3]">
+                  ولّد مسودة جديدة جاهزة للمراجعة بنقرة واحدة
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                {[
+                  {
+                    mode: "remix" as const,
+                    title: "إعادة تدوير بزاوية أشرس (Remix)",
+                    desc: "نفس القاعدة الفائزة بـ Hook أشرس وسيناريو جديد لنشرها بعد 14–21 يوماً.",
+                    icon: <Flame className="w-4 h-4 text-[#B91C1C]" />,
+                    badge: "نفس المدة • حاد",
+                  },
+                  {
+                    mode: "part2" as const,
+                    title: "الجزء الثاني / الوجه الآخر (Part 2)",
+                    desc: `الوجه المظلم والاستثناء الخطير مرتبط تلقائياً بـ ${formatDossierBadge(resolveFileNumber(episode)) || "الملف الأصلي"}.`,
+                    icon: <Link2 className="w-4 h-4 text-[#C99A2E]" />,
+                    badge: "ربط تسلسلي لزيادة المشاهدات",
+                  },
+                  {
+                    mode: "promote_youtube" as const,
+                    title: "ترقية لحلقة يوتيوب 5 دقائق",
+                    desc: "توسيع هذا الفائز إلى فيلم 16:9 من 6–7 فصول (~700 كلمة عربية).",
+                    icon: <MonitorPlay className="w-4 h-4 text-[#C99A2E]" />,
+                    badge: "16:9 • 5 دقائق",
+                  },
+                ].map((weapon) => {
+                  const isBusy = exploitingMode === weapon.mode;
+                  const anyBusy = exploitingMode !== null;
+                  return (
+                    <button
+                      key={weapon.mode}
+                      type="button"
+                      disabled={anyBusy}
+                      onClick={() => void onExploitWinner(episode, weapon.mode)}
+                      className="p-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 hover:border-[#C99A2E] text-right flex flex-col justify-between gap-2.5 transition cursor-pointer disabled:opacity-50"
+                    >
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-[#F3EFE6]">
+                            {isBusy ? <Loader2 className="w-4 h-4 animate-spin text-[#C99A2E]" /> : weapon.icon}
+                            <span>{weapon.title}</span>
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-[#A3A3A3] leading-relaxed">{weapon.desc}</p>
+                      </div>
+                      <span className="self-start px-2 py-0.5 rounded bg-[#C99A2E]/15 border border-[#C99A2E]/40 text-[10px] font-bold text-[#C99A2E]">
+                        {isBusy ? "جاري التوليد..." : weapon.badge}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           ) : null}
         </div>

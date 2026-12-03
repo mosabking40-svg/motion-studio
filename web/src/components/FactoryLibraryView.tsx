@@ -1,7 +1,14 @@
 import React, { useMemo, useState } from "react";
-import { BookOpen, FolderOpen, MonitorPlay, PlusCircle, Smartphone, Trash2 } from "lucide-react";
+import { BookOpen, FolderOpen, Infinity as InfinityIcon, MonitorPlay, PlusCircle, Smartphone, Sparkles, Trash2 } from "lucide-react";
 import { formatDurationAr } from "../lib/arabic";
-import { getPerformanceBadge, groupEpisodesByBookFolder } from "../lib/factory";
+import {
+  formatDossierBadge,
+  getPerformanceBadge,
+  groupEpisodesByBookFolder,
+  needsPatternInterruptNudge,
+  resolveFileNumber,
+  resolveProductionMode,
+} from "../lib/factory";
 import type { Episode, EpisodeStatus, Platform } from "../types";
 
 const STATUS_BADGE: Record<EpisodeStatus, { label: string; cls: string }> = {
@@ -32,6 +39,7 @@ interface FactoryLibraryViewProps {
   onSelectEpisode: (episode: Episode) => void;
   onDeleteEpisode: (id: string, e: React.MouseEvent) => void;
   onCreateNew: () => void;
+  onCreateLoopShock?: () => void;
 }
 
 export const FactoryLibraryView: React.FC<FactoryLibraryViewProps> = ({
@@ -39,6 +47,7 @@ export const FactoryLibraryView: React.FC<FactoryLibraryViewProps> = ({
   onSelectEpisode,
   onDeleteEpisode,
   onCreateNew,
+  onCreateLoopShock,
 }) => {
   const [platformFilter, setPlatformFilter] = useState<"all" | Platform>("all");
 
@@ -52,8 +61,32 @@ export const FactoryLibraryView: React.FC<FactoryLibraryViewProps> = ({
     [filteredEpisodes],
   );
 
+  const nudge = useMemo(() => needsPatternInterruptNudge(episodes), [episodes]);
+
   return (
     <div className="space-y-6">
+      {nudge.show && onCreateLoopShock ? (
+        <div className="bg-gradient-to-l from-[#B91C1C]/25 via-[#141311] to-[#C99A2E]/20 border border-[#C99A2E]/60 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-lg">
+          <div className="space-y-1">
+            <div className="text-sm sm:text-base font-extrabold text-[#F3EFE6] flex items-center gap-2">
+              <Sparkles className="w-4 h-4 text-[#C99A2E]" />
+              <span>حان وقت كسر النمط: ولّد فيديو «صدمة 15 ثانية» لرفع الوصول</span>
+            </div>
+            <p className="text-xs text-[#F3EFE6]/75">
+              نشرت آخر {nudge.streakCount} مقاطع بالنمط القياسي — خوارزميات الشورتس تكافئ كسر النمط بحلقة لانهائية خاطفة الآن.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onCreateLoopShock}
+            className="h-10 px-4 rounded-xl bg-[#C99A2E] hover:bg-[#d8a735] text-[#0A0A0A] font-extrabold text-xs sm:text-sm inline-flex items-center justify-center gap-1.5 shrink-0 cursor-pointer"
+          >
+            <InfinityIcon className="w-4 h-4" />
+            <span>أنشئ صدمة 15 ثانية الآن</span>
+          </button>
+        </div>
+      ) : null}
+
       {/* Factory Header + Platform Filter Pills */}
       <div className="bg-[#141311] border border-[#C99A2E]/30 rounded-2xl p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4">
         <div className="space-y-1">
@@ -141,6 +174,11 @@ export const FactoryLibraryView: React.FC<FactoryLibraryViewProps> = ({
                 {folder.episodes.map((ep) => {
                   const st = STATUS_BADGE[ep.status] || STATUS_BADGE.drafting;
                   const perf = getPerformanceBadge(ep);
+                  const dossierTag = formatDossierBadge(resolveFileNumber(ep));
+                  const prodMode = resolveProductionMode(ep);
+                  const isLoop = Boolean(
+                    prodMode === "loop_shock_15s" || ep.seamless_loop || ep.script_json?.seamless_loop,
+                  );
                   const thumb =
                     ep.cover_a_url ||
                     ep.script_json?.covers?.coverAUrl ||
@@ -156,6 +194,11 @@ export const FactoryLibraryView: React.FC<FactoryLibraryViewProps> = ({
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div className="flex flex-wrap gap-1.5">
+                          {dossierTag ? (
+                            <span className="px-2 py-0.5 rounded-md text-[11px] font-bold bg-[#B91C1C]/20 text-[#F3EFE6] border border-[#B91C1C]/50">
+                              {dossierTag}
+                            </span>
+                          ) : null}
                           <span className={`px-2 py-0.5 rounded-md text-[11px] font-bold border ${st.cls}`}>
                             {st.label}
                           </span>
@@ -201,7 +244,18 @@ export const FactoryLibraryView: React.FC<FactoryLibraryViewProps> = ({
                           ) : (
                             <Smartphone className="w-3.5 h-3.5 text-[#C99A2E]" />
                           )}
-                          <span>{ep.platform === "youtube" ? "يوتيوب 16:9" : "تيك توك 9:16"}</span>
+                          <span>
+                            {ep.platform === "youtube"
+                              ? "يوتيوب 16:9"
+                              : prodMode === "loop_shock_15s"
+                                ? "صدمة 15ث"
+                                : "تيك توك 9:16"}
+                          </span>
+                          {isLoop ? (
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#C99A2E]/15 text-[#C99A2E] border border-[#C99A2E]/35">
+                              حلقة ∞
+                            </span>
+                          ) : null}
                         </span>
                         <span>
                           {formatDurationAr(ep.actual_duration_sec || ep.target_duration_sec)}

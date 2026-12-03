@@ -908,7 +908,7 @@ export const PeakQuoteScene: React.FC<BehavioralTemplateProps> = ({
                 />
               </div>
             ) : (
-              <WordPopCaptionStage
+            <WordPopCaptionStage
                 displayText={scene.displayText}
                 sceneWords={sceneWords}
                 wordTimings={scene.word_timings}
@@ -921,6 +921,311 @@ export const PeakQuoteScene: React.FC<BehavioralTemplateProps> = ({
               />
             )
           ) : null}
+        </SafeZoneBox>
+      }
+    />
+  );
+};
+
+/**
+ * Template 4 (`pause_dossier` Pause-Bait Classified Sheet):
+ * Engineered to trigger Pause & Rewind behavior: renders 4-5 rapid numbered Arabic micro-clues
+ * + a high-contrast crimson handwritten margin note while narration reads only 1-2 aloud.
+ */
+export const PauseDossierScene: React.FC<BehavioralTemplateProps> = ({
+  scene,
+  sceneStartFrame,
+  sceneDurationFrames,
+  sceneWords,
+  resolvedAssets,
+  driftX = 0,
+  driftY = 0,
+}) => {
+  const frame = useCurrentFrame();
+  const { fps, width, height } = useVideoConfig();
+  const isLandscape = width > height;
+  const theme = useTheme();
+
+  const cardEnter = spring({
+    frame,
+    fps,
+    config: { damping: 14, stiffness: 195, mass: 0.78 },
+  });
+
+  const stampFrame = Math.max(0, frame - Math.round(0.12 * fps));
+  const stampPop = spring({
+    frame: stampFrame,
+    fps,
+    config: { damping: 11, stiffness: 260, mass: 0.65 },
+  });
+
+  const rawItems =
+    scene.dossier_items && scene.dossier_items.length > 0
+      ? scene.dossier_items
+      : scene.steps && scene.steps.length > 0
+        ? scene.steps
+        : [
+            stripDiacritics(scene.hookHeadline || scene.secondaryText || "العلامة الأولى في لغة الجسد"),
+            "التناقض الصامت بين النبرة والفعل",
+            "اختبار ردة فعلك في اللحظة الحرجة",
+            "إخفاء النية الحقيقية خلف اللطف الزائد",
+          ];
+  const clues = rawItems.slice(0, 5).map((item) => stripDiacritics(item)).filter(Boolean);
+  const sheetTitle = stripDiacritics(
+    scene.hookHeadline || scene.secondaryText || `${clues.length} علامات سرية — أوقف الشاشة للقراءة`,
+  );
+  const stampLabel = stripDiacritics(scene.stampText || "ملف سري — إيقاف مؤقت");
+  const marginNote = stripDiacritics(
+    scene.margin_note || "ملاحظة هامشية: النقطة الرابعة وحدها تكشف 90% من المتلاعبين.",
+  );
+
+  return (
+    <ParallaxStage
+      driftX={driftX}
+      driftY={driftY}
+      sceneDurationFrames={sceneDurationFrames}
+      backgroundBlurPx={resolvedAssets.backdrop ? 3.2 : 0}
+      background={
+        <EditorialBackdrop
+          src={resolvedAssets.backdrop}
+          spotlightColor={theme.spotlightPrimary}
+          spotlightY="38%"
+          gridOpacity={0.055}
+        />
+      }
+      midground={
+        <AbsoluteFill style={{ pointerEvents: "none" }}>
+          <TornParchmentLayer
+            top={isLandscape ? 110 : 210}
+            height={isLandscape ? 780 : 1060}
+            rotate="-1.2deg"
+            opacity={0.08}
+            accentColor={theme.crimson}
+          />
+        </AbsoluteFill>
+      }
+      foreground={
+        <SafeZoneBox
+          style={{
+            justifyContent: isLandscape ? "space-between" : "flex-start",
+            paddingTop: isLandscape ? 18 : 54,
+            paddingBottom: isLandscape ? 58 : 26,
+            gap: isLandscape ? 16 : 18,
+          }}
+        >
+          {/* Classified Archival Dossier Sheet */}
+          <div
+            dir="rtl"
+            lang="ar"
+            style={{
+              position: "relative",
+              width: "100%",
+              maxWidth: isLandscape ? 1420 : 840,
+              backgroundColor: "rgba(243, 239, 230, 0.96)",
+              border: `3px solid ${theme.ink}`,
+              borderRight: `12px solid ${theme.crimson}`,
+              borderRadius: 10,
+              padding: isLandscape ? "24px 30px" : "24px 24px 32px",
+              boxShadow: "0 28px 66px rgba(0,0,0,0.86)",
+              display: "flex",
+              flexDirection: "column",
+              gap: isLandscape ? 12 : 14,
+              opacity: Math.min(1, cardEnter * 1.4),
+              translate: `0px ${((1 - cardEnter) * 28).toFixed(1)}px`,
+            }}
+          >
+            <KraftPaperTape
+              width={126}
+              height={32}
+              rotate={-12}
+              delayFrames={1}
+              style={{ top: -15, right: 26 }}
+            />
+
+            {/* Header Row: Title + Red Classified Stamp */}
+            <div
+              style={{
+                display: "flex",
+                flexWrap: "wrap",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 12,
+                borderBottom: `2px solid rgba(20,19,17,0.16)`,
+                paddingBottom: 10,
+              }}
+            >
+              <div
+                style={{
+                  fontFamily: ARABIC_FONT_FAMILIES.display,
+                  fontSize: isLandscape ? 36 : 38,
+                  fontWeight: 800,
+                  color: theme.ink,
+                  lineHeight: 1.28,
+                }}
+              >
+                {sheetTitle}
+              </div>
+
+              <div
+                style={{
+                  padding: "6px 14px",
+                  borderRadius: 4,
+                  border: `3px solid ${theme.crimson}`,
+                  color: theme.crimson,
+                  fontFamily: ARABIC_FONT_FAMILIES.body,
+                  fontSize: isLandscape ? 20 : 21,
+                  fontWeight: 800,
+                  backgroundColor: "rgba(185, 28, 28, 0.08)",
+                  rotate: "-4deg",
+                  scale: `${(1.38 - stampPop * 0.38).toFixed(3)}`,
+                  opacity: stampPop,
+                  flexShrink: 0,
+                }}
+              >
+                {stampLabel}
+              </div>
+            </div>
+
+            {/* 4-5 Rapid Micro-Clues Grid (Designed to Invite Pause/Rewind) */}
+            <div
+              style={{
+                display: "grid",
+                gridTemplateColumns: isLandscape ? "repeat(2, minmax(0, 1fr))" : "1fr",
+                gap: isLandscape ? 10 : 9,
+              }}
+            >
+              {clues.map((clue, idx) => {
+                const itemDelay = Math.round(idx * Math.max(1.5, fps * 0.07));
+                const itemSpring = spring({
+                  frame: Math.max(0, frame - itemDelay),
+                  fps,
+                  config: { damping: 15, stiffness: 240, mass: 0.7 },
+                });
+                return (
+                  <div
+                    key={idx}
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 12,
+                      padding: isLandscape ? "10px 14px" : "10px 14px",
+                      borderRadius: 8,
+                      backgroundColor: idx === clues.length - 1 ? "rgba(185, 28, 28, 0.1)" : "rgba(20, 19, 17, 0.06)",
+                      borderRight: `4px solid ${idx === clues.length - 1 ? theme.crimson : theme.gold}`,
+                      opacity: itemSpring,
+                      translate: `${((1 - itemSpring) * 18).toFixed(1)}px 0px`,
+                    }}
+                  >
+                    <span
+                      dir="ltr"
+                      style={{
+                        width: 30,
+                        height: 30,
+                        borderRadius: "50%",
+                        backgroundColor: idx === clues.length - 1 ? theme.crimson : theme.ink,
+                        color: theme.parchment,
+                        fontFamily: ARABIC_FONT_FAMILIES.body,
+                        fontSize: 17,
+                        fontWeight: 800,
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        flexShrink: 0,
+                      }}
+                    >
+                      {String(idx + 1).padStart(2, "0")}
+                    </span>
+                    <span
+                      style={{
+                        fontFamily: ARABIC_FONT_FAMILIES.body,
+                        fontSize: isLandscape ? 23 : 25,
+                        fontWeight: 700,
+                        color: theme.ink,
+                        lineHeight: 1.35,
+                      }}
+                    >
+                      {clue}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Bold Crimson Stamped Margin Note */}
+            {marginNote ? (
+              <div
+                style={{
+                  alignSelf: "flex-end",
+                  marginTop: 4,
+                  padding: "8px 16px",
+                  borderRadius: 6,
+                  backgroundColor: theme.crimson,
+                  color: "#FFFFFF",
+                  fontFamily: ARABIC_FONT_FAMILIES.body,
+                  fontSize: isLandscape ? 21 : 22,
+                  fontWeight: 800,
+                  rotate: "-1.5deg",
+                  boxShadow: "0 8px 20px rgba(185,28,28,0.38)",
+                }}
+              >
+                ✍️ {marginNote}
+              </div>
+            ) : null}
+          </div>
+
+          {!isLandscape && resolvedAssets.heroCutout ? (
+            <div style={{ marginTop: 4 }}>
+              <PaperCutout
+                src={resolvedAssets.heroCutout}
+                motif={resolvedAssets.heroMotif || "eye"}
+                sceneDurationFrames={sceneDurationFrames}
+                showTape
+                delayFrames={2}
+                rotation={-1.5}
+                maxWidth={270}
+                maxHeight={230}
+                shadowDepth="medium"
+              />
+            </div>
+          ) : null}
+
+          {isLandscape ? (
+            <div
+              style={{
+                width: "100%",
+                padding: "10px 24px",
+                borderRadius: 8,
+                backgroundColor: "rgba(10, 10, 10, 0.84)",
+                borderRight: `4px solid ${theme.gold}`,
+              }}
+            >
+              <LiveWordHighlighter
+                displayText={scene.displayText}
+                sceneWords={sceneWords}
+                wordTimings={scene.word_timings}
+                sceneId={scene.id}
+                sceneStartFrame={sceneStartFrame}
+                sceneDurationFrames={sceneDurationFrames}
+                highlightWords={scene.highlightWords}
+                fontRole="body"
+                fontSize={40}
+                maxWidth={1500}
+                surface="dark"
+              />
+            </div>
+          ) : (
+            <WordPopCaptionStage
+              displayText={scene.displayText}
+              sceneWords={sceneWords}
+              wordTimings={scene.word_timings}
+              sceneId={scene.id}
+              sceneStartFrame={sceneStartFrame}
+              sceneDurationFrames={sceneDurationFrames}
+              highlightWords={scene.highlightWords}
+              fontRole="body"
+              fontSize={52}
+            />
+          )}
         </SafeZoneBox>
       }
     />

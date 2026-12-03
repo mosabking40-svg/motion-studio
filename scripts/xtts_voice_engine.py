@@ -415,20 +415,22 @@ def clean_segment_with_ffmpeg(
     in_wav: str,
     out_wav: str,
     sample_rate: int,
+    lead_silence_sec: float = 0.025,
+    tail_pad_sec: float = 0.035,
 ) -> None:
     """
     Compresses internal XTTS dead gaps (0.3s-0.7s -> <=0.13s) and trims leading/trailing
     silence cleanly, then applies smooth post-synthesis atempo=1.18 pacing with 12ms
-    edge fades and a 35ms tail buffer so final Arabic letters never clip.
+    edge fades and configurable edge padding.
     """
     clean_filter = ",".join(
         [
-            "silenceremove=start_periods=1:start_threshold=-36dB:start_silence=0.025:stop_periods=-1:stop_duration=0.13:stop_threshold=-34dB",
+            f"silenceremove=start_periods=1:start_threshold=-36dB:start_silence={lead_silence_sec:.3f}:stop_periods=-1:stop_duration=0.13:stop_threshold=-34dB",
             "areverse",
-            "silenceremove=start_periods=1:start_duration=0.02:start_threshold=-38dB:start_silence=0.035",
+            f"silenceremove=start_periods=1:start_duration=0.02:start_threshold=-38dB:start_silence={tail_pad_sec:.3f}",
             "areverse",
             "atempo=1.18",
-            "apad=pad_dur=0.035",
+            f"apad=pad_dur={tail_pad_sec:.3f}",
             "afade=t=in:st=0:d=0.012",
             "areverse",
             "afade=t=in:st=0:d=0.012",
@@ -581,6 +583,9 @@ def synthesize_xtts_scenes(
     cursor_ms = 0
     crossfade_ms = 30
     is_youtube = str(script.get("platform") or "").strip().lower() == "youtube"
+    is_seamless_loop = bool(
+        script.get("seamless_loop") or script.get("production_mode") == "loop_shock_15s"
+    )
     prev_chapter_title = ""
 
     for idx, scene in enumerate(scenes):
@@ -633,7 +638,13 @@ def synthesize_xtts_scenes(
                 raise RuntimeError(f"Sample rate mismatch across clauses: {sr} vs {sample_rate}")
 
             clean_segment_with_ffmpeg(
-                ffmpeg_bin, ffprobe_bin, raw_clause_wav, clean_clause_wav, sample_rate
+                ffmpeg_bin,
+                ffprobe_bin,
+                raw_clause_wav,
+                clean_clause_wav,
+                sample_rate,
+                lead_silence_sec=0.006 if (is_seamless_loop and idx == 0 and c_idx == 0) else 0.025,
+                tail_pad_sec=0.012 if (is_seamless_loop and idx == len(scenes) - 1 and c_idx == len(clauses) - 1) else 0.035,
             )
             clause_wavs.append(clean_clause_wav)
 
@@ -655,8 +666,8 @@ def synthesize_xtts_scenes(
             parts = [lead_bumper, speech_audio, np.zeros(pad_samples, dtype=np.float32)] if lead_bumper is not None else [speech_audio, np.zeros(pad_samples, dtype=np.float32)]
             slot_audio = np.concatenate(parts)
         else:
-            # Append 180ms on top of ~35ms edge buffer -> ~215ms end tail so last word is never clipped
-            settle_samples = int(round(0.180 * sr))
+            # Trim dead tail on seamless loop vs ~215ms broadcast settle tail
+            settle_samples = int(round((0.018 if is_seamless_loop else 0.180) * sr))
             parts = [lead_bumper, speech_audio, np.zeros(settle_samples, dtype=np.float32)] if lead_bumper is not None else [speech_audio, np.zeros(settle_samples, dtype=np.float32)]
             slot_audio = np.concatenate(parts)
 
@@ -980,11 +991,12 @@ def build_timings_json(
     scenes: List[Dict[str, Any]],
     scene_windows: List[Dict[str, Any]],
     whisper_words: List[Dict[str, Any]],
+    is_seamless_loop: bool = False,
 ) -> Dict[str, Any]:
-    outro_settle_frames = int(round(0.20 * fps))  # 6 frames (200ms)
-    outro_fade_frames = max(3, int(round(0.15 * fps)))  # 4-5 frames quick crisp fade inside tail
-    # XTTS voice.mp3 already includes the crisp 200ms end tail, so loopTailFrames adds 0 extra frames
-    loop_tail_frames = 0 if has_embedded_settle_tail else outro_settle_frames
+    outro_settle_frames = 0 if is_seamless_loop else int(round(0.20 * fps))  # 6 frames (200ms)
+    outro_fade_frames = 0 if is_seamless_loop else max(3, int(round(0.15 * fps)))  # 4-5 frames crisp fade inside tail
+    # XTTS voice.mp3 already includes its end tail, so loopTailFrames adds 0 extra frames
+    loop_tail_frames = 0 if (has_embedded_settle_tail or is_seamless_loop) else outro_settle_frames
 
     audio_frames = int(math.ceil((audio_duration_ms / 1000.0) * fps))
     total_frames = audio_frames + loop_tail_frames
@@ -1090,6 +1102,7 @@ def build_timings_json(
         "outroFadeFrames": outro_fade_frames,
         "totalFrames": total_frames,
         "usedFallbackTimings": used_fallback,
+        **({"seamlessLoop": True} if is_seamless_loop else {}),
         "scenes": scene_timings,
         "words": all_word_timings,
     }
@@ -1153,6 +1166,9 @@ def main() -> None:
         ).strip()
         whisper_words = transcribe_whisper_words(args.out_audio, full_display_prompt)
 
+        is_seamless_loop = bool(
+            script.get("seamless_loop") or script.get("production_mode") == "loop_shock_15s"
+        )
         timings = build_timings_json(
             slug=slug,
             voice_label=voice_label,
@@ -1162,6 +1178,7 @@ def main() -> None:
             scenes=scenes,
             scene_windows=scene_windows,
             whisper_words=whisper_words,
+            is_seamless_loop=is_seamless_loop,
         )
 
     out_timings_path = Path(args.out_timings)

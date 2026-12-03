@@ -196,7 +196,22 @@ def cmd_update(args: argparse.Namespace) -> None:
         for key in ("title", "cover_headline", "caption", "pinned_comment", "script_json"):
             if key in meta and meta[key] is not None:
                 payload[key] = meta[key]
-        for key in ("theme", "publish_kit", "book_slug", "episode_dna", "timeline_map", "forensic_diagnosis", "performance_tier", "composite_score"):
+        for key in (
+            "theme",
+            "publish_kit",
+            "book_slug",
+            "episode_dna",
+            "timeline_map",
+            "forensic_diagnosis",
+            "performance_tier",
+            "composite_score",
+            "file_number",
+            "production_mode",
+            "seamless_loop",
+            "tone_intensity",
+            "cliffhanger_ref_file",
+            "source_episode_id",
+        ):
             if meta.get(key) is not None:
                 optional_fields[key] = meta[key]
 
@@ -243,7 +258,19 @@ def cmd_save_shorts(args: argparse.Namespace) -> None:
             "error_log": None,
         }
         optional_fields: Dict[str, Any] = {}
-        for opt_k in ("theme", "publish_kit", "book_slug", "episode_dna", "timeline_map"):
+        for opt_k in (
+            "theme",
+            "publish_kit",
+            "book_slug",
+            "episode_dna",
+            "timeline_map",
+            "file_number",
+            "production_mode",
+            "seamless_loop",
+            "tone_intensity",
+            "cliffhanger_ref_file",
+            "source_episode_id",
+        ):
             if short.get(opt_k) is not None:
                 optional_fields[opt_k] = short[opt_k]
 
@@ -292,6 +319,10 @@ def cmd_upload(args: argparse.Namespace) -> None:
         "status": "completed",
         "error_log": None,
     }
+
+    script_obj: Optional[Dict[str, Any]] = None
+    if args.script and Path(args.script).is_file():
+        script_obj = json.loads(Path(args.script).read_text(encoding="utf-8"))
 
     if args.video_url:
         patch_payload["video_url"] = args.video_url.strip()
@@ -376,7 +407,17 @@ def cmd_upload(args: argparse.Namespace) -> None:
     elif isinstance(script_obj, dict) and script_obj.get("theme"):
         optional_fields["theme"] = str(script_obj["theme"]).strip()
     if isinstance(script_obj, dict):
-        for opt_k in ("publish_kit", "episode_dna", "timeline_map"):
+        for opt_k in (
+            "publish_kit",
+            "episode_dna",
+            "timeline_map",
+            "file_number",
+            "production_mode",
+            "seamless_loop",
+            "tone_intensity",
+            "cliffhanger_ref_file",
+            "source_episode_id",
+        ):
             if script_obj.get(opt_k) is not None:
                 optional_fields[opt_k] = script_obj[opt_k]
 
