@@ -5,6 +5,7 @@ import { createNoise2D } from "simplex-noise";
 import { BRAND_CONFIG } from "../../config/brand";
 import { RedThreadConnector } from "./RedThreadConnector";
 import { SceneRenderer, resolveSceneAssetPaths } from "./SceneArchetypes";
+import { useTheme } from "./ThemeContext";
 import { YoutubeWidescreenScene } from "./YoutubeWidescreenScene";
 import type { DeskPosition, VideoSceneSpec, VideoTimings } from "./types";
 
@@ -16,8 +17,6 @@ const AUTO_DESK_PRESETS: DeskPosition[] = [
   { x: 1450, y: 2950, rotation: 2.2, scale: 1.0 },
   { x: 2900, y: 2700, rotation: -1.8, scale: 1.02 },
 ];
-
-const CHARCOAL_PAPER_BASE = "#141311";
 
 export const getSceneDeskPositions = (
   scenes: VideoSceneSpec[],
@@ -199,6 +198,7 @@ export interface InfiniteDeskCameraProps {
   slug: string;
   scenes: VideoSceneSpec[];
   timings: VideoTimings;
+  bookCoverPath?: string;
 }
 
 /**
@@ -209,10 +209,13 @@ export const InfiniteDeskCamera: React.FC<InfiniteDeskCameraProps> = ({
   slug,
   scenes,
   timings,
+  bookCoverPath,
 }) => {
   const frame = useCurrentFrame();
   const { fps, width, height, durationInFrames } = useVideoConfig();
   const isLandscape = width > height;
+  const theme = useTheme();
+  const deskBg = theme.surface;
 
   const nodes = useMemo(
     () => getSceneDeskPositions(scenes, isLandscape),
@@ -307,7 +310,7 @@ export const InfiniteDeskCamera: React.FC<InfiniteDeskCameraProps> = ({
   const deskContent = (
     <AbsoluteFill
       style={{
-        backgroundColor: CHARCOAL_PAPER_BASE,
+        backgroundColor: deskBg,
         overflow: "hidden",
       }}
     >
@@ -315,7 +318,7 @@ export const InfiniteDeskCamera: React.FC<InfiniteDeskCameraProps> = ({
       {velocity > 1.5 ? (
         <AbsoluteFill
           style={{
-            backgroundColor: CHARCOAL_PAPER_BASE,
+            backgroundColor: deskBg,
             backgroundImage: [
               "radial-gradient(circle at 50% 45%, rgba(234,179,8,0.10) 0%, rgba(243,239,230,0.04) 42%, transparent 74%)",
               "linear-gradient(rgba(243,239,230,0.07) 1px, transparent 1px)",
@@ -349,7 +352,11 @@ export const InfiniteDeskCamera: React.FC<InfiniteDeskCameraProps> = ({
           const pos = nodes[idx];
           const timing = sceneTimings[idx];
           const sceneWords = timings.words.filter((w) => w.sceneId === scene.id);
-          const resolvedAssets = resolveSceneAssetPaths(slug, scene);
+          const effectiveScene =
+            !scene.word_timings && timing?.word_timings
+              ? { ...scene, word_timings: timing.word_timings }
+              : scene;
+          const resolvedAssets = resolveSceneAssetPaths(slug, effectiveScene, bookCoverPath);
           const isLastScene = idx === scenes.length - 1;
           const windowPad = Math.max(12, Math.round(0.45 * fps));
 
@@ -389,7 +396,7 @@ export const InfiniteDeskCamera: React.FC<InfiniteDeskCameraProps> = ({
                 scale: `${1 / (pos.scale ?? 1)}`,
                 overflow: "hidden",
                 border: "1.5px solid rgba(201,154,46,0.22)",
-                backgroundColor: CHARCOAL_PAPER_BASE,
+                backgroundColor: deskBg,
               }}
             >
               <Sequence
@@ -401,7 +408,7 @@ export const InfiniteDeskCamera: React.FC<InfiniteDeskCameraProps> = ({
                 {isLandscape ? (
                   <YoutubeWidescreenScene
                     slug={slug}
-                    scene={scene}
+                    scene={effectiveScene}
                     sceneIndex={idx}
                     sceneStartFrame={sequenceFrom}
                     sceneDurationFrames={sceneDuration}
@@ -416,7 +423,7 @@ export const InfiniteDeskCamera: React.FC<InfiniteDeskCameraProps> = ({
                 ) : (
                   <SceneRenderer
                     slug={slug}
-                    scene={scene}
+                    scene={effectiveScene}
                     sceneIndex={idx}
                     sceneStartFrame={sequenceFrom}
                     sceneDurationFrames={sceneDuration}

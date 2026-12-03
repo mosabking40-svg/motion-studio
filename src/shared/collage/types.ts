@@ -1,4 +1,9 @@
+import type { ThemeId } from "../../config/themes";
+
 export type PlatformType = "tiktok" | "youtube";
+export type { ThemeId };
+
+export type SceneTemplateName = "comparison" | "stat_timeline" | "peak_quote";
 
 export type SceneEmotion =
   | "hook"
@@ -42,7 +47,8 @@ export type SceneArchetypeName =
   | "RealWorldCardScene"
   | "HookCardScene"
   | "TwistCardScene"
-  | "SignatureOutroScene";
+  | "SignatureOutroScene"
+  | SceneTemplateName;
 
 export type MicroBeatKind =
   | "stamp"
@@ -82,9 +88,42 @@ export interface SceneAssetSpec {
   prompt: string;
   type: "cutout" | "backdrop";
   filename?: string;
+  localPath?: string;
+  isRealPhoto?: boolean;
+  isBookCover?: boolean;
   motif?: string;
   tint?: "obsidian" | "gold" | "crimson" | "parchment" | "monochrome";
   bottomFeather?: boolean;
+}
+
+export interface ComparisonData {
+  sideALabel: string;
+  sideAText?: string;
+  sideAMotif?: string;
+  sideAQueryEn?: string;
+  sideAMediaPath?: string;
+  sideBLabel: string;
+  sideBText?: string;
+  sideBMotif?: string;
+  sideBQueryEn?: string;
+  sideBMediaPath?: string;
+}
+
+export interface StatTimelineData {
+  value?: number;
+  from?: number;
+  prefix?: string;
+  suffix?: string;
+  unitLabel?: string;
+  isYear?: boolean;
+  timelineTicks?: string[];
+  subtitle?: string;
+}
+
+export interface WordTimingEntry {
+  text: string;
+  startMs: number;
+  endMs: number;
 }
 
 export interface DeskPosition {
@@ -154,6 +193,15 @@ export interface VideoSceneSpec {
   chapterTitle?: string;
   chapterNumber?: number;
   isChapterStart?: boolean;
+  template?: SceneTemplateName | string;
+  visual_search_query_en?: string;
+  mediaPath?: string;
+  bookCoverPath?: string;
+  book_title_en?: string;
+  author_en?: string;
+  comparisonData?: ComparisonData;
+  statData?: StatTimelineData;
+  word_timings?: WordTimingEntry[];
 }
 
 export interface ViralPostKit {
@@ -171,17 +219,30 @@ export interface VideoChapterSpec {
 export interface VideoScriptSpec {
   slug: string;
   platform?: PlatformType;
+  theme?: ThemeId;
   targetDurationSec?: number;
   title: string;
   coverHeadline?: string;
+  cover_a_headline?: string;
+  cover_b_headline?: string;
   subtitle?: string;
   voice?: string;
   voiceRate?: string;
   voicePitch?: string;
   coverPrompt?: string;
   coverAsset?: string;
+  coverAHeroPath?: string;
+  cover_search_query_en?: string;
+  book_title_ar?: string;
+  book_title_en?: string;
+  author_en?: string;
+  bookCoverPath?: string;
   chapters?: VideoChapterSpec[];
   postKit?: ViralPostKit;
+  covers?: {
+    coverAUrl?: string;
+    coverBUrl?: string;
+  };
   scenes: VideoSceneSpec[];
 }
 
@@ -202,6 +263,9 @@ export interface SceneTiming {
   endFrame: number;
   durationFrames: number;
   wordCount: number;
+  word_timings?: WordTimingEntry[];
+  bumperMs?: number;
+  bumperFrames?: number;
 }
 
 export interface VideoTimings {
@@ -222,6 +286,7 @@ export interface VideoTimings {
 export type UniversalVideoProps = {
   slug: string;
   platform?: PlatformType;
+  theme?: ThemeId;
   targetDurationSec?: number;
   script: VideoScriptSpec;
   timings: VideoTimings;
@@ -230,7 +295,12 @@ export type UniversalVideoProps = {
 export type CoverPosterProps = {
   slug: string;
   platform?: PlatformType;
+  theme?: ThemeId;
+  variant?: "A" | "B";
   coverHeadline?: string;
+  coverHeadlineA?: string;
+  coverHeadlineB?: string;
+  bookCoverPath?: string;
   script: VideoScriptSpec;
   heroImagePath?: string;
 };

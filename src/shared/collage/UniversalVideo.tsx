@@ -3,10 +3,13 @@ import { getAudioDurationInSeconds } from "@remotion/media-utils";
 import type { CalculateMetadataFunction } from "remotion";
 import { AbsoluteFill, interpolate, staticFile, useCurrentFrame, useVideoConfig } from "remotion";
 import { BRAND_CONFIG } from "../../config/brand";
+import { resolveTheme } from "../../config/themes";
 import { AudioRig, useVoiceEnergy } from "./AudioRig";
 import { FilmAtmosphere } from "./FilmAtmosphere";
 import { InfiniteDeskCamera } from "./InfiniteDeskCamera";
 import { ProgressWhisperBar } from "./ProgressWhisperBar";
+import { ThemeProvider } from "./ThemeContext";
+import { ChapterBumperOverlay, YoutubeChaptersBar } from "./YoutubeChaptersBar";
 import type { SceneTiming, UniversalVideoProps, VideoTimings } from "./types";
 
 /**
@@ -113,6 +116,7 @@ const buildScaledFallbackTimings = (
 export const UniversalVideo: React.FC<UniversalVideoProps> = ({
   slug,
   platform,
+  theme,
   targetDurationSec,
   script,
   timings,
@@ -121,17 +125,19 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
   const { fps, durationInFrames } = useVideoConfig();
   const voiceSrc = `assets/${slug}/voice.mp3`;
   const voiceEnergy = useVoiceEnergy(voiceSrc);
+  const resolvedThemeId = theme ?? script?.theme ?? "power";
+  const resolvedTheme = resolveTheme(resolvedThemeId);
 
   const effectiveTimings = useMemo(() => {
     if (timings && Array.isArray(timings.scenes) && timings.scenes.length > 0) {
       return timings;
     }
     return buildScaledFallbackTimings(
-      { slug, platform, targetDurationSec, script, timings },
+      { slug, platform, theme: resolvedThemeId, targetDurationSec, script, timings },
       durationInFrames,
       fps,
     );
-  }, [slug, platform, targetDurationSec, script, timings, durationInFrames, fps]);
+  }, [slug, platform, resolvedThemeId, targetDurationSec, script, timings, durationInFrames, fps]);
 
   const outroFadeFrames = effectiveTimings.outroFadeFrames ?? Math.round(0.5 * fps);
   const visualOutroTailFrames = Math.max(
@@ -146,39 +152,54 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
   );
 
   return (
-    <AbsoluteFill style={{ backgroundColor: BRAND_CONFIG.palette.obsidian }}>
-      <AudioRig
-        voiceSrc={voiceSrc}
-        scenes={script.scenes}
-        timings={effectiveTimings}
-        enableAmbientDrone
-      />
-
-      <InfiniteDeskCamera
-        slug={slug}
-        scenes={script.scenes}
-        timings={effectiveTimings}
-      />
-
-      <ProgressWhisperBar
-        sceneTimings={effectiveTimings.scenes}
-        totalScenes={script.scenes.length}
-        outroTailFrames={visualOutroTailFrames}
-        scenes={script.scenes}
-      />
-
-      <FilmAtmosphere voiceEnergy={voiceEnergy} />
-
-      {fadeOutAlpha > 0.001 ? (
-        <AbsoluteFill
-          style={{
-            backgroundColor: BRAND_CONFIG.palette.obsidian,
-            opacity: fadeOutAlpha,
-            pointerEvents: "none",
-            zIndex: 900,
-          }}
+    <ThemeProvider themeId={resolvedThemeId}>
+      <AbsoluteFill style={{ backgroundColor: resolvedTheme.obsidian }}>
+        <AudioRig
+          voiceSrc={voiceSrc}
+          scenes={script.scenes}
+          timings={effectiveTimings}
+          enableAmbientDrone
         />
-      ) : null}
-    </AbsoluteFill>
+
+        <InfiniteDeskCamera
+          slug={slug}
+          scenes={script.scenes}
+          timings={effectiveTimings}
+          bookCoverPath={script.bookCoverPath}
+        />
+
+        <ProgressWhisperBar
+          sceneTimings={effectiveTimings.scenes}
+          totalScenes={script.scenes.length}
+          outroTailFrames={visualOutroTailFrames}
+          scenes={script.scenes}
+        />
+
+        <YoutubeChaptersBar
+          scenes={script.scenes}
+          sceneTimings={effectiveTimings.scenes}
+          explicitChapters={script.chapters}
+        />
+
+        <ChapterBumperOverlay
+          scenes={script.scenes}
+          sceneTimings={effectiveTimings.scenes}
+          explicitChapters={script.chapters}
+        />
+
+        <FilmAtmosphere voiceEnergy={voiceEnergy} />
+
+        {fadeOutAlpha > 0.001 ? (
+          <AbsoluteFill
+            style={{
+              backgroundColor: resolvedTheme.obsidian,
+              opacity: fadeOutAlpha,
+              pointerEvents: "none",
+              zIndex: 900,
+            }}
+          />
+        ) : null}
+      </AbsoluteFill>
+    </ThemeProvider>
   );
 };

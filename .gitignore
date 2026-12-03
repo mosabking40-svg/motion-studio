@@ -6,3 +6,6 @@ dist
 # Ignore rendered video/image outputs from Git, but keep publishing kits (*-post.txt) for CI
 out/*
 !out/*-post.txt
+
+# Ignore ephemeral fetched media assets downloaded during cloud/local renders
+public/media/

@@ -1,0 +1,928 @@
+import React, { useMemo } from "react";
+import {
+  AbsoluteFill,
+  Easing,
+  interpolate,
+  spring,
+  useCurrentFrame,
+  useVideoConfig,
+} from "remotion";
+import {
+  ARABIC_FONT_FAMILIES,
+  LiveWordHighlighter,
+  WordPopCaptionStage,
+  normalizeArabicToken,
+} from "./ArabicKineticText";
+import { EditorialBackdrop, TornParchmentLayer } from "./EditorialBackdrop";
+import { KraftPaperTape, PaperCutout } from "./PaperCutout";
+import { ParallaxStage } from "./ParallaxStage";
+import { SafeZoneBox } from "./SafeZoneBox";
+import { useTheme } from "./ThemeContext";
+import type { VideoSceneSpec, WordTiming } from "./types";
+
+export interface BehavioralTemplateProps {
+  slug: string;
+  scene: VideoSceneSpec;
+  sceneIndex: number;
+  sceneStartFrame: number;
+  sceneDurationFrames: number;
+  sceneWords: WordTiming[];
+  driftX?: number;
+  driftY?: number;
+  resolvedAssets: {
+    heroCutout?: string;
+    backdrop?: string;
+    secondaryCutout?: string;
+    heroMotif?: string;
+    heroBottomFeather?: boolean;
+  };
+  chapterNumber?: number;
+  chapterTitle?: string;
+}
+
+const stripDiacritics = (text: string): string =>
+  (text || "")
+    .replace(/[\u064B-\u065F\u0670\u06D6-\u06ED\u0640]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+
+const extractFirstNumber = (text: string): number | null => {
+  const m = /\b(\d{1,5}(?:\.\d+)?)\b/.exec(text);
+  if (!m) return null;
+  const parsed = Number(m[1]);
+  return Number.isFinite(parsed) ? parsed : null;
+};
+
+/**
+ * Template 1: `comparison` (Split-Screen Orienting Response)
+ * Cleanly divides the frame into two contrasting halves (Side A vs. Side B)
+ * with opposing cutouts/motifs, contrasting theme surfaces, and safe-zone Word-Pop captions.
+ */
+export const ComparisonScene: React.FC<BehavioralTemplateProps> = ({
+  scene,
+  sceneStartFrame,
+  sceneDurationFrames,
+  sceneWords,
+  resolvedAssets,
+  driftX = 0,
+  driftY = 0,
+}) => {
+  const frame = useCurrentFrame();
+  const { fps, width, height } = useVideoConfig();
+  const isLandscape = width > height;
+  const theme = useTheme();
+
+  const enterA = spring({
+    frame,
+    fps,
+    config: { damping: 14, stiffness: 165, mass: 0.8 },
+  });
+  const enterB = spring({
+    frame: Math.max(0, frame - Math.round(0.25 * fps)),
+    fps,
+    config: { damping: 14, stiffness: 165, mass: 0.8 },
+  });
+  const vsPop = spring({
+    frame: Math.max(0, frame - Math.round(0.15 * fps)),
+    fps,
+    config: { damping: 11, stiffness: 220, mass: 0.7 },
+  });
+
+  const comp = scene.comparisonData;
+  const sideALabel = stripDiacritics(comp?.sideALabel || scene.strikeWord || "الوهم الشائع");
+  const sideAText = stripDiacritics(comp?.sideAText || (scene.steps?.[0] ?? ""));
+  const sideBLabel = stripDiacritics(comp?.sideBLabel || scene.secondaryText || "الحقيقة الخفية");
+  const sideBText = stripDiacritics(comp?.sideBText || (scene.steps?.[1] ?? ""));
+
+  const sideASrc = comp?.sideAMediaPath || resolvedAssets.heroCutout;
+  const sideBSrc = comp?.sideBMediaPath || resolvedAssets.secondaryCutout || resolvedAssets.heroCutout;
+  const sideAMotif = comp?.sideAMotif || resolvedAssets.heroMotif || "watch";
+  const sideBMotif = comp?.sideBMotif || "scale";
+
+  const timeSec = frame / Math.max(1, fps);
+  const floatA = Math.sin(timeSec * 2.0) * 5 * enterA;
+  const floatB = Math.cos(timeSec * 2.0) * 5 * enterB;
+
+  return (
+    <ParallaxStage
+      driftX={driftX}
+      driftY={driftY}
+      sceneDurationFrames={sceneDurationFrames}
+      backgroundBlurPx={resolvedAssets.backdrop ? 3.0 : 0}
+      background={
+        <EditorialBackdrop
+          src={resolvedAssets.backdrop}
+          spotlightColor={theme.spotlightPrimary}
+          spotlightY="44%"
+        />
+      }
+      midground={
+        <AbsoluteFill style={{ pointerEvents: "none" }}>
+          <TornParchmentLayer
+            top={isLandscape ? 160 : 280}
+            height={isLandscape ? 700 : 860}
+            rotate="-1.8deg"
+            opacity={0.09}
+            accentColor={theme.gold}
+          />
+        </AbsoluteFill>
+      }
+      foreground={
+        <SafeZoneBox
+          style={{
+            justifyContent: isLandscape ? "space-between" : "flex-start",
+            paddingTop: isLandscape ? 12 : 48,
+            paddingBottom: isLandscape ? 58 : 26,
+            gap: isLandscape ? 18 : 20,
+          }}
+        >
+          {/* Split-Screen Contrasting Halves */}
+          <div
+            dir="rtl"
+            lang="ar"
+            style={{
+              position: "relative",
+              width: "100%",
+              flex: isLandscape ? 1 : undefined,
+              height: isLandscape ? undefined : 1020,
+              display: "flex",
+              flexDirection: isLandscape ? "row" : "column",
+              alignItems: "stretch",
+              justifyContent: "center",
+              gap: isLandscape ? 24 : 22,
+            }}
+          >
+            {/* Side A: Dark Charcoal / Crimson Contrast */}
+            <div
+              style={{
+                flex: 1,
+                position: "relative",
+                backgroundColor: "rgba(18, 17, 15, 0.94)",
+                border: `2.5px solid ${theme.crimson}`,
+                borderRadius: 10,
+                padding: isLandscape ? "24px 26px" : "20px 24px",
+                boxShadow: "0 22px 48px rgba(0,0,0,0.72)",
+                display: "flex",
+                flexDirection: isLandscape ? "column" : "row",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 18,
+                opacity: enterA,
+                translate: isLandscape
+                  ? `${((1 - enterA) * 50).toFixed(1)}px 0px`
+                  : `0px ${((1 - enterA) * -32).toFixed(1)}px`,
+              }}
+            >
+              <div
+                style={{
+                  flex: 1,
+                  display: "flex",
+                  flexDirection: "column",
+                  alignItems: isLandscape ? "center" : "flex-start",
+                  textAlign: isLandscape ? "center" : "right",
+                  gap: 10,
+                }}
+              >
+                <span
+                  style={{
+                    padding: "5px 16px",
+                    borderRadius: 4,
+                    backgroundColor: theme.crimson,
+                    color: theme.parchment,
+                    fontFamily: ARABIC_FONT_FAMILIES.body,
+                    fontSize: isLandscape ? 22 : 24,
+                    fontWeight: 700,
+                  }}
+                >
+                  ✕ {sideALabel}
+                </span>
+                {sideAText ? (
+                  <div
+                    style={{
+                      fontFamily: ARABIC_FONT_FAMILIES.display,
+                      fontSize: isLandscape ? 32 : 34,
+                      fontWeight: 700,
+                      color: theme.parchment,
+                      lineHeight: 1.42,
+                    }}
+                  >
+                    {sideAText}
+                  </div>
+                ) : null}
+              </div>
+
+              <div
+                style={{
+                  translate: `0px ${floatA.toFixed(1)}px`,
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  flexShrink: 0,
+                }}
+              >
+                <PaperCutout
+                  src={sideASrc}
+                  motif={sideAMotif}
+                  sceneDurationFrames={sceneDurationFrames}
+                  showTape={false}
+                  delayFrames={0}
+                  rotation={-2}
+                  maxWidth={isLandscape ? 290 : 240}
+                  maxHeight={isLandscape ? 270 : 240}
+                  shadowDepth="medium"
+                />
+              </div>
+            </div>
+
+            {/* Central Contrasting VS Badge */}
+            <div
+              dir="ltr"
+              style={{
+                position: "absolute",
+                left: "50%",
+                top: "50%",
+                transform: `translate(-50%, -50%) scale(${vsPop.toFixed(3)})`,
+                width: 64,
+                height: 64,
+                borderRadius: "50%",
+                backgroundColor: theme.obsidian,
+                border: `3px solid ${theme.gold}`,
+                boxShadow: "0 10px 26px rgba(0,0,0,0.85)",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                fontFamily: ARABIC_FONT_FAMILIES.body,
+                fontSize: 22,
+                fontWeight: 700,
+                color: theme.gold,
+                zIndex: 35,
+                opacity: vsPop,
+              }}
+            >
+              VS
+            </div>
+
+            {/* Side B: Warm Parchment / Theme Accent Contrast */}
+            <div
+              style={{
+                flex: 1,
+                position: "relative",
+                backgroundColor: theme.parchment,
+                backgroundImage:
+                  "repeating-linear-gradient(0deg, rgba(20,20,20,0.05) 0px, rgba(20,20,20,0.05) 1px, transparent 1px, transparent 36px)",
+                border: `3px solid ${theme.gold}`,
+                borderRadius: 10,
+                padding: isLandscape ? "24px 26px" : "20px 24px",
+                boxShadow: `0 22px 48px rgba(0,0,0,0.72), 8px 8px 0px ${theme.gold}`,
+                display: "flex",
+                flexDirection: isLandscape ? "column" : "row",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 18,
+                opacity: enterB,
+                translate: isLandscape
+                  ? `${((1 - enterB) * -50).toFixed(1)}px 0px`
+                  : `0px ${((1 - enterB) * 32).toFixed(1)}px`,
+              }}
+            >
+              <KraftPaperTape
+                width={116}
+                height={30}
+                rotate={-7}
+                delayFrames={6}
+                style={{ top: -15, right: 24 }}
+              />
+
+              <div
+                style={{
+                  flex: 1,
+                  display: "flex",
+                  flexDirection: "column",
+                  alignItems: isLandscape ? "center" : "flex-start",
+                  textAlign: isLandscape ? "center" : "right",
+                  gap: 10,
+                }}
+              >
+                <span
+                  style={{
+                    padding: "5px 16px",
+                    borderRadius: 4,
+                    backgroundColor: theme.ink,
+                    color: theme.gold,
+                    fontFamily: ARABIC_FONT_FAMILIES.body,
+                    fontSize: isLandscape ? 22 : 24,
+                    fontWeight: 700,
+                  }}
+                >
+                  ✓ {sideBLabel}
+                </span>
+                {sideBText ? (
+                  <div
+                    style={{
+                      fontFamily: ARABIC_FONT_FAMILIES.display,
+                      fontSize: isLandscape ? 32 : 34,
+                      fontWeight: 700,
+                      color: theme.ink,
+                      lineHeight: 1.42,
+                    }}
+                  >
+                    {sideBText}
+                  </div>
+                ) : null}
+              </div>
+
+              <div
+                style={{
+                  translate: `0px ${floatB.toFixed(1)}px`,
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  flexShrink: 0,
+                }}
+              >
+                <PaperCutout
+                  src={sideBSrc}
+                  motif={sideBMotif}
+                  sceneDurationFrames={sceneDurationFrames}
+                  showTape={false}
+                  delayFrames={6}
+                  rotation={2}
+                  maxWidth={isLandscape ? 290 : 240}
+                  maxHeight={isLandscape ? 270 : 240}
+                  shadowDepth="medium"
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Captions */}
+          {isLandscape ? (
+            <div
+              style={{
+                width: "100%",
+                padding: "12px 24px",
+                borderRadius: 8,
+                backgroundColor: "rgba(10, 10, 10, 0.78)",
+                borderRight: `4px solid ${theme.gold}`,
+              }}
+            >
+              <LiveWordHighlighter
+                displayText={scene.displayText}
+                sceneWords={sceneWords}
+                wordTimings={scene.word_timings}
+                sceneId={scene.id}
+                sceneStartFrame={sceneStartFrame}
+                sceneDurationFrames={sceneDurationFrames}
+                highlightWords={scene.highlightWords}
+                fontRole="body"
+                fontSize={44}
+                maxWidth={1640}
+                surface="dark"
+              />
+            </div>
+          ) : (
+            <WordPopCaptionStage
+              displayText={scene.displayText}
+              sceneWords={sceneWords}
+              wordTimings={scene.word_timings}
+              sceneId={scene.id}
+              sceneStartFrame={sceneStartFrame}
+              sceneDurationFrames={sceneDurationFrames}
+              highlightWords={scene.highlightWords}
+              fontRole="body"
+              fontSize={54}
+            />
+          )}
+        </SafeZoneBox>
+      }
+    />
+  );
+};
+
+/**
+ * Template 2: `stat_timeline` (Animated Counter / Historical Year)
+ * Animates an oversized bold numeral metric or year (e.g., 1513 or 75%)
+ * with kinetic count-up + contextual Documentary Cutout + optional timeline ticks.
+ */
+export const StatTimelineScene: React.FC<BehavioralTemplateProps> = ({
+  scene,
+  sceneStartFrame,
+  sceneDurationFrames,
+  sceneWords,
+  resolvedAssets,
+  driftX = 0,
+  driftY = 0,
+}) => {
+  const frame = useCurrentFrame();
+  const { fps, width, height } = useVideoConfig();
+  const isLandscape = width > height;
+  const theme = useTheme();
+
+  const stat = scene.statData;
+  const ka = scene.kineticAccent;
+  const targetVal =
+    stat?.value ??
+    ka?.to ??
+    extractFirstNumber(scene.displayText) ??
+    75;
+  const startVal =
+    stat?.from ??
+    ka?.from ??
+    (targetVal >= 1000 ? Math.max(0, targetVal - 80) : 0);
+  const prefix = stat?.prefix ?? ka?.prefix ?? "";
+  const suffix = stat?.suffix ?? ka?.suffix ?? (targetVal <= 100 && !stat?.isYear ? "%" : "");
+  const unitLabel = stripDiacritics(
+    stat?.unitLabel || stat?.subtitle || ka?.label || scene.secondaryText || "مؤشر الأثر",
+  );
+  const ticks =
+    stat?.timelineTicks && stat.timelineTicks.length > 0
+      ? stat.timelineTicks
+      : ka?.ticks;
+
+  const enter = spring({
+    frame,
+    fps,
+    config: { damping: 14, stiffness: 155, mass: 0.85 },
+  });
+
+  const rollFrames = Math.max(22, Math.min(Math.round(sceneDurationFrames * 0.55), Math.round(1.9 * fps)));
+  const rollProgress = interpolate(frame, [4, 4 + rollFrames], [0, 1], {
+    extrapolateLeft: "clamp",
+    extrapolateRight: "clamp",
+    easing: Easing.out(Easing.cubic),
+  });
+  const currentNum = Math.round(startVal + (targetVal - startVal) * rollProgress);
+  const settleScale =
+    rollProgress >= 0.96
+      ? 1 + Math.sin(Math.min(Math.PI, (frame - (4 + rollFrames)) * 0.35)) * 0.045
+      : 1;
+
+  const lineProgress = interpolate(
+    frame,
+    [10, Math.max(30, Math.round(sceneDurationFrames * 0.72))],
+    [0, 1],
+    { extrapolateLeft: "clamp", extrapolateRight: "clamp", easing: Easing.out(Easing.quad) },
+  );
+
+  return (
+    <ParallaxStage
+      driftX={driftX}
+      driftY={driftY}
+      sceneDurationFrames={sceneDurationFrames}
+      backgroundBlurPx={resolvedAssets.backdrop ? 3.0 : 0}
+      background={
+        <EditorialBackdrop
+          src={resolvedAssets.backdrop}
+          spotlightColor={theme.spotlightSecondary}
+          spotlightY="38%"
+          gridOpacity={0.08}
+        />
+      }
+      midground={
+        <AbsoluteFill style={{ pointerEvents: "none" }}>
+          <TornParchmentLayer
+            top={isLandscape ? 140 : 250}
+            height={isLandscape ? 720 : 830}
+            rotate="2.1deg"
+            opacity={0.1}
+            accentColor={theme.crimson}
+          />
+        </AbsoluteFill>
+      }
+      foreground={
+        <SafeZoneBox
+          style={{
+            justifyContent: "flex-start",
+            paddingTop: isLandscape ? 18 : 48,
+            paddingBottom: isLandscape ? 60 : 26,
+          }}
+        >
+          <div
+            dir="rtl"
+            lang="ar"
+            style={{
+              width: "100%",
+              flex: isLandscape ? 1 : undefined,
+              height: isLandscape ? undefined : 1030,
+              display: "flex",
+              flexDirection: isLandscape ? "row" : "column",
+              alignItems: "center",
+              justifyContent: "center",
+              gap: isLandscape ? 48 : 28,
+            }}
+          >
+            {/* Stat / Year Counter Card */}
+            <div
+              style={{
+                flex: isLandscape ? 1 : undefined,
+                width: isLandscape ? undefined : "100%",
+                padding: isLandscape ? "36px 42px" : "28px 32px",
+                backgroundColor: "rgba(15, 15, 14, 0.92)",
+                border: `2.5px solid ${theme.gold}`,
+                borderRight: `10px solid ${theme.crimson}`,
+                borderRadius: 10,
+                boxShadow: `0 26px 56px rgba(0,0,0,0.82), 10px 10px 0px ${theme.crimson}`,
+                display: "flex",
+                flexDirection: "column",
+                alignItems: "center",
+                gap: 18,
+                opacity: enter,
+                translate: `0px ${((1 - enter) * 24).toFixed(1)}px`,
+              }}
+            >
+              <div
+                dir="ltr"
+                style={{
+                  fontFamily: ARABIC_FONT_FAMILIES.body,
+                  fontSize: isLandscape ? 128 : 118,
+                  fontWeight: 700,
+                  color: theme.gold,
+                  lineHeight: 1.0,
+                  fontVariantNumeric: "tabular-nums",
+                  textShadow: `0 8px 28px ${theme.activeWordGlow}`,
+                  scale: `${settleScale.toFixed(4)}`,
+                }}
+              >
+                {prefix}
+                {currentNum}
+                {suffix}
+              </div>
+
+              <div
+                style={{
+                  fontFamily: ARABIC_FONT_FAMILIES.display,
+                  fontSize: isLandscape ? 38 : 36,
+                  fontWeight: 700,
+                  color: theme.parchment,
+                  textAlign: "center",
+                  lineHeight: 1.38,
+                }}
+              >
+                {unitLabel}
+              </div>
+
+              {/* Progress / Timeline Ticks */}
+              {ticks && ticks.length > 0 ? (
+                <div style={{ width: "100%", paddingTop: 8 }}>
+                  <div
+                    style={{
+                      position: "relative",
+                      height: 4,
+                      backgroundColor: "rgba(255,255,255,0.16)",
+                      borderRadius: 99,
+                      marginBottom: 14,
+                    }}
+                  >
+                    <div
+                      style={{
+                        width: `${(lineProgress * 100).toFixed(1)}%`,
+                        height: "100%",
+                        backgroundColor: theme.crimson,
+                        borderRadius: 99,
+                        marginLeft: "auto",
+                      }}
+                    />
+                  </div>
+                  <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
+                    {ticks.map((tk, i) => {
+                      const threshold = ticks.length > 1 ? i / (ticks.length - 1) : 0;
+                      const active = lineProgress >= threshold - 0.04;
+                      return (
+                        <span
+                          key={i}
+                          style={{
+                            fontFamily: ARABIC_FONT_FAMILIES.body,
+                            fontSize: 21,
+                            fontWeight: active ? 700 : 500,
+                            color: active ? theme.gold : theme.muted,
+                          }}
+                        >
+                          {stripDiacritics(tk)}
+                        </span>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : (
+                <div
+                  style={{
+                    width: "82%",
+                    height: 6,
+                    backgroundColor: "rgba(255,255,255,0.14)",
+                    borderRadius: 99,
+                    overflow: "hidden",
+                  }}
+                >
+                  <div
+                    style={{
+                      width: `${(rollProgress * 100).toFixed(1)}%`,
+                      height: "100%",
+                      background: `linear-gradient(90deg, ${theme.crimson}, ${theme.gold})`,
+                      borderRadius: 99,
+                    }}
+                  />
+                </div>
+              )}
+            </div>
+
+            {/* Contextual Cutout */}
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                flexShrink: 0,
+              }}
+            >
+              <PaperCutout
+                src={resolvedAssets.heroCutout}
+                motif={resolvedAssets.heroMotif || "hourglass"}
+                sceneDurationFrames={sceneDurationFrames}
+                delayFrames={3}
+                rotation={-2}
+                maxWidth={isLandscape ? 430 : 390}
+                maxHeight={isLandscape ? 430 : 360}
+                bottomFeather={resolvedAssets.heroBottomFeather}
+                shadowDepth="high"
+              />
+            </div>
+          </div>
+
+          {isLandscape ? (
+            <div
+              style={{
+                width: "100%",
+                padding: "14px 24px",
+                borderRadius: 8,
+                backgroundColor: "rgba(10, 10, 10, 0.78)",
+                borderRight: `4px solid ${theme.gold}`,
+              }}
+            >
+              <LiveWordHighlighter
+                displayText={scene.displayText}
+                sceneWords={sceneWords}
+                wordTimings={scene.word_timings}
+                sceneId={scene.id}
+                sceneStartFrame={sceneStartFrame}
+                sceneDurationFrames={sceneDurationFrames}
+                highlightWords={scene.highlightWords}
+                fontRole="body"
+                fontSize={44}
+                maxWidth={1640}
+                surface="dark"
+              />
+            </div>
+          ) : (
+            <WordPopCaptionStage
+              displayText={scene.displayText}
+              sceneWords={sceneWords}
+              wordTimings={scene.word_timings}
+              sceneId={scene.id}
+              sceneStartFrame={sceneStartFrame}
+              sceneDurationFrames={sceneDurationFrames}
+              highlightWords={scene.highlightWords}
+              fontRole="body"
+              fontSize={54}
+            />
+          )}
+        </SafeZoneBox>
+      }
+    />
+  );
+};
+
+/**
+ * Template 3: `peak_quote` (Peak-End Full-Screen Spotlight Quote)
+ * Darkens the backdrop with dramatic pulsing spotlight vignette and animates one pivotal sentence
+ * in oversized bold Arabic typography with highlighted keywords.
+ */
+export const PeakQuoteScene: React.FC<BehavioralTemplateProps> = ({
+  scene,
+  sceneStartFrame,
+  sceneDurationFrames,
+  sceneWords,
+  resolvedAssets,
+  driftX = 0,
+  driftY = 0,
+}) => {
+  const frame = useCurrentFrame();
+  const { fps, width, height } = useVideoConfig();
+  const isLandscape = width > height;
+  const theme = useTheme();
+
+  const enter = spring({
+    frame,
+    fps,
+    config: { damping: 15, stiffness: 145, mass: 0.9 },
+  });
+  const timeSec = frame / Math.max(1, fps);
+  const vignettePulse = 0.24 + Math.sin(timeSec * 2.2) * 0.05;
+  const subtleZoom = interpolate(frame, [0, Math.max(30, sceneDurationFrames)], [1.0, 1.055], {
+    extrapolateLeft: "clamp",
+    extrapolateRight: "clamp",
+  });
+
+  const quoteSource = stripDiacritics(scene.quoteText || scene.displayText);
+  const displayClean = stripDiacritics(scene.displayText);
+  const quoteMatchesDisplay =
+    normalizeArabicToken(quoteSource) === normalizeArabicToken(displayClean) || !scene.quoteText;
+
+  const highlightSet = useMemo(() => {
+    const kws = [...(scene.highlightWords || []), ...(scene.highlightPhrase ? scene.highlightPhrase.split(/\s+/) : [])];
+    return new Set(kws.map(normalizeArabicToken).filter(Boolean));
+  }, [scene.highlightWords, scene.highlightPhrase]);
+
+  const quoteWords = useMemo(() => quoteSource.split(/\s+/).filter(Boolean), [quoteSource]);
+
+  return (
+    <ParallaxStage
+      driftX={driftX}
+      driftY={driftY}
+      sceneDurationFrames={sceneDurationFrames}
+      backgroundBlurPx={4}
+      background={
+        <AbsoluteFill style={{ backgroundColor: theme.obsidian }}>
+          {resolvedAssets.heroCutout || resolvedAssets.backdrop ? (
+            <PaperCutout
+              src={resolvedAssets.backdrop || resolvedAssets.heroCutout}
+              sceneDurationFrames={sceneDurationFrames}
+              showTape={false}
+              shadowDepth="low"
+              style={{ width: "100%", height: "100%", opacity: 0.18 }}
+              imgStyle={{ objectFit: "cover", filter: "grayscale(1) contrast(1.2)" }}
+            />
+          ) : null}
+          {/* Dramatic Darkened Spotlight Vignette */}
+          <AbsoluteFill
+            style={{
+              background: [
+                `radial-gradient(circle at 50% 44%, ${theme.spotlightPrimary.replace(/[\d.]+\)$/, `${vignettePulse.toFixed(2)})`)} 0%, rgba(5,5,5,0.88) 62%, ${theme.obsidian} 100%)`,
+              ].join(", "),
+            }}
+          />
+        </AbsoluteFill>
+      }
+      foreground={
+        <SafeZoneBox
+          style={{
+            justifyContent: "center",
+            paddingTop: isLandscape ? 32 : 40,
+            paddingBottom: isLandscape ? 64 : 220,
+          }}
+        >
+          <div
+            dir="rtl"
+            lang="ar"
+            style={{
+              maxWidth: isLandscape ? 1420 : 840,
+              width: "100%",
+              padding: isLandscape ? "48px 56px" : "42px 34px",
+              display: "flex",
+              flexDirection: "column",
+              alignItems: "center",
+              textAlign: "center",
+              gap: 28,
+              scale: `${subtleZoom.toFixed(4)}`,
+              opacity: Math.min(1, enter * 1.4),
+              translate: `0px ${((1 - enter) * 26).toFixed(1)}px`,
+            }}
+          >
+            {/* Ornamental Eyebrow */}
+            <div style={{ display: "inline-flex", alignItems: "center", gap: 14 }}>
+              <span style={{ width: 52, height: 2, backgroundColor: theme.gold, opacity: 0.7 }} />
+              <span
+                style={{
+                  fontFamily: ARABIC_FONT_FAMILIES.body,
+                  fontSize: isLandscape ? 24 : 26,
+                  fontWeight: 700,
+                  color: theme.gold,
+                }}
+              >
+                {stripDiacritics(scene.stampText || scene.dossierTag || "لحظة الحقيقة")}
+              </span>
+              <span style={{ width: 52, height: 2, backgroundColor: theme.gold, opacity: 0.7 }} />
+            </div>
+
+            {/* Oversized Bold Arabic Quote with Word-Pop / Highlighted Keywords */}
+            {quoteMatchesDisplay ? (
+              <LiveWordHighlighter
+                displayText={quoteSource}
+                sceneWords={sceneWords}
+                wordTimings={scene.word_timings}
+                sceneId={scene.id}
+                sceneStartFrame={sceneStartFrame}
+                sceneDurationFrames={sceneDurationFrames}
+                highlightWords={scene.highlightWords}
+                fontRole="display"
+                fontSize={isLandscape ? 68 : 66}
+                maxWidth={isLandscape ? 1320 : 820}
+                surface="dark"
+              />
+            ) : (
+              <div
+                style={{
+                  fontFamily: ARABIC_FONT_FAMILIES.display,
+                  fontSize: isLandscape ? 66 : 62,
+                  fontWeight: 700,
+                  lineHeight: 1.56,
+                  color: theme.parchment,
+                  display: "flex",
+                  flexWrap: "wrap",
+                  justifyContent: "center",
+                  gap: "10px 16px",
+                  textShadow: "0 8px 30px rgba(0,0,0,0.92)",
+                }}
+              >
+                {quoteWords.map((w, idx) => {
+                  const wordDelay = Math.round(idx * Math.max(2, (sceneDurationFrames * 0.4) / Math.max(1, quoteWords.length)));
+                  const wordSpring = spring({
+                    frame: Math.max(0, frame - wordDelay),
+                    fps,
+                    config: { damping: 14, stiffness: 190 },
+                  });
+                  const norm = normalizeArabicToken(w);
+                  const isKw = highlightSet.has(norm);
+                  return (
+                    <span
+                      key={idx}
+                      style={{
+                        display: "inline-block",
+                        color: isKw ? theme.activeWordDark : theme.parchment,
+                        borderBottom: isKw ? `4px solid ${theme.crimson}` : undefined,
+                        paddingBottom: isKw ? 2 : 0,
+                        opacity: wordSpring,
+                        scale: `${(0.92 + wordSpring * (isKw ? 0.12 : 0.08)).toFixed(3)}`,
+                      }}
+                    >
+                      {w}
+                    </span>
+                  );
+                })}
+              </div>
+            )}
+
+            {scene.authorName ? (
+              <div
+                style={{
+                  padding: "8px 26px",
+                  borderRadius: 999,
+                  backgroundColor: "rgba(255,255,255,0.06)",
+                  border: `1.5px solid ${theme.gold}`,
+                  fontFamily: ARABIC_FONT_FAMILIES.accent,
+                  fontSize: isLandscape ? 30 : 32,
+                  fontWeight: 700,
+                  color: theme.gold,
+                }}
+              >
+                — {stripDiacritics(scene.authorName)}
+              </div>
+            ) : null}
+          </div>
+
+          {!quoteMatchesDisplay ? (
+            isLandscape ? (
+              <div
+                style={{
+                  position: "absolute",
+                  bottom: 20,
+                  left: 40,
+                  right: 40,
+                  padding: "12px 24px",
+                  borderRadius: 8,
+                  backgroundColor: "rgba(10, 10, 10, 0.8)",
+                  borderRight: `4px solid ${theme.gold}`,
+                }}
+              >
+                <LiveWordHighlighter
+                  displayText={scene.displayText}
+                  sceneWords={sceneWords}
+                  wordTimings={scene.word_timings}
+                  sceneId={scene.id}
+                  sceneStartFrame={sceneStartFrame}
+                  sceneDurationFrames={sceneDurationFrames}
+                  highlightWords={scene.highlightWords}
+                  fontRole="body"
+                  fontSize={42}
+                  maxWidth={1500}
+                  surface="dark"
+                />
+              </div>
+            ) : (
+              <WordPopCaptionStage
+                displayText={scene.displayText}
+                sceneWords={sceneWords}
+                wordTimings={scene.word_timings}
+                sceneId={scene.id}
+                sceneStartFrame={sceneStartFrame}
+                sceneDurationFrames={sceneDurationFrames}
+                highlightWords={scene.highlightWords}
+                fontRole="body"
+                fontSize={52}
+              />
+            )
+          ) : null}
+        </SafeZoneBox>
+      }
+    />
+  );
+};

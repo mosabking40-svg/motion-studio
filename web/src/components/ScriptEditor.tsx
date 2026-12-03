@@ -192,7 +192,7 @@ export const ScriptEditor: React.FC<ScriptEditorProps> = ({
                       {String(idx + 1).padStart(2, "0")}
                     </span>
                     <span dir="ltr" className="text-xs text-[#A3A3A3] font-mono">
-                      {scene.archetype || "Scene"}
+                      {scene.template ? `${scene.template} (${scene.archetype || "Scene"})` : scene.archetype || "Scene"}
                     </span>
                     {scene.chapterTitle ? (
                       <span className="text-xs px-2 py-0.5 rounded bg-[#B91C1C]/20 text-[#F3EFE6] border border-[#B91C1C]/40">

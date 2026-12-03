@@ -52,10 +52,13 @@ function main() {
   const expectedWidth = platform === "youtube" ? 1920 : 1080;
   const expectedHeight = platform === "youtube" ? 1080 : 1920;
 
+  const requireAb = args.includes("--require-ab");
   const voicePath = path.join(root, "public", "assets", slug, "voice.mp3");
   const timingsPath = path.join(root, "src", "videos", slug, "timings.json");
   const mp4Path = path.join(root, "out", `${slug}.mp4`);
   const coverPath = path.join(root, "out", `${slug}-cover.png`);
+  const coverAPath = path.join(root, "out", "cover_a.png");
+  const coverBPath = path.join(root, "out", "cover_b.png");
   const postPath = path.join(root, "out", `${slug}-post.txt`);
 
   const checks = [];
@@ -118,7 +121,7 @@ function main() {
     detail: mp4Detail,
   });
 
-  // 4. out/<slug>-cover.png > 20KB
+  // 4. out/<slug>-cover.png > 20KB (+ cover_a.png & cover_b.png when --require-ab)
   const coverSize = fs.existsSync(coverPath) ? fs.statSync(coverPath).size : 0;
   checks.push({
     name: "cover_poster",
@@ -126,6 +129,23 @@ function main() {
     passed: coverSize > 20 * 1024,
     detail: coverSize > 0 ? `${coverSize} bytes` : "missing",
   });
+
+  if (requireAb || fs.existsSync(coverAPath) || fs.existsSync(coverBPath)) {
+    const coverASize = fs.existsSync(coverAPath) ? fs.statSync(coverAPath).size : 0;
+    const coverBSize = fs.existsSync(coverBPath) ? fs.statSync(coverBPath).size : 0;
+    checks.push({
+      name: "cover_a_poster",
+      path: coverAPath,
+      passed: coverASize > 20 * 1024,
+      detail: coverASize > 0 ? `${coverASize} bytes` : "missing",
+    });
+    checks.push({
+      name: "cover_b_poster",
+      path: coverBPath,
+      passed: coverBSize > 20 * 1024,
+      detail: coverBSize > 0 ? `${coverBSize} bytes` : "missing",
+    });
+  }
 
   // 5. out/<slug>-post.txt non-empty with Caption, Hashtags, and Pinned Comment
   let postPassed = false;

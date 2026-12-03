@@ -11,14 +11,15 @@ import rough from "roughjs";
 import { BRAND_CONFIG } from "../../config/brand";
 import {
   ARABIC_FONT_FAMILIES,
-  LiveWordHighlighter,
+  WordPopCaptionStage,
   findPhraseFrameSpan,
   normalizeArabicToken,
 } from "./ArabicKineticText";
-import { PaperCutout } from "./PaperCutout";
+import { BookCoverFrame, KraftPaperTape, PaperCutout } from "./PaperCutout";
 import { ParallaxStage } from "./ParallaxStage";
 import { RoughAnnotation } from "./RoughAnnotation";
 import { SafeZoneBox } from "./SafeZoneBox";
+import { useTheme } from "./ThemeContext";
 import type { SceneTemplateProps } from "./SceneArchetypes";
 import {
   EditorialBackdrop,
@@ -26,51 +27,10 @@ import {
   resolveHeroCutoutAnnotation,
 } from "./SceneArchetypes";
 
-/**
- * Realistic translucent kraft masking tape strip for pinned cards and book covers.
- */
-export const KraftPaperTape: React.FC<{
-  width?: number;
-  height?: number;
-  rotate?: number;
-  delayFrames?: number;
-  style?: React.CSSProperties;
-}> = ({ width = 136, height = 38, rotate = -14, delayFrames = 2, style }) => {
-  const frame = useCurrentFrame();
-  const { fps } = useVideoConfig();
-  const press = spring({
-    frame: Math.max(0, frame - delayFrames),
-    fps,
-    config: { damping: 14, stiffness: 190, mass: 0.7 },
-  });
-
-  return (
-    <div
-      style={{
-        position: "absolute",
-        width,
-        height,
-        rotate: `${rotate}deg`,
-        backgroundColor: "rgba(206, 174, 122, 0.86)",
-        backgroundImage:
-          "repeating-linear-gradient(90deg, rgba(255,248,232,0.14) 0px, rgba(255,248,232,0.14) 2px, transparent 2px, transparent 6px), linear-gradient(180deg, rgba(255,255,255,0.22), rgba(145,112,68,0.18))",
-        clipPath:
-          "polygon(2% 0%, 98% 2%, 96% 18%, 100% 34%, 97% 52%, 100% 70%, 96% 86%, 99% 100%, 2% 98%, 4% 82%, 0% 64%, 3% 46%, 0% 26%, 4% 12%)",
-        boxShadow: "0 4px 10px rgba(0,0,0,0.34)",
-        borderTop: "1px solid rgba(255,248,232,0.35)",
-        borderBottom: "1px solid rgba(110,82,42,0.3)",
-        opacity: Math.min(0.92, press),
-        scale: `${(1.18 - press * 0.18).toFixed(4)}`,
-        pointerEvents: "none",
-        zIndex: 25,
-        ...style,
-      }}
-    />
-  );
-};
+export { KraftPaperTape };
 
 /**
- * Distressed crimson ink rubber-stamp badge with kinetic thud overshoot.
+ * Distressed ink rubber-stamp badge with kinetic thud overshoot.
  */
 export const InkStampBadge: React.FC<{
   text: string;
@@ -83,12 +43,14 @@ export const InkStampBadge: React.FC<{
   text,
   triggerFrame,
   rotate = -7,
-  color = BRAND_CONFIG.palette.crimson,
+  color,
   fontSize = 30,
   style,
 }) => {
     const frame = useCurrentFrame();
     const { fps } = useVideoConfig();
+    const theme = useTheme();
+    const stampColor = color ?? theme.crimson;
 
     const slam = spring({
       frame: Math.max(0, frame - triggerFrame),
@@ -112,7 +74,7 @@ export const InkStampBadge: React.FC<{
           alignItems: "center",
           justifyContent: "center",
           padding: "8px 24px",
-          border: `3.5px solid ${color}`,
+          border: `3.5px solid ${stampColor}`,
           borderRadius: 6,
           backgroundColor: "rgba(243, 239, 230, 0.94)",
           boxShadow: `inset 0 0 0 2px rgba(185, 28, 28, 0.28), 0 8px 20px rgba(0,0,0,0.38)`,
@@ -128,7 +90,7 @@ export const InkStampBadge: React.FC<{
             fontFamily: ARABIC_FONT_FAMILIES.body,
             fontSize,
             fontWeight: 700,
-            color,
+            color: stampColor,
             lineHeight: 1.32,
             wordSpacing: "0.06em",
           }}
@@ -140,7 +102,7 @@ export const InkStampBadge: React.FC<{
   };
 
 /**
- * Hand-drawn crimson ink connector linking author portrait card directly to torn book-page quote card.
+ * Hand-drawn ink connector linking author portrait card directly to torn book-page quote card.
  */
 const AnimatedInkConnector: React.FC<{
   startFrame: number;
@@ -149,9 +111,11 @@ const AnimatedInkConnector: React.FC<{
 }> = ({
   startFrame,
   durationFrames = 16,
-  color = BRAND_CONFIG.palette.crimson,
+  color,
 }) => {
     const frame = useCurrentFrame();
+    const theme = useTheme();
+    const inkColor = color ?? theme.crimson;
     const progress = interpolate(
       frame,
       [startFrame, startFrame + Math.max(6, durationFrames)],
@@ -169,7 +133,7 @@ const AnimatedInkConnector: React.FC<{
           seed: 404,
           roughness: 1.15,
           bowing: 1.5,
-          stroke: color,
+          stroke: inkColor,
           strokeWidth: 5.5,
           disableMultiStroke: true,
         },
@@ -181,17 +145,17 @@ const AnimatedInkConnector: React.FC<{
           [435, 62],
           [400, 96],
         ],
-        { seed: 404, stroke: color, strokeWidth: 5.5, disableMultiStroke: true },
+        { seed: 404, stroke: inkColor, strokeWidth: 5.5, disableMultiStroke: true },
       );
       const arrowLeft = gen.line(400, 96, 384, 79, {
         seed: 405,
-        stroke: color,
+        stroke: inkColor,
         strokeWidth: 5,
         disableMultiStroke: true,
       });
       const arrowRight = gen.line(400, 96, 417, 81, {
         seed: 406,
-        stroke: color,
+        stroke: inkColor,
         strokeWidth: 5,
         disableMultiStroke: true,
       });
@@ -199,7 +163,7 @@ const AnimatedInkConnector: React.FC<{
         main: gen.toPaths(curve),
         tips: [...gen.toPaths(arrowLeft), ...gen.toPaths(arrowRight)],
       };
-    }, [color]);
+    }, [inkColor]);
 
     return (
       <svg
@@ -215,7 +179,7 @@ const AnimatedInkConnector: React.FC<{
         }}
       >
         {progress > 0.02 ? (
-          <circle cx={520} cy={4} r={7} fill={color} opacity={0.95} />
+          <circle cx={520} cy={4} r={7} fill={inkColor} opacity={0.95} />
         ) : null}
         {pathInfos.main.map((p, idx) => {
           const done = progress >= 0.995;
@@ -225,7 +189,7 @@ const AnimatedInkConnector: React.FC<{
               d={p.d}
               pathLength={1}
               fill="none"
-              stroke={color}
+              stroke={inkColor}
               strokeWidth={5.5}
               strokeLinecap="round"
               strokeDasharray={done ? undefined : "1 1"}
@@ -243,7 +207,7 @@ const AnimatedInkConnector: React.FC<{
                 d={p.d}
                 pathLength={1}
                 fill="none"
-                stroke={color}
+                stroke={inkColor}
                 strokeWidth={5}
                 strokeLinecap="round"
                 strokeDasharray={done ? undefined : "1 1"}
@@ -258,31 +222,19 @@ const AnimatedInkConnector: React.FC<{
 
 /**
  * Consistent 9:16 vertical framing helper inside SafeZoneBox (1080x1920, top=150, bottom=300):
- * - Hero card band occupies ~21%–66% height (`top: 235, bottom: 335` inside SafeZoneBox -> y = 385..1285px)
- * - Rolling captions sit crisply below at ~72%–77% height (`top: 1215, height: 155` -> y = 1365..1520px)
+ * - Hero card band occupies ~20%–63% height (`top: 190, bottom: 325` inside SafeZoneBox -> y = 340..1295px)
+ * - Word-Pop captions sit lifted cleanly in safe zone above TikTok/Reels/Shorts bottom descriptions & right-side buttons
  */
 const HERO_CARD_STAGE_STYLE: React.CSSProperties = {
   position: "absolute",
-  top: 215,
-  bottom: 335,
+  top: 190,
+  bottom: 325,
   left: 0,
   right: 0,
   display: "flex",
   flexDirection: "column",
   alignItems: "center",
   justifyContent: "center",
-};
-
-const CAPTION_STAGE_STYLE: React.CSSProperties = {
-  position: "absolute",
-  top: 1175,
-  height: 235,
-  left: 0,
-  right: 0,
-  display: "flex",
-  alignItems: "center",
-  justifyContent: "center",
-  padding: "4px 10px",
 };
 
 const ARABIC_CHAR_RE = /[\u0600-\u06FF]/;
@@ -331,7 +283,7 @@ const resolveArabicBookTitle = (scene: SceneTemplateProps["scene"]): string => {
 
 /** Renders Arabic lines while keeping ASCII numbers/Latin formulas inside dir="ltr" spans. */
 const renderArabicSafeText = (text: string): React.ReactNode => {
-  const parts = text.split(/([A-Za-z0-9]+(?:[:.%→x\-][A-Za-z0-9]+)*)/g);
+  const parts = text.split(/([A-Za-z0-9]+(?:[:.%→x-][A-Za-z0-9]+)*)/g);
   return parts.map((part, idx) =>
     /^[A-Za-z0-9]/.test(part) ? (
       <span key={idx} dir="ltr" style={{ display: "inline-block" }}>
@@ -454,52 +406,52 @@ const AnimatedHighlighterSweep: React.FC<{
 }) => {
     const frame = useCurrentFrame();
     const { fps } = useVideoConfig();
-    const { palette } = BRAND_CONFIG;
+    const palette = useTheme();
 
-  const sweepProgress = interpolate(
-    frame,
-    [startFrame, Math.max(startFrame + 10, endFrame)],
-    [0, 1],
-    {
-      extrapolateLeft: "clamp",
-      extrapolateRight: "clamp",
-      easing: Easing.out(Easing.cubic),
-    },
-  );
+    const sweepProgress = interpolate(
+      frame,
+      [startFrame, Math.max(startFrame + 10, endFrame)],
+      [0, 1],
+      {
+        extrapolateLeft: "clamp",
+        extrapolateRight: "clamp",
+        easing: Easing.out(Easing.cubic),
+      },
+    );
 
-  const { parsedBullets, quoteFontSize } = useMemo(() => {
-    const cleanBullets = bullets.filter(Boolean);
-    const maxLen = Math.max(12, ...cleanBullets.map((b) => b.length));
-    let matchedAny = false;
-    const items = cleanBullets.map((line) => {
-      const parts = matchHighlightInLine(line, highlightPhrase);
-      if (parts.matchWords.length > 0) matchedAny = true;
-      return parts;
-    });
+    const { parsedBullets, quoteFontSize } = useMemo(() => {
+      const cleanBullets = bullets.filter(Boolean);
+      const maxLen = Math.max(12, ...cleanBullets.map((b) => b.length));
+      let matchedAny = false;
+      const items = cleanBullets.map((line) => {
+        const parts = matchHighlightInLine(line, highlightPhrase);
+        if (parts.matchWords.length > 0) matchedAny = true;
+        return parts;
+      });
 
-    // Guarantee the warning/key quote highlight always lands on the final bullet if no explicit match succeeded
-    if (!matchedAny && items.length > 0) {
-      const lastIdx = items.length - 1;
-      const lastWords = cleanBullets[lastIdx].trim().split(/\s+/).filter(Boolean);
-      const highlightCount = lastWords.length >= 4 ? 3 : Math.min(2, lastWords.length);
-      items[lastIdx] = {
-        prefixWords: lastWords.slice(0, Math.max(0, lastWords.length - highlightCount)),
-        matchWords: lastWords.slice(Math.max(0, lastWords.length - highlightCount)),
-        suffixWords: [],
+      // Guarantee the warning/key quote highlight always lands on the final bullet if no explicit match succeeded
+      if (!matchedAny && items.length > 0) {
+        const lastIdx = items.length - 1;
+        const lastWords = cleanBullets[lastIdx].trim().split(/\s+/).filter(Boolean);
+        const highlightCount = lastWords.length >= 4 ? 3 : Math.min(2, lastWords.length);
+        items[lastIdx] = {
+          prefixWords: lastWords.slice(0, Math.max(0, lastWords.length - highlightCount)),
+          matchWords: lastWords.slice(Math.max(0, lastWords.length - highlightCount)),
+          suffixWords: [],
+        };
+      }
+
+      return {
+        parsedBullets: items,
+        quoteFontSize: cleanBullets.length >= 3 ? (maxLen > 34 ? 34 : 38) : maxLen > 32 ? 40 : 44,
       };
-    }
+    }, [bullets, highlightPhrase]);
 
-    return {
-      parsedBullets: items,
-      quoteFontSize: cleanBullets.length >= 3 ? (maxLen > 34 ? 34 : 38) : maxLen > 32 ? 40 : 44,
-    };
-  }, [bullets, highlightPhrase]);
-
-  const markerGradient =
-    colorVariant === "gold"
-      ? "linear-gradient(95deg, rgba(201,154,46,0.44) 0%, rgba(234,179,8,0.52) 100%)"
-      : "linear-gradient(95deg, rgba(185,28,28,0.28) 0%, rgba(220,38,38,0.36) 55%, rgba(201,154,46,0.32) 100%)";
-  const accentStroke = colorVariant === "gold" ? palette.gold : palette.crimson;
+    const markerGradient =
+      colorVariant === "gold"
+        ? "linear-gradient(95deg, rgba(201,154,46,0.44) 0%, rgba(234,179,8,0.52) 100%)"
+        : "linear-gradient(95deg, rgba(185,28,28,0.28) 0%, rgba(220,38,38,0.36) 55%, rgba(201,154,46,0.32) 100%)";
+    const accentStroke = colorVariant === "gold" ? palette.gold : palette.crimson;
 
     const renderLine = (parts: HighlightMatchParts) => (
       <>
@@ -540,79 +492,79 @@ const AnimatedHighlighterSweep: React.FC<{
       </>
     );
 
-  return (
-    <div
-      dir="rtl"
-      lang="ar"
-      style={{
-        fontFamily: ARABIC_FONT_FAMILIES.display,
-        fontSize: quoteFontSize,
-        fontWeight: 700,
-        lineHeight: 1.68,
-        wordSpacing: "0.04em",
-        color: palette.ink,
-        textAlign: "center",
-        paddingBlock: 4,
-        display: "flex",
-        flexDirection: "column",
-        alignItems: "center",
-        gap: parsedBullets.length >= 3 ? 10 : 8,
-      }}
-    >
-      {parsedBullets.map((parts, idx) => {
-        const trigger = bulletStartFrames[idx] ?? (idx === 0 ? 8 : Math.max(18, idx * 45));
-        const enter = spring({
-          frame: Math.max(0, frame - trigger),
-          fps,
-          config: { damping: 12, stiffness: 200, mass: 0.75 },
-        });
-        const visible = idx === 0 || frame >= Math.max(0, trigger - 1);
-        const itemScale = idx === 0 ? 1 : 0.92 + enter * 0.08;
-        const isLast = idx === parsedBullets.length - 1 && parsedBullets.length > 1;
-        const hasHighlight = parts.matchWords.length > 0;
-        const bulletAccentColor = isLast || hasHighlight ? palette.crimson : palette.gold;
+    return (
+      <div
+        dir="rtl"
+        lang="ar"
+        style={{
+          fontFamily: ARABIC_FONT_FAMILIES.display,
+          fontSize: quoteFontSize,
+          fontWeight: 700,
+          lineHeight: 1.68,
+          wordSpacing: "0.04em",
+          color: palette.ink,
+          textAlign: "center",
+          paddingBlock: 4,
+          display: "flex",
+          flexDirection: "column",
+          alignItems: "center",
+          gap: parsedBullets.length >= 3 ? 10 : 8,
+        }}
+      >
+        {parsedBullets.map((parts, idx) => {
+          const trigger = bulletStartFrames[idx] ?? (idx === 0 ? 8 : Math.max(18, idx * 45));
+          const enter = spring({
+            frame: Math.max(0, frame - trigger),
+            fps,
+            config: { damping: 12, stiffness: 200, mass: 0.75 },
+          });
+          const visible = idx === 0 || frame >= Math.max(0, trigger - 1);
+          const itemScale = idx === 0 ? 1 : 0.92 + enter * 0.08;
+          const isLast = idx === parsedBullets.length - 1 && parsedBullets.length > 1;
+          const hasHighlight = parts.matchWords.length > 0;
+          const bulletAccentColor = isLast || hasHighlight ? palette.crimson : palette.gold;
 
-        return (
-          <div
-            key={idx}
-            style={{
-              display: "inline-flex",
-              alignItems: "baseline",
-              justifyContent: "center",
-              gap: 10,
-              opacity: visible ? Math.min(1, enter * 1.45) : 0,
-              translate: `0px ${visible ? ((1 - enter) * 16).toFixed(1) : "16.0"}px`,
-              scale: `${visible ? itemScale.toFixed(4) : "0.9200"}`,
-            }}
-          >
-            {parsedBullets.length > 1 ? (
-              <span
-                aria-hidden
-                style={{
-                  width: 9,
-                  height: 9,
-                  borderRadius: "50%",
-                  backgroundColor: bulletAccentColor,
-                  flexShrink: 0,
-                  transform: "translateY(-4px)",
-                  opacity: 0.85,
-                }}
-              />
-            ) : null}
-            <span>{renderLine(parts)}</span>
-          </div>
-        );
-      })}
-    </div>
-  );
-};
+          return (
+            <div
+              key={idx}
+              style={{
+                display: "inline-flex",
+                alignItems: "baseline",
+                justifyContent: "center",
+                gap: 10,
+                opacity: visible ? Math.min(1, enter * 1.45) : 0,
+                translate: `0px ${visible ? ((1 - enter) * 16).toFixed(1) : "16.0"}px`,
+                scale: `${visible ? itemScale.toFixed(4) : "0.9200"}`,
+              }}
+            >
+              {parsedBullets.length > 1 ? (
+                <span
+                  aria-hidden
+                  style={{
+                    width: 9,
+                    height: 9,
+                    borderRadius: "50%",
+                    backgroundColor: bulletAccentColor,
+                    flexShrink: 0,
+                    transform: "translateY(-4px)",
+                    opacity: 0.85,
+                  }}
+                />
+              ) : null}
+              <span>{renderLine(parts)}</span>
+            </div>
+          );
+        })}
+      </div>
+    );
+  };
 
 /**
  * Live checkmark & pin pop badge for practical real-world action cards.
  */
 const LiveCheckmarkPinPop: React.FC<{ triggerFrame: number }> = ({ triggerFrame }) => {
   const frame = useCurrentFrame();
-  const { palette } = BRAND_CONFIG;
+  const palette = useTheme();
   const { fps } = useVideoConfig();
 
   const pop = spring({
@@ -677,7 +629,7 @@ export const BookCardScene: React.FC<SceneTemplateProps> = ({
 }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
-  const { palette } = BRAND_CONFIG;
+  const palette = useTheme();
 
   const slideEnter = spring({
     frame,
@@ -836,16 +788,16 @@ export const BookCardScene: React.FC<SceneTemplateProps> = ({
                 style={{ position: "absolute", top: 56, right: -28, zIndex: 30 }}
               />
 
-              {/* Book Cover Graphic PNG (zero white-box artifacts) */}
-              <PaperCutout
-                src={resolvedAssets.heroCutout}
-                motif={resolvedAssets.heroMotif || "book"}
+              {/* Book Cover Graphic: crisp full-color real book cover inside 3D paper-lit frame (with legacy cutout & typographic fallbacks) */}
+              <BookCoverFrame
+                bookCoverSrc={resolvedAssets.bookCoverPath}
+                fallbackCutoutSrc={resolvedAssets.heroCutout}
+                bookTitle={arabicBookTitle}
+                bookSubtitle={dossierSubtitle}
+                width={315}
+                height={445}
                 delayFrames={0}
-                rotation={0}
-                maxWidth={450}
-                maxHeight={525}
                 annotation={heroAnnotation}
-                shadowDepth="high"
               />
 
               {/* Yellow-Highlighted Arabic Book Title Strip ALWAYS rendered cleanly above author/subtitle */}
@@ -936,19 +888,18 @@ export const BookCardScene: React.FC<SceneTemplateProps> = ({
             </div>
           </div>
 
-          {/* Live Synced Arabic Narration Beat (72%–77% sweet spot) */}
-          <div style={CAPTION_STAGE_STYLE}>
-            <LiveWordHighlighter
-              displayText={scene.displayText}
-              sceneWords={sceneWords}
-              sceneStartFrame={sceneStartFrame}
-              sceneDurationFrames={sceneDurationFrames}
-              highlightWords={scene.highlightWords}
-              fontRole="display"
-              fontSize={scene.displayText.trim().split(/\s+/).length > 6 ? 58 : 64}
-              surface="dark"
-            />
-          </div>
+          {/* Live Synced Word-Pop Arabic Narration Beat (Safe Zone) */}
+          <WordPopCaptionStage
+            displayText={scene.displayText}
+            sceneWords={sceneWords}
+            wordTimings={scene.word_timings}
+            sceneId={scene.id}
+            sceneStartFrame={sceneStartFrame}
+            sceneDurationFrames={sceneDurationFrames}
+            highlightWords={scene.highlightWords}
+            fontRole="display"
+            fontSize={scene.displayText.trim().split(/\s+/).length > 6 ? 54 : 60}
+          />
         </SafeZoneBox>
       }
     />
@@ -971,7 +922,7 @@ export const AuthorQuoteScene: React.FC<SceneTemplateProps> = ({
 }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
-  const { palette } = BRAND_CONFIG;
+  const palette = useTheme();
 
   const portraitEnter = spring({
     frame,
@@ -1078,13 +1029,13 @@ export const AuthorQuoteScene: React.FC<SceneTemplateProps> = ({
   const sweepPulse =
     frame >= localSweepStart
       ? 1 +
-        Math.sin(
-          Math.min(
-            Math.PI,
-            ((frame - localSweepStart) / Math.max(12, localSweepEnd - localSweepStart)) * Math.PI,
-          ),
-        ) *
-          0.028
+      Math.sin(
+        Math.min(
+          Math.PI,
+          ((frame - localSweepStart) / Math.max(12, localSweepEnd - localSweepStart)) * Math.PI,
+        ),
+      ) *
+      0.028
       : 1;
   const continuousPush = interpolate(
     frame,
@@ -1202,6 +1153,7 @@ export const AuthorQuoteScene: React.FC<SceneTemplateProps> = ({
                     <PaperCutout
                       src={resolvedAssets.heroCutout}
                       motif="bust"
+                      sceneDurationFrames={sceneDurationFrames}
                       delayFrames={0}
                       maxWidth={272}
                       maxHeight={272}
@@ -1328,19 +1280,18 @@ export const AuthorQuoteScene: React.FC<SceneTemplateProps> = ({
             </div>
           </div>
 
-          {/* Row 4: Synced Narration Subtitles (72%–77% sweet spot) */}
-          <div style={CAPTION_STAGE_STYLE}>
-            <LiveWordHighlighter
-              displayText={scene.displayText}
-              sceneWords={sceneWords}
-              sceneStartFrame={sceneStartFrame}
-              sceneDurationFrames={sceneDurationFrames}
-              highlightWords={scene.highlightWords}
-              fontRole="body"
-              fontSize={58}
-              surface="dark"
-            />
-          </div>
+          {/* Row 4: Synced Word-Pop Narration Subtitles (Safe Zone) */}
+          <WordPopCaptionStage
+            displayText={scene.displayText}
+            sceneWords={sceneWords}
+            wordTimings={scene.word_timings}
+            sceneId={scene.id}
+            sceneStartFrame={sceneStartFrame}
+            sceneDurationFrames={sceneDurationFrames}
+            highlightWords={scene.highlightWords}
+            fontRole="body"
+            fontSize={54}
+          />
         </SafeZoneBox>
       }
     />
@@ -1364,7 +1315,7 @@ export const RealWorldCardScene: React.FC<SceneTemplateProps> = ({
 }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
-  const { palette } = BRAND_CONFIG;
+  const palette = useTheme();
 
   const flipEnter = spring({
     frame,
@@ -1598,6 +1549,7 @@ export const RealWorldCardScene: React.FC<SceneTemplateProps> = ({
                 <PaperCutout
                   src={resolvedAssets.heroCutout}
                   motif={resolvedAssets.heroMotif || "book"}
+                  sceneDurationFrames={sceneDurationFrames}
                   delayFrames={4}
                   rotation={-1.5}
                   maxWidth={420}
@@ -1660,19 +1612,18 @@ export const RealWorldCardScene: React.FC<SceneTemplateProps> = ({
             </div>
           </div>
 
-          {/* Synced Narration Subtitles (72%–77% sweet spot) */}
-          <div style={CAPTION_STAGE_STYLE}>
-            <LiveWordHighlighter
-              displayText={scene.displayText}
-              sceneWords={sceneWords}
-              sceneStartFrame={sceneStartFrame}
-              sceneDurationFrames={sceneDurationFrames}
-              highlightWords={scene.highlightWords}
-              fontRole="body"
-              fontSize={58}
-              surface="dark"
-            />
-          </div>
+          {/* Synced Word-Pop Narration Subtitles (Safe Zone) */}
+          <WordPopCaptionStage
+            displayText={scene.displayText}
+            sceneWords={sceneWords}
+            wordTimings={scene.word_timings}
+            sceneId={scene.id}
+            sceneStartFrame={sceneStartFrame}
+            sceneDurationFrames={sceneDurationFrames}
+            highlightWords={scene.highlightWords}
+            fontRole="body"
+            fontSize={54}
+          />
         </SafeZoneBox>
       }
     />
@@ -1696,7 +1647,7 @@ export const HookCardScene: React.FC<SceneTemplateProps> = ({
 }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
-  const { palette } = BRAND_CONFIG;
+  const palette = useTheme();
 
   // Immediate frame-0 kinetic zoom-punch (1.08 -> 1.0) paired with continuous camera push-in (1.0 -> 1.08)
   const zoomPunch = interpolate(frame, [0, 4, 10], [1.08, 0.992, 1.0], {
@@ -1945,6 +1896,7 @@ export const HookCardScene: React.FC<SceneTemplateProps> = ({
                     <PaperCutout
                       src={resolvedAssets.secondaryCutout}
                       motif="book"
+                      sceneDurationFrames={sceneDurationFrames}
                       delayFrames={2}
                       rotation={-4.5}
                       maxWidth={345}
@@ -1965,6 +1917,7 @@ export const HookCardScene: React.FC<SceneTemplateProps> = ({
                   <PaperCutout
                     src={resolvedAssets.heroCutout}
                     motif={resolvedAssets.heroMotif || "watch"}
+                    sceneDurationFrames={sceneDurationFrames}
                     delayFrames={0}
                     rotation={3.2}
                     maxWidth={360}
@@ -2120,18 +2073,17 @@ export const HookCardScene: React.FC<SceneTemplateProps> = ({
             </div>
           </div>
 
-          <div style={CAPTION_STAGE_STYLE}>
-            <LiveWordHighlighter
-              displayText={scene.displayText}
-              sceneWords={sceneWords}
-              sceneStartFrame={sceneStartFrame}
-              sceneDurationFrames={sceneDurationFrames}
-              highlightWords={scene.highlightWords}
-              fontRole="display"
-              fontSize={58}
-              surface="dark"
-            />
-          </div>
+          <WordPopCaptionStage
+            displayText={scene.displayText}
+            sceneWords={sceneWords}
+            wordTimings={scene.word_timings}
+            sceneId={scene.id}
+            sceneStartFrame={sceneStartFrame}
+            sceneDurationFrames={sceneDurationFrames}
+            highlightWords={scene.highlightWords}
+            fontRole="display"
+            fontSize={54}
+          />
         </SafeZoneBox>
       }
     />
@@ -2154,7 +2106,7 @@ export const TwistCardScene: React.FC<SceneTemplateProps> = ({
 }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
-  const { palette } = BRAND_CONFIG;
+  const palette = useTheme();
 
   const cardEnter = spring({
     frame,
@@ -2346,6 +2298,7 @@ export const TwistCardScene: React.FC<SceneTemplateProps> = ({
                 <PaperCutout
                   src={resolvedAssets.heroCutout}
                   motif={resolvedAssets.heroMotif || "scale"}
+                  sceneDurationFrames={sceneDurationFrames}
                   delayFrames={2}
                   maxWidth={435}
                   maxHeight={355}
@@ -2450,18 +2403,17 @@ export const TwistCardScene: React.FC<SceneTemplateProps> = ({
             </div>
           </div>
 
-          <div style={CAPTION_STAGE_STYLE}>
-            <LiveWordHighlighter
-              displayText={scene.displayText}
-              sceneWords={sceneWords}
-              sceneStartFrame={sceneStartFrame}
-              sceneDurationFrames={sceneDurationFrames}
-              highlightWords={scene.highlightWords}
-              fontRole="body"
-              fontSize={58}
-              surface="dark"
-            />
-          </div>
+          <WordPopCaptionStage
+            displayText={scene.displayText}
+            sceneWords={sceneWords}
+            wordTimings={scene.word_timings}
+            sceneId={scene.id}
+            sceneStartFrame={sceneStartFrame}
+            sceneDurationFrames={sceneDurationFrames}
+            highlightWords={scene.highlightWords}
+            fontRole="body"
+            fontSize={54}
+          />
         </SafeZoneBox>
       }
     />
@@ -2485,7 +2437,8 @@ export const SignatureOutroScene: React.FC<SceneTemplateProps> = ({
 }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
-  const { palette, channelName, channelHandle } = BRAND_CONFIG;
+  const palette = useTheme();
+  const { channelName, channelHandle } = BRAND_CONFIG;
 
   const statementEnter = spring({
     frame,

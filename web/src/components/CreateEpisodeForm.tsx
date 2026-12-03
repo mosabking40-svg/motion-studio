@@ -1,6 +1,6 @@
 import React, { useState } from "react";
-import { Clapperboard, Clock, FileText, MonitorPlay, Smartphone, Sparkles, Zap } from "lucide-react";
-import type { Platform, WorkflowMode } from "../types";
+import { Clapperboard, Clock, FileText, MonitorPlay, Palette, Smartphone, Sparkles, Zap } from "lucide-react";
+import type { Platform, ThemeId, WorkflowMode } from "../types";
 
 interface CreateEpisodeFormProps {
   submitting: boolean;
@@ -8,11 +8,42 @@ interface CreateEpisodeFormProps {
   onOpenSettings: () => void;
   onSubmit: (payload: {
     platform: Platform;
+    theme: ThemeId;
     targetDurationSec: number;
     userPrompt: string;
     mode: WorkflowMode;
   }) => Promise<void>;
 }
+
+const THEME_PRESETS: Array<{
+  id: ThemeId;
+  label: string;
+  desc: string;
+  swatchPrimary: string;
+  swatchSecondary: string;
+}> = [
+  {
+    id: "power",
+    label: "قوة وهيبة",
+    desc: "فحمي عميق + أحمر قرمزي",
+    swatchPrimary: "#B91C1C",
+    swatchSecondary: "#C99A2E",
+  },
+  {
+    id: "mind",
+    label: "عقل وتحليل",
+    desc: "أزرق فولاذي + ذهبي مصقول",
+    swatchPrimary: "#4A89B8",
+    swatchSecondary: "#D4A843",
+  },
+  {
+    id: "habits",
+    label: "عادات ونمو",
+    desc: "أخضر زمردي + كريمي دافئ",
+    swatchPrimary: "#109668",
+    swatchSecondary: "#E2C892",
+  },
+];
 
 const DURATION_PRESETS = [
   { label: "30 ثانية", value: 30 },
@@ -35,6 +66,7 @@ export const CreateEpisodeForm: React.FC<CreateEpisodeFormProps> = ({
   onSubmit,
 }) => {
   const [platform, setPlatform] = useState<Platform>("tiktok");
+  const [theme, setTheme] = useState<ThemeId>("power");
   const [durationPreset, setDurationPreset] = useState<number | "custom">(30);
   const [customSeconds, setCustomSeconds] = useState<number>(90);
   const [userPrompt, setUserPrompt] = useState("");
@@ -57,6 +89,7 @@ export const CreateEpisodeForm: React.FC<CreateEpisodeFormProps> = ({
     if (!userPrompt.trim()) return;
     await onSubmit({
       platform,
+      theme,
       targetDurationSec: resolvedDuration,
       userPrompt: userPrompt.trim(),
       mode,
@@ -224,6 +257,42 @@ export const CreateEpisodeForm: React.FC<CreateEpisodeFormProps> = ({
               + {chip}
             </button>
           ))}
+        </div>
+      </div>
+
+      {/* Mood Theme Selector */}
+      <div className="space-y-2">
+        <label className="text-sm font-semibold text-[#F3EFE6]/90 flex items-center gap-1.5">
+          <Palette className="w-4 h-4 text-[#C99A2E]" />
+          <span>مزاج الألوان (Theme)</span>
+        </label>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+          {THEME_PRESETS.map((preset) => {
+            const active = theme === preset.id;
+            return (
+              <button
+                key={preset.id}
+                type="button"
+                onClick={() => setTheme(preset.id)}
+                className={`p-3 rounded-xl border text-right transition flex items-center gap-2.5 cursor-pointer ${
+                  active
+                    ? "bg-[#C99A2E]/15 border-[#C99A2E] text-[#F3EFE6]"
+                    : "bg-[#0A0A0A] border-white/10 text-[#A3A3A3] hover:border-[#C99A2E]/40"
+                }`}
+              >
+                <span
+                  className="w-6 h-6 rounded-full shrink-0 border border-white/20"
+                  style={{
+                    background: `linear-gradient(135deg, ${preset.swatchPrimary} 55%, ${preset.swatchSecondary} 55%)`,
+                  }}
+                />
+                <div>
+                  <div className="font-bold text-xs sm:text-sm">{preset.label}</div>
+                  <div className="text-[11px] opacity-80">{preset.desc}</div>
+                </div>
+              </button>
+            );
+          })}
         </div>
       </div>
 

@@ -167,7 +167,8 @@ export const AudioRig: React.FC<AudioRigProps> = ({
   enableAmbientDrone = true,
 }) => {
   const frame = useCurrentFrame();
-  const { fps, durationInFrames } = useVideoConfig();
+  const { fps, durationInFrames, width, height } = useVideoConfig();
+  const isLandscape = width > height;
   const resolvedVoice = resolveMediaSrc(voiceSrc);
   const musicBedSrc = useMemo(() => resolveMusicBedSrc(), []);
   const audioData = useAudioData(resolvedVoice);
@@ -229,11 +230,16 @@ export const AudioRig: React.FC<AudioRigProps> = ({
         const sceneDuration = timing ? timing.durationFrames : Math.round(8 * fps);
         const isFirst = idx === 0;
         const isFinal = idx === scenes.length - 1;
+        const hasChapterBumper =
+          isLandscape &&
+          idx > 0 &&
+          ((timing?.bumperFrames ?? 0) > 0 || Boolean(scene.isChapterStart));
+        const speechStartOffset = timing?.bumperFrames ?? 0;
 
         const hasAnnotations = (scene.annotations?.length ?? 0) > 0;
-        const firstAnnotationOffset = Math.round(
-          (scene.annotations?.[0]?.atProgress ?? 0.24) * sceneDuration,
-        );
+        const firstAnnotationOffset =
+          speechStartOffset +
+          Math.round((scene.annotations?.[0]?.atProgress ?? 0.24) * Math.max(1, sceneDuration - speechStartOffset));
         const archetype = scene.archetype ?? scene.type;
         const sceneWords = timings.words.filter((w) => w.sceneId === scene.id);
 
@@ -426,6 +432,15 @@ export const AudioRig: React.FC<AudioRigProps> = ({
                 cue="whip-pan"
                 from={Math.max(0, startFrame - Math.round(0.15 * fps))}
                 durationFrames={Math.max(10, Math.round(0.35 * fps))}
+                volume={0.15}
+              />
+            ) : null}
+
+            {hasChapterBumper ? (
+              <SfxTrigger
+                cue="chime-gold"
+                from={startFrame}
+                durationFrames={Math.max(18, Math.round(0.95 * fps))}
                 volume={0.15}
               />
             ) : null}

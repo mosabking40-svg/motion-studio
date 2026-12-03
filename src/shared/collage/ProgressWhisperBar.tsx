@@ -3,6 +3,7 @@ import { interpolate, useCurrentFrame, useVideoConfig } from "remotion";
 import { BRAND_CONFIG } from "../../config/brand";
 import { ARABIC_FONT_FAMILIES } from "./ArabicKineticText";
 import { YOUTUBE_SAFE_ZONE } from "./SafeZoneBox";
+import { useTheme } from "./ThemeContext";
 import type { SceneTiming, VideoSceneSpec } from "./types";
 
 export interface ProgressWhisperBarProps {
@@ -27,6 +28,7 @@ export const ProgressWhisperBar: React.FC<ProgressWhisperBarProps> = ({
   const { fps, durationInFrames, width, height } = useVideoConfig();
   const isLandscape = width > height;
   const { tiktokSafeZone } = BRAND_CONFIG;
+  const theme = useTheme();
 
   const activeEndFrame = Math.max(1, durationInFrames - Math.max(0, outroTailFrames));
   const progressPct = interpolate(frame, [0, activeEndFrame], [0, 100], {
@@ -98,7 +100,7 @@ export const ProgressWhisperBar: React.FC<ProgressWhisperBarProps> = ({
             fontFamily: ARABIC_FONT_FAMILIES.body,
             fontSize: 18,
             fontWeight: 700,
-            color: BRAND_CONFIG.palette.gold,
+            color: theme.gold,
             paddingRight: 12,
             borderRight: "1px solid rgba(201, 154, 46, 0.35)",
             whiteSpace: "nowrap",
@@ -125,7 +127,7 @@ export const ProgressWhisperBar: React.FC<ProgressWhisperBarProps> = ({
             width: `${progressPct.toFixed(2)}%`,
             height: "100%",
             borderRadius: 999,
-            backgroundColor: "#C99A2E",
+            backgroundColor: theme.gold,
             opacity: 0.95,
           }}
         />
@@ -139,7 +141,7 @@ export const ProgressWhisperBar: React.FC<ProgressWhisperBarProps> = ({
           fontSize: 22,
           fontWeight: 700,
           letterSpacing: "0.08em",
-          color: "#C99A2E",
+          color: theme.gold,
           opacity: 0.96,
           fontVariantNumeric: "tabular-nums",
           lineHeight: 1,

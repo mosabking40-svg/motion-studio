@@ -89,6 +89,9 @@ VALID_MOTIFS = {
     "heart",
 }
 
+VALID_THEMES = {"power", "mind", "habits"}
+VALID_TEMPLATES = {"comparison", "stat_timeline", "peak_quote"}
+
 
 ARABIC_CHAR_RE = re.compile(r"[\u0600-\u06FF]")
 PROMPT_NOISE_RE = re.compile(
@@ -270,17 +273,35 @@ def compute_scene_plan(platform: str, target_duration_sec: int) -> Tuple[int, in
     return scenes, target_words
 
 
-def build_prompt(user_prompt: str, platform: str, target_duration_sec: int, slug: str) -> str:
+def build_prompt(
+    user_prompt: str,
+    platform: str,
+    target_duration_sec: int,
+    slug: str,
+    preferred_theme: str = "",
+) -> str:
     scene_count, total_words = compute_scene_plan(platform, target_duration_sec)
     words_per_scene = max(10, int(round(total_words / scene_count)))
     is_youtube = platform == "youtube"
     chapter_count = 4 if scene_count <= 18 else 5
 
     archetype_guide = (
-        "Use a rich documentary mix of archetypes across scenes: "
+        "Use a rich documentary mix of archetypes AND behavioral templates across scenes: "
         "'hook-card' (Scene01), 'book-card', 'author-quote', 'SplitPhilosophyScene', "
         "'RealityTensionScene', 'QuestionCardScene', 'twist-card', 'PracticalBlueprintScene', "
-        "'real-world-card', and end the final scene with 'signature-outro'."
+        "'real-world-card', and end the final scene with 'signature-outro'. "
+        "Additionally, assign `template` on 2-3 middle scenes from: "
+        "`\"comparison\"` (split-screen Side A vs Side B), "
+        "`\"stat_timeline\"` (kinetic animated year/metric counter like 1513 or 75%), "
+        "and `\"peak_quote\"` (full-screen dramatic spotlight quote)."
+    )
+
+    theme_hint = (
+        f'Use `"theme": "{preferred_theme}"`.'
+        if preferred_theme in VALID_THEMES
+        else 'Choose `"theme"` from `"power"` (authority/psychology/Machiavelli/crimson+obsidian), '
+        '`"mind"` (philosophy/cognition/neuroscience/steel-blue+gold), or '
+        '`"habits"` (discipline/productivity/atomic habits/emerald+charcoal).'
     )
 
     chapter_instruction = (
@@ -307,41 +328,59 @@ TARGET FORMAT:
 - target_duration_sec: {target_duration_sec} seconds
 - exact scene count: {scene_count} scenes (Scene01 .. Scene{scene_count:02d})
 - total Arabic narration words across all scenes: ~{total_words} words (~{words_per_scene} words per scene)
+- {theme_hint}
 
 NON-NEGOTIABLE ARABIC & ALIGNMENT RULES:
 1. EXACT 1:1 WORD PARITY: In EVERY scene, `displayText` and `spokenText` MUST contain the EXACT SAME Arabic words in the EXACT SAME order! They must differ ONLY by Tashkeel/diacritics. NEVER put `<break/>` tags, never omit words, never summarize, never reorder words between `displayText` and `spokenText`.
-2. CLEAN DISPLAY TEXT: `displayText`, `title`, `cover_headline`, `caption`, `pinned_comment`, and all card labels (`bookTitle`, `authorName`, `hookHeadline`, `quoteText`, `stampText`, `secondaryText`, `steps`, `chapterTitle`) MUST have ZERO cluttered diacritics/Tashkeel so Arabic typography renders razor-sharp.
+2. CLEAN DISPLAY TEXT: `displayText`, `title`, `cover_headline`, `cover_a_headline`, `cover_b_headline`, `caption`, `pinned_comment`, and all card labels (`bookTitle`, `authorName`, `hookHeadline`, `quoteText`, `stampText`, `secondaryText`, `steps`, `chapterTitle`) MUST have ZERO cluttered diacritics/Tashkeel so Arabic typography renders razor-sharp.
 3. LIGHT VOCALIZATION & SUKOON STOPS IN `spokenText`: Give `spokenText` light, accurate vocalization (Tashkeel on key verbs/ambiguous words) and strictly follow `الوقف على السكون` (never place a short vowel haraka on the final letter before a comma, period, question mark, or end of sentence; keep tanween fath on alif like `معروفاً`, `شيئاً` when grammatically natural).
 4. PSYCHOLOGICAL HOOK & ZEIGARNIK LOOP:
    - Scene01 MUST open with an irresistible counter-intuitive psychological hook (`archetype: "hook-card"`, `emotion: "hook"`, `sfxCue: "bass-boom"`).
    - Final scene MUST deliver a complete, unforgettable closing insight (`archetype: "signature-outro"`, `emotion: "takeaway"`, `sfxCue: "chime-gold"` or `"bass-boom"`, `assets: []`) — NEVER end on a cut-off sentence.
    - Reserve `sfxCue: "bass-boom"` ONLY for Scene01 and optionally the final scene; other scenes use `"chime-gold"`, `"paper-tear"`, `"page-flip"`, `"clock-tick"`, `"heartbeat"`, or `"pen-scratch"`.
-5. VISUALS & ARCHETYPE FIELDS:
+5. VISUALS, REAL BOOK COVERS, NON-REPEATING SEARCH QUERIES & TEMPLATES:
    - {archetype_guide}
-   - Each scene (except `signature-outro`) MUST define 1-2 items in `assets` with:
-     `id` (kebab-case ASCII), `filename` (`<id>.png`), `prompt` (concise English 19th-century archival ink engraving description), `type` (`"cutout"`), `motif` (choose strictly from: `bust`, `watch`, `hourglass`, `compass`, `scale`, `book`, `chess`, `handshake`, `pen`, `brain`, `pillar`, `lantern`, `key`, `crown`, `scroll`, `ship`, `mirror`, `mountain`, `eye`, `heart`).
-   - Provide relevant archetype fields in CLEAN ARABIC ONLY (never English fallback or prompt text):
-     * `hook-card`: `hookHeadline` (3-6 Arabic words), `stampText`, and optionally `strikeWord` (1-3 Arabic words to slash out) or `hookKeyword` (2-3 Arabic word pill under the visual — NEVER English and NEVER times like "02:00 AM")
-     * `book-card`: `bookTitle` (clean Arabic book title, e.g. `كتاب الأمير` — NEVER English), `bookSubtitle` (Arabic author name & topic, e.g. `نيكولو مكيافيلي • الفلسفة السياسية`), `stampText` (e.g. `المصدر`)
-     * `author-quote`: `authorName`, `authorRole`, `dossierTag`, `quoteText` (2-3 concise Arabic lines/bullets separated by `\n`; final line holds the warning/key quote), `line2CuePhrase` (2-3 exact words from `displayText` marking when the final line starts), `highlightPhrase` (2-4 exact words copied verbatim from the final line of `quoteText`), `highlightCuePhrase` (2-3 exact words from `displayText` matching the highlight moment)
-     * `twist-card`: `stampText`, `dossierTag`, `quoteText` (prefix), `strikeWord` (single Arabic word/short phrase in displayText), `secondaryText` (reveal subline)
-     * `real-world-card`: `stampText` (e.g. `على أرض الواقع`), `fieldNoteLabel` (e.g. `خطوة التطبيق العملي` — always spell `التطبيق العملي` with `ال`), `fieldNoteAction`
+   - Top-level book metadata (populate when topic relates to a book or thinker):
+     * `book_title_ar`: Arabic book title (e.g. `الأمير`, `العادات الذرية`, `أمة الدوبامين`)
+     * `book_title_en`: exact English book title (e.g. `The Prince`, `Atomic Habits`, `Dopamine Nation`)
+     * `author_en`: exact English author name (e.g. `Niccolo Machiavelli`, `James Clear`, `Anna Lembke`)
+     * `cover_search_query_en`: concrete English search query for Cover A dramatic portrait/object (e.g. `Niccolo Machiavelli renaissance portrait painting`)
+   - Every non-outro scene MUST provide `"visual_search_query_en"`: a concrete, distinct English image search query for that scene (e.g. `"Niccolo Machiavelli portrait painting"`, `"chess pieces dark strategy"`, `"modern office tension silhouette"`). NEVER repeat the same query across scenes!
+   - Each scene (except `signature-outro`) MUST also define 1-2 items in `assets` with:
+     `id` (kebab-case ASCII), `filename` (`<id>.png`), `prompt` (concise English visual description), `type` (`"cutout"`), `motif` (choose strictly from: `bust`, `watch`, `hourglass`, `compass`, `scale`, `book`, `chess`, `handshake`, `pen`, `brain`, `pillar`, `lantern`, `key`, `crown`, `scroll`, `ship`, `mirror`, `mountain`, `eye`, `heart`).
+   - Provide relevant archetype/template fields in CLEAN ARABIC ONLY:
+     * `hook-card`: `hookHeadline` (3-6 Arabic words), `stampText`, and optionally `strikeWord` or `hookKeyword`
+     * `book-card`: `bookTitle` (clean Arabic book title), `bookSubtitle` (Arabic author name & topic), `book_title_en`, `author_en`, `stampText`
+     * `author-quote`: `authorName`, `authorRole`, `dossierTag`, `quoteText` (2-3 concise Arabic lines separated by `\n`), `line2CuePhrase`, `highlightPhrase`, `highlightCuePhrase`
+     * `twist-card`: `stampText`, `dossierTag`, `quoteText` (prefix), `strikeWord`, `secondaryText`
+     * `real-world-card`: `stampText` (e.g. `على أرض الواقع`), `fieldNoteLabel` (always spell `التطبيق العملي` with `ال`), `fieldNoteAction`
      * `PracticalBlueprintScene`: `steps` (array of 3 concise actionable Arabic bullets)
+     * If `template === "comparison"`: include `comparisonData`: `{{"sideALabel": "...", "sideAText": "...", "sideAQueryEn": "...", "sideBLabel": "...", "sideBText": "...", "sideBQueryEn": "..."}}`
+     * If `template === "stat_timeline"`: include `statData`: `{{"value": 1513, "from": 1450, "prefix": "", "suffix": "", "unitLabel": "...", "isYear": true, "timelineTicks": ["...", "..."]}}`
+     * If `template === "peak_quote"`: include `quoteText` (one powerful pivotal Arabic sentence), `authorName`, `highlightWords`
    - `annotations`: keep empty `[]` on most scenes; use at most 2 intentional annotations total across the video (`circle` or `cross-out`).
    - `highlightWords`: array of 2-4 exact words copied verbatim from `displayText`.
 {chapter_instruction}
-6. PUBLISHING KIT:
+6. PUBLISHING KIT & DUAL A/B THUMBNAILS:
    - `title`: crisp Arabic episode title (4-8 words, ZERO diacritics)
-   - `cover_headline`: ultra-punchy 3-5 word cover headline for thumbnail (ZERO diacritics)
+   - `cover_headline` & `cover_a_headline`: ultra-punchy 3-5 word loss-aversion Arabic cover headline for Thumbnail A (ZERO diacritics)
+   - `cover_b_headline`: high-contrast curiosity 3-5 word Arabic headline for Thumbnail B alongside the real book cover (ZERO diacritics)
    - `subtitle`: 1 crisp Arabic subtitle sentence (ZERO diacritics)
    - `caption`: engaging Arabic post description + 5-7 relevant Arabic hashtags (`#أثر ...`)
    - `pinned_comment`: engaging Arabic discussion question for comments
 
 OUTPUT STRICTLY VALID JSON MATCHING THIS SCHEMA (NO markdown fences, NO commentary):
 {{
+  "theme": "power",
   "title": "...",
   "cover_headline": "...",
+  "cover_a_headline": "...",
+  "cover_b_headline": "...",
   "subtitle": "...",
+  "book_title_ar": "...",
+  "book_title_en": "...",
+  "author_en": "...",
+  "cover_search_query_en": "...",
   "caption": "...",
   "pinned_comment": "...",
   "hashtags": ["#أثر", "..."],
@@ -350,6 +389,8 @@ OUTPUT STRICTLY VALID JSON MATCHING THIS SCHEMA (NO markdown fences, NO commenta
     {{
       "id": "Scene01",
       "archetype": "hook-card",
+      "template": "",
+      "visual_search_query_en": "chess king dark dramatic lighting",
       "chapterNumber": 1,
       "chapterTitle": "...",
       "isChapterStart": true,
@@ -649,12 +690,22 @@ def postprocess_director_output(
     platform: str,
     target_duration_sec: int,
     user_prompt: str,
+    preferred_theme: str = "",
 ) -> Dict[str, Any]:
+    raw_theme = str(preferred_theme or raw.get("theme") or "power").strip().lower()
+    theme = raw_theme if raw_theme in VALID_THEMES else "power"
+
     title = clean_label(raw.get("title")) or clean_label(user_prompt)[:60] or "حلقة أثر"
     cover_headline = clean_label(raw.get("cover_headline")) or title
     cover_headline_words = cover_headline.split()
     if len(cover_headline_words) > 7:
         cover_headline = " ".join(cover_headline_words[:6])
+    cover_a_headline = clean_label(raw.get("cover_a_headline")) or cover_headline
+    cover_b_headline = clean_label(raw.get("cover_b_headline")) or clean_label(raw.get("subtitle")) or cover_headline
+    book_title_ar = clean_label(raw.get("book_title_ar"))
+    book_title_en = str(raw.get("book_title_en") or "").strip()
+    author_en = str(raw.get("author_en") or "").strip()
+    cover_search_query_en = str(raw.get("cover_search_query_en") or "").strip()
 
     subtitle = clean_label(raw.get("subtitle"))
     caption_raw = clean_label(raw.get("caption"))
@@ -930,6 +981,60 @@ def postprocess_director_output(
                 scene_obj["chapterNumber"] = ch_num
             scene_obj["isChapterStart"] = is_ch_start
 
+        # Optional upgrade fields: behavioral template, contextual English search query, book info
+        tpl = str(sc.get("template") or "").strip().lower()
+        if tpl in VALID_TEMPLATES:
+            scene_obj["template"] = tpl
+
+        vis_query = str(sc.get("visual_search_query_en") or "").strip()
+        if vis_query:
+            scene_obj["visual_search_query_en"] = vis_query
+
+        if isinstance(sc.get("book_title_en"), str) and sc["book_title_en"].strip():
+            scene_obj["book_title_en"] = sc["book_title_en"].strip()
+        elif book_title_en and archetype in ("book-card", "BookCardScene"):
+            scene_obj["book_title_en"] = book_title_en
+        if isinstance(sc.get("author_en"), str) and sc["author_en"].strip():
+            scene_obj["author_en"] = sc["author_en"].strip()
+        elif author_en and archetype in ("book-card", "BookCardScene"):
+            scene_obj["author_en"] = author_en
+
+        comp = sc.get("comparisonData")
+        if isinstance(comp, dict):
+            comp_clean: Dict[str, Any] = {}
+            for ck in ("sideALabel", "sideAText", "sideBLabel", "sideBText"):
+                if isinstance(comp.get(ck), str) and comp[ck].strip():
+                    comp_clean[ck] = clean_label(comp[ck])
+            for ck in ("sideAQueryEn", "sideBQueryEn", "sideAMotif", "sideBMotif"):
+                if isinstance(comp.get(ck), str) and comp[ck].strip():
+                    comp_clean[ck] = comp[ck].strip()
+            if comp_clean.get("sideALabel") or comp_clean.get("sideBLabel"):
+                scene_obj["comparisonData"] = comp_clean
+
+        stat = sc.get("statData")
+        if isinstance(stat, dict):
+            stat_clean: Dict[str, Any] = {}
+            for nk in ("value", "from"):
+                if stat.get(nk) is not None:
+                    try:
+                        stat_clean[nk] = float(stat[nk]) if "." in str(stat[nk]) else int(stat[nk])
+                    except Exception:
+                        pass
+            for sk in ("prefix", "suffix"):
+                if isinstance(stat.get(sk), str):
+                    stat_clean[sk] = stat[sk]
+            for ak in ("unitLabel", "subtitle"):
+                if isinstance(stat.get(ak), str) and stat[ak].strip():
+                    stat_clean[ak] = clean_label(stat[ak])
+            if stat.get("isYear") is not None:
+                stat_clean["isYear"] = bool(stat["isYear"])
+            if isinstance(stat.get("timelineTicks"), list):
+                stat_clean["timelineTicks"] = [
+                    clean_label(str(t)) for t in stat["timelineTicks"][:4] if clean_label(str(t))
+                ]
+            if stat_clean:
+                scene_obj["statData"] = stat_clean
+
         prelim_scenes.append(scene_obj)
 
     if not prelim_scenes:
@@ -949,13 +1054,20 @@ def postprocess_director_output(
     script_json: Dict[str, Any] = {
         "slug": slug,
         "platform": platform,
+        "theme": theme,
         "targetDurationSec": int(target_duration_sec),
         "title": title,
         "coverHeadline": cover_headline,
+        "cover_a_headline": cover_a_headline,
+        "cover_b_headline": cover_b_headline,
         "subtitle": subtitle or clean_label(scenes[0]["displayText"]),
         "voice": "ar-JO-TaimNeural",
         "coverPrompt": cover_prompt,
         "coverAsset": cover_asset,
+        **({"book_title_ar": book_title_ar} if book_title_ar else {}),
+        **({"book_title_en": book_title_en} if book_title_en else {}),
+        **({"author_en": author_en} if author_en else {}),
+        **({"cover_search_query_en": cover_search_query_en} if cover_search_query_en else {}),
         "postKit": {
             "caption": caption_raw or caption,
             "hashtags": hashtags,
@@ -1010,6 +1122,8 @@ def sync_existing_episode(ep: Dict[str, Any], out_script_path: Path, out_meta_pa
     script_json["targetDurationSec"] = duration
     script_json["title"] = title
     script_json["coverHeadline"] = cover_headline
+    raw_theme = str(ep.get("theme") or script_json.get("theme") or "power").strip().lower()
+    script_json["theme"] = raw_theme if raw_theme in VALID_THEMES else "power"
 
     post_kit = script_json.get("postKit")
     if not isinstance(post_kit, dict):
@@ -1071,11 +1185,18 @@ def sync_existing_episode(ep: Dict[str, Any], out_script_path: Path, out_meta_pa
 def write_remotion_props(slug: str, script_path: Path, timings_path: Path, out_props_path: Path) -> None:
     script = json.loads(script_path.read_text(encoding="utf-8"))
     timings = json.loads(timings_path.read_text(encoding="utf-8")) if timings_path.is_file() else {}
+    theme = str(script.get("theme") or "power").strip().lower()
+    if theme not in VALID_THEMES:
+        theme = "power"
     props = {
         "slug": slug,
         "platform": script.get("platform", "tiktok"),
+        "theme": theme,
         "targetDurationSec": script.get("targetDurationSec", 30),
         "coverHeadline": script.get("coverHeadline") or script.get("title") or "",
+        "coverHeadlineA": script.get("cover_a_headline") or script.get("coverHeadline") or script.get("title") or "",
+        "coverHeadlineB": script.get("cover_b_headline") or script.get("subtitle") or script.get("coverHeadline") or script.get("title") or "",
+        "bookCoverPath": script.get("bookCoverPath") or "",
         "script": script,
         "timings": timings,
     }
@@ -1130,6 +1251,7 @@ def main() -> None:
     platform = args.platform
     duration = args.duration
     slug = args.slug.strip()
+    preferred_theme = ""
 
     if args.episode_file:
         ep = json.loads(Path(args.episode_file).read_text(encoding="utf-8"))
@@ -1139,16 +1261,22 @@ def main() -> None:
             platform = "tiktok"
         duration = int(ep.get("target_duration_sec") or duration)
         slug = str(ep.get("slug") or slug).strip()
+        sj = ep.get("script_json") if isinstance(ep.get("script_json"), dict) else {}
+        cand_theme = str(ep.get("theme") or sj.get("theme") or "").strip().lower()
+        if cand_theme in VALID_THEMES:
+            preferred_theme = cand_theme
 
     if not prompt_text:
         raise ValueError("Episode prompt is empty.")
     if not slug:
         slug = f"athar-{int(time.time())}"
 
-    director_prompt = build_prompt(prompt_text, platform, duration, slug)
-    print(f"[cloud-director] Generating {platform} script ({duration}s) for '{slug}'...", flush=True)
+    director_prompt = build_prompt(prompt_text, platform, duration, slug, preferred_theme=preferred_theme)
+    print(f"[cloud-director] Generating {platform} script ({duration}s, theme={preferred_theme or 'auto'}) for '{slug}'...", flush=True)
     raw = call_gemini_flash(director_prompt, api_key)
-    meta = postprocess_director_output(raw, slug, platform, duration, prompt_text)
+    meta = postprocess_director_output(
+        raw, slug, platform, duration, prompt_text, preferred_theme=preferred_theme
+    )
 
     out_script_path = Path(args.out_script) if args.out_script else Path("src") / "videos" / slug / "script.json"
     out_script_path.parent.mkdir(parents=True, exist_ok=True)

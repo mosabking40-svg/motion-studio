@@ -1,7 +1,7 @@
 import React, { useMemo } from "react";
 import { evolvePath } from "@remotion/paths";
 import rough from "roughjs";
-import { BRAND_CONFIG } from "../../config/brand";
+import { useTheme } from "./ThemeContext";
 import type { DeskPosition } from "./types";
 
 export interface RedThreadConnectorProps {
@@ -26,7 +26,7 @@ export const RedThreadConnector: React.FC<RedThreadConnectorProps> = ({
   height,
   viewBox,
 }) => {
-  const { palette } = BRAND_CONFIG;
+  const palette = useTheme();
 
   const { threadPaths, pinCircles, loopPaths } = useMemo(() => {
     if (nodes.length < 2) {

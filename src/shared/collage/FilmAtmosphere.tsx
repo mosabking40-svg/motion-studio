@@ -4,6 +4,7 @@ import { BRAND_CONFIG } from "../../config/brand";
 import { ARABIC_FONT_FAMILIES } from "./ArabicKineticText";
 import { PAPER_GRAIN_PNG_DATA_URI } from "./paperGrain";
 import { YOUTUBE_SAFE_ZONE } from "./SafeZoneBox";
+import { useTheme } from "./ThemeContext";
 
 export interface FilmAtmosphereProps {
   /** Normalized 0..1 voice energy driving subtle ambient desk lamp flicker & halation */
@@ -44,8 +45,9 @@ export const FilmAtmosphere: React.FC<FilmAtmosphereProps> = ({
   const lampPulse = 0.07 + voiceEnergy * 0.12 + Math.sin(steppedTick * 0.7) * 0.015;
   const halationOpacity = 0.08 + voiceEnergy * 0.14;
 
-  const { showWatermark, channelName, channelHandle, logoPath, palette, tiktokSafeZone } =
+  const { showWatermark, channelName, channelHandle, logoPath, tiktokSafeZone } =
     BRAND_CONFIG;
+  const palette = useTheme();
   const shouldRenderWatermark =
     showWatermark &&
     (channelName.trim().length > 0 ||

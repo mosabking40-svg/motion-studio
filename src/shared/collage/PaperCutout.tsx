@@ -1,10 +1,13 @@
 import React, { useId } from "react";
-import { Img, spring, staticFile, useCurrentFrame, useVideoConfig } from "remotion";
+import { Img, interpolate, spring, staticFile, useCurrentFrame, useVideoConfig } from "remotion";
 import { BRAND_CONFIG } from "../../config/brand";
+import { ARABIC_FONT_FAMILIES } from "./ArabicKineticText";
 import { RoughAnnotation } from "./RoughAnnotation";
+import { useTheme } from "./ThemeContext";
 import type { RoughAnnotationType } from "./types";
 
 export type TornPreset = "ragged" | "deckle" | "diagonal" | "none";
+export type CutoutVisualVariant = "engraving" | "documentary" | "book-cover";
 
 export interface CutoutAnnotationConfig {
   type: Exclude<RoughAnnotationType, "arrow">;
@@ -26,12 +29,61 @@ const TORN_CLIP_PATHS: Record<Exclude<TornPreset, "none">, string> = {
     "polygon(0% 6%, 100% 0%, 98% 94%, 2% 100%)",
 };
 
+/**
+ * Realistic translucent kraft masking tape strip for pinned documentary cutouts, cards, and book covers.
+ */
+export const KraftPaperTape: React.FC<{
+  width?: number;
+  height?: number;
+  rotate?: number;
+  delayFrames?: number;
+  style?: React.CSSProperties;
+}> = ({ width = 136, height = 38, rotate = -14, delayFrames = 2, style }) => {
+  const frame = useCurrentFrame();
+  const { fps } = useVideoConfig();
+  const press = spring({
+    frame: Math.max(0, frame - delayFrames),
+    fps,
+    config: { damping: 14, stiffness: 190, mass: 0.7 },
+  });
+
+  return (
+    <div
+      style={{
+        position: "absolute",
+        width,
+        height,
+        rotate: `${rotate}deg`,
+        backgroundColor: "rgba(206, 174, 122, 0.86)",
+        backgroundImage:
+          "repeating-linear-gradient(90deg, rgba(255,248,232,0.14) 0px, rgba(255,248,232,0.14) 2px, transparent 2px, transparent 6px), linear-gradient(180deg, rgba(255,255,255,0.22), rgba(145,112,68,0.18))",
+        clipPath:
+          "polygon(2% 0%, 98% 2%, 96% 18%, 100% 34%, 97% 52%, 100% 70%, 96% 86%, 99% 100%, 2% 98%, 4% 82%, 0% 64%, 3% 46%, 0% 26%, 4% 12%)",
+        boxShadow: "0 4px 10px rgba(0,0,0,0.34)",
+        borderTop: "1px solid rgba(255,248,232,0.35)",
+        borderBottom: "1px solid rgba(110,82,42,0.3)",
+        opacity: Math.min(0.92, press),
+        scale: `${(1.18 - press * 0.18).toFixed(4)}`,
+        pointerEvents: "none",
+        zIndex: 25,
+        ...style,
+      }}
+    />
+  );
+};
+
 export interface PaperCutoutProps {
-  /** Path relative to public/ (e.g. "assets/my-video/cutout.png") or absolute/data URI */
+  /** Path relative to public/ (e.g. "assets/my-video/cutout.png" or "media/<id>/scene01.jpg") */
   src?: string;
   alt?: string;
   /** Optional SVG fallback motif if src is omitted */
   motif?: string;
+  /** Visual styling mode: auto-selects "documentary" for media/ photos unless overridden */
+  variant?: CutoutVisualVariant;
+  /** Scene duration in frames for smooth continuous Ken Burns motion */
+  sceneDurationFrames?: number;
+  /** Optional masking tape strip accent on documentary cutouts */
+  showTape?: boolean;
   /** Delay in frames before stop-motion pop-in begins */
   delayFrames?: number;
   /** Initial / resting rotation in degrees */
@@ -42,7 +94,7 @@ export interface PaperCutoutProps {
   tornPreset?: TornPreset;
   /** Enable SVG feTurbulence organic edge roughening */
   roughEdge?: boolean;
-  /** Subtle white editorial paper backing frame (for non-alpha backdrops/cards) */
+  /** Subtle editorial paper backing frame */
   paperBacking?: boolean;
   /** Soft bottom gradient feather so cropped architectural/bust cutouts never look chopped */
   bottomFeather?: boolean;
@@ -63,7 +115,7 @@ const SHADOW_MAP: Record<NonNullable<PaperCutoutProps["shadowDepth"]>, string> =
   high: "drop-shadow(0 10px 14px rgba(0,0,0,0.8))",
 };
 
-const resolveAssetSrc = (src: string): string => {
+export const resolveAssetSrc = (src: string): string => {
   if (
     src.startsWith("http://") ||
     src.startsWith("https://") ||
@@ -76,7 +128,7 @@ const resolveAssetSrc = (src: string): string => {
 };
 
 export const FallbackMotifSvg: React.FC<{ motif?: string }> = ({ motif = "bust" }) => {
-  const { palette } = BRAND_CONFIG;
+  const palette = useTheme();
   const key = motif.toLowerCase();
 
   if (key.includes("compass")) {
@@ -156,13 +208,244 @@ export const FallbackMotifSvg: React.FC<{ motif?: string }> = ({ motif = "bust" 
 };
 
 /**
- * Stepped 12fps stop-motion paper cutout with subject-locked RoughJS annotations,
- * optional bottom gradient feathering, and real layered drop shadows.
+ * Crisp full-color real book cover inside a subtle 3D tilted paper-lit frame with soft shadow
+ * (gracefully falls back to typographic Arabic book card if no real cover image was downloaded).
+ */
+export const BookCoverFrame: React.FC<{
+  bookCoverSrc?: string;
+  fallbackCutoutSrc?: string;
+  bookTitle?: string;
+  bookSubtitle?: string;
+  width?: number;
+  height?: number;
+  delayFrames?: number;
+  tiltDeg?: number;
+  annotation?: CutoutAnnotationConfig;
+  style?: React.CSSProperties;
+}> = ({
+  bookCoverSrc,
+  fallbackCutoutSrc,
+  bookTitle = "ملف الكتاب",
+  bookSubtitle = "",
+  width = 330,
+  height = 470,
+  delayFrames = 0,
+  tiltDeg = -11,
+  annotation,
+  style,
+}) => {
+  const frame = useCurrentFrame();
+  const { fps } = useVideoConfig();
+  const theme = useTheme();
+
+  const enter = spring({
+    frame: Math.max(0, frame - delayFrames),
+    fps,
+    config: { damping: 14, stiffness: 155, mass: 0.85 },
+  });
+  const timeSec = frame / Math.max(1, fps);
+  const breathY = Math.sin(timeSec * 1.9) * 5.0 * enter;
+  const breathTilt = Math.cos(timeSec * 1.4) * 1.2 * enter;
+
+  const resolvedRealCover = bookCoverSrc ? resolveAssetSrc(bookCoverSrc) : undefined;
+  const resolvedFallback = !resolvedRealCover && fallbackCutoutSrc ? resolveAssetSrc(fallbackCutoutSrc) : undefined;
+
+  // If no real cover image was fetched AND an existing engraving cutout asset exists (legacy episodes),
+  // render it crisp inside our paper-lit frame
+  if (!resolvedRealCover && resolvedFallback) {
+    return (
+      <div
+        style={{
+          position: "relative",
+          display: "inline-flex",
+          justifyContent: "center",
+          alignItems: "center",
+          translate: `0px ${breathY.toFixed(1)}px`,
+          opacity: Math.min(1, enter * 1.4),
+          scale: `${(0.92 + enter * 0.08).toFixed(4)}`,
+          ...style,
+        }}
+      >
+        <PaperCutout
+          src={fallbackCutoutSrc}
+          motif="book"
+          variant="engraving"
+          delayFrames={delayFrames}
+          maxWidth={width + 60}
+          maxHeight={height + 30}
+          annotation={annotation}
+          shadowDepth="high"
+        />
+      </div>
+    );
+  }
+
+  return (
+    <div
+      style={{
+        position: "relative",
+        width,
+        height,
+        perspective: "1100px",
+        display: "inline-flex",
+        alignItems: "center",
+        justifyContent: "center",
+        opacity: Math.min(1, enter * 1.4),
+        translate: `0px ${((1 - enter) * 28 + breathY).toFixed(1)}px`,
+        scale: `${(0.88 + enter * 0.12).toFixed(4)}`,
+        ...style,
+      }}
+    >
+      {/* Realistic soft ambient book floor shadow */}
+      <div
+        aria-hidden
+        style={{
+          position: "absolute",
+          inset: "18px 8px -14px 18px",
+          borderRadius: 10,
+          background: "radial-gradient(ellipse at 50% 50%, rgba(0,0,0,0.72) 0%, rgba(0,0,0,0) 76%)",
+          filter: "blur(12px)",
+          transform: "translateY(14px)",
+          pointerEvents: "none",
+        }}
+      />
+
+      {/* 3D Tilted Paper-Lit Hardcover Book Container */}
+      <div
+        style={{
+          position: "relative",
+          width: "100%",
+          height: "100%",
+          transform: `rotateY(${(tiltDeg + breathTilt).toFixed(2)}deg) rotateX(2.5deg)`,
+          borderRadius: "4px 10px 10px 4px",
+          backgroundColor: theme.surface,
+          border: `1.5px solid rgba(255, 255, 255, 0.16)`,
+          boxShadow: [
+            "0 26px 52px rgba(0, 0, 0, 0.72)",
+            "8px 6px 0px rgba(243, 239, 230, 0.88)",
+            "11px 9px 0px rgba(20, 20, 20, 0.45)",
+          ].join(", "),
+          overflow: "hidden",
+        }}
+      >
+        {resolvedRealCover ? (
+          /* Real full-color book cover — zero heavy grayscale */
+          <Img
+            src={resolvedRealCover}
+            alt={bookTitle}
+            style={{
+              width: "100%",
+              height: "100%",
+              objectFit: "cover",
+              display: "block",
+              filter: "contrast(1.04) saturate(1.05)",
+            }}
+          />
+        ) : (
+          /* Styled Typographic Arabic Book Card Fallback */
+          <div
+            dir="rtl"
+            lang="ar"
+            style={{
+              width: "100%",
+              height: "100%",
+              padding: "34px 28px",
+              background: `linear-gradient(155deg, ${theme.surface} 0%, ${theme.obsidian} 100%)`,
+              display: "flex",
+              flexDirection: "column",
+              justifyContent: "space-between",
+              alignItems: "center",
+              textAlign: "center",
+              boxSizing: "border-box",
+            }}
+          >
+            <div
+              style={{
+                width: "100%",
+                height: "100%",
+                border: `2px solid ${theme.gold}`,
+                borderRadius: 4,
+                padding: "24px 18px",
+                display: "flex",
+                flexDirection: "column",
+                justifyContent: "space-between",
+                alignItems: "center",
+                boxSizing: "border-box",
+              }}
+            >
+              <span
+                style={{
+                  fontFamily: ARABIC_FONT_FAMILIES.body,
+                  fontSize: 18,
+                  fontWeight: 700,
+                  color: theme.crimson,
+                  letterSpacing: "0.04em",
+                }}
+              >
+                أرشيف أثر
+              </span>
+              <span
+                style={{
+                  fontFamily: ARABIC_FONT_FAMILIES.display,
+                  fontSize: bookTitle.length > 22 ? 32 : 40,
+                  fontWeight: 700,
+                  color: theme.parchment,
+                  lineHeight: 1.4,
+                }}
+              >
+                {bookTitle}
+              </span>
+              {bookSubtitle ? (
+                <span
+                  style={{
+                    fontFamily: ARABIC_FONT_FAMILIES.body,
+                    fontSize: 20,
+                    fontWeight: 600,
+                    color: theme.gold,
+                    lineHeight: 1.4,
+                  }}
+                >
+                  {bookSubtitle}
+                </span>
+              ) : (
+                <span style={{ width: 60, height: 3, backgroundColor: theme.gold }} />
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Realistic Book Spine Grooves + Paper-Lit Specular Highlight */}
+        <div
+          aria-hidden
+          style={{
+            position: "absolute",
+            inset: 0,
+            background: [
+              "linear-gradient(90deg, rgba(0,0,0,0.34) 0%, rgba(255,255,255,0.22) 3.5%, rgba(0,0,0,0.18) 6%, rgba(255,255,255,0.0) 14%)",
+              "linear-gradient(128deg, rgba(255,250,240,0.16) 0%, rgba(255,250,240,0.02) 45%, rgba(0,0,0,0.18) 100%)",
+            ].join(", "),
+            pointerEvents: "none",
+          }}
+        />
+      </div>
+    </div>
+  );
+};
+
+/**
+ * Stepped 12fps stop-motion paper cutout + "Athar Documentary Cutout" treatment for real photos:
+ * - Torn-paper SVG clip-path/edge + layered paper mat + masking-tape accent
+ * - Dark archival color grade + subtle theme tint
+ * - Continuous smooth Ken Burns / Parallax motion (never freezes static)
+ * - Subject-locked RoughJS annotations
  */
 export const PaperCutout: React.FC<PaperCutoutProps> = ({
   src,
   alt = "Editorial collage cutout",
   motif = "bust",
+  variant,
+  sceneDurationFrames = 150,
+  showTape = true,
   delayFrames = 0,
   rotation = 0,
   scale = 1,
@@ -179,7 +462,15 @@ export const PaperCutout: React.FC<PaperCutoutProps> = ({
 }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
+  const theme = useTheme();
   const filterId = useId().replace(/:/g, "");
+
+  const isRealMediaPath = Boolean(
+    src && (src.startsWith("media/") || src.includes("/media/") || src.endsWith(".jpg") || src.endsWith(".jpeg")),
+  );
+  const resolvedVariant: CutoutVisualVariant =
+    variant ?? (isRealMediaPath ? "documentary" : "engraving");
+  const isDocumentaryPhoto = resolvedVariant === "documentary" && Boolean(src);
 
   const step = BRAND_CONFIG.canvas.stopMotionStep;
   const steppedFrame = Math.floor(frame / step) * step;
@@ -202,7 +493,26 @@ export const PaperCutout: React.FC<PaperCutoutProps> = ({
   const breathRot = isCoverFill ? 0 : Math.cos(timeSec * 1.45 + delayFrames * 0.1) * 0.45 * entrance;
   const animatedRotate = rotation + (1 - entrance) * (rotation >= 0 ? -6 : 6) + breathRot;
   const animatedY = (1 - entrance) * 42 + breathY;
-  const clipPath = tornPreset === "none" ? undefined : TORN_CLIP_PATHS[tornPreset];
+
+  // Continuous smooth Ken Burns motion inside documentary cutouts so screens stay dynamically alive
+  const kbSpan = Math.max(60, sceneDurationFrames);
+  const kenBurnsScale = interpolate(frame, [0, kbSpan], [1.02, 1.11], {
+    extrapolateLeft: "clamp",
+    extrapolateRight: "clamp",
+  });
+  const kenBurnsPanX = interpolate(frame, [0, kbSpan], [-8, 8], {
+    extrapolateLeft: "clamp",
+    extrapolateRight: "clamp",
+  });
+  const kenBurnsPanY = interpolate(frame, [0, kbSpan], [5, -6], {
+    extrapolateLeft: "clamp",
+    extrapolateRight: "clamp",
+  });
+
+  const effectiveTornPreset: TornPreset =
+    tornPreset !== "none" ? tornPreset : isDocumentaryPhoto && !isCoverFill ? "ragged" : "none";
+  const clipPath = effectiveTornPreset === "none" ? undefined : TORN_CLIP_PATHS[effectiveTornPreset];
+
   const slotMaxW =
     maxWidth ??
     (typeof style?.maxWidth === "number"
@@ -235,6 +545,123 @@ export const PaperCutout: React.FC<PaperCutoutProps> = ({
   const maskCss = bottomFeather
     ? "linear-gradient(to bottom, black 82%, transparent 100%)"
     : undefined;
+
+  // Dedicated Athar Documentary Cutout rendering for fetched real photos / artworks
+  if (isDocumentaryPhoto && !isCoverFill) {
+    const frameW = Math.min(slotMaxW, 440);
+    const frameH = Math.min(slotMaxH, 410);
+    return (
+      <div
+        style={{
+          position: "relative",
+          display: "inline-flex",
+          justifyContent: "center",
+          alignItems: "center",
+          opacity: Math.min(1, entrance * 1.35),
+          translate: `0px ${animatedY.toFixed(1)}px`,
+          scale: `${animatedScale.toFixed(4)}`,
+          rotate: `${animatedRotate.toFixed(2)}deg`,
+          filter: SHADOW_MAP[shadowDepth],
+          ...restStyle,
+        }}
+      >
+        {showTape ? (
+          <KraftPaperTape
+            width={112}
+            height={30}
+            rotate={-11}
+            delayFrames={delayFrames + 2}
+            style={{ top: -14, left: "28%" }}
+          />
+        ) : null}
+
+        {/* Torn parchment backing mat peeking slightly behind the photo */}
+        <div
+          style={{
+            position: "relative",
+            padding: 10,
+            backgroundColor: theme.parchment,
+            clipPath: TORN_CLIP_PATHS.deckle,
+            boxShadow: "0 18px 40px rgba(0,0,0,0.72)",
+          }}
+        >
+          {/* Inner torn-edge photo viewport with Ken Burns + archival color grade */}
+          <div
+            style={{
+              position: "relative",
+              width: frameW,
+              height: frameH,
+              overflow: "hidden",
+              clipPath: clipPath || TORN_CLIP_PATHS.ragged,
+              backgroundColor: theme.surface,
+              WebkitMaskImage: maskCss,
+              maskImage: maskCss,
+            }}
+          >
+            <Img
+              src={resolveAssetSrc(src!)}
+              alt={alt}
+              style={{
+                width: "100%",
+                height: "100%",
+                objectFit: "cover",
+                display: "block",
+                scale: `${kenBurnsScale.toFixed(4)}`,
+                translate: `${kenBurnsPanX.toFixed(1)}px ${kenBurnsPanY.toFixed(1)}px`,
+                filter: "contrast(1.18) saturate(0.32) brightness(0.92)",
+                ...imgStyle,
+              }}
+            />
+
+            {/* Subtle theme tint + dark archival edge vignette */}
+            <div
+              aria-hidden
+              style={{
+                position: "absolute",
+                inset: 0,
+                background: [
+                  `linear-gradient(180deg, ${theme.photoTintOverlay} 0%, rgba(10,10,10,0.28) 100%)`,
+                  "radial-gradient(ellipse at 50% 45%, transparent 48%, rgba(10,10,10,0.58) 100%)",
+                ].join(", "),
+                mixBlendMode: "multiply",
+                pointerEvents: "none",
+              }}
+            />
+          </div>
+        </div>
+
+        {annotation ? (
+          <svg
+            viewBox="0 0 400 400"
+            preserveAspectRatio="none"
+            style={{
+              position: "absolute",
+              inset: `-${insetPct}%`,
+              width: `${totalSpanPct}%`,
+              height: `${totalSpanPct}%`,
+              pointerEvents: "none",
+              overflow: "visible",
+              zIndex: 10,
+            }}
+          >
+            <RoughAnnotation
+              type={annotation.type}
+              x={innerOrigin * 4}
+              y={innerOrigin * 4}
+              width={innerSpan * 4}
+              height={innerSpan * 4}
+              color={annotation.color ?? theme.crimson}
+              strokeWidth={annotation.strokeWidth ?? 7}
+              startFrame={annotation.startFrame ?? 12}
+              durationFrames={annotation.durationFrames ?? 14}
+              seed={annotation.seed ?? 71}
+              nonScalingStroke
+            />
+          </svg>
+        ) : null}
+      </div>
+    );
+  }
 
   return (
     <div
@@ -286,9 +713,10 @@ export const PaperCutout: React.FC<PaperCutoutProps> = ({
           height: isCoverFill ? "100%" : undefined,
           clipPath,
           filter: roughEdge ? `url(#torn-${filterId})` : undefined,
-          backgroundColor: paperBacking ? BRAND_CONFIG.palette.parchment : "transparent",
+          backgroundColor: paperBacking ? theme.parchment : "transparent",
           padding: paperBacking ? 14 : 0,
           boxSizing: "border-box",
+          overflow: isCoverFill ? "hidden" : undefined,
         }}
       >
         {src ? (
@@ -302,6 +730,7 @@ export const PaperCutout: React.FC<PaperCutoutProps> = ({
               maxWidth: isCoverFill ? undefined : slotMaxW,
               maxHeight: isCoverFill ? undefined : slotMaxH,
               objectFit: isCoverFill ? "cover" : "contain",
+              scale: isCoverFill ? `${kenBurnsScale.toFixed(4)}` : undefined,
               WebkitMaskImage: maskCss,
               maskImage: maskCss,
               ...imgStyle,
@@ -340,7 +769,7 @@ export const PaperCutout: React.FC<PaperCutoutProps> = ({
               y={innerOrigin * 4}
               width={innerSpan * 4}
               height={innerSpan * 4}
-              color={annotation.color ?? BRAND_CONFIG.palette.crimson}
+              color={annotation.color ?? theme.crimson}
               strokeWidth={annotation.strokeWidth ?? 7}
               startFrame={annotation.startFrame ?? 12}
               durationFrames={annotation.durationFrames ?? 14}

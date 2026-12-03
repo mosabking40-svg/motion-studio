@@ -1,4 +1,5 @@
 export * from "./types";
+export * from "./ThemeContext";
 export * from "./SafeZoneBox";
 export * from "./PaperCutout";
 export * from "./ParallaxStage";
@@ -7,8 +8,11 @@ export * from "./RedThreadConnector";
 export * from "./ArabicKineticText";
 export * from "./KineticAccent";
 export * from "./ProgressWhisperBar";
+export * from "./YoutubeChaptersBar";
 export * from "./AudioRig";
 export * from "./FilmAtmosphere";
+export * from "./EditorialBackdrop";
+export * from "./BehavioralSceneTemplates";
 export * from "./BookDocumentaryScenes";
 export * from "./SceneArchetypes";
 export * from "./YoutubeWidescreenScene";

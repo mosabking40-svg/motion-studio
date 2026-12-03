@@ -500,11 +500,21 @@ const sharp = require("sharp");
         return proc.returncode == 0 and out_path.exists() and out_path.stat().st_size > 1024
 
 
+def _public_asset_exists(rel_path: Optional[str]) -> bool:
+    if not rel_path or not isinstance(rel_path, str):
+        return False
+    cleaned = rel_path.strip().lstrip("/")
+    if not cleaned:
+        return False
+    p = Path("public") / cleaned
+    return p.is_file() and p.stat().st_size > 1024
+
+
 def collect_asset_jobs(script: Dict[str, Any]) -> List[Dict[str, Any]]:
     jobs: List[Dict[str, Any]] = []
     seen = set()
 
-    if script.get("coverPrompt"):
+    if script.get("coverPrompt") and not _public_asset_exists(script.get("coverAHeroPath")):
         cover_file = str(script.get("coverAsset") or "cover-hero.png")
         seen.add(cover_file)
         jobs.append(
@@ -519,9 +529,13 @@ def collect_asset_jobs(script: Dict[str, Any]) -> List[Dict[str, Any]]:
         )
 
     for sc in script.get("scenes") or []:
+        if _public_asset_exists(sc.get("bookCoverPath")) or _public_asset_exists(sc.get("mediaPath")):
+            continue
         assets = sc.get("assets") or []
         if assets:
             for a in assets:
+                if _public_asset_exists(a.get("localPath")):
+                    continue
                 fname = str(a.get("filename") or f"{a.get('id', 'asset')}.png")
                 if fname in seen:
                     continue

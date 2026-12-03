@@ -5,7 +5,8 @@ import { loadFont as loadIbmPlexSansArabic } from "@remotion/google-fonts/IBMPle
 import { interpolate, spring, useCurrentFrame, useVideoConfig } from "remotion";
 import rough from "roughjs";
 import { BRAND_CONFIG } from "../../config/brand";
-import type { WordTiming } from "./types";
+import { useTheme } from "./ThemeContext";
+import type { WordTiming, WordTimingEntry } from "./types";
 
 const amiri = loadAmiri("normal", {
   weights: ["400", "700"],
@@ -262,8 +263,41 @@ export interface KineticBeat {
 const CLAUSE_END_RE = /[،,.:؛!؟]$/;
 
 /**
- * Splits scene words into crisp 4-to-6 word visual beats aligned cleanly to clause punctuation,
- * ensuring automatic dopamine micro-reset visual shifts every ~2.0-2.5 seconds.
+ * Converts per-scene `word_timings` ([{ text, startMs, endMs }]) to frame-based WordTiming[]
+ * (handling both global timeline ms and scene-local 0-based ms seamlessly).
+ */
+export const resolveSceneWordTimings = (
+  sceneWords: WordTiming[] | undefined,
+  wordTimings: WordTimingEntry[] | undefined,
+  sceneId: string,
+  sceneStartFrame: number,
+  fps: number,
+): WordTiming[] => {
+  if (wordTimings && wordTimings.length > 0) {
+    const sceneStartMs = Math.round((sceneStartFrame / Math.max(1, fps)) * 1000);
+    const looksLocal = sceneStartMs > 300 && wordTimings[0].startMs < sceneStartMs - 150;
+    const offsetMs = looksLocal ? sceneStartMs : 0;
+    return wordTimings.map((wt) => {
+      const sMs = wt.startMs + offsetMs;
+      const eMs = Math.max(sMs + 50, wt.endMs + offsetMs);
+      const sf = Math.max(sceneStartFrame, Math.round((sMs / 1000) * fps));
+      const ef = Math.max(sf + 2, Math.round((eMs / 1000) * fps));
+      return {
+        word: wt.text,
+        sceneId,
+        startMs: sMs,
+        endMs: eMs,
+        startFrame: sf,
+        endFrame: ef,
+      };
+    });
+  }
+  return sceneWords ?? [];
+};
+
+/**
+ * Splits scene words into crisp 3-to-5 word Word-Pop visual chunks aligned cleanly to clause punctuation,
+ * ensuring optimal dual-coding pacing and zero cognitive overload.
  */
 export const buildKineticBeats = (
   alignedWords: AlignedDisplayWord[],
@@ -277,31 +311,30 @@ export const buildKineticBeats = (
   const normalizedKeywords = highlightWords.map(normalizeArabicToken).filter(Boolean);
   const chunks: AlignedDisplayWord[][] = [];
 
-  if (n <= 6) {
+  if (n <= 5) {
     chunks.push(alignedWords);
   } else {
     let i = 0;
     while (i < n) {
       const remaining = n - i;
-      if (remaining <= 6) {
+      if (remaining <= 5) {
         chunks.push(alignedWords.slice(i));
         break;
       }
 
-      // Look for natural punctuation break keeping current chunk >= 3 (colon/comma) or >= 4 and remaining >= 3
+      // Look for natural punctuation break keeping chunk 3..5 words and remaining >= 3
       let splitLen = 0;
-      for (let len = 3; len <= Math.min(6, remaining - 3); len++) {
+      for (let len = 3; len <= Math.min(5, remaining - 3); len++) {
         const w = alignedWords[i + len - 1].word;
-        if (CLAUSE_END_RE.test(w) && (len >= 4 || /[:؛.؟!]$/.test(w))) {
+        if (CLAUSE_END_RE.test(w)) {
           splitLen = len;
           break;
         }
       }
 
       if (splitLen === 0) {
-        // Balance evenly into 4-6 word rolling windows (paginating 7-12 word scenes into 2 beats)
-        const beatsLeft = Math.ceil(remaining / 6);
-        splitLen = Math.max(4, Math.min(6, Math.ceil(remaining / beatsLeft)));
+        const beatsLeft = Math.ceil(remaining / 4);
+        splitLen = Math.max(3, Math.min(5, Math.ceil(remaining / beatsLeft)));
       }
 
       chunks.push(alignedWords.slice(i, i + splitLen));
@@ -439,6 +472,8 @@ const ThinGoldHeroUnderline: React.FC<{
 export interface LiveWordHighlighterProps {
   displayText: string;
   sceneWords: WordTiming[];
+  wordTimings?: WordTimingEntry[];
+  sceneId?: string;
   sceneStartFrame: number;
   sceneDurationFrames: number;
   highlightWords?: string[];
@@ -454,20 +489,21 @@ export interface LiveWordHighlighterProps {
 }
 
 /**
- * Refined Vox/documentary Arabic RTL kinetic typography:
- * - Splits into 4-7 word visual beats synced 1:1 to voice timings.
- * - Unspoken words remain muted parchment/ink; active word brightens cleanly with subtle 1.04 lift.
- * - Max ONE thin 2.5px hand-drawn gold underline on 1 hero keyword per beat.
- * - Zero cheap solid red/yellow sticker boxes.
+ * Word-Pop RTL Arabic Kinetic Caption Renderer (Dual Coding & Cognitive Load):
+ * - Displays 3-5 words per chunk in RTL Arabic, dynamically highlighting and popping the active spoken word
+ *   in the active mood theme's accent gold/crimson/emerald.
+ * - Uses `word_timings` (`WordBoundary`) or `sceneWords` with automatic word-length proportional fallback.
  */
 export const LiveWordHighlighter: React.FC<LiveWordHighlighterProps> = ({
   displayText,
   sceneWords,
+  wordTimings,
+  sceneId = "Scene",
   sceneStartFrame,
   sceneDurationFrames,
   highlightWords = [],
   fontRole = "body",
-  fontSize = 62,
+  fontSize = 60,
   surface = "dark",
   textColor,
   keywordColor,
@@ -477,17 +513,23 @@ export const LiveWordHighlighter: React.FC<LiveWordHighlighterProps> = ({
 }) => {
   const localFrame = useCurrentFrame();
   const { fps } = useVideoConfig();
+  const theme = useTheme();
   const globalFrame = localFrame + sceneStartFrame;
+
+  const effectiveSceneWords = useMemo(
+    () => resolveSceneWordTimings(sceneWords, wordTimings, sceneId, sceneStartFrame, fps),
+    [sceneWords, wordTimings, sceneId, sceneStartFrame, fps],
+  );
 
   const alignedWords = useMemo(
     () =>
       alignDisplayWordsToTimings(
         displayText,
-        sceneWords,
+        effectiveSceneWords,
         sceneStartFrame,
         sceneDurationFrames,
       ),
-    [displayText, sceneWords, sceneStartFrame, sceneDurationFrames],
+    [displayText, effectiveSceneWords, sceneStartFrame, sceneDurationFrames],
   );
 
   const beats = useMemo(
@@ -512,26 +554,26 @@ export const LiveWordHighlighter: React.FC<LiveWordHighlighterProps> = ({
 
   const beatLocalFrame = Math.max(0, globalFrame - activeBeat.switchStartFrame);
   const fadeFrames = Math.max(3, Math.round(0.11 * fps));
-  const liftFrames = Math.max(4, Math.round(0.15 * fps));
-  const beatOpacity = interpolate(beatLocalFrame, [0, fadeFrames], [0.78, 1], {
+  const liftFrames = Math.max(4, Math.round(0.14 * fps));
+  const beatOpacity = interpolate(beatLocalFrame, [0, fadeFrames], [0.76, 1], {
     extrapolateLeft: "clamp",
     extrapolateRight: "clamp",
   });
-  const beatLiftY = interpolate(beatLocalFrame, [0, liftFrames], [7, 0], {
+  const beatLiftY = interpolate(beatLocalFrame, [0, liftFrames], [8, 0], {
     extrapolateLeft: "clamp",
     extrapolateRight: "clamp",
   });
 
   const isLight = surface === "light";
   const mutedColor = isLight
-    ? "rgba(20, 20, 20, 0.58)"
-    : "rgba(243, 239, 230, 0.72)";
-  const activeGoldColor = keywordColor || (isLight ? "#991B1B" : "#F5C451");
+    ? "rgba(20, 20, 20, 0.56)"
+    : "rgba(243, 239, 230, 0.66)";
+  const activeWordAccent = keywordColor || (isLight ? theme.activeWordLight : theme.activeWordDark);
   const spokenSettledColor =
     textColor ||
-    (isLight ? "rgba(20, 20, 20, 0.90)" : "rgba(248, 245, 238, 0.92)");
-  const underlineGoldColor = isLight ? "#B45309" : "#F5C451";
-  const underlineCrimsonAccent = isLight ? "#B91C1C" : BRAND_CONFIG.palette.crimson;
+    (isLight ? theme.ink : theme.parchment);
+  const underlineGoldColor = isLight ? theme.crimson : theme.gold;
+  const underlineCrimsonAccent = theme.crimson;
 
   const fontFamily = ARABIC_FONT_FAMILIES[fontRole];
 
@@ -578,33 +620,36 @@ export const LiveWordHighlighter: React.FC<LiveWordHighlighterProps> = ({
         const hasBeenSpoken = globalFrame > activeEnd;
         const isHeroKeyword = idx === activeBeat.heroWordIndex;
 
-        const s0 = item.startFrame - 1;
-        const s1 = item.startFrame + 1;
-        const s2 = Math.max(s1 + 1, activeEnd);
-        const s3 = s2 + 2;
-        const scaleLift = interpolate(
-          globalFrame,
-          [s0, s1, s2, s3],
-          [1, 1.06, 1.06, 1],
-          { extrapolateLeft: "clamp", extrapolateRight: "clamp" },
-        );
+        const popSpring = isSpokenNow
+          ? spring({
+              frame: Math.max(0, globalFrame - item.startFrame),
+              fps,
+              config: { damping: 12, stiffness: 260, mass: 0.55 },
+            })
+          : 0;
+        const scaleLift = isSpokenNow
+          ? 1.0 + popSpring * 0.12
+          : hasBeenSpoken
+            ? 1.0
+            : 0.98;
+        const popY = isSpokenNow ? -3 * popSpring : 0;
 
         const underlineSpan = Math.min(Math.round(0.28 * fps), Math.max(3, wordSpan));
         const showUnderline = isSpokenNow || (isHeroKeyword && hasBeenSpoken);
         const underlineProgress = showUnderline
           ? interpolate(
-            globalFrame,
-            [item.startFrame, item.startFrame + underlineSpan],
-            [0, 1],
-            { extrapolateLeft: "clamp", extrapolateRight: "clamp" },
-          )
+              globalFrame,
+              [item.startFrame, item.startFrame + underlineSpan],
+              [0, 1],
+              { extrapolateLeft: "clamp", extrapolateRight: "clamp" },
+            )
           : 0;
 
         let wordColor = mutedColor;
         if (isSpokenNow) {
-          wordColor = activeGoldColor;
+          wordColor = activeWordAccent;
         } else if (hasBeenSpoken) {
-          wordColor = isHeroKeyword ? activeGoldColor : spokenSettledColor;
+          wordColor = isHeroKeyword ? activeWordAccent : spokenSettledColor;
         }
 
         return (
@@ -613,12 +658,13 @@ export const LiveWordHighlighter: React.FC<LiveWordHighlighterProps> = ({
             style={{
               position: "relative",
               display: "inline-block",
-              padding: "0 3px",
+              padding: "0 4px",
               color: wordColor,
               scale: `${scaleLift.toFixed(3)}`,
+              translate: `0px ${popY.toFixed(1)}px`,
               textShadow: !isLight
                 ? isSpokenNow
-                  ? "0 3px 14px rgba(0, 0, 0, 0.96), 0 0 18px rgba(245, 196, 81, 0.36)"
+                  ? `0 4px 16px rgba(0, 0, 0, 0.96), 0 0 22px ${theme.activeWordGlow}`
                   : "0 3px 12px rgba(0, 0, 0, 0.92), 0 1px 4px rgba(0, 0, 0, 0.85)"
                 : undefined,
             }}
@@ -635,6 +681,68 @@ export const LiveWordHighlighter: React.FC<LiveWordHighlighterProps> = ({
           </span>
         );
       })}
+    </div>
+  );
+};
+
+/**
+ * TikTok / Reels / Shorts Safe-Zone Word-Pop Caption Strip:
+ * Positioned cleanly above bottom descriptions & clear of right-side action buttons in 9:16.
+ */
+export const WordPopCaptionStage: React.FC<{
+  displayText: string;
+  sceneWords: WordTiming[];
+  wordTimings?: WordTimingEntry[];
+  sceneId?: string;
+  sceneStartFrame: number;
+  sceneDurationFrames: number;
+  highlightWords?: string[];
+  fontRole?: "display" | "accent" | "body";
+  fontSize?: number;
+}> = ({
+  displayText,
+  sceneWords,
+  wordTimings,
+  sceneId,
+  sceneStartFrame,
+  sceneDurationFrames,
+  highlightWords,
+  fontRole = "body",
+  fontSize = 56,
+}) => {
+  const theme = useTheme();
+  return (
+    <div
+      style={{
+        position: "absolute",
+        bottom: 68,
+        left: 6,
+        right: 14,
+        minHeight: 160,
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        padding: "14px 20px",
+        borderRadius: 12,
+        backgroundColor: "rgba(10, 10, 10, 0.72)",
+        border: `1px solid rgba(255, 255, 255, 0.09)`,
+        borderBottom: `3px solid ${theme.gold}`,
+        boxShadow: "0 14px 32px rgba(0, 0, 0, 0.55)",
+        zIndex: 60,
+      }}
+    >
+      <LiveWordHighlighter
+        displayText={displayText}
+        sceneWords={sceneWords}
+        wordTimings={wordTimings}
+        sceneId={sceneId}
+        sceneStartFrame={sceneStartFrame}
+        sceneDurationFrames={sceneDurationFrames}
+        highlightWords={highlightWords}
+        fontRole={fontRole}
+        fontSize={fontSize}
+        surface="dark"
+      />
     </div>
   );
 };

@@ -14,9 +14,14 @@ import {
   findPhraseFrameSpan,
   normalizeArabicToken,
 } from "./ArabicKineticText";
+import {
+  ComparisonScene,
+  PeakQuoteScene,
+  StatTimelineScene,
+} from "./BehavioralSceneTemplates";
 import { InkStampBadge, KraftPaperTape } from "./BookDocumentaryScenes";
 import { KineticAccent } from "./KineticAccent";
-import { PaperCutout } from "./PaperCutout";
+import { BookCoverFrame, PaperCutout } from "./PaperCutout";
 import { ParallaxStage } from "./ParallaxStage";
 import { SafeZoneBox } from "./SafeZoneBox";
 import {
@@ -24,6 +29,7 @@ import {
   TornParchmentLayer,
   resolveHeroCutoutAnnotation,
 } from "./SceneArchetypes";
+import { useTheme } from "./ThemeContext";
 import type { SceneTemplateProps } from "./SceneArchetypes";
 
 export interface YoutubeWidescreenSceneProps extends SceneTemplateProps {
@@ -50,8 +56,10 @@ const ensureArabicDisplayText = (raw?: string, fallback = ""): string => {
 
 const renderQuoteWithHighlight = (
   quoteText: string,
-  highlightPhrase?: string,
-  sweepProgress = 1,
+  highlightPhrase: string | undefined,
+  sweepProgress: number,
+  crimsonColor: string,
+  inkColor: string,
 ): React.ReactNode => {
   const cleanQuote = quoteText.trim();
   if (!highlightPhrase) return cleanQuote;
@@ -96,10 +104,10 @@ const renderQuoteWithHighlight = (
           display: "inline-block",
           padding: "2px 8px",
           marginInline: 2,
-          borderBottom: `3px solid ${BRAND_CONFIG.palette.crimson}`,
+          borderBottom: `3px solid ${crimsonColor}`,
           background: `linear-gradient(95deg, rgba(185,28,28,${(0.24 * sweepProgress).toFixed(2)}) 0%, rgba(201,154,46,${(0.28 * sweepProgress).toFixed(2)}) 100%)`,
           borderRadius: 4,
-          color: sweepProgress > 0.35 ? "#7F1D1D" : BRAND_CONFIG.palette.ink,
+          color: sweepProgress > 0.35 ? "#7F1D1D" : inkColor,
         }}
       >
         {matched}
@@ -115,7 +123,22 @@ const renderQuoteWithHighlight = (
  * Center: Matte-gold & crimson archival chapter spine divider.
  * Left side: Taped archival collage pedestal with hero/secondary cutouts and dry-ink annotations.
  */
-export const YoutubeWidescreenScene: React.FC<YoutubeWidescreenSceneProps> = ({
+export const YoutubeWidescreenScene: React.FC<YoutubeWidescreenSceneProps> = (props) => {
+  const rawTemplate = (props.scene.template || "").trim().toLowerCase();
+  const archetype = props.scene.archetype ?? props.scene.type ?? "HookImpactScene";
+  if (rawTemplate === "comparison" || archetype === "comparison") {
+    return <ComparisonScene {...props} />;
+  }
+  if (rawTemplate === "stat_timeline" || archetype === "stat_timeline") {
+    return <StatTimelineScene {...props} />;
+  }
+  if (rawTemplate === "peak_quote" || archetype === "peak_quote") {
+    return <PeakQuoteScene {...props} />;
+  }
+  return <YoutubeStandardWidescreenScene {...props} />;
+};
+
+const YoutubeStandardWidescreenScene: React.FC<YoutubeWidescreenSceneProps> = ({
   scene,
   sceneStartFrame,
   sceneDurationFrames,
@@ -129,9 +152,10 @@ export const YoutubeWidescreenScene: React.FC<YoutubeWidescreenSceneProps> = ({
 }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
-  const { palette, channelName, channelHandle } = BRAND_CONFIG;
-
+  const palette = useTheme();
+  const { channelName, channelHandle } = BRAND_CONFIG;
   const archetype = scene.archetype ?? scene.type ?? "HookImpactScene";
+
   const isOutro =
     archetype === "signature-outro" ||
     archetype === "SignatureOutroScene";
@@ -291,6 +315,8 @@ export const YoutubeWidescreenScene: React.FC<YoutubeWidescreenSceneProps> = ({
               <LiveWordHighlighter
                 displayText={statementText}
                 sceneWords={sceneWords}
+                wordTimings={scene.word_timings}
+                sceneId={scene.id}
                 sceneStartFrame={sceneStartFrame}
                 sceneDurationFrames={sceneDurationFrames}
                 highlightWords={scene.highlightWords}
@@ -580,6 +606,8 @@ export const YoutubeWidescreenScene: React.FC<YoutubeWidescreenSceneProps> = ({
                         scene.quoteText,
                         scene.highlightPhrase || scene.strikeWord,
                         sweepProgress,
+                        palette.crimson,
+                        palette.ink,
                       )}
                     </div>
                   ) : null}
@@ -707,6 +735,8 @@ export const YoutubeWidescreenScene: React.FC<YoutubeWidescreenSceneProps> = ({
                 <LiveWordHighlighter
                   displayText={scene.displayText}
                   sceneWords={sceneWords}
+                  wordTimings={scene.word_timings}
+                  sceneId={scene.id}
                   sceneStartFrame={sceneStartFrame}
                   sceneDurationFrames={sceneDurationFrames}
                   highlightWords={scene.highlightWords}
@@ -824,17 +854,30 @@ export const YoutubeWidescreenScene: React.FC<YoutubeWidescreenSceneProps> = ({
                 ) : null}
 
                 <div style={{ scale: `${heroPush.toFixed(4)}`, position: "relative" }}>
-                  <PaperCutout
-                    src={resolvedAssets.heroCutout}
-                    motif={resolvedAssets.heroMotif || "bust"}
-                    delayFrames={0}
-                    rotation={-1.5}
-                    maxWidth={460}
-                    maxHeight={460}
-                    bottomFeather={resolvedAssets.heroBottomFeather}
-                    annotation={heroAnnotation}
-                    shadowDepth="high"
-                  />
+                  {archetype === "book-card" || archetype === "BookCardScene" ? (
+                    <BookCoverFrame
+                      bookCoverSrc={resolvedAssets.bookCoverPath}
+                      fallbackCutoutSrc={resolvedAssets.heroCutout}
+                      bookTitle={ensureArabicDisplayText(scene.bookTitle, "ملف الكتاب")}
+                      bookSubtitle={ensureArabicDisplayText(scene.bookSubtitle, "")}
+                      width={290}
+                      height={415}
+                      delayFrames={0}
+                    />
+                  ) : (
+                    <PaperCutout
+                      src={resolvedAssets.heroCutout}
+                      motif={resolvedAssets.heroMotif || "bust"}
+                      sceneDurationFrames={sceneDurationFrames}
+                      delayFrames={0}
+                      rotation={-1.5}
+                      maxWidth={460}
+                      maxHeight={460}
+                      bottomFeather={resolvedAssets.heroBottomFeather}
+                      annotation={heroAnnotation}
+                      shadowDepth="high"
+                    />
+                  )}
                 </div>
 
                 {resolvedAssets.secondaryCutout ? (
@@ -848,6 +891,7 @@ export const YoutubeWidescreenScene: React.FC<YoutubeWidescreenSceneProps> = ({
                   >
                     <PaperCutout
                       src={resolvedAssets.secondaryCutout}
+                      sceneDurationFrames={sceneDurationFrames}
                       delayFrames={4}
                       rotation={3}
                       maxWidth={190}

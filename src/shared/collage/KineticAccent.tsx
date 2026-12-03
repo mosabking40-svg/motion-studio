@@ -1,7 +1,7 @@
 import React from "react";
 import { Easing, interpolate, spring, useCurrentFrame, useVideoConfig } from "remotion";
-import { BRAND_CONFIG } from "../../config/brand";
 import { ARABIC_FONT_FAMILIES } from "./ArabicKineticText";
+import { useTheme } from "./ThemeContext";
 import type { KineticAccentSpec } from "./types";
 
 export interface KineticAccentProps {
@@ -23,7 +23,7 @@ export const KineticAccent: React.FC<KineticAccentProps> = ({
 }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
-  const { palette } = BRAND_CONFIG;
+  const palette = useTheme();
 
   const atProgress = spec.atProgress ?? 0.28;
   const startFrame = Math.max(4, Math.round(atProgress * sceneDurationFrames));

@@ -91,6 +91,7 @@ jobs:
       SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
       SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
 
     steps:
       - name: Checkout repository
@@ -215,13 +216,21 @@ jobs:
           restore-keys: |
             xtts-whisper-${{ runner.os }}-py311-
 
-      - name: Install Python XTTS-v2 & faster-whisper (CPU)
+      - name: Cache deduplicated media hash history across episodes
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/athar-media
+          key: athar-media-history-${{ github.run_id }}
+          restore-keys: |
+            athar-media-history-
+
+      - name: Install Python XTTS-v2, faster-whisper & Pillow (CPU)
         run: |
           set -o pipefail
           {
             python -m pip install --upgrade pip
-            pip install --extra-index-url https://download.pytorch.org/whl/cpu "torch<2.6" "torchaudio<2.6" && pip install click soundfile coqui-tts "transformers==4.46.3" faster-whisper
-            python -c "import click, spacy, faster_whisper; from TTS.api import TTS; print('Python XTTS stack OK')"
+            pip install --extra-index-url https://download.pytorch.org/whl/cpu "torch<2.6" "torchaudio<2.6" && pip install click soundfile coqui-tts "transformers==4.46.3" faster-whisper pillow
+            python -c "import click, spacy, faster_whisper, PIL; from TTS.api import TTS; print('Python XTTS + PIL stack OK')"
           } 2>&1 | tee -a /tmp/pipeline-error.log
 
       - name: Ensure Remotion headless browser
@@ -251,7 +260,24 @@ jobs:
             fi
           } 2>&1 | tee -a /tmp/pipeline-error.log
 
-      - name: Generate missing visual assets
+      - name: Fetch real book covers & deduplicated scene cutouts
+        run: |
+          set -o pipefail
+          {
+            SLUG="${{ steps.detect.outputs.slug }}"
+            if [ "${{ steps.detect.outputs.is_cloud }}" = "true" ]; then
+              python scripts/media_fetcher.py --script "src/videos/${SLUG}/script.json" --episode-id "${{ inputs.episode_id }}"
+            else
+              HAS_MEDIA_QUERIES="$(python -c "import json; s=json.load(open('src/videos/${SLUG}/script.json', encoding='utf-8')); print('true' if (s.get('book_title_en') or any(sc.get('visual_search_query_en') or sc.get('template') for sc in s.get('scenes', []))) else 'false')")"
+              if [ "$HAS_MEDIA_QUERIES" = "true" ]; then
+                python scripts/media_fetcher.py --script "src/videos/${SLUG}/script.json" --episode-id "${SLUG}"
+              else
+                echo "Legacy script without visual_search_query_en; preserving existing assets."
+              fi
+            fi
+          } 2>&1 | tee -a /tmp/pipeline-error.log
+
+      - name: Generate missing fallback visual assets
         run: |
           set -o pipefail
           {
@@ -263,24 +289,27 @@ jobs:
             fi
           } 2>&1 | tee -a /tmp/pipeline-error.log
 
-      - name: Render final MP4 video & cover still
+      - name: Render final MP4 video & dual A/B cover stills
         run: |
           set -o pipefail
           {
             mkdir -p out
             SLUG="${{ steps.detect.outputs.slug }}"
+            python scripts/cloud_director.py \
+              --slug "${SLUG}" \
+              --out-script "src/videos/${SLUG}/script.json" \
+              --timings "src/videos/${SLUG}/timings.json" \
+              --write-props /tmp/remotion-props.json
+
             if [ "${{ steps.detect.outputs.is_cloud }}" = "true" ]; then
-              python scripts/cloud_director.py \
-                --slug "${SLUG}" \
-                --out-script "src/videos/${SLUG}/script.json" \
-                --timings "src/videos/${SLUG}/timings.json" \
-                --write-props /tmp/remotion-props.json
               npx remotion render AtharFactoryVideo "out/${SLUG}.mp4" --props="/tmp/remotion-props.json" --concurrency=50%
-              npx remotion still AtharCover "out/${SLUG}-cover.png" --props="/tmp/remotion-props.json"
             else
               npx remotion render "${SLUG}" "out/${SLUG}.mp4" --concurrency=50%
-              npx remotion still "${SLUG}-cover" "out/${SLUG}-cover.png"
             fi
+
+            npx remotion still ThumbnailA "out/cover_a.png" --props="/tmp/remotion-props.json"
+            npx remotion still ThumbnailB "out/cover_b.png" --props="/tmp/remotion-props.json"
+            cp "out/cover_a.png" "out/${SLUG}-cover.png"
           } 2>&1 | tee -a /tmp/pipeline-error.log
 
       - name: Optimize MP4 for mobile playback (FFmpeg)
@@ -301,9 +330,9 @@ jobs:
       - name: Verify output deliverables
         run: |
           set -o pipefail
-          node scripts/verify-output.mjs "${{ steps.detect.outputs.slug }}" --platform="${{ steps.detect.outputs.platform }}" 2>&1 | tee -a /tmp/pipeline-error.log
+          node scripts/verify-output.mjs "${{ steps.detect.outputs.slug }}" --platform="${{ steps.detect.outputs.platform }}" --require-ab 2>&1 | tee -a /tmp/pipeline-error.log
 
-      - name: Publish MP4 & cover backup to GitHub Release
+      - name: Publish MP4 & dual A/B covers to GitHub Release
         if: github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -313,16 +342,16 @@ jobs:
             SLUG="${{ steps.detect.outputs.slug }}"
             RELEASE_TAG="ep-${SLUG}"
             if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
-              gh release upload "${RELEASE_TAG}" "out/${SLUG}.mp4" "out/${SLUG}-cover.png" --clobber
+              gh release upload "${RELEASE_TAG}" "out/${SLUG}.mp4" "out/cover_a.png" "out/cover_b.png" "out/${SLUG}-cover.png" --clobber
             else
-              gh release create "${RELEASE_TAG}" "out/${SLUG}.mp4" "out/${SLUG}-cover.png" \
+              gh release create "${RELEASE_TAG}" "out/${SLUG}.mp4" "out/cover_a.png" "out/cover_b.png" "out/${SLUG}-cover.png" \
                 --target "${{ github.sha }}" \
                 --title "Athar Episode: ${SLUG}" \
                 --notes "Athar Studio cloud render output for ${SLUG}"
             fi
           } 2>&1 | tee -a /tmp/pipeline-error.log
 
-      - name: Upload cover to Supabase Storage & save GitHub Release video URL
+      - name: Upload A/B covers to Supabase Storage & save GitHub Release video URL
         if: github.event_name == 'workflow_dispatch'
         run: |
           set -o pipefail
@@ -334,7 +363,9 @@ jobs:
               --episode-id "${{ inputs.episode_id }}" \
               --slug "${SLUG}" \
               --video-url "${VIDEO_URL}" \
-              --cover "out/${SLUG}-cover.png" \
+              --cover-a "out/cover_a.png" \
+              --cover-b "out/cover_b.png" \
+              --script "src/videos/${SLUG}/script.json" \
               --actual-duration-sec "${ACTUAL_SEC}"
           } 2>&1 | tee -a /tmp/pipeline-error.log
 
@@ -349,13 +380,15 @@ jobs:
             --status failed \
             --error-log-file /tmp/pipeline-error.log
 
-      - name: Upload video, cover poster, and publishing kit
+      - name: Upload video, dual A/B cover posters, and publishing kit
         uses: actions/upload-artifact@v4
         with:
           name: athar-video-${{ steps.detect.outputs.slug }}
           path: |
             out/${{ steps.detect.outputs.slug }}.mp4
             out/${{ steps.detect.outputs.slug }}-cover.png
+            out/cover_a.png
+            out/cover_b.png
             out/${{ steps.detect.outputs.slug }}-post.txt
           retention-days: 14
           if-no-files-found: error

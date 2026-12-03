@@ -5,11 +5,18 @@ import {
   ARABIC_FONT_FAMILIES,
   LiveWordHighlighter,
 } from "./ArabicKineticText";
+import {
+  ComparisonScene,
+  PeakQuoteScene,
+  StatTimelineScene,
+} from "./BehavioralSceneTemplates";
+import { EditorialBackdrop, TornParchmentLayer } from "./EditorialBackdrop";
 import { KineticAccent } from "./KineticAccent";
 import { PaperCutout } from "./PaperCutout";
 import type { CutoutAnnotationConfig } from "./PaperCutout";
 import { ParallaxStage } from "./ParallaxStage";
 import { SafeZoneBox } from "./SafeZoneBox";
+import { useTheme } from "./ThemeContext";
 import {
   AuthorQuoteScene,
   BookCardScene,
@@ -19,6 +26,8 @@ import {
   TwistCardScene,
 } from "./BookDocumentaryScenes";
 import type { SceneAssetSpec, VideoSceneSpec, WordTiming } from "./types";
+
+export { EditorialBackdrop, TornParchmentLayer };
 
 export interface SceneTemplateProps {
   slug: string;
@@ -35,64 +44,68 @@ export interface SceneTemplateProps {
     secondaryCutout?: string;
     heroMotif?: string;
     heroBottomFeather?: boolean;
+    bookCoverPath?: string;
   };
 }
 
 const ARCHITECTURAL_MOTIF_RE =
   /\b(column|columns|pillar|pillars|bust|statue|marble|temple|arch|monument|pedestal)\b/i;
 
-const CHARCOAL_BASE = "#141311";
-
 export const resolveSceneAssetPaths = (
   slug: string,
   scene: VideoSceneSpec,
+  episodeBookCoverPath?: string,
 ): SceneTemplateProps["resolvedAssets"] => {
   const assets: SceneAssetSpec[] = scene.assets ?? [];
   const heroCutoutAsset =
     assets.find((a) => a.type === "cutout") ??
     (scene.assetType !== "backdrop" && scene.visualPrompt
       ? {
-        id: `${scene.id}-hero`,
-        prompt: scene.visualPrompt,
-        type: "cutout" as const,
-        filename: `${scene.id}-hero.png`,
-      }
+          id: `${scene.id}-hero`,
+          prompt: scene.visualPrompt,
+          type: "cutout" as const,
+          filename: `${scene.id}-hero.png`,
+        }
       : undefined);
 
   const backdropAsset =
     assets.find((a) => a.type === "backdrop") ??
     (scene.assetType === "backdrop" && scene.visualPrompt
       ? {
-        id: `${scene.id}-bg`,
-        prompt: scene.visualPrompt,
-        type: "backdrop" as const,
-        filename: `${scene.id}-bg.png`,
-      }
+          id: `${scene.id}-bg`,
+          prompt: scene.visualPrompt,
+          type: "backdrop" as const,
+          filename: `${scene.id}-bg.png`,
+        }
       : undefined);
 
   const secondaryCutoutAsset = assets.filter((a) => a.type === "cutout")[1];
 
   const toPublicPath = (asset?: SceneAssetSpec) => {
     if (!asset) return undefined;
+    if (asset.localPath) return asset.localPath;
     const file = asset.filename || `${asset.id}.png`;
     return `assets/${slug}/${file}`;
   };
+
+  const heroCutout = scene.mediaPath || toPublicPath(heroCutoutAsset);
 
   const heroBottomFeather =
     heroCutoutAsset?.bottomFeather ??
     Boolean(
       heroCutoutAsset &&
-      (ARCHITECTURAL_MOTIF_RE.test(heroCutoutAsset.prompt) ||
-        ARCHITECTURAL_MOTIF_RE.test(heroCutoutAsset.id) ||
-        ARCHITECTURAL_MOTIF_RE.test(heroCutoutAsset.motif || "")),
+        (ARCHITECTURAL_MOTIF_RE.test(heroCutoutAsset.prompt) ||
+          ARCHITECTURAL_MOTIF_RE.test(heroCutoutAsset.id) ||
+          ARCHITECTURAL_MOTIF_RE.test(heroCutoutAsset.motif || "")),
     );
 
   return {
-    heroCutout: toPublicPath(heroCutoutAsset),
+    heroCutout,
     backdrop: toPublicPath(backdropAsset),
     secondaryCutout: toPublicPath(secondaryCutoutAsset),
     heroMotif: heroCutoutAsset?.motif ?? "bust",
     heroBottomFeather,
+    bookCoverPath: scene.bookCoverPath || episodeBookCoverPath,
   };
 };
 
@@ -115,7 +128,7 @@ export const resolveHeroCutoutAnnotation = (
     const atProgress = firstUsable.atProgress ?? defaultProgress;
     return {
       type: firstUsable.type as Exclude<CutoutAnnotationConfig["type"], "arrow">,
-      color: firstUsable.color ?? defaultSpec?.color ?? BRAND_CONFIG.palette.crimson,
+      color: firstUsable.color ?? defaultSpec?.color,
       strokeWidth: firstUsable.strokeWidth ?? defaultSpec?.strokeWidth ?? 7,
       insetPct: firstUsable.insetPct ?? defaultSpec?.insetPct ?? 12,
       startFrame: Math.round(atProgress * sceneDurationFrames),
@@ -131,101 +144,6 @@ export const resolveHeroCutoutAnnotation = (
 };
 
 /**
- * Rich tactile editorial backdrop: warm charcoal paper (#141311), subtle living radial spotlight,
- * faint architectural drafting grid + editorial paper texture.
- */
-export const EditorialBackdrop: React.FC<{
-  src?: string;
-  spotlightColor?: string;
-  spotlightY?: string;
-  gridOpacity?: number;
-}> = ({
-  src,
-  spotlightColor = "rgba(201, 154, 46, 0.16)",
-  spotlightY = "34%",
-  gridOpacity = 0.065,
-}) => {
-  const frame = useCurrentFrame();
-  const { fps } = useVideoConfig();
-  const timeSec = frame / Math.max(1, fps);
-  // Subtle ~2.2s breathing light shift so backgrounds never look frozen
-  const lightPulse = 0.06 + Math.sin(timeSec * 2.75) * 0.02;
-
-  return (
-    <AbsoluteFill
-      style={{
-        backgroundColor: CHARCOAL_BASE,
-        backgroundImage: [
-          `radial-gradient(ellipse 72% 48% at 50% ${spotlightY}, ${spotlightColor} 0%, rgba(243, 239, 230, ${lightPulse.toFixed(3)}) 38%, rgba(20, 19, 17, 0) 76%)`,
-          `linear-gradient(rgba(243,239,230,${gridOpacity}) 1px, transparent 1px)`,
-          `linear-gradient(90deg, rgba(243,239,230,${gridOpacity}) 1px, transparent 1px)`,
-          `linear-gradient(90deg, transparent 78px, rgba(201,154,46,0.055) 78px, rgba(201,154,46,0.055) 79px, transparent 79px)`,
-          "repeating-linear-gradient(0deg, rgba(243,239,230,0.032) 0px, rgba(243,239,230,0.032) 1px, transparent 1px, transparent 44px)",
-        ].join(", "),
-        backgroundSize: "100% 100%, 120px 120px, 120px 120px, 100% 100%, 100% 100%",
-      }}
-    >
-      {src ? (
-        <PaperCutout
-          src={src}
-          delayFrames={0}
-          shadowDepth="low"
-          style={{ width: "100%", height: "100%", opacity: 0.36 }}
-          imgStyle={{ objectFit: "cover" }}
-        />
-      ) : null}
-    </AbsoluteFill>
-  );
-};
-
-/**
- * Reusable layered torn-parchment archival accent card in midground parallax space.
- */
-export const TornParchmentLayer: React.FC<{
-  top: number | string;
-  height: number | string;
-  rotate?: string;
-  opacity?: number;
-  accentColor?: string;
-  left?: number;
-  right?: number;
-  translateY?: number;
-}> = ({
-  top,
-  height,
-  rotate = "-3deg",
-  opacity = 0.14,
-  accentColor = BRAND_CONFIG.palette.gold,
-  left = -60,
-  right = -60,
-  translateY = 0,
-}) => {
-    return (
-      <div
-        style={{
-          position: "absolute",
-          top,
-          left,
-          right,
-          height,
-          rotate,
-          translate: `0px ${translateY.toFixed(1)}px`,
-          backgroundColor: BRAND_CONFIG.palette.parchment,
-          backgroundImage:
-            "repeating-linear-gradient(0deg, rgba(20,20,20,0.08) 0px, rgba(20,20,20,0.08) 1px, transparent 1px, transparent 34px)",
-          opacity,
-          clipPath:
-            "polygon(0% 5%, 16% 1%, 38% 4%, 64% 0%, 86% 4%, 100% 2%, 99% 94%, 79% 99%, 55% 95%, 28% 99%, 1% 94%)",
-          borderTop: `3px solid ${accentColor}`,
-          borderBottom: `2px solid ${accentColor}`,
-          boxShadow: "0 20px 50px rgba(0,0,0,0.55)",
-          pointerEvents: "none",
-        }}
-      />
-    );
-  };
-
-/**
  * Sleek editorial eyebrow label (>= 30px) replacing cheap solid rectangular sticker boxes.
  */
 const EditorialEyebrow: React.FC<{
@@ -236,13 +154,16 @@ const EditorialEyebrow: React.FC<{
   fontSize?: number;
 }> = ({
   text,
-  accentColor = BRAND_CONFIG.palette.gold,
-  textColor = BRAND_CONFIG.palette.parchment,
+  accentColor,
+  textColor,
   delayFrames = 12,
   fontSize = 32,
 }) => {
     const frame = useCurrentFrame();
     const { fps } = useVideoConfig();
+    const palette = useTheme();
+    const resolvedAccent = accentColor ?? palette.gold;
+    const resolvedText = textColor ?? palette.parchment;
     const enter = spring({
       frame: Math.max(0, frame - delayFrames),
       fps,
@@ -258,9 +179,9 @@ const EditorialEyebrow: React.FC<{
           alignItems: "center",
           gap: 14,
           padding: "8px 22px",
-          borderBottom: `2px solid ${accentColor}`,
+          borderBottom: `2px solid ${resolvedAccent}`,
           backgroundColor: "rgba(20, 19, 17, 0.72)",
-          color: textColor,
+          color: resolvedText,
           fontFamily: ARABIC_FONT_FAMILIES.accent,
           fontSize: Math.max(30, fontSize),
           fontWeight: 700,
@@ -274,7 +195,7 @@ const EditorialEyebrow: React.FC<{
             width: 10,
             height: 10,
             borderRadius: "50%",
-            backgroundColor: accentColor,
+            backgroundColor: resolvedAccent,
             flexShrink: 0,
           }}
         />
@@ -297,7 +218,7 @@ export const HookImpactScene: React.FC<SceneTemplateProps> = ({
 }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
-  const { palette } = BRAND_CONFIG;
+  const palette = useTheme();
   const heroPush = interpolate(
     frame,
     [0, Math.max(30, sceneDurationFrames)],
@@ -352,12 +273,12 @@ export const HookImpactScene: React.FC<SceneTemplateProps> = ({
         </AbsoluteFill>
       }
       foreground={
-        <SafeZoneBox style={{ justifyContent: "space-evenly", paddingTop: 52, paddingBottom: 36 }}>
+        <SafeZoneBox style={{ justifyContent: "space-evenly", paddingTop: 48, paddingBottom: 64 }}>
           <div
             style={{
               position: "relative",
               width: "100%",
-              height: 580,
+              height: 550,
               display: "flex",
               justifyContent: "center",
               alignItems: "center",
@@ -367,10 +288,11 @@ export const HookImpactScene: React.FC<SceneTemplateProps> = ({
             <PaperCutout
               src={resolvedAssets.heroCutout}
               motif={resolvedAssets.heroMotif}
+              sceneDurationFrames={sceneDurationFrames}
               delayFrames={0}
               rotation={-2.2}
-              maxWidth={510}
-              maxHeight={520}
+              maxWidth={500}
+              maxHeight={510}
               bottomFeather={resolvedAssets.heroBottomFeather}
               annotation={heroAnnotation}
               shadowDepth="high"
@@ -383,7 +305,7 @@ export const HookImpactScene: React.FC<SceneTemplateProps> = ({
               display: "flex",
               flexDirection: "column",
               alignItems: "center",
-              gap: 24,
+              gap: 22,
             }}
           >
             {scene.kineticAccent ? (
@@ -405,11 +327,13 @@ export const HookImpactScene: React.FC<SceneTemplateProps> = ({
             <LiveWordHighlighter
               displayText={scene.displayText}
               sceneWords={sceneWords}
+              wordTimings={scene.word_timings}
+              sceneId={scene.id}
               sceneStartFrame={sceneStartFrame}
               sceneDurationFrames={sceneDurationFrames}
               highlightWords={scene.highlightWords}
               fontRole="display"
-              fontSize={66}
+              fontSize={62}
               surface="dark"
             />
           </div>
@@ -433,7 +357,7 @@ export const SplitPhilosophyScene: React.FC<SceneTemplateProps> = ({
 }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
-  const { palette } = BRAND_CONFIG;
+  const palette = useTheme();
   const step = BRAND_CONFIG.canvas.stopMotionStep;
   const steppedFrame = Math.floor(frame / step) * step;
 
@@ -519,7 +443,7 @@ export const SplitPhilosophyScene: React.FC<SceneTemplateProps> = ({
         </AbsoluteFill>
       }
       foreground={
-        <SafeZoneBox style={{ justifyContent: "space-between", paddingTop: 52, paddingBottom: 56 }}>
+        <SafeZoneBox style={{ justifyContent: "space-between", paddingTop: 48, paddingBottom: 68 }}>
           {/* Top Parchment Concept Zone */}
           <div
             style={{
@@ -536,6 +460,7 @@ export const SplitPhilosophyScene: React.FC<SceneTemplateProps> = ({
               <PaperCutout
                 src={resolvedAssets.heroCutout}
                 motif={resolvedAssets.heroMotif}
+                sceneDurationFrames={sceneDurationFrames}
                 delayFrames={Math.round(0.1 * fps)}
                 rotation={1.5}
                 maxWidth={360}
@@ -575,11 +500,11 @@ export const SplitPhilosophyScene: React.FC<SceneTemplateProps> = ({
             ) : null}
           </div>
 
-          {/* Bottom Charcoal Editorial Zone with Spacious Vox Kinetic Beats */}
+          {/* Bottom Charcoal Editorial Zone with Spacious Word-Pop Kinetic Beats */}
           <div
             style={{
               width: "100%",
-              minHeight: 280,
+              minHeight: 260,
               display: "flex",
               alignItems: "center",
               justifyContent: "center",
@@ -589,11 +514,13 @@ export const SplitPhilosophyScene: React.FC<SceneTemplateProps> = ({
             <LiveWordHighlighter
               displayText={scene.displayText}
               sceneWords={sceneWords}
+              wordTimings={scene.word_timings}
+              sceneId={scene.id}
               sceneStartFrame={sceneStartFrame}
               sceneDurationFrames={sceneDurationFrames}
               highlightWords={scene.highlightWords}
               fontRole="display"
-              fontSize={64}
+              fontSize={60}
               surface="dark"
             />
           </div>
@@ -617,7 +544,7 @@ export const RealityTensionScene: React.FC<SceneTemplateProps> = ({
 }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
-  const { palette } = BRAND_CONFIG;
+  const palette = useTheme();
   const step = BRAND_CONFIG.canvas.stopMotionStep;
   const steppedSec = (Math.floor(frame / step) * step) / Math.max(1, fps);
 
@@ -676,13 +603,13 @@ export const RealityTensionScene: React.FC<SceneTemplateProps> = ({
         </AbsoluteFill>
       }
       foreground={
-        <SafeZoneBox style={{ justifyContent: "space-evenly", paddingTop: 52, paddingBottom: 36 }}>
+        <SafeZoneBox style={{ justifyContent: "space-evenly", paddingTop: 48, paddingBottom: 64 }}>
           {/* Hero Cutout Zone */}
           <div
             style={{
               position: "relative",
               width: "100%",
-              height: 580,
+              height: 555,
               display: "flex",
               flexDirection: "column",
               justifyContent: "center",
@@ -699,6 +626,7 @@ export const RealityTensionScene: React.FC<SceneTemplateProps> = ({
               <PaperCutout
                 src={resolvedAssets.heroCutout}
                 motif={resolvedAssets.heroMotif || "watch"}
+                sceneDurationFrames={sceneDurationFrames}
                 delayFrames={0}
                 rotation={-2.5}
                 maxWidth={470}
@@ -720,6 +648,7 @@ export const RealityTensionScene: React.FC<SceneTemplateProps> = ({
               >
                 <PaperCutout
                   src={resolvedAssets.secondaryCutout}
+                  sceneDurationFrames={sceneDurationFrames}
                   delayFrames={Math.round(0.2 * fps)}
                   maxWidth={170}
                   maxHeight={170}
@@ -745,11 +674,11 @@ export const RealityTensionScene: React.FC<SceneTemplateProps> = ({
             ) : null}
           </div>
 
-          {/* Spacious Vox Kinetic Typography */}
+          {/* Spacious Word-Pop Kinetic Typography */}
           <div
             style={{
               width: "100%",
-              minHeight: 260,
+              minHeight: 240,
               display: "flex",
               alignItems: "center",
               justifyContent: "center",
@@ -759,11 +688,13 @@ export const RealityTensionScene: React.FC<SceneTemplateProps> = ({
             <LiveWordHighlighter
               displayText={scene.displayText}
               sceneWords={sceneWords}
+              wordTimings={scene.word_timings}
+              sceneId={scene.id}
               sceneStartFrame={sceneStartFrame}
               sceneDurationFrames={sceneDurationFrames}
               highlightWords={scene.highlightWords}
               fontRole="body"
-              fontSize={60}
+              fontSize={58}
               surface="dark"
             />
           </div>
@@ -787,7 +718,7 @@ export const QuestionCardScene: React.FC<SceneTemplateProps> = ({
 }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
-  const { palette } = BRAND_CONFIG;
+  const palette = useTheme();
   const step = BRAND_CONFIG.canvas.stopMotionStep;
   const steppedFrame = Math.floor(frame / step) * step;
 
@@ -848,11 +779,11 @@ export const QuestionCardScene: React.FC<SceneTemplateProps> = ({
         </AbsoluteFill>
       }
       foreground={
-        <SafeZoneBox style={{ justifyContent: "space-evenly", paddingTop: 52, paddingBottom: 32 }}>
+        <SafeZoneBox style={{ justifyContent: "space-evenly", paddingTop: 48, paddingBottom: 60 }}>
           <div
             style={{
               width: "100%",
-              height: 430,
+              height: 410,
               display: "flex",
               justifyContent: "center",
               alignItems: "center",
@@ -862,10 +793,11 @@ export const QuestionCardScene: React.FC<SceneTemplateProps> = ({
             <PaperCutout
               src={resolvedAssets.heroCutout}
               motif={resolvedAssets.heroMotif || "scale"}
+              sceneDurationFrames={sceneDurationFrames}
               delayFrames={Math.round(0.08 * fps)}
               rotation={1.5}
-              maxWidth={410}
-              maxHeight={410}
+              maxWidth={400}
+              maxHeight={400}
               bottomFeather={resolvedAssets.heroBottomFeather}
               annotation={heroAnnotation}
               shadowDepth="high"
@@ -888,7 +820,7 @@ export const QuestionCardScene: React.FC<SceneTemplateProps> = ({
               width: "100%",
               backgroundColor: palette.parchment,
               color: palette.ink,
-              padding: "36px 32px",
+              padding: "32px 30px",
               borderRadius: 6,
               border: `3px solid ${palette.ink}`,
               boxShadow:
@@ -917,11 +849,13 @@ export const QuestionCardScene: React.FC<SceneTemplateProps> = ({
             <LiveWordHighlighter
               displayText={scene.displayText}
               sceneWords={sceneWords}
+              wordTimings={scene.word_timings}
+              sceneId={scene.id}
               sceneStartFrame={sceneStartFrame}
               sceneDurationFrames={sceneDurationFrames}
               highlightWords={scene.highlightWords}
               fontRole="display"
-              fontSize={60}
+              fontSize={58}
               surface="light"
             />
           </div>
@@ -945,7 +879,7 @@ export const PracticalBlueprintScene: React.FC<SceneTemplateProps> = ({
 }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
-  const { palette } = BRAND_CONFIG;
+  const palette = useTheme();
 
   const stepsList =
     scene.steps && scene.steps.length > 0
@@ -1003,12 +937,12 @@ export const PracticalBlueprintScene: React.FC<SceneTemplateProps> = ({
         </AbsoluteFill>
       }
       foreground={
-        <SafeZoneBox style={{ justifyContent: "space-between", paddingTop: 52, paddingBottom: 36 }}>
+        <SafeZoneBox style={{ justifyContent: "space-between", paddingTop: 48, paddingBottom: 60 }}>
           {/* Compact Compass/Blueprint Cutout */}
           <div
             style={{
               width: "100%",
-              height: 400,
+              height: 380,
               display: "flex",
               justifyContent: "center",
               alignItems: "center",
@@ -1018,17 +952,18 @@ export const PracticalBlueprintScene: React.FC<SceneTemplateProps> = ({
             <PaperCutout
               src={resolvedAssets.heroCutout}
               motif={resolvedAssets.heroMotif || "compass"}
+              sceneDurationFrames={sceneDurationFrames}
               delayFrames={0}
               rotation={-2}
-              maxWidth={370}
-              maxHeight={370}
+              maxWidth={360}
+              maxHeight={360}
               bottomFeather={resolvedAssets.heroBottomFeather}
               annotation={heroAnnotation}
               shadowDepth="high"
             />
           </div>
 
-          {/* Spacious Live Vox Beat Typography */}
+          {/* Spacious Live Word-Pop Beat Typography */}
           <div
             style={{
               width: "100%",
@@ -1042,11 +977,13 @@ export const PracticalBlueprintScene: React.FC<SceneTemplateProps> = ({
             <LiveWordHighlighter
               displayText={scene.displayText}
               sceneWords={sceneWords}
+              wordTimings={scene.word_timings}
+              sceneId={scene.id}
               sceneStartFrame={sceneStartFrame}
               sceneDurationFrames={sceneDurationFrames}
               highlightWords={scene.highlightWords}
               fontRole="body"
-              fontSize={58}
+              fontSize={56}
               surface="dark"
             />
           </div>
@@ -1140,7 +1077,7 @@ export const LoopTakeawayScene: React.FC<SceneTemplateProps> = ({
 }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
-  const { palette } = BRAND_CONFIG;
+  const palette = useTheme();
 
   // Smooth ongoing dolly-in that gently settles during final 0.7s + 0.5s fade-out
   const safeDuration = Math.max(10, sceneDurationFrames);
@@ -1196,11 +1133,11 @@ export const LoopTakeawayScene: React.FC<SceneTemplateProps> = ({
         </AbsoluteFill>
       }
       foreground={
-        <SafeZoneBox style={{ justifyContent: "space-evenly", paddingTop: 52, paddingBottom: 42 }}>
+        <SafeZoneBox style={{ justifyContent: "space-evenly", paddingTop: 48, paddingBottom: 64 }}>
           <div
             style={{
               width: "100%",
-              height: 560,
+              height: 540,
               display: "flex",
               justifyContent: "center",
               alignItems: "center",
@@ -1210,10 +1147,11 @@ export const LoopTakeawayScene: React.FC<SceneTemplateProps> = ({
             <PaperCutout
               src={resolvedAssets.heroCutout}
               motif={resolvedAssets.heroMotif || "compass"}
+              sceneDurationFrames={sceneDurationFrames}
               delayFrames={0}
               rotation={0}
-              maxWidth={490}
-              maxHeight={490}
+              maxWidth={480}
+              maxHeight={480}
               bottomFeather={resolvedAssets.heroBottomFeather ?? true}
               annotation={heroAnnotation}
               shadowDepth="high"
@@ -1231,7 +1169,7 @@ export const LoopTakeawayScene: React.FC<SceneTemplateProps> = ({
           <div
             style={{
               width: "100%",
-              minHeight: 250,
+              minHeight: 240,
               display: "flex",
               alignItems: "center",
               justifyContent: "center",
@@ -1241,11 +1179,13 @@ export const LoopTakeawayScene: React.FC<SceneTemplateProps> = ({
             <LiveWordHighlighter
               displayText={scene.displayText}
               sceneWords={sceneWords}
+              wordTimings={scene.word_timings}
+              sceneId={scene.id}
               sceneStartFrame={sceneStartFrame}
               sceneDurationFrames={sceneDurationFrames}
               highlightWords={scene.highlightWords}
               fontRole="display"
-              fontSize={62}
+              fontSize={60}
               surface="dark"
             />
           </div>
@@ -1256,8 +1196,25 @@ export const LoopTakeawayScene: React.FC<SceneTemplateProps> = ({
 };
 
 export const SceneRenderer: React.FC<SceneTemplateProps> = (props) => {
+  const rawTemplate = (props.scene.template || "").trim().toLowerCase();
+  if (rawTemplate === "comparison") {
+    return <ComparisonScene {...props} />;
+  }
+  if (rawTemplate === "stat_timeline") {
+    return <StatTimelineScene {...props} />;
+  }
+  if (rawTemplate === "peak_quote") {
+    return <PeakQuoteScene {...props} />;
+  }
+
   const archetype = props.scene.archetype ?? props.scene.type ?? "HookImpactScene";
   switch (archetype) {
+    case "comparison":
+      return <ComparisonScene {...props} />;
+    case "stat_timeline":
+      return <StatTimelineScene {...props} />;
+    case "peak_quote":
+      return <PeakQuoteScene {...props} />;
     case "hook-card":
     case "HookCardScene":
       return <HookCardScene {...props} />;

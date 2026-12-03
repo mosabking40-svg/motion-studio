@@ -564,6 +564,124 @@ async function synthesizeSceneWithBreaks(
   return { sceneWav, wordEvents };
 }
 
+const CHAPTER_BUMPER_MS = 1050;
+
+function alignDisplayTextToWordEvents(displayText, rawWordEvents, durationMs, offsetMs = 0) {
+  const clean = stripSsmlTags(displayText || "");
+  const displayTokens = clean.split(/\s+/).filter(Boolean);
+  if (displayTokens.length === 0) {
+    return { aligned: [], usedFallback: false };
+  }
+
+  if (!Array.isArray(rawWordEvents) || rawWordEvents.length === 0) {
+    return {
+      aligned: distributeProportionalWords(clean, durationMs, offsetMs),
+      usedFallback: true,
+    };
+  }
+
+  if (displayTokens.length === rawWordEvents.length) {
+    let prevEnd = offsetMs;
+    const aligned = displayTokens.map((tok, idx) => {
+      const ev = rawWordEvents[idx];
+      const rawStart = offsetMs + Math.max(0, Math.min(durationMs - 40, ev.startMs));
+      const startMs = Math.max(prevEnd, rawStart);
+      const rawEnd = offsetMs + Math.min(durationMs, ev.endMs);
+      const endMs = Math.max(startMs + 50, rawEnd);
+      prevEnd = startMs;
+      return { word: tok, startMs, endMs };
+    });
+    return { aligned, usedFallback: false };
+  }
+
+  const displayNorms = displayTokens.map(normalizeArabicWord);
+  const eventNorms = rawWordEvents.map((e) => normalizeArabicWord(e.word));
+  const matched = new Array(displayTokens.length).fill(null);
+  let cursor = 0;
+  let matchCount = 0;
+
+  for (let i = 0; i < displayTokens.length; i++) {
+    const tNorm = displayNorms[i];
+    if (!tNorm) continue;
+    const limit = Math.min(eventNorms.length, cursor + 8);
+    let subHit = -1;
+    for (let j = cursor; j < limit; j++) {
+      const eNorm = eventNorms[j];
+      if (!eNorm) continue;
+      if (tNorm === eNorm) {
+        const startMs = offsetMs + Math.max(0, Math.min(durationMs - 40, rawWordEvents[j].startMs));
+        const endMs = Math.max(startMs + 50, offsetMs + Math.min(durationMs, rawWordEvents[j].endMs));
+        matched[i] = { startMs, endMs };
+        cursor = j + 1;
+        matchCount++;
+        subHit = -2;
+        break;
+      }
+      if (
+        subHit === -1 &&
+        Math.min(tNorm.length, eNorm.length) >= 3 &&
+        (tNorm.includes(eNorm) || eNorm.includes(tNorm))
+      ) {
+        subHit = j;
+      }
+    }
+    if (subHit >= 0) {
+      const startMs = offsetMs + Math.max(0, Math.min(durationMs - 40, rawWordEvents[subHit].startMs));
+      const endMs = Math.max(startMs + 50, offsetMs + Math.min(durationMs, rawWordEvents[subHit].endMs));
+      matched[i] = { startMs, endMs };
+      cursor = subHit + 1;
+      matchCount++;
+    }
+  }
+
+  if (matchCount === 0) {
+    return {
+      aligned: distributeProportionalWords(clean, durationMs, offsetMs),
+      usedFallback: true,
+    };
+  }
+
+  const endLimit = offsetMs + durationMs;
+  const resolved = new Array(displayTokens.length);
+  let i = 0;
+  while (i < displayTokens.length) {
+    if (matched[i]) {
+      resolved[i] = { word: displayTokens[i], ...matched[i] };
+      i++;
+      continue;
+    }
+    const gapStart = i;
+    while (i < displayTokens.length && !matched[i]) i++;
+    const gapEnd = i;
+    const leftMs = gapStart > 0 ? resolved[gapStart - 1].endMs : offsetMs;
+    const rightMs = gapEnd < displayTokens.length ? matched[gapEnd].startMs : endLimit;
+    const spanMs = Math.max((gapEnd - gapStart) * 40, rightMs - leftMs);
+    const weights = displayTokens.slice(gapStart, gapEnd).map((w) => {
+      const bare = w.replace(/[\u064B-\u065F\u0670\u06D6-\u06ED]/g, "");
+      return Math.max(2, bare.length);
+    });
+    const totalW = Math.max(1, weights.reduce((a, b) => a + b, 0));
+    let cur = leftMs;
+    for (let k = 0; k < gapEnd - gapStart; k++) {
+      const g = gapStart + k;
+      const part = Math.round((weights[k] / totalW) * spanMs);
+      const endMs = k === gapEnd - gapStart - 1 ? Math.max(cur + 40, rightMs) : Math.max(cur + 40, cur + part);
+      resolved[g] = { word: displayTokens[g], startMs: cur, endMs };
+      cur = endMs;
+    }
+  }
+
+  let prevEnd = offsetMs;
+  for (let idx = 0; idx < resolved.length; idx++) {
+    const s = Math.max(prevEnd, Math.min(endLimit - 40, resolved[idx].startMs));
+    const e = Math.max(s + 40, Math.min(endLimit, resolved[idx].endMs));
+    resolved[idx] = { word: resolved[idx].word, startMs: s, endMs: e };
+    prevEnd = e;
+  }
+
+  return { aligned: resolved, usedFallback: matchCount < displayTokens.length * 0.35 };
+}
+
 function distributeProportionalWords(spokenText, durationMs, offsetMs = 0) {
   const clean = stripSsmlTags(spokenText);
   const words = clean.split(/\s+/).filter(Boolean);
@@ -768,6 +886,11 @@ function alignHumanVoiceRecording({
       endFrame,
       durationFrames: Math.max(1, endFrame - startFrame),
       wordCount: words.length,
+      word_timings: words.map((w) => ({
+        text: w.word,
+        startMs: w.startMs,
+        endMs: w.endMs,
+      })),
     });
   }
 
@@ -933,12 +1056,33 @@ async function main() {
     const sceneTimings = [];
     const allWordTimings = [];
     let timelineCursorMs = 0;
+    const isYoutube = script.platform === "youtube";
+    let prevChapterTitle = "";
 
     for (let i = 0; i < script.scenes.length; i++) {
       const scene = script.scenes[i];
       const spokenText = String(scene.spokenText || scene.displayText || "").trim();
       if (!spokenText) {
         throw new Error(`Scene ${scene.id} is missing spokenText/displayText`);
+      }
+
+      const chapterTitle = String(scene.chapterTitle || "").trim();
+      const isMajorChapterStart =
+        isYoutube &&
+        i > 0 &&
+        (Boolean(scene.isChapterStart) || (chapterTitle.length > 0 && chapterTitle !== prevChapterTitle));
+      if (chapterTitle) {
+        prevChapterTitle = chapterTitle;
+      }
+
+      const sceneStartMs = timelineCursorMs;
+      let bumperMs = 0;
+      if (isMajorChapterStart) {
+        bumperMs = CHAPTER_BUMPER_MS;
+        const bumperWav = path.join(tmpDir, `${scene.id}-chapter-bumper.wav`);
+        createSilenceWav(bumperWav, bumperMs);
+        concatEntries.push(bumperWav);
+        timelineCursorMs += bumperMs;
       }
 
       const { rate: sceneRate, pitch: scenePitch } = resolveSceneProsody(
@@ -950,7 +1094,7 @@ async function main() {
       );
 
       console.log(
-        `[generate-voice] Synthesizing ${scene.id} (${voice}, emotion=${scene.emotion || "default"}, rate=${sceneRate}, pitch=${scenePitch})...`,
+        `[generate-voice] Synthesizing ${scene.id} (${voice}, emotion=${scene.emotion || "default"}, rate=${sceneRate}, pitch=${scenePitch}${bumperMs ? `, bumper=${bumperMs}ms` : ""})...`,
       );
 
       const { sceneWav: normWavPath, wordEvents: rawWords } =
@@ -966,26 +1110,38 @@ async function main() {
         );
 
       const sceneDurationMs = probeDurationMs(ffprobe, normWavPath);
-      const sceneStartMs = timelineCursorMs;
-      const sceneEndMs = sceneStartMs + sceneDurationMs;
+      const speechStartMs = timelineCursorMs;
+      const sceneEndMs = speechStartMs + sceneDurationMs;
 
-      let localWords = rawWords;
-      if (!localWords || localWords.length === 0) {
+      const displaySource = String(scene.displayText || spokenText).trim();
+      const { aligned: localWords, usedFallback: sceneUsedFallback } = alignDisplayTextToWordEvents(
+        displaySource,
+        rawWords,
+        sceneDurationMs,
+        0,
+      );
+      if (sceneUsedFallback) {
         usedFallbackTimings = true;
         console.warn(
-          `[generate-voice] No WordBoundary events for ${scene.id}; distributing proportional timings via ffprobe duration (${sceneDurationMs}ms).`,
+          `[generate-voice] Using proportional word timing fallback for ${scene.id} (${sceneDurationMs}ms).`,
         );
-        localWords = distributeProportionalWords(spokenText, sceneDurationMs);
       }
 
+      const sceneWordTimings = [];
       for (const w of localWords) {
         const clampedLocalStart = Math.max(0, Math.min(sceneDurationMs, w.startMs));
         const clampedLocalEnd = Math.max(
           clampedLocalStart + 40,
           Math.min(sceneDurationMs, w.endMs),
         );
-        const globalStartMs = sceneStartMs + clampedLocalStart;
-        const globalEndMs = sceneStartMs + clampedLocalEnd;
+        const globalStartMs = speechStartMs + clampedLocalStart;
+        const globalEndMs = speechStartMs + clampedLocalEnd;
+
+        sceneWordTimings.push({
+          text: w.word,
+          startMs: globalStartMs,
+          endMs: globalEndMs,
+        });
 
         allWordTimings.push({
           word: w.word,
@@ -1015,6 +1171,7 @@ async function main() {
       const sceneStartFrame = Math.round((sceneStartMs / 1000) * FPS);
       const sceneSlotEndMs = sceneEndMs + gapMs;
       const sceneEndFrame = Math.round((sceneSlotEndMs / 1000) * FPS);
+      const bumperFrames = bumperMs > 0 ? Math.round((bumperMs / 1000) * FPS) : 0;
 
       sceneTimings.push({
         sceneId: scene.id,
@@ -1024,6 +1181,8 @@ async function main() {
         endFrame: sceneEndFrame,
         durationFrames: Math.max(1, sceneEndFrame - sceneStartFrame),
         wordCount: localWords.length,
+        word_timings: sceneWordTimings,
+        ...(bumperMs > 0 ? { bumperMs, bumperFrames } : {}),
       });
 
       // Gentle spacing between Edge TTS requests to avoid transient WebSocket throttling

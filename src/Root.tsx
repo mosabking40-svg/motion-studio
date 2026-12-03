@@ -3,8 +3,11 @@ import { BRAND_CONFIG } from "./config/brand";
 import { MyComposition } from "./Composition";
 import {
   CoverPoster,
+  ThumbnailA,
+  ThumbnailB,
   UniversalVideo,
   calculateCoverMetadata,
+  calculateThumbnailMetadata,
   calculateUniversalMetadata,
   type VideoScriptSpec,
   type VideoTimings,
@@ -155,6 +158,34 @@ export const RemotionRoot: React.FC = () => {
         defaultProps={{
           slug: "ben-franklin-effect",
           platform: "tiktok",
+          coverHeadline: benFranklinScript.title,
+          script: benFranklinScript as VideoScriptSpec,
+        }}
+      />
+      <Still
+        id="ThumbnailA"
+        component={ThumbnailA}
+        width={1280}
+        height={720}
+        calculateMetadata={calculateThumbnailMetadata}
+        defaultProps={{
+          slug: "ben-franklin-effect",
+          platform: "youtube",
+          variant: "A",
+          coverHeadline: benFranklinScript.title,
+          script: benFranklinScript as VideoScriptSpec,
+        }}
+      />
+      <Still
+        id="ThumbnailB"
+        component={ThumbnailB}
+        width={1280}
+        height={720}
+        calculateMetadata={calculateThumbnailMetadata}
+        defaultProps={{
+          slug: "ben-franklin-effect",
+          platform: "youtube",
+          variant: "B",
           coverHeadline: benFranklinScript.title,
           script: benFranklinScript as VideoScriptSpec,
         }}

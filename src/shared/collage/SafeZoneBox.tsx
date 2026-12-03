@@ -4,7 +4,7 @@ import { BRAND_CONFIG } from "../../config/brand";
 
 export const YOUTUBE_SAFE_ZONE = {
   top: 96,
-  bottom: 52,
+  bottom: 78,
   left: 84,
   right: 84,
 } as const;

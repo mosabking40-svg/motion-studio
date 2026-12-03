@@ -580,6 +580,8 @@ def synthesize_xtts_scenes(
     scene_windows: List[Dict[str, Any]] = []
     cursor_ms = 0
     crossfade_ms = 30
+    is_youtube = str(script.get("platform") or "").strip().lower() == "youtube"
+    prev_chapter_title = ""
 
     for idx, scene in enumerate(scenes):
         scene_id = scene["id"]
@@ -588,12 +590,22 @@ def synthesize_xtts_scenes(
         if not spoken_text:
             raise ValueError(f"Scene {scene_id} is missing spokenText/displayText")
 
+        ch_title = str(scene.get("chapterTitle") or "").strip()
+        is_major_chapter_start = (
+            is_youtube
+            and idx > 0
+            and (bool(scene.get("isChapterStart")) or (len(ch_title) > 0 and ch_title != prev_chapter_title))
+        )
+        if ch_title:
+            prev_chapter_title = ch_title
+        bumper_ms = 1050 if is_major_chapter_start else 0
+
         clauses = split_arabic_clauses(spoken_text, min_words=6, max_words=24, max_chars=160)
         if not clauses:
             raise ValueError(f"Scene {scene_id} produced no speakable clauses")
 
         print(
-            f"[xtts-voice] Synthesizing {scene_id} ({len(clauses)} clause(s), emotion={scene.get('emotion', 'default')})...",
+            f"[xtts-voice] Synthesizing {scene_id} ({len(clauses)} clause(s), emotion={scene.get('emotion', 'default')}{f', bumper={bumper_ms}ms' if bumper_ms else ''})...",
             flush=True,
         )
 
@@ -636,19 +648,23 @@ def synthesize_xtts_scenes(
         scene_slot_wav = str(tmp_dir / f"{scene_id}-slot.wav")
         speech_audio, sr = read_wav_float32(scene_speech_wav)
 
+        lead_bumper = np.zeros(int(round((bumper_ms / 1000.0) * sr)), dtype=np.float32) if bumper_ms > 0 else None
         if not is_last:
             # Pad crisp 85-105ms inter-scene pause plus crossfade overlap compensation
             pad_samples = int(round(((gap_ms + crossfade_ms) / 1000.0) * sr))
-            slot_audio = np.concatenate([speech_audio, np.zeros(pad_samples, dtype=np.float32)])
+            parts = [lead_bumper, speech_audio, np.zeros(pad_samples, dtype=np.float32)] if lead_bumper is not None else [speech_audio, np.zeros(pad_samples, dtype=np.float32)]
+            slot_audio = np.concatenate(parts)
         else:
             # Append 180ms on top of ~35ms edge buffer -> ~215ms end tail so last word is never clipped
             settle_samples = int(round(0.180 * sr))
-            slot_audio = np.concatenate([speech_audio, np.zeros(settle_samples, dtype=np.float32)])
+            parts = [lead_bumper, speech_audio, np.zeros(settle_samples, dtype=np.float32)] if lead_bumper is not None else [speech_audio, np.zeros(settle_samples, dtype=np.float32)]
+            slot_audio = np.concatenate(parts)
 
         write_wav_float32(scene_slot_wav, slot_audio, sr)
         slot_dur_ms = probe_duration_ms(ffprobe_bin, scene_slot_wav)
         scene_slot_wavs.append(scene_slot_wav)
 
+        actual_lead_ms = int(round((len(lead_bumper) / float(sr)) * 1000)) if lead_bumper is not None else 0
         effective_slot_end_ms = (
             cursor_ms + slot_dur_ms - (crossfade_ms if not is_last else 0)
         )
@@ -656,8 +672,10 @@ def synthesize_xtts_scenes(
             {
                 "sceneId": scene_id,
                 "startMs": cursor_ms,
-                "speechEndMs": cursor_ms + speech_dur_ms,
+                "speechStartMs": cursor_ms + actual_lead_ms,
+                "speechEndMs": cursor_ms + actual_lead_ms + speech_dur_ms,
                 "slotEndMs": effective_slot_end_ms,
+                "bumperMs": actual_lead_ms,
             }
         )
         cursor_ms = effective_slot_end_ms
@@ -980,8 +998,10 @@ def build_timings_json(
     for idx, sc in enumerate(scenes):
         win = scene_windows[idx]
         s_start_ms = int(win["startMs"])
+        s_speech_start_ms = int(win.get("speechStartMs", s_start_ms))
         s_speech_end_ms = int(win["speechEndMs"])
         s_slot_end_ms = int(win["slotEndMs"])
+        s_bumper_ms = int(win.get("bumperMs", 0))
 
         display_text = strip_ssml(str(sc.get("displayText") or sc.get("spokenText") or ""))
         spoken_text = strip_ssml(str(sc.get("spokenText") or sc.get("displayText") or ""))
@@ -998,12 +1018,12 @@ def build_timings_json(
         slice_words = [
             w
             for w in whisper_words
-            if ((w["startMs"] + w["endMs"]) * 0.5) >= (s_start_ms - 75)
+            if ((w["startMs"] + w["endMs"]) * 0.5) >= (s_speech_start_ms - 75)
             and ((w["startMs"] + w["endMs"]) * 0.5) <= (s_speech_end_ms + 75)
         ]
 
         aligned_spans, matched_count = align_words_dp(
-            display_tokens, slice_words, s_start_ms, s_speech_end_ms
+            display_tokens, slice_words, s_speech_start_ms, s_speech_end_ms
         )
         total_matched += matched_count
 
@@ -1011,12 +1031,21 @@ def build_timings_json(
         sc_start_frame = int(round((s_start_ms / 1000.0) * fps))
         sc_end_ms = total_ms if is_last else s_slot_end_ms
         sc_end_frame = total_frames if is_last else max(sc_start_frame + 2, int(round((s_slot_end_ms / 1000.0) * fps)))
+        sc_bumper_frames = int(round((s_bumper_ms / 1000.0) * fps)) if s_bumper_ms > 0 else 0
 
-        prev_sf = sc_start_frame
+        scene_word_timings: List[Dict[str, Any]] = []
+        prev_sf = int(round((s_speech_start_ms / 1000.0) * fps))
         for tok, (w_start_ms, w_end_ms) in zip(display_tokens, aligned_spans):
             sf = max(prev_sf, min(sc_end_frame - 2, int(round((w_start_ms / 1000.0) * fps))))
             ef = max(sf + 1, min(sc_end_frame, int(round((w_end_ms / 1000.0) * fps))))
             prev_sf = sf
+            scene_word_timings.append(
+                {
+                    "text": tok,
+                    "startMs": int(w_start_ms),
+                    "endMs": int(w_end_ms),
+                }
+            )
             all_word_timings.append(
                 {
                     "word": tok,
@@ -1028,17 +1057,20 @@ def build_timings_json(
                 }
             )
 
-        scene_timings.append(
-            {
-                "sceneId": sc["id"],
-                "startMs": s_start_ms,
-                "endMs": sc_end_ms,
-                "startFrame": sc_start_frame,
-                "endFrame": sc_end_frame,
-                "durationFrames": max(1, sc_end_frame - sc_start_frame),
-                "wordCount": len(display_tokens),
-            }
-        )
+        scene_entry: Dict[str, Any] = {
+            "sceneId": sc["id"],
+            "startMs": s_start_ms,
+            "endMs": sc_end_ms,
+            "startFrame": sc_start_frame,
+            "endFrame": sc_end_frame,
+            "durationFrames": max(1, sc_end_frame - sc_start_frame),
+            "wordCount": len(display_tokens),
+            "word_timings": scene_word_timings,
+        }
+        if s_bumper_ms > 0:
+            scene_entry["bumperMs"] = s_bumper_ms
+            scene_entry["bumperFrames"] = sc_bumper_frames
+        scene_timings.append(scene_entry)
 
     match_ratio = total_matched / max(1, total_words)
     used_fallback = match_ratio < 0.35

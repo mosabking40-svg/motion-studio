@@ -47,11 +47,24 @@ export const CompletedOutputCard: React.FC<CompletedOutputCardProps> = ({
 
   const isYoutube = episode.platform === "youtube";
   const downloadLabel = episode.title?.trim() || episode.slug;
+  const coverAUrl =
+    episode.cover_a_url ||
+    episode.script_json?.covers?.coverAUrl ||
+    episode.cover_url ||
+    null;
+  const coverBUrl =
+    episode.cover_b_url ||
+    episode.script_json?.covers?.coverBUrl ||
+    null;
+
   const videoDownloadHref = episode.video_url
     ? buildProxyDownloadUrl(episode.video_url, downloadLabel, "mp4")
     : "#";
-  const coverDownloadHref = episode.cover_url
-    ? buildProxyDownloadUrl(episode.cover_url, downloadLabel, "png")
+  const coverADownloadHref = coverAUrl
+    ? buildProxyDownloadUrl(coverAUrl, `${downloadLabel}-cover-a`, "png")
+    : "#";
+  const coverBDownloadHref = coverBUrl
+    ? buildProxyDownloadUrl(coverBUrl, `${downloadLabel}-cover-b`, "png")
     : "#";
 
   return (
@@ -120,7 +133,7 @@ export const CompletedOutputCard: React.FC<CompletedOutputCardProps> = ({
                 controls
                 playsInline
                 preload="metadata"
-                poster={episode.cover_url || undefined}
+                poster={coverAUrl || undefined}
                 src={episode.video_url}
                 className="w-full h-full object-contain bg-black"
               />
@@ -142,38 +155,72 @@ export const CompletedOutputCard: React.FC<CompletedOutputCardProps> = ({
           ) : null}
         </div>
 
-        <div className={isYoutube ? "lg:col-span-5 space-y-3" : "lg:col-span-6 space-y-3"}>
+        <div className={isYoutube ? "lg:col-span-5 space-y-4" : "lg:col-span-6 space-y-4"}>
           <div className="flex items-center gap-2 text-sm font-semibold text-[#C99A2E]">
             <ImageIcon className="w-4 h-4" />
-            <span>غلاف الحلقة (PNG)</span>
+            <span>{coverBUrl ? "أغلفة الحلقة A / B (PNG)" : "غلاف الحلقة (PNG)"}</span>
           </div>
-          {episode.cover_url ? (
-            <div
-              className={`w-full rounded-xl overflow-hidden bg-[#0A0A0A] border border-[#C99A2E]/35 shadow-xl mx-auto ${
-                isYoutube ? "aspect-video" : "aspect-[9/16] max-w-[340px]"
-              }`}
-            >
-              <img
-                src={episode.cover_url}
-                alt={episode.cover_headline || episode.title || "غلاف أثر"}
-                className="w-full h-full object-contain"
-              />
-            </div>
-          ) : (
-            <div className="p-8 rounded-xl bg-[#0A0A0A] border border-white/10 text-center text-sm text-[#A3A3A3]">
-              صورة الغلاف غير متوفرة
-            </div>
-          )}
 
-          {episode.cover_url ? (
-            <a
-              href={coverDownloadHref}
-              className="w-full h-12 rounded-xl bg-[#0A0A0A] hover:bg-[#1a1815] border border-[#C99A2E]/60 text-[#F3EFE6] font-bold text-sm flex items-center justify-center gap-2 transition"
-            >
-              <Download className="w-4 h-4 text-[#C99A2E]" />
-              <span>تحميل الغلاف (PNG)</span>
-            </a>
-          ) : null}
+          <div className={coverBUrl ? "grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-4" : "space-y-3"}>
+            {/* Cover A */}
+            <div className="space-y-2">
+              {coverBUrl ? (
+                <div className="text-xs font-semibold text-[#A3A3A3]">الغلاف A (درامي / شخصية)</div>
+              ) : null}
+              {coverAUrl ? (
+                <div
+                  className={`w-full rounded-xl overflow-hidden bg-[#0A0A0A] border border-[#C99A2E]/35 shadow-xl mx-auto ${
+                    isYoutube ? "aspect-video" : "aspect-[9/16] max-w-[300px]"
+                  }`}
+                >
+                  <img
+                    src={coverAUrl}
+                    alt={episode.cover_headline || episode.title || "غلاف أثر A"}
+                    className="w-full h-full object-contain"
+                  />
+                </div>
+              ) : (
+                <div className="p-8 rounded-xl bg-[#0A0A0A] border border-white/10 text-center text-sm text-[#A3A3A3]">
+                  صورة الغلاف غير متوفرة
+                </div>
+              )}
+
+              {coverAUrl ? (
+                <a
+                  href={coverADownloadHref}
+                  className="w-full h-11 rounded-xl bg-[#0A0A0A] hover:bg-[#1a1815] border border-[#C99A2E]/60 text-[#F3EFE6] font-bold text-sm flex items-center justify-center gap-2 transition"
+                >
+                  <Download className="w-4 h-4 text-[#C99A2E]" />
+                  <span>{coverBUrl ? "تحميل الغلاف A (PNG)" : "تحميل الغلاف (PNG)"}</span>
+                </a>
+              ) : null}
+            </div>
+
+            {/* Cover B */}
+            {coverBUrl ? (
+              <div className="space-y-2">
+                <div className="text-xs font-semibold text-[#A3A3A3]">الغلاف B (الكتاب الحقيقي)</div>
+                <div
+                  className={`w-full rounded-xl overflow-hidden bg-[#0A0A0A] border border-[#C99A2E]/35 shadow-xl mx-auto ${
+                    isYoutube ? "aspect-video" : "aspect-[9/16] max-w-[300px]"
+                  }`}
+                >
+                  <img
+                    src={coverBUrl}
+                    alt={episode.title || "غلاف أثر B"}
+                    className="w-full h-full object-contain"
+                  />
+                </div>
+                <a
+                  href={coverBDownloadHref}
+                  className="w-full h-11 rounded-xl bg-[#0A0A0A] hover:bg-[#1a1815] border border-[#C99A2E]/60 text-[#F3EFE6] font-bold text-sm flex items-center justify-center gap-2 transition"
+                >
+                  <Download className="w-4 h-4 text-[#C99A2E]" />
+                  <span>تحميل الغلاف B (PNG)</span>
+                </a>
+              </div>
+            ) : null}
+          </div>
         </div>
       </div>
 

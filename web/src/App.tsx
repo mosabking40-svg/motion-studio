@@ -27,6 +27,7 @@ import type {
   GitHubSettings,
   Platform,
   ScriptJson,
+  ThemeId,
   WorkflowMode,
 } from "./types";
 
@@ -174,6 +175,7 @@ export const App: React.FC = () => {
 
   const handleCreateEpisode = async (payload: {
     platform: Platform;
+    theme: ThemeId;
     targetDurationSec: number;
     userPrompt: string;
     mode: WorkflowMode;
@@ -200,6 +202,11 @@ export const App: React.FC = () => {
           target_duration_sec: payload.targetDurationSec,
           user_prompt: payload.userPrompt,
           status: initialStatus,
+          script_json: {
+            slug,
+            theme: payload.theme,
+            scenes: [],
+          },
         })
         .select("*")
         .single();

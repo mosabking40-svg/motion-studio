@@ -201,21 +201,84 @@ def cmd_upload(args: argparse.Namespace) -> None:
             supabase_url, service_key, f"{slug}/video.mp4", video_path, ctype
         )
 
+    cover_a_url = ""
+    cover_b_url = ""
+
     if args.cover_url:
-        patch_payload["cover_url"] = args.cover_url.strip()
-    elif args.cover:
+        cover_a_url = args.cover_url.strip()
+        patch_payload["cover_url"] = cover_a_url
+    elif args.cover_a and Path(args.cover_a).is_file():
+        cover_path = Path(args.cover_a)
+        ctype = mimetypes.guess_type(str(cover_path))[0] or "image/png"
+        print(f"[supabase-sync] Uploading Cover A {cover_path} ({cover_path.stat().st_size} bytes)...", flush=True)
+        cover_a_url = upload_storage_file(
+            supabase_url, service_key, f"{slug}/cover_a.png", cover_path, ctype
+        )
+        patch_payload["cover_url"] = cover_a_url
+    elif args.cover and Path(args.cover).is_file():
         cover_path = Path(args.cover)
         ctype = mimetypes.guess_type(str(cover_path))[0] or "image/png"
         print(f"[supabase-sync] Uploading {cover_path} ({cover_path.stat().st_size} bytes)...", flush=True)
-        patch_payload["cover_url"] = upload_storage_file(
+        cover_a_url = upload_storage_file(
             supabase_url, service_key, f"{slug}/cover.png", cover_path, ctype
+        )
+        patch_payload["cover_url"] = cover_a_url
+
+    if args.cover_b and Path(args.cover_b).is_file():
+        cover_b_path = Path(args.cover_b)
+        ctype = mimetypes.guess_type(str(cover_b_path))[0] or "image/png"
+        print(f"[supabase-sync] Uploading Cover B {cover_b_path} ({cover_b_path.stat().st_size} bytes)...", flush=True)
+        cover_b_url = upload_storage_file(
+            supabase_url, service_key, f"{slug}/cover_b.png", cover_b_path, ctype
         )
 
     if args.actual_duration_sec is not None:
         patch_payload["actual_duration_sec"] = args.actual_duration_sec
 
+    script_obj: Optional[Dict[str, Any]] = None
+    if args.script and Path(args.script).is_file():
+        try:
+            script_obj = json.loads(Path(args.script).read_text(encoding="utf-8"))
+        except Exception:
+            script_obj = None
+    if isinstance(script_obj, dict):
+        if cover_a_url or cover_b_url:
+            covers_meta = script_obj.get("covers") if isinstance(script_obj.get("covers"), dict) else {}
+            if cover_a_url:
+                covers_meta["coverAUrl"] = cover_a_url
+            if cover_b_url:
+                covers_meta["coverBUrl"] = cover_b_url
+            script_obj["covers"] = covers_meta
+        patch_payload["script_json"] = script_obj
+
+    optional_fields: Dict[str, Any] = {}
+    if cover_a_url:
+        optional_fields["cover_a_url"] = cover_a_url
+    if cover_b_url:
+        optional_fields["cover_b_url"] = cover_b_url
+    if args.theme:
+        optional_fields["theme"] = args.theme.strip()
+    elif isinstance(script_obj, dict) and script_obj.get("theme"):
+        optional_fields["theme"] = str(script_obj["theme"]).strip()
+
     q = urllib.parse.urlencode({"id": f"eq.{args.episode_id}"})
-    supabase_rest_request("PATCH", f"{supabase_url}/rest/v1/episodes?{q}", service_key, patch_payload)
+    try:
+        supabase_rest_request(
+            "PATCH",
+            f"{supabase_url}/rest/v1/episodes?{q}",
+            service_key,
+            {**patch_payload, **optional_fields},
+        )
+    except RuntimeError as exc:
+        # Backward compatibility if remote Supabase episodes table has not added cover_a_url/cover_b_url/theme columns yet
+        if optional_fields and ("column" in str(exc).lower() or "400" in str(exc)):
+            print(
+                f"[supabase-sync] Optional columns unavailable on remote table; retrying core payload ({exc})",
+                flush=True,
+            )
+            supabase_rest_request("PATCH", f"{supabase_url}/rest/v1/episodes?{q}", service_key, patch_payload)
+        else:
+            raise
     print(f"[supabase-sync] Completed upload & synced episode {args.episode_id}", flush=True)
 
 
@@ -243,13 +306,17 @@ def parse_args() -> argparse.Namespace:
     p_update.add_argument("--script-json-file", default="")
     p_update.add_argument("--meta-file", default="")
 
-    p_upload = sub.add_parser("upload", help="Sync Release video URL + upload cover PNG and mark completed")
+    p_upload = sub.add_parser("upload", help="Sync Release video URL + upload cover PNGs and mark completed")
     p_upload.add_argument("--episode-id", required=True)
     p_upload.add_argument("--slug", required=True)
     p_upload.add_argument("--video", default="")
     p_upload.add_argument("--video-url", default="")
     p_upload.add_argument("--cover", default="")
+    p_upload.add_argument("--cover-a", default="")
+    p_upload.add_argument("--cover-b", default="")
     p_upload.add_argument("--cover-url", default="")
+    p_upload.add_argument("--script", default="")
+    p_upload.add_argument("--theme", default="")
     p_upload.add_argument("--actual-duration-sec", type=float, default=None)
 
     return parser.parse_args()

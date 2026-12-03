@@ -18,10 +18,18 @@ create table if not exists public.episodes (
   script_json jsonb,
   video_url text,
   cover_url text,
+  cover_a_url text,
+  cover_b_url text,
+  theme text not null default 'power' check (theme in ('power', 'mind', 'habits')),
   actual_duration_sec numeric,
   error_log text,
   created_at timestamptz not null default now()
 );
+
+-- Safe idempotent migration for existing deployments
+alter table public.episodes add column if not exists cover_a_url text;
+alter table public.episodes add column if not exists cover_b_url text;
+alter table public.episodes add column if not exists theme text default 'power';
 
 create index if not exists idx_episodes_created_at
   on public.episodes (created_at desc);
