@@ -7,5 +7,6 @@ dist
 out/*
 !out/*-post.txt
 
-# Ignore ephemeral fetched media assets downloaded during cloud/local renders
+# Ignore ephemeral fetched media & per-episode workspaces generated during cloud/local renders
 public/media/
+episodes/

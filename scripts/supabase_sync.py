@@ -23,6 +23,8 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+from factory_paths import derive_book_slug, get_episode_workspace
+
 
 BUCKET_NAME = "athar-outputs"
 
@@ -194,10 +196,9 @@ def cmd_update(args: argparse.Namespace) -> None:
         for key in ("title", "cover_headline", "caption", "pinned_comment", "script_json"):
             if key in meta and meta[key] is not None:
                 payload[key] = meta[key]
-        if meta.get("theme"):
-            optional_fields["theme"] = str(meta["theme"]).strip()
-        if isinstance(meta.get("publish_kit"), dict):
-            optional_fields["publish_kit"] = meta["publish_kit"]
+        for key in ("theme", "publish_kit", "book_slug", "episode_dna", "timeline_map", "forensic_diagnosis", "performance_tier", "composite_score"):
+            if meta.get(key) is not None:
+                optional_fields[key] = meta[key]
 
     if not payload and not optional_fields:
         raise ValueError("No fields supplied to update.")
@@ -242,10 +243,9 @@ def cmd_save_shorts(args: argparse.Namespace) -> None:
             "error_log": None,
         }
         optional_fields: Dict[str, Any] = {}
-        if short.get("theme"):
-            optional_fields["theme"] = str(short["theme"]).strip()
-        if isinstance(short.get("publish_kit"), dict):
-            optional_fields["publish_kit"] = short["publish_kit"]
+        for opt_k in ("theme", "publish_kit", "book_slug", "episode_dna", "timeline_map"):
+            if short.get(opt_k) is not None:
+                optional_fields[opt_k] = short[opt_k]
 
         if idx < len(target_ids):
             tid = target_ids[idx]
@@ -303,6 +303,9 @@ def cmd_upload(args: argparse.Namespace) -> None:
             supabase_url, service_key, f"{slug}/video.mp4", video_path, ctype
         )
 
+    book_slug = derive_book_slug(script_obj or {"slug": slug})
+    folder_prefix = f"episodes/{book_slug}/{args.episode_id}"
+
     cover_a_url = ""
     cover_b_url = ""
 
@@ -314,7 +317,7 @@ def cmd_upload(args: argparse.Namespace) -> None:
         ctype = mimetypes.guess_type(str(cover_path))[0] or "image/png"
         print(f"[supabase-sync] Uploading Cover A {cover_path} ({cover_path.stat().st_size} bytes)...", flush=True)
         cover_a_url = upload_storage_file(
-            supabase_url, service_key, f"{slug}/cover_a.png", cover_path, ctype
+            supabase_url, service_key, f"{folder_prefix}/renders/cover_a.png", cover_path, ctype
         )
         patch_payload["cover_url"] = cover_a_url
     elif args.cover and Path(args.cover).is_file():
@@ -322,7 +325,7 @@ def cmd_upload(args: argparse.Namespace) -> None:
         ctype = mimetypes.guess_type(str(cover_path))[0] or "image/png"
         print(f"[supabase-sync] Uploading {cover_path} ({cover_path.stat().st_size} bytes)...", flush=True)
         cover_a_url = upload_storage_file(
-            supabase_url, service_key, f"{slug}/cover.png", cover_path, ctype
+            supabase_url, service_key, f"{folder_prefix}/renders/cover.png", cover_path, ctype
         )
         patch_payload["cover_url"] = cover_a_url
 
@@ -331,18 +334,27 @@ def cmd_upload(args: argparse.Namespace) -> None:
         ctype = mimetypes.guess_type(str(cover_b_path))[0] or "image/png"
         print(f"[supabase-sync] Uploading Cover B {cover_b_path} ({cover_b_path.stat().st_size} bytes)...", flush=True)
         cover_b_url = upload_storage_file(
-            supabase_url, service_key, f"{slug}/cover_b.png", cover_b_path, ctype
+            supabase_url, service_key, f"{folder_prefix}/renders/cover_b.png", cover_b_path, ctype
         )
 
     if args.actual_duration_sec is not None:
         patch_payload["actual_duration_sec"] = args.actual_duration_sec
 
-    script_obj: Optional[Dict[str, Any]] = None
-    if args.script and Path(args.script).is_file():
-        try:
-            script_obj = json.loads(Path(args.script).read_text(encoding="utf-8"))
-        except Exception:
-            script_obj = None
+    ws_paths = get_episode_workspace(book_slug, args.episode_id, create=True)
+    for meta_name in ("manifest.json", "timeline_map.json"):
+        local_meta = ws_paths["root"] / meta_name
+        if local_meta.is_file():
+            try:
+                upload_storage_file(
+                    supabase_url,
+                    service_key,
+                    f"{folder_prefix}/{meta_name}",
+                    local_meta,
+                    "application/json",
+                )
+            except Exception as exc:
+                print(f"[supabase-sync] Non-fatal: skipped uploading {meta_name} ({exc})", flush=True)
+
     if isinstance(script_obj, dict):
         if cover_a_url or cover_b_url:
             covers_meta = script_obj.get("covers") if isinstance(script_obj.get("covers"), dict) else {}
@@ -351,9 +363,10 @@ def cmd_upload(args: argparse.Namespace) -> None:
             if cover_b_url:
                 covers_meta["coverBUrl"] = cover_b_url
             script_obj["covers"] = covers_meta
+        script_obj["book_slug"] = book_slug
         patch_payload["script_json"] = script_obj
 
-    optional_fields: Dict[str, Any] = {}
+    optional_fields: Dict[str, Any] = {"book_slug": book_slug}
     if cover_a_url:
         optional_fields["cover_a_url"] = cover_a_url
     if cover_b_url:
@@ -362,8 +375,10 @@ def cmd_upload(args: argparse.Namespace) -> None:
         optional_fields["theme"] = args.theme.strip()
     elif isinstance(script_obj, dict) and script_obj.get("theme"):
         optional_fields["theme"] = str(script_obj["theme"]).strip()
-    if isinstance(script_obj, dict) and isinstance(script_obj.get("publish_kit"), dict):
-        optional_fields["publish_kit"] = script_obj["publish_kit"]
+    if isinstance(script_obj, dict):
+        for opt_k in ("publish_kit", "episode_dna", "timeline_map"):
+            if script_obj.get(opt_k) is not None:
+                optional_fields[opt_k] = script_obj[opt_k]
 
     _patch_episode_with_optional(supabase_url, service_key, args.episode_id, patch_payload, optional_fields)
     print(f"[supabase-sync] Completed upload & synced episode {args.episode_id}", flush=True)

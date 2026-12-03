@@ -21,7 +21,147 @@ export type WorkflowMode =
   | "generate_script_only"
   | "render_existing_script"
   | "full_auto"
-  | "extract_shorts";
+  | "extract_shorts"
+  | "analyze_analytics"
+  | "run_forensic"
+  | "clone_winner";
+
+export type PerformanceTier = "viral" | "strong" | "average" | "underperforming";
+
+export interface EpisodeDna {
+  book_slug: string;
+  book_title_ar: string;
+  platform: Platform;
+  theme: ThemeId;
+  hook_pattern: string;
+  psychological_angle: string;
+  ending_question_type: string;
+  target_duration_sec: number;
+  actual_duration_sec?: number | null;
+  word_count: number;
+  topic_summary: string;
+}
+
+export interface TimelineMapEntry {
+  scene_index: number;
+  scene_id?: string;
+  start_ms: number;
+  end_ms: number;
+  template: string;
+  visual_headline: string;
+  narration_text: string;
+  highlighted_phrase: string;
+  visual_search_query_en: string;
+  image_asset_path: string;
+  behavioral_role: string;
+}
+
+export interface AnalyticsMetrics {
+  platform: Platform;
+  snapshot_hours: number;
+  views: number;
+  avg_watch_sec: number | null;
+  retention_pct: number | null;
+  completion_pct: number | null;
+  drop_off_sec: number | null;
+  likes: number;
+  saves: number;
+  shares: number;
+  comments: number;
+  new_followers: number;
+  ctr_pct: number | null;
+  retention_curve_notes?: string | null;
+}
+
+export interface EpisodeAnalyticsSnapshot extends AnalyticsMetrics {
+  id?: string;
+  episode_id?: string;
+  screenshot_urls?: string[];
+  diagnosis_status?: string;
+  created_at?: string;
+}
+
+export interface ForensicDiagnosis {
+  performance_tier: PerformanceTier;
+  composite_score: number;
+  breakdown_scores: {
+    attention_grab: number;
+    video_completion: number;
+    saves_and_shares: number;
+    debate_and_comments: number;
+  };
+  drop_off_pinpoint: {
+    scene_index: number;
+    timestamp_label: string;
+    start_sec: number;
+    end_sec: number;
+    visual_headline: string;
+    narration_excerpt: string;
+    diagnosis: string;
+  };
+  success_pinpoint: {
+    scene_indices: number[];
+    dominant_driver: string;
+    highlight_quote: string;
+    diagnosis: string;
+  };
+  actionable_rules: string[];
+  scene_verdicts?: Array<{
+    scene_index: number;
+    status: "win" | "drop_off" | "neutral";
+    reason: string;
+  }>;
+}
+
+export interface ChannelPlaybook {
+  winning_hooks?: string[];
+  winning_templates?: string[];
+  winning_angles?: string[];
+  winning_debate_styles?: string[];
+  optimal_duration_sec?: { tiktok?: number; youtube?: number };
+  drop_off_traps_to_avoid?: string[];
+  top_blueprints?: Array<{
+    episode_id: string;
+    title: string;
+    composite_score: number;
+    hook_pattern?: string;
+    winning_formula?: string;
+  }>;
+  cautionary_examples?: Array<{
+    episode_id: string;
+    title: string;
+    composite_score: number;
+    drop_off_reason?: string;
+  }>;
+  covered_topics_memory?: Array<{
+    episode_id?: string;
+    book_slug?: string;
+    book_title_ar?: string;
+    title: string;
+    psychological_angle?: string;
+    hook_pattern?: string;
+  }>;
+  diagnosed_count?: number;
+  updated_at?: string;
+}
+
+export interface ClonedWinnerIdea {
+  title: string;
+  hook_preview: string;
+  angle: string;
+  book_suggestion: string;
+  theme: ThemeSelection;
+  platform: Platform;
+  target_duration_sec: number;
+  prompt_payload: string;
+}
+
+export interface MediaCandidate {
+  url: string;
+  thumbUrl: string;
+  source: string;
+  title?: string;
+}
 
 export interface SceneAsset {
   id: string;
@@ -40,6 +180,10 @@ export interface SceneSpec {
   template?: string;
   visual_search_query_en?: string;
   mediaPath?: string;
+  selectedMediaUrl?: string;
+  customMediaDataUrl?: string;
+  selectedMediaSource?: string;
+  candidateMediaUrls?: MediaCandidate[];
   bookCoverPath?: string;
   book_title_en?: string;
   author_en?: string;
@@ -89,11 +233,21 @@ export interface ScriptJson {
   coverPrompt?: string;
   coverAsset?: string;
   bookCoverPath?: string;
+  customBookCoverUrl?: string;
+  bookCoverCandidateUrls?: MediaCandidate[];
   coverAHeroPath?: string;
+  book_slug?: string;
   book_title_ar?: string;
   book_title_en?: string;
   author_ar?: string;
   author_en?: string;
+  episode_dna?: EpisodeDna;
+  timeline_map?: TimelineMapEntry[];
+  forensic_diagnosis?: ForensicDiagnosis;
+  analytics_snapshots?: EpisodeAnalyticsSnapshot[];
+  cloned_ideas?: ClonedWinnerIdea[];
+  pending_analytics_images?: string[];
+  pending_snapshot_hours?: number;
   covers?: {
     coverAUrl?: string;
     coverBUrl?: string;
@@ -120,6 +274,12 @@ export interface Episode {
   pinned_comment: string | null;
   cover_headline: string | null;
   publish_kit?: PublishKit | null;
+  book_slug?: string | null;
+  episode_dna?: EpisodeDna | null;
+  timeline_map?: TimelineMapEntry[] | null;
+  forensic_diagnosis?: ForensicDiagnosis | null;
+  performance_tier?: PerformanceTier | null;
+  composite_score?: number | null;
   script_json: ScriptJson | null;
   video_url: string | null;
   cover_url: string | null;

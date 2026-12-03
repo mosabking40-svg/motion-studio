@@ -278,6 +278,46 @@ function buildSfxSpecs() {
       },
     },
     {
+      name: "paper-slide.mp3",
+      // Subtle soft archival paper slide on scene transitions (-19dB..-21dB when mixed)
+      commonsFiles: [],
+      inputArgs: [],
+      filter: "",
+      fallbackDuration: 0.32,
+      fallbackFilter: "highpass=f=180,lowpass=f=1650,afade=t=in:st=0:d=0.04,afade=t=out:st=0.16:d=0.16,loudnorm=I=-22:TP=-3:LRA=7",
+      fallbackFn: (t) => {
+        const env = Math.sin(Math.PI * Math.min(1, t / 0.32)) ** 1.6 * Math.exp(-t * 3.8);
+        return warmBrownNoise() * env * 0.72;
+      },
+    },
+    {
+      name: "marker-swipe.mp3",
+      // Faint felt-tip highlighter swipe synced cleanly to red-highlighted key phrases
+      commonsFiles: [],
+      inputArgs: [],
+      filter: "",
+      fallbackDuration: 0.24,
+      fallbackFilter: "highpass=f=320,lowpass=f=2200,afade=t=in:st=0:d=0.02,afade=t=out:st=0.12:d=0.12,loudnorm=I=-22:TP=-3:LRA=7",
+      fallbackFn: (t) => {
+        const env = Math.sin(Math.PI * Math.min(1, t / 0.24)) * Math.exp(-t * 4.5);
+        const feltTexture = warmBrownNoise() * 0.65 + Math.sin(2 * Math.PI * 620 * t) * 0.14;
+        return feltTexture * env * 0.75;
+      },
+    },
+    {
+      name: "stat-tick.mp3",
+      // Crisp soft tactile tick for stat_timeline / kinetic counters
+      commonsFiles: [],
+      inputArgs: [],
+      filter: "",
+      fallbackDuration: 0.12,
+      fallbackFilter: "highpass=f=380,lowpass=f=3200,afade=t=in:st=0:d=0.004,afade=t=out:st=0.06:d=0.06,loudnorm=I=-22:TP=-3:LRA=6",
+      fallbackFn: (t) => {
+        const click = t >= 0.006 ? Math.exp(-(t - 0.006) * 85) * (0.65 * Math.sin(2 * Math.PI * 1420 * t) + 0.35 * Math.sin(2 * Math.PI * 2180 * t)) : 0;
+        return click * 0.75;
+      },
+    },
+    {
       name: "ambient-drone.mp3",
       // Genuine CC0 warm low-passed room/pad atmosphere (strict lowpass=f=160, zero electronic hum/buzz)
       commonsFiles: [

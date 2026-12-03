@@ -34,7 +34,10 @@ export type SfxCueName =
   | "camera-click"
   | "chime-gold"
   | "whoosh-soft"
-  | "ambient-drone";
+  | "ambient-drone"
+  | "paper-slide"
+  | "marker-swipe"
+  | "stat-tick";
 
 export type SceneArchetypeName =
   | "HookImpactScene"
@@ -217,6 +220,34 @@ export interface ViralPostKit {
   pinnedComment: string;
 }
 
+export interface EpisodeDnaSpec {
+  book_slug: string;
+  book_title_ar: string;
+  platform: PlatformType;
+  theme: ThemeId;
+  hook_pattern: string;
+  psychological_angle: string;
+  ending_question_type: string;
+  target_duration_sec: number;
+  actual_duration_sec?: number;
+  word_count: number;
+  topic_summary: string;
+}
+
+export interface TimelineMapEntry {
+  scene_index: number;
+  scene_id?: string;
+  start_ms: number;
+  end_ms: number;
+  template: string;
+  visual_headline: string;
+  narration_text: string;
+  highlighted_phrase: string;
+  visual_search_query_en: string;
+  image_asset_path: string;
+  behavioral_role: string;
+}
+
 export interface PublishKitSpec {
   title: string;
   cover_text_a: string;
@@ -253,10 +284,14 @@ export interface VideoScriptSpec {
   book_title_en?: string;
   author_ar?: string;
   author_en?: string;
+  book_slug?: string;
   bookCoverPath?: string;
+  customBookCoverUrl?: string;
   chapters?: VideoChapterSpec[];
   postKit?: ViralPostKit;
   publish_kit?: PublishKitSpec;
+  episode_dna?: EpisodeDnaSpec;
+  timeline_map?: TimelineMapEntry[];
   covers?: {
     coverAUrl?: string;
     coverBUrl?: string;

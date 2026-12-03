@@ -20,6 +20,9 @@ on:
           - generate_script_only
           - render_existing_script
           - extract_shorts
+          - analyze_analytics
+          - run_forensic
+          - clone_winner
       child_episode_ids:
         description: "Optional comma-separated placeholder UUIDs for extract_shorts"
         required: false
@@ -130,9 +133,43 @@ jobs:
             --status failed \
             --error-log-file /tmp/pipeline-error.log
 
+  forensic-analytics:
+    name: Forensic Analytics / Clone Winner (Fast)
+    if: github.event_name == 'workflow_dispatch' && (inputs.mode == 'analyze_analytics' || inputs.mode == 'run_forensic' || inputs.mode == 'clone_winner')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Run Forensic / Vision / Clone Winner Engine
+        shell: bash
+        run: |
+          set -o pipefail
+          {
+            python scripts/supabase_sync.py fetch --episode-id "${{ inputs.episode_id }}" --out /tmp/episode.json
+            if [ "${{ inputs.mode }}" = "analyze_analytics" ]; then
+              python scripts/forensic_engine.py extract --episode-file /tmp/episode.json --images "${{ inputs.child_episode_ids }}"
+            elif [ "${{ inputs.mode }}" = "run_forensic" ]; then
+              python scripts/forensic_engine.py diagnose --episode-file /tmp/episode.json
+            else
+              python scripts/forensic_engine.py clone-winner --episode-file /tmp/episode.json
+            fi
+          } 2>&1 | tee /tmp/pipeline-error.log
+
   render:
     name: Render Video Artifact
-    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.mode != 'generate_script_only' && inputs.mode != 'extract_shorts')
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.mode != 'generate_script_only' && inputs.mode != 'extract_shorts' && inputs.mode != 'analyze_analytics' && inputs.mode != 'run_forensic' && inputs.mode != 'clone_winner')
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
@@ -345,8 +382,11 @@ jobs:
           {
             mkdir -p out
             SLUG="${{ steps.detect.outputs.slug }}"
+            EP_ARG="${{ inputs.episode_id }}"
+            if [ -z "$EP_ARG" ]; then EP_ARG="$SLUG"; fi
             python scripts/cloud_director.py \
               --slug "${SLUG}" \
+              --episode-id "${EP_ARG}" \
               --out-script "src/videos/${SLUG}/script.json" \
               --timings "src/videos/${SLUG}/timings.json" \
               --write-props /tmp/remotion-props.json
@@ -375,6 +415,13 @@ jobs:
               "out/${SLUG}.mp4"
             rm -f "out/${SLUG}-raw.mp4"
             ls -lh "out/${SLUG}.mp4"
+            BOOK_SLUG="$(python -c "import sys; sys.path.insert(0, 'scripts'); import json, factory_paths; s=json.load(open('src/videos/${SLUG}/script.json', encoding='utf-8')); print(factory_paths.derive_book_slug(s))")"
+            EP_ARG="${{ inputs.episode_id }}"
+            if [ -z "$EP_ARG" ]; then EP_ARG="$SLUG"; fi
+            RENDERS_DIR="episodes/${BOOK_SLUG}/${EP_ARG}/renders"
+            mkdir -p "$RENDERS_DIR"
+            cp "out/${SLUG}.mp4" "out/cover_a.png" "out/cover_b.png" "$RENDERS_DIR/"
+            if [ -f "out/${SLUG}-post.txt" ]; then cp "out/${SLUG}-post.txt" "$RENDERS_DIR/"; fi
           } 2>&1 | tee -a /tmp/pipeline-error.log
 
       - name: Verify output deliverables
@@ -440,5 +487,6 @@ jobs:
             out/cover_a.png
             out/cover_b.png
             out/${{ steps.detect.outputs.slug }}-post.txt
+            episodes/**
           retention-days: 14
           if-no-files-found: error

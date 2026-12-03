@@ -15,9 +15,12 @@ import re
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
+
+from factory_paths import build_episode_dna, build_timeline_map, derive_book_slug, write_episode_workspace
 
 
 DIACRITICS_RE = re.compile(r"[\u064B-\u065F\u0670\u06D6-\u06ED\u0640]")
@@ -585,12 +588,118 @@ ATHAR BEHAVIORAL SCIENCE DIRECTOR CONSTITUTION (8 NON-NEGOTIABLE PRINCIPLES):
 """
 
 
+def fetch_learning_context_from_supabase() -> Tuple[Optional[Dict[str, Any]], List[Dict[str, Any]]]:
+    """
+    Safely fetches the live `channel_playbook` and recent `content_memory` (covered topics,
+    books, psychological angles, hooks) from Supabase REST without failing if unconfigured
+    or if migration `003_factory_learning_engine.sql` has not yet been applied.
+    """
+    supa_url = os.environ.get("SUPABASE_URL", "").strip().rstrip("/")
+    supa_key = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+    if not supa_url or not supa_key:
+        return None, []
+
+    headers = {
+        "apikey": supa_key,
+        "Authorization": f"Bearer {supa_key}",
+        "Accept": "application/json",
+    }
+
+    def _get(path_qs: str) -> Any:
+        req = urllib.request.Request(f"{supa_url}/rest/v1/{path_qs}", headers=headers, method="GET")
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+
+    playbook: Optional[Dict[str, Any]] = None
+    try:
+        rows = _get("channel_playbook?id=eq.global&select=playbook,diagnosed_count")
+        if isinstance(rows, list) and rows and isinstance(rows[0], dict):
+            pb = rows[0].get("playbook")
+            if isinstance(pb, dict) and pb:
+                playbook = pb
+    except Exception:
+        playbook = None
+
+    memory: List[Dict[str, Any]] = []
+    try:
+        q = urllib.parse.urlencode(
+            {
+                "select": "id,slug,title,platform,user_prompt,script_json",
+                "order": "created_at.desc",
+                "limit": "30",
+            }
+        )
+        ep_rows = _get(f"episodes?{q}")
+        if isinstance(ep_rows, list):
+            for ep in ep_rows:
+                if not isinstance(ep, dict):
+                    continue
+                sj = ep.get("script_json") if isinstance(ep.get("script_json"), dict) else {}
+                dna = sj.get("episode_dna") if isinstance(sj.get("episode_dna"), dict) else {}
+                ep_title = clean_label(ep.get("title") or sj.get("title") or "")
+                book_ar = clean_label(dna.get("book_title_ar") or sj.get("book_title_ar") or "")
+                angle = clean_label(dna.get("psychological_angle") or dna.get("topic_summary") or "")
+                hook = clean_label(dna.get("hook_pattern") or "")
+                if ep_title or book_ar:
+                    memory.append(
+                        {
+                            "title": ep_title,
+                            "book_title_ar": book_ar,
+                            "angle": angle,
+                            "hook_pattern": hook,
+                            "platform": ep.get("platform"),
+                        }
+                    )
+    except Exception:
+        pass
+
+    return playbook, memory
+
+
+def format_learning_prompt_block(
+    playbook: Optional[Dict[str, Any]],
+    content_memory: List[Dict[str, Any]],
+) -> str:
+    sections: List[str] = []
+    if isinstance(playbook, dict) and playbook:
+        lines = ["LIVE CHANNEL PLAYBOOK (PROVEN WINNERS FROM REAL ANALYTICS — PRIORITIZE THESE):"]
+        for key, label in (
+            ("winning_hooks", "- Winning Hook Patterns"),
+            ("winning_templates", "- Winning Scene Templates"),
+            ("winning_angles", "- Winning Psychological Angles"),
+            ("winning_debate_styles", "- Winning Debate Question Styles"),
+            ("drop_off_traps_to_avoid", "- DROP-OFF TRAPS TO STRICTLY AVOID"),
+        ):
+            vals = playbook.get(key)
+            if isinstance(vals, list) and vals:
+                lines.append(f"{label}: " + " | ".join(clean_label(str(v)) for v in vals[:5]))
+        opt = playbook.get("optimal_duration_sec")
+        if isinstance(opt, dict) and opt:
+            lines.append(f"- Optimal Durations: {json.dumps(opt, ensure_ascii=False)}")
+        sections.append("\n".join(lines))
+
+    if content_memory:
+        mem_lines = [
+            "CONTENT MEMORY RADAR (ALREADY COVERED BY THIS CHANNEL — DO NOT REPEAT SAME BOOK LAW, HOOK ANGLE, OR TOPIC):"
+        ]
+        for item in content_memory[:18]:
+            t = item.get("title") or ""
+            b = item.get("book_title_ar") or ""
+            a = item.get("angle") or ""
+            mem_lines.append(f"- [{b or 'مستقل'}] {t}" + (f" ({a})" if a else ""))
+        sections.append("\n".join(mem_lines))
+
+    return ("\n\n" + "\n\n".join(sections)) if sections else ""
+
+
 def build_prompt(
     user_prompt: str,
     platform: str,
     target_duration_sec: int,
     slug: str,
     preferred_theme: str = "",
+    playbook_context: Optional[Dict[str, Any]] = None,
+    content_memory: Optional[List[Dict[str, Any]]] = None,
 ) -> str:
     scene_count, total_words = compute_scene_plan(platform, target_duration_sec, user_prompt=user_prompt)
     words_per_scene = max(10, int(round(total_words / scene_count)))
@@ -653,7 +762,7 @@ TARGET FORMAT:
 {duration_guide}{preserve_long_note}
 - {theme_hint}
 
-{BEHAVIORAL_CONSTITUTION_TEXT}
+{BEHAVIORAL_CONSTITUTION_TEXT}{format_learning_prompt_block(playbook_context, content_memory or [])}
 
 NON-NEGOTIABLE ARABIC & TECHNICAL PARITY RULES:
 1. EXACT 1:1 WORD PARITY: In EVERY scene, `displayText` and `spokenText` MUST contain the EXACT SAME Arabic words in the EXACT SAME order! They must differ ONLY by light vocalization (Tashkeel) on `spokenText`. NEVER put `<break/>` tags, never omit words, never summarize, never reorder words between `displayText` and `spokenText`.
@@ -703,6 +812,12 @@ OUTPUT STRICTLY VALID JSON MATCHING THIS SCHEMA (NO markdown fences, NO commenta
   "caption": "...",
   "pinned_comment": "...",
   "hashtags": ["#أثر", "#علم_النفس", "#تطوير_الذات", "#ملخص_كتاب", "#كتب"],
+  "episode_dna": {{
+    "hook_pattern": "وصف قصير لنمط الخطاف المستخدم",
+    "psychological_angle": "الزاوية النفسية أو الفخ السلوكي",
+    "ending_question_type": "سؤال جدلي ثنائي الاختيار",
+    "topic_summary": "خلاصة الموضوع في جملة واحدة"
+  }},
   "publish_kit": {{
     "title": "...",
     "cover_text_a": "...",
@@ -744,7 +859,11 @@ OUTPUT STRICTLY VALID JSON MATCHING THIS SCHEMA (NO markdown fences, NO commenta
 }}"""
 
 
-def build_extract_shorts_prompt(parent_ep: Dict[str, Any]) -> str:
+def build_extract_shorts_prompt(
+    parent_ep: Dict[str, Any],
+    playbook_context: Optional[Dict[str, Any]] = None,
+    content_memory: Optional[List[Dict[str, Any]]] = None,
+) -> str:
     """
     Prompts Gemini to extract the 3 strongest standalone 25-30s (9:16) behavioral
     episodes from a full 16:9 YouTube episode while upholding all 8 Constitution rules.
@@ -790,7 +909,7 @@ SOURCE EPISODE METADATA:
 SOURCE YOUTUBE SCRIPT SCENES:
 {source_material}
 
-{BEHAVIORAL_CONSTITUTION_TEXT}
+{BEHAVIORAL_CONSTITUTION_TEXT}{format_learning_prompt_block(playbook_context, content_memory or [])}
 
 CAMPAIGN REQUIREMENTS FOR ALL 3 EXTRACTED SHORTS:
 1. Return JSON strictly matching `{{"shorts": [ <Short 1>, <Short 2>, <Short 3> ]}}` (exact length: 3 distinct Shorts).
@@ -1516,6 +1635,7 @@ def postprocess_director_output(
         scenes[0]["assets"][0]["prompt"] if scenes[0].get("assets") else "archival 19th-century ink engraving bust of classical philosopher"
     )
 
+    raw_dna = raw.get("episode_dna") if isinstance(raw.get("episode_dna"), dict) else {}
     script_json: Dict[str, Any] = {
         "slug": slug,
         "platform": platform,
@@ -1535,6 +1655,7 @@ def postprocess_director_output(
         **({"author_ar": author_ar} if author_ar else {}),
         **({"author_en": author_en} if author_en else {}),
         **({"cover_search_query_en": cover_search_query_en} if cover_search_query_en else {}),
+        **({"episode_dna": raw_dna} if raw_dna else {}),
         "postKit": {
             "caption": caption_raw or caption,
             "hashtags": hashtags,
@@ -1544,15 +1665,25 @@ def postprocess_director_output(
         "scenes": scenes,
     }
 
+    book_slug = derive_book_slug(script_json)
+    episode_dna = build_episode_dna(script_json, book_slug=book_slug)
+    timeline_map = build_timeline_map(script_json)
+    script_json["book_slug"] = book_slug
+    script_json["episode_dna"] = episode_dna
+    script_json["timeline_map"] = timeline_map
+
     return {
         "title": title,
         "theme": theme,
+        "book_slug": book_slug,
         "cover_headline": cover_headline,
         "cover_a_headline": cover_a_headline,
         "cover_b_headline": cover_b_headline,
         "caption": caption,
         "pinned_comment": pinned_comment,
         "publish_kit": publish_kit,
+        "episode_dna": episode_dna,
+        "timeline_map": timeline_map,
         "script_json": script_json,
     }
 
@@ -1567,7 +1698,8 @@ def extract_shorts_from_episode(parent_ep: Dict[str, Any], api_key: str) -> Dict
     if inherited_theme not in VALID_THEMES:
         inherited_theme = "power"
 
-    prompt = build_extract_shorts_prompt(parent_ep)
+    playbook, memory = fetch_learning_context_from_supabase()
+    prompt = build_extract_shorts_prompt(parent_ep, playbook_context=playbook, content_memory=memory)
     raw = call_gemini_flash(prompt, api_key)
     raw_shorts = raw.get("shorts")
     if not isinstance(raw_shorts, list) or len(raw_shorts) == 0:
@@ -1612,11 +1744,14 @@ def extract_shorts_from_episode(parent_ep: Dict[str, Any], api_key: str) -> Dict
                 "target_duration_sec": 28,
                 "user_prompt": short_prompt,
                 "status": "script_ready",
+                "book_slug": meta["book_slug"],
                 "title": meta["title"],
                 "cover_headline": meta["cover_headline"],
                 "caption": meta["caption"],
                 "pinned_comment": meta["pinned_comment"],
                 "publish_kit": meta["publish_kit"],
+                "episode_dna": meta["episode_dna"],
+                "timeline_map": meta["timeline_map"],
                 "script_json": meta["script_json"],
             }
         )
@@ -1727,6 +1862,9 @@ def sync_existing_episode(ep: Dict[str, Any], out_script_path: Path, out_meta_pa
                 else:
                     sc.pop(k, None)
 
+    ep_folder_id = str(ep.get("id") or slug)
+    ws_info = write_episode_workspace(script_json, episode_id=ep_folder_id)
+
     out_script_path.parent.mkdir(parents=True, exist_ok=True)
     out_script_path.write_text(
         json.dumps(script_json, ensure_ascii=False, indent=2) + "\n",
@@ -1736,10 +1874,13 @@ def sync_existing_episode(ep: Dict[str, Any], out_script_path: Path, out_meta_pa
     meta = {
         "title": title,
         "theme": resolved_theme,
+        "book_slug": ws_info["book_slug"],
         "cover_headline": cover_headline,
         "caption": caption or post_kit.get("caption", ""),
         "pinned_comment": pinned_comment or post_kit.get("pinnedComment", ""),
         "publish_kit": publish_kit,
+        "episode_dna": ws_info["episode_dna"],
+        "timeline_map": ws_info["timeline_map"],
         "script_json": script_json,
     }
     write_post_kit(Path("out"), slug, meta)
@@ -1748,12 +1889,26 @@ def sync_existing_episode(ep: Dict[str, Any], out_script_path: Path, out_meta_pa
         out_meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
-def write_remotion_props(slug: str, script_path: Path, timings_path: Path, out_props_path: Path) -> None:
+def write_remotion_props(
+    slug: str,
+    script_path: Path,
+    timings_path: Path,
+    out_props_path: Path,
+    episode_id: str = "",
+) -> None:
     script = json.loads(script_path.read_text(encoding="utf-8"))
     timings = json.loads(timings_path.read_text(encoding="utf-8")) if timings_path.is_file() else {}
     theme = str(script.get("theme") or "power").strip().lower()
     if theme not in VALID_THEMES:
         theme = "power"
+
+    # Refresh exact millisecond-synced timeline_map + actual_duration_sec before rendering
+    write_episode_workspace(script, episode_id=episode_id or slug, timings=timings)
+    script_path.write_text(
+        json.dumps(script, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
     props = {
         "slug": slug,
         "platform": script.get("platform", "tiktok"),
@@ -1777,6 +1932,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--extract-shorts", default="", help="Path to 16:9 YouTube episode JSON to extract 3 standalone 9:16 Shorts")
     p.add_argument("--out-shorts", default="", help="Output path for extracted 3 Shorts bundle JSON")
     p.add_argument("--write-props", default="", help="Write combined Remotion input props JSON from script.json + timings.json")
+    p.add_argument("--episode-id", default="", help="Supabase episode UUID for isolated episodes/<book_slug>/<episode_id>/ workspace")
     p.add_argument("--timings", default="", help="Path to timings.json when using --write-props")
     p.add_argument("--prompt", default="", help="Episode prompt / book / idea")
     p.add_argument("--platform", default="tiktok", choices=["tiktok", "youtube"])
@@ -1796,8 +1952,8 @@ def main() -> None:
             raise ValueError("--slug is required with --write-props")
         script_p = Path(args.out_script) if args.out_script else Path("src") / "videos" / slug / "script.json"
         timings_p = Path(args.timings) if args.timings else Path("src") / "videos" / slug / "timings.json"
-        write_remotion_props(slug, script_p, timings_p, Path(args.write_props))
-        print(f"[cloud-director] Wrote Remotion props -> {args.write_props}", flush=True)
+        write_remotion_props(slug, script_p, timings_p, Path(args.write_props), episode_id=args.episode_id.strip())
+        print(f"[cloud-director] Wrote Remotion props & synced timeline_map -> {args.write_props}", flush=True)
         return
 
     if args.sync_existing:
@@ -1858,12 +2014,24 @@ def main() -> None:
     if not slug:
         slug = f"athar-{int(time.time())}"
 
-    director_prompt = build_prompt(prompt_text, platform, duration, slug, preferred_theme=preferred_theme)
-    print(f"[cloud-director] Generating {platform} script ({duration}s, theme={preferred_theme or 'auto'}) for '{slug}'...", flush=True)
+    playbook, memory = fetch_learning_context_from_supabase()
+    director_prompt = build_prompt(
+        prompt_text,
+        platform,
+        duration,
+        slug,
+        preferred_theme=preferred_theme,
+        playbook_context=playbook,
+        content_memory=memory,
+    )
+    print(f"[cloud-director] Generating {platform} script ({duration}s, theme={preferred_theme or 'auto'}, memory={len(memory)}) for '{slug}'...", flush=True)
     raw = call_gemini_flash(director_prompt, api_key)
     meta = postprocess_director_output(
         raw, slug, platform, duration, prompt_text, preferred_theme=preferred_theme
     )
+    if args.episode_file:
+        ep_id_val = str(ep.get("id") or slug)
+        write_episode_workspace(meta["script_json"], episode_id=ep_id_val)
 
     out_script_path = Path(args.out_script) if args.out_script else Path("src") / "videos" / slug / "script.json"
     out_script_path.parent.mkdir(parents=True, exist_ok=True)

@@ -12,15 +12,13 @@ Athar Studio Zero-Cost Real Media & Book Cover Fetcher (Deduplicated, Local-Cach
 """
 
 import argparse
+import base64
 import hashlib
 import io
 import json
-try:
-    import imghdr  # type: ignore  # Removed in Python 3.13+; guarded with magic-byte fallback
-except ImportError:
-    imghdr = None  # type: ignore
 import os
 import re
+import shutil
 import struct
 import sys
 import time
@@ -29,6 +27,8 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
+
+from factory_paths import derive_book_slug, get_episode_workspace, write_episode_workspace
 
 try:
     from PIL import Image, ImageOps  # type: ignore
@@ -149,17 +149,73 @@ def http_get_image_bytes(
         return None
 
 
+def _decode_data_url_image(data_url: str) -> Optional[bytes]:
+    if not isinstance(data_url, str) or not data_url.startswith("data:image/"):
+        return None
+    parts = data_url.split(",", 1)
+    if len(parts) != 2:
+        return None
+    try:
+        raw = base64.b64decode(parts[1], validate=True)
+        if MIN_IMAGE_BYTES <= len(raw) <= MAX_IMAGE_BYTES:
+            return raw
+    except Exception:
+        return None
+    return None
+
+
+def save_user_override_image(
+    source_value: str,
+    dest_dir: Path,
+    workspace_media_dir: Path,
+    file_stem: str,
+    used_urls: Set[str],
+    used_hashes: Set[str],
+    max_axis: int = 1280,
+) -> Optional[Tuple[Path, str, str]]:
+    """
+    Saves either a base64 `data:image/...` custom upload or an explicit HTTPS URL chosen in
+    the pre-render Media Swap Studio UI, optimizing & placing it in both `public/media/` and
+    `episodes/<book_slug>/<episode_id>/media/`.
+    """
+    raw_bytes = _decode_data_url_image(source_value)
+    src_label = "user-upload"
+    if raw_bytes is None and source_value.startswith("http"):
+        fetched = http_get_image_bytes(source_value)
+        if not fetched:
+            return None
+        raw_bytes, _ctype = fetched
+        src_label = source_value
+
+    if raw_bytes is None:
+        return None
+
+    validated = validate_and_optimize_image(raw_bytes, min_width=MIN_WIDTH_PX, max_axis=max_axis)
+    if not validated:
+        return None
+    opt_bytes, ext, _w, _h = validated
+    opt_hash = hashlib.sha256(opt_bytes).hexdigest()
+
+    out_path = dest_dir / f"{file_stem}.{ext}"
+    out_path.write_bytes(opt_bytes)
+    workspace_copy = workspace_media_dir / out_path.name
+    shutil.copy2(out_path, workspace_copy)
+    if source_value.startswith("http"):
+        used_urls.add(source_value)
+    used_hashes.add(opt_hash)
+    return out_path, src_label, opt_hash
+
+
 def _parse_image_dimensions_stdlib(raw: bytes) -> Tuple[Optional[str], int, int]:
-    kind = imghdr.what(None, h=raw) if imghdr is not None else None
-    if not kind:
-        if raw.startswith(b"\x89PNG\r\n\x1a\n"):
-            kind = "png"
-        elif raw.startswith(b"\xff\xd8"):
-            kind = "jpeg"
-        elif raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
-            kind = "webp"
-        elif raw[:6] in (b"GIF87a", b"GIF89a"):
-            kind = "gif"
+    kind: Optional[str] = None
+    if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        kind = "png"
+    elif raw.startswith(b"\xff\xd8"):
+        kind = "jpeg"
+    elif raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+        kind = "webp"
+    elif raw[:6] in (b"GIF87a", b"GIF89a"):
+        kind = "gif"
 
     if not kind:
         return None, 0, 0
@@ -676,6 +732,9 @@ def fetch_media_for_script(
 
     media_dir = Path("public") / "media" / folder_id
     media_dir.mkdir(parents=True, exist_ok=True)
+    book_slug = derive_book_slug(script)
+    ws_paths = get_episode_workspace(book_slug, folder_id, create=True)
+    ws_media_dir = ws_paths["media_dir"]
 
     history_path = default_history_path()
     history_list = load_history_hashes(history_path)
@@ -689,29 +748,52 @@ def fetch_media_for_script(
     report: Dict[str, Any] = {
         "slug": slug,
         "episodeId": folder_id,
+        "bookSlug": book_slug,
         "bookCover": None,
         "coverAHero": None,
         "scenes": {},
     }
 
-    # 1. Real Book Cover (for Book Reveal scene & Cover B)
+    # 1. Real Book Cover (user swap/upload override first -> Google Books -> Open Library -> Wikimedia)
     title_ar, title_en, author_en = extract_book_metadata(script)
     existing_book = str(script.get("bookCoverPath") or "").strip()
-    if not force and existing_book and (Path("public") / existing_book).is_file():
-        report["bookCover"] = {"path": existing_book, "source": "cached"}
-    elif title_ar or title_en:
-        book_res = fetch_book_cover(
-            title_ar, title_en, author_en, media_dir, used_urls, used_hashes, history_hashes
+    user_book_override = str(script.get("customBookCoverUrl") or "").strip()
+    if user_book_override:
+        ov_res = save_user_override_image(
+            user_book_override,
+            media_dir,
+            ws_media_dir,
+            "book-cover",
+            used_urls,
+            used_hashes,
+            max_axis=960,
         )
-        if book_res:
-            saved_path, src_name, src_url, sha = book_res
+        if ov_res:
+            saved_path, src_label, sha = ov_res
             rel_path = f"media/{folder_id}/{saved_path.name}"
             script["bookCoverPath"] = rel_path
             new_hashes.append(sha)
-            report["bookCover"] = {"path": rel_path, "source": src_name, "url": src_url}
-            print(f"[media-fetcher] Book cover ({src_name}) -> {rel_path}", flush=True)
-        else:
-            print("[media-fetcher] No valid book cover found; will use typographic book card fallback.", flush=True)
+            report["bookCover"] = {"path": rel_path, "source": "user-swap", "url": src_label}
+            print(f"[media-fetcher] User-selected book cover -> {rel_path}", flush=True)
+
+    if not report["bookCover"]:
+        if not force and existing_book and (Path("public") / existing_book).is_file():
+            shutil.copy2(Path("public") / existing_book, ws_media_dir / Path(existing_book).name)
+            report["bookCover"] = {"path": existing_book, "source": "cached"}
+        elif title_ar or title_en:
+            book_res = fetch_book_cover(
+                title_ar, title_en, author_en, media_dir, used_urls, used_hashes, history_hashes
+            )
+            if book_res:
+                saved_path, src_name, src_url, sha = book_res
+                shutil.copy2(saved_path, ws_media_dir / saved_path.name)
+                rel_path = f"media/{folder_id}/{saved_path.name}"
+                script["bookCoverPath"] = rel_path
+                new_hashes.append(sha)
+                report["bookCover"] = {"path": rel_path, "source": src_name, "url": src_url}
+                print(f"[media-fetcher] Book cover ({src_name}) -> {rel_path}", flush=True)
+            else:
+                print("[media-fetcher] No valid book cover found; will use typographic book card fallback.", flush=True)
 
     # 2. Contextual Scene Images & Comparison Cutouts
     first_scene_hero_rel: Optional[str] = None
@@ -725,8 +807,33 @@ def fetch_media_for_script(
         if arch in ("book-card", "bookcardscene") and script.get("bookCoverPath"):
             sc["bookCoverPath"] = script["bookCoverPath"]
             report["scenes"][scene_id] = {"bookCoverPath": script["bookCoverPath"]}
-            # Still allow author/context image if scene has an explicit non-book query? Book card shows real book cover!
             continue
+
+        # Honor explicit pre-render user photo upload / 1-click swap choice first
+        scene_override = str(sc.get("customMediaDataUrl") or sc.get("selectedMediaUrl") or "").strip()
+        if scene_override:
+            ov_res = save_user_override_image(
+                scene_override,
+                media_dir,
+                ws_media_dir,
+                f"{scene_id.lower()}-media",
+                used_urls,
+                used_hashes,
+                max_axis=1280,
+            )
+            if ov_res:
+                saved_path, prov_url, sha = ov_res
+                rel = f"media/{folder_id}/{saved_path.name}"
+                sc["mediaPath"] = rel
+                if isinstance(sc.get("assets"), list) and sc["assets"] and isinstance(sc["assets"][0], dict):
+                    sc["assets"][0]["localPath"] = rel
+                    sc["assets"][0]["isRealPhoto"] = True
+                new_hashes.append(sha)
+                if first_scene_hero_rel is None:
+                    first_scene_hero_rel = rel
+                report["scenes"].setdefault(scene_id, {})["mediaPath"] = rel
+                print(f"[media-fetcher] {scene_id} (user-override) -> {rel}", flush=True)
+                continue
 
         # Comparison split-screen dual queries (sideA / sideB)
         comp = sc.get("comparisonData")
@@ -738,6 +845,7 @@ def fetch_media_for_script(
                 q_side = str(comp.get(query_key) or "").strip()
                 existing_side = str(comp.get(path_key) or "").strip()
                 if not force and existing_side and (Path("public") / existing_side).is_file():
+                    shutil.copy2(Path("public") / existing_side, ws_media_dir / Path(existing_side).name)
                     continue
                 if q_side:
                     res = fetch_contextual_image(
@@ -751,6 +859,7 @@ def fetch_media_for_script(
                     )
                     if res:
                         saved_path, prov, src_url, sha = res
+                        shutil.copy2(saved_path, ws_media_dir / saved_path.name)
                         rel = f"media/{folder_id}/{saved_path.name}"
                         comp[path_key] = rel
                         new_hashes.append(sha)
@@ -762,6 +871,7 @@ def fetch_media_for_script(
 
         existing_scene_media = str(sc.get("mediaPath") or "").strip()
         if not force and existing_scene_media and (Path("public") / existing_scene_media).is_file():
+            shutil.copy2(Path("public") / existing_scene_media, ws_media_dir / Path(existing_scene_media).name)
             if first_scene_hero_rel is None:
                 first_scene_hero_rel = existing_scene_media
             report["scenes"].setdefault(scene_id, {})["mediaPath"] = existing_scene_media
@@ -782,6 +892,7 @@ def fetch_media_for_script(
         )
         if res:
             saved_path, prov, src_url, sha = res
+            shutil.copy2(saved_path, ws_media_dir / saved_path.name)
             rel = f"media/{folder_id}/{saved_path.name}"
             sc["mediaPath"] = rel
             if isinstance(sc.get("assets"), list) and sc["assets"]:
@@ -799,6 +910,7 @@ def fetch_media_for_script(
     # 3. Cover A Hero Image (dramatic portrait/cutout)
     existing_cover_a = str(script.get("coverAHeroPath") or "").strip()
     if not force and existing_cover_a and (Path("public") / existing_cover_a).is_file():
+        shutil.copy2(Path("public") / existing_cover_a, ws_media_dir / Path(existing_cover_a).name)
         report["coverAHero"] = {"path": existing_cover_a, "source": "cached"}
     else:
         cover_q = str(script.get("cover_search_query_en") or "").strip()
@@ -814,6 +926,7 @@ def fetch_media_for_script(
             )
             if res:
                 saved_path, prov, src_url, sha = res
+                shutil.copy2(saved_path, ws_media_dir / saved_path.name)
                 rel = f"media/{folder_id}/{saved_path.name}"
                 script["coverAHeroPath"] = rel
                 new_hashes.append(sha)
@@ -825,6 +938,9 @@ def fetch_media_for_script(
 
     if new_hashes:
         save_history_hashes(history_path, history_list + new_hashes)
+
+    # Refresh isolated workspace manifest & timeline map with resolved media paths
+    write_episode_workspace(script, episode_id=folder_id)
 
     script_path.write_text(
         json.dumps(script, ensure_ascii=False, indent=2) + "\n",

@@ -2,18 +2,20 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import type { Session } from "@supabase/supabase-js";
 import {
   AlertTriangle,
+  Brain,
+  FolderOpen,
   Loader2,
   PlusCircle,
   Settings,
-  Trash2,
 } from "lucide-react";
-import { CompletedOutputCard } from "./components/CompletedOutputCard";
+import { ChannelPlaybookView } from "./components/ChannelPlaybookView";
 import { CreateEpisodeForm } from "./components/CreateEpisodeForm";
+import { EpisodeFolderWorkspace } from "./components/EpisodeFolderWorkspace";
+import { FactoryLibraryView } from "./components/FactoryLibraryView";
 import { LoginScreen } from "./components/LoginScreen";
-import { ProgressTracker } from "./components/ProgressTracker";
-import { ScriptEditor } from "./components/ScriptEditor";
 import { SettingsDrawer } from "./components/SettingsDrawer";
-import { buildEpisodeSlug, formatDurationAr, formatNetworkErrorAr } from "./lib/arabic";
+import { buildEpisodeSlug, formatNetworkErrorAr } from "./lib/arabic";
+import { deriveBookFolderInfo, loadChannelPlaybookSafe } from "./lib/factory";
 import {
   getActionsUrl,
   isGitHubConfigured,
@@ -22,6 +24,8 @@ import {
 } from "./lib/github";
 import { isSupabaseConfigured, supabase } from "./lib/supabase";
 import type {
+  ChannelPlaybook,
+  ClonedWinnerIdea,
   Episode,
   EpisodeStatus,
   GitHubSettings,
@@ -32,28 +36,7 @@ import type {
   WorkflowMode,
 } from "./types";
 
-const STATUS_BADGE: Record<EpisodeStatus, { label: string; cls: string }> = {
-  drafting: {
-    label: "جاري الكتابة",
-    cls: "bg-amber-950/70 text-amber-300 border-amber-500/40",
-  },
-  script_ready: {
-    label: "جاهز للمراجعة",
-    cls: "bg-[#C99A2E]/20 text-[#C99A2E] border-[#C99A2E]/50",
-  },
-  rendering: {
-    label: "جاري الرندر",
-    cls: "bg-sky-950/70 text-sky-300 border-sky-500/40",
-  },
-  completed: {
-    label: "مكتمل",
-    cls: "bg-emerald-950/70 text-emerald-300 border-emerald-500/40",
-  },
-  failed: {
-    label: "فشل",
-    cls: "bg-[#B91C1C]/25 text-red-300 border-[#B91C1C]/60",
-  },
-};
+type TopView = "library" | "create" | "playbook" | "workspace";
 
 export const App: React.FC = () => {
   const [session, setSession] = useState<Session | null>(null);
@@ -65,12 +48,13 @@ export const App: React.FC = () => {
   const [settingsOpen, setSettingsOpen] = useState(false);
 
   const [episodes, setEpisodes] = useState<Episode[]>([]);
+  const [playbook, setPlaybook] = useState<ChannelPlaybook | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [showCreate, setShowCreate] = useState(true);
-  const [forceEditorId, setForceEditorId] = useState<string | null>(null);
+  const [topView, setTopView] = useState<TopView>("library");
 
   const [busy, setBusy] = useState(false);
   const [extractingShorts, setExtractingShorts] = useState(false);
+  const [cloningWinner, setCloningWinner] = useState(false);
   const [bannerNotice, setBannerNotice] = useState<string | null>(null);
   const [bannerError, setBannerError] = useState<string | null>(null);
 
@@ -107,6 +91,8 @@ export const App: React.FC = () => {
       }
       const rows = (data || []) as Episode[];
       setEpisodes(rows);
+      const pb = await loadChannelPlaybookSafe(supabase, rows);
+      setPlaybook(pb);
     } catch (err) {
       setBannerError(formatNetworkErrorAr(err, "تعذر الاتصال بـ Supabase."));
     }
@@ -230,8 +216,7 @@ export const App: React.FC = () => {
       const newEp = inserted as Episode;
       setEpisodes((prev) => [newEp, ...prev]);
       setSelectedId(newEp.id);
-      setShowCreate(false);
-      setForceEditorId(null);
+      setTopView("workspace");
 
       try {
         await triggerAtharWorkflow(githubSettings, newEp.id, payload.mode);
@@ -311,7 +296,6 @@ export const App: React.FC = () => {
         })
         .eq("id", episodeId);
       if (error) throw error;
-      setForceEditorId(null);
       await fetchEpisodes();
 
       try {
@@ -427,8 +411,7 @@ export const App: React.FC = () => {
         await fetchEpisodes();
         if (created && created.length > 0) {
           setSelectedId((created[0] as Episode).id);
-          setShowCreate(false);
-          setForceEditorId(null);
+          setTopView("workspace");
         }
         setBannerNotice("تم استخراج 3 مقاطع تيك توك/شورتس جاهزة للمراجعة والاعتماد ✓");
         return;
@@ -508,11 +491,130 @@ export const App: React.FC = () => {
       setEpisodes((prev) => prev.filter((item) => item.id !== id));
       if (selectedId === id) {
         setSelectedId(null);
-        setShowCreate(true);
+        setTopView("library");
       }
     } catch (err) {
       setBannerError(formatNetworkErrorAr(err, "تعذر حذف الحلقة."));
     }
+  };
+
+  const handleSaveMediaSelections = async (episodeId: string, nextScript: ScriptJson) => {
+    if (!supabase) return;
+    setBusy(true);
+    setBannerError(null);
+    try {
+      const { error } = await supabase
+        .from("episodes")
+        .update({ script_json: nextScript })
+        .eq("id", episodeId);
+      if (error) throw error;
+      await fetchEpisodes();
+    } catch (err) {
+      setBannerError(formatNetworkErrorAr(err, "تعذر حفظ اختيارات الصور."));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRenderWithMedia = async (episodeId: string, nextScript: ScriptJson) => {
+    if (!supabase) return;
+    if (!githubReady) {
+      setSettingsOpen(true);
+      setBannerError("يرجى حفظ رمز GITHUB_PAT في الإعدادات أولاً.");
+      return;
+    }
+    setBusy(true);
+    setBannerError(null);
+    try {
+      const { error } = await supabase
+        .from("episodes")
+        .update({ script_json: nextScript, status: "rendering", error_log: null })
+        .eq("id", episodeId);
+      if (error) throw error;
+      await fetchEpisodes();
+      await triggerAtharWorkflow(githubSettings, episodeId, "render_existing_script");
+    } catch (err) {
+      const msg = formatNetworkErrorAr(err, "تعذر بدء الرندر بعد اختيار الصور.");
+      setBannerError(msg);
+      await supabase.from("episodes").update({ status: "failed", error_log: msg }).eq("id", episodeId);
+      await fetchEpisodes();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleTriggerForensicWorkflow = async (
+    mode: "analyze_analytics" | "run_forensic" | "clone_winner",
+    ep: Episode,
+    extraParam?: string,
+  ) => {
+    if (!githubReady) {
+      setSettingsOpen(true);
+      throw new Error("يرجى حفظ رمز GITHUB_PAT في الإعدادات أولاً.");
+    }
+    await triggerAtharWorkflow(
+      githubSettings,
+      ep.id,
+      mode,
+      extraParam ? [extraParam] : undefined,
+    );
+  };
+
+  const handleCloneWinnerEdge = async (ep: Episode): Promise<ClonedWinnerIdea[] | null> => {
+    setCloningWinner(true);
+    setBannerError(null);
+    try {
+      const coveredTitles = episodes.map((item) => item.title || item.user_prompt).filter(Boolean);
+      const res = await fetch("/api/clone-winner", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          episode: ep,
+          playbook,
+          coveredTitles,
+        }),
+      });
+      if (res.ok) {
+        const json = (await res.json()) as { ok?: boolean; ideas?: ClonedWinnerIdea[] };
+        if (json.ok && Array.isArray(json.ideas) && json.ideas.length > 0) {
+          if (supabase) {
+            const nextScript: ScriptJson = {
+              ...(ep.script_json || { slug: ep.slug, scenes: [] }),
+              cloned_ideas: json.ideas,
+            };
+            await supabase.from("episodes").update({ script_json: nextScript }).eq("id", ep.id);
+            await fetchEpisodes();
+          }
+          setBannerNotice("تم توليد 3 أفكار جديدة بنفس وصفة هذا الفيديو الفائز ✓");
+          return json.ideas;
+        }
+      }
+
+      await handleTriggerForensicWorkflow("clone_winner", ep);
+      setBannerNotice(
+        "تم إرسال طلب استنساخ وصفة النجاح عبر المحرك السحابي — أعد التحديث خلال ثوانٍ لعرض الأفكار.",
+      );
+      return null;
+    } catch (err) {
+      setBannerError(formatNetworkErrorAr(err, "تعذر توليد أفكار مستنسخة."));
+      return null;
+    } finally {
+      setCloningWinner(false);
+    }
+  };
+
+  const handleStartIdeaProduction = async (idea: ClonedWinnerIdea) => {
+    const themeChoice: ThemeSelection =
+      idea.theme === "power" || idea.theme === "mind" || idea.theme === "habits"
+        ? idea.theme
+        : "auto";
+    await handleCreateEpisode({
+      platform: idea.platform === "youtube" ? "youtube" : "tiktok",
+      theme: themeChoice,
+      targetDurationSec: Number(idea.target_duration_sec || 28),
+      userPrompt: `${idea.title}\n${idea.book_suggestion}\n${idea.prompt_payload}`,
+      mode: "generate_script_only",
+    });
   };
 
   const handleSignOut = async () => {
@@ -525,34 +627,64 @@ export const App: React.FC = () => {
     <div className="min-h-screen bg-[#0A0A0A] text-[#F3EFE6] pb-16">
       {/* Top Studio Header */}
       <header className="sticky top-0 z-30 bg-[#0A0A0A]/90 backdrop-blur-md border-b border-[#C99A2E]/25">
-        <div className="max-w-5xl mx-auto px-4 h-16 flex items-center justify-between gap-3">
+        <div className="max-w-6xl mx-auto px-4 h-16 flex items-center justify-between gap-2 sm:gap-3">
           <button
             type="button"
             onClick={() => {
-              setShowCreate(true);
+              setTopView("library");
               setSelectedId(null);
-              setForceEditorId(null);
             }}
             className="flex items-center gap-3 cursor-pointer"
           >
             <span className="font-accent text-3xl font-bold text-[#F3EFE6] leading-none">
               أَثَر
             </span>
-            <span className="hidden sm:inline-block h-5 w-px bg-[#C99A2E]/35" />
-            <span className="hidden sm:inline-block text-xs text-[#C99A2E] font-semibold">
-              استوديو الإنتاج الذكي
+            <span className="hidden md:inline-block h-5 w-px bg-[#C99A2E]/35" />
+            <span className="hidden md:inline-block text-xs text-[#C99A2E] font-semibold">
+              مصنع المحتوى الذكي
             </span>
           </button>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5 sm:gap-2 overflow-x-auto">
             <button
               type="button"
               onClick={() => {
-                setShowCreate(true);
+                setTopView("library");
                 setSelectedId(null);
-                setForceEditorId(null);
               }}
-              className="h-10 px-3.5 rounded-xl bg-[#C99A2E] text-[#0A0A0A] font-bold text-xs sm:text-sm flex items-center gap-1.5 cursor-pointer"
+              className={`h-9 sm:h-10 px-3 rounded-xl border text-xs font-bold flex items-center gap-1.5 shrink-0 cursor-pointer ${
+                topView === "library" || topView === "workspace"
+                  ? "bg-[#C99A2E]/20 border-[#C99A2E] text-[#C99A2E]"
+                  : "bg-[#141311] border-white/10 text-[#F3EFE6]/85"
+              }`}
+            >
+              <FolderOpen className="w-4 h-4" />
+              <span className="hidden sm:inline">المجلدات ({episodes.length})</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setTopView("playbook");
+                setSelectedId(null);
+              }}
+              className={`h-9 sm:h-10 px-3 rounded-xl border text-xs font-bold flex items-center gap-1.5 shrink-0 cursor-pointer ${
+                topView === "playbook"
+                  ? "bg-[#C99A2E]/20 border-[#C99A2E] text-[#C99A2E]"
+                  : "bg-[#141311] border-white/10 text-[#F3EFE6]/85"
+              }`}
+            >
+              <Brain className="w-4 h-4 text-[#C99A2E]" />
+              <span className="hidden sm:inline">ذاكرة التعلّم</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setTopView("create");
+                setSelectedId(null);
+              }}
+              className="h-9 sm:h-10 px-3.5 rounded-xl bg-[#C99A2E] text-[#0A0A0A] font-extrabold text-xs sm:text-sm flex items-center gap-1.5 shrink-0 cursor-pointer"
             >
               <PlusCircle className="w-4 h-4" />
               <span>حلقة جديدة</span>
@@ -561,7 +693,7 @@ export const App: React.FC = () => {
             <button
               type="button"
               onClick={() => setSettingsOpen(true)}
-              className={`h-10 px-3 rounded-xl border text-xs font-semibold flex items-center gap-1.5 cursor-pointer ${
+              className={`h-9 sm:h-10 px-3 rounded-xl border text-xs font-semibold flex items-center gap-1.5 shrink-0 cursor-pointer ${
                 githubReady
                   ? "bg-[#141311] border-[#C99A2E]/35 text-[#F3EFE6]"
                   : "bg-[#B91C1C]/20 border-[#B91C1C] text-red-200 animate-pulse"
@@ -569,7 +701,7 @@ export const App: React.FC = () => {
               aria-label="إعدادات GitHub"
             >
               <Settings className="w-4 h-4 text-[#C99A2E]" />
-              <span className="hidden sm:inline">
+              <span className="hidden lg:inline">
                 {githubReady ? "الإعدادات" : "أضف PAT"}
               </span>
             </button>
@@ -577,7 +709,7 @@ export const App: React.FC = () => {
         </div>
       </header>
 
-      <main className="max-w-5xl mx-auto px-4 pt-5 space-y-6">
+      <main className="max-w-6xl mx-auto px-4 pt-5 space-y-6">
         {bannerNotice ? (
           <div className="p-3.5 rounded-xl bg-emerald-950/60 border border-emerald-500/45 text-sm text-emerald-100 flex items-center justify-between gap-3">
             <span>{bannerNotice}</span>
@@ -604,125 +736,66 @@ export const App: React.FC = () => {
           </div>
         ) : null}
 
-        {/* Recent Episodes Horizontal Strip */}
-        {episodes.length > 0 ? (
-          <section className="space-y-2">
-            <div className="flex items-center justify-between">
-              <h2 className="text-xs font-bold text-[#A3A3A3] tracking-wide">
-                الحلقات الأخيرة ({episodes.length})
-              </h2>
-            </div>
-            <div className="flex gap-2.5 overflow-x-auto pb-2">
-              {episodes.map((ep) => {
-                const badge = STATUS_BADGE[ep.status] || STATUS_BADGE.drafting;
-                const isSelected = !showCreate && activeEpisode?.id === ep.id;
-                return (
-                  <div
-                    key={ep.id}
-                    onClick={() => {
-                      setSelectedId(ep.id);
-                      setShowCreate(false);
-                      setForceEditorId(null);
-                    }}
-                    className={`min-w-[215px] max-w-[240px] p-3 rounded-xl border transition cursor-pointer shrink-0 flex flex-col justify-between gap-2 ${
-                      isSelected
-                        ? "bg-[#141311] border-[#C99A2E] shadow-lg"
-                        : "bg-[#141311]/70 border-white/10 hover:border-[#C99A2E]/40"
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span
-                        className={`px-2 py-0.5 rounded-md text-[11px] font-bold border ${badge.cls}`}
-                      >
-                        {badge.label}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={(e) => void handleDeleteEpisode(ep.id, e)}
-                        className="text-[#A3A3A3]/70 hover:text-[#B91C1C] p-1 cursor-pointer"
-                        aria-label="حذف الحلقة"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                    <div className="text-sm font-bold text-[#F3EFE6] line-clamp-1">
-                      {ep.title || ep.user_prompt}
-                    </div>
-                    <div className="text-[11px] text-[#A3A3A3] flex items-center justify-between gap-1">
-                      <span>
-                        {ep.platform === "youtube" ? "16:9 يوتيوب" : "9:16 تيك توك"}
-                        {ep.script_json?.parentEpisodeId
-                          ? ` • مقطع #${ep.script_json.extractIndex || ""}`
-                          : ""}
-                      </span>
-                      <span>{formatDurationAr(ep.actual_duration_sec || ep.target_duration_sec)}</span>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </section>
-        ) : null}
-
-        {/* Primary Workspace */}
-        {showCreate || !activeEpisode ? (
+        {topView === "create" ? (
           <CreateEpisodeForm
             submitting={busy}
             githubReady={githubReady}
             onOpenSettings={() => setSettingsOpen(true)}
             onSubmit={handleCreateEpisode}
           />
-        ) : activeEpisode.status === "drafting" ||
-          activeEpisode.status === "rendering" ||
-          activeEpisode.status === "failed" ? (
-          <ProgressTracker
-            episode={activeEpisode}
-            actionsUrl={actionsUrl}
-            onRefresh={() => void fetchEpisodes()}
-            onRetryRender={() => void handleRetryEpisode(activeEpisode)}
-            onEditScript={() => setForceEditorId(activeEpisode.id)}
+        ) : topView === "playbook" ? (
+          <ChannelPlaybookView
+            playbook={playbook}
+            onSelectEpisode={(id) => {
+              setSelectedId(id);
+              setTopView("workspace");
+            }}
           />
-        ) : null}
-
-        {!showCreate &&
-        activeEpisode &&
-        (activeEpisode.status === "script_ready" ||
-          (forceEditorId === activeEpisode.id && activeEpisode.script_json?.scenes?.length)) ? (
-          <ScriptEditor
+        ) : topView === "workspace" && activeEpisode ? (
+          <EpisodeFolderWorkspace
             episode={activeEpisode}
+            allEpisodes={episodes}
+            playbook={playbook}
+            actionsUrl={actionsUrl}
             busy={busy}
             extractingShorts={extractingShorts}
+            cloningWinner={cloningWinner}
             childShorts={activeEpisodeChildShorts}
+            onBackToLibrary={() => {
+              setTopView("library");
+              setSelectedId(null);
+            }}
+            onRefresh={fetchEpisodes}
             onSaveDraft={(patch) => handleSaveDraft(activeEpisode.id, patch)}
             onApproveAndRender={(patch) => handleApproveAndRender(activeEpisode.id, patch)}
-            onExtractShorts={() => void handleExtractThreeShorts(activeEpisode)}
+            onSaveMediaSelections={(nextScript) =>
+              handleSaveMediaSelections(activeEpisode.id, nextScript)
+            }
+            onRenderWithMedia={(nextScript) =>
+              handleRenderWithMedia(activeEpisode.id, nextScript)
+            }
+            onRetryRender={() => handleRetryEpisode(activeEpisode)}
+            onExtractShorts={() => handleExtractThreeShorts(activeEpisode)}
             onSelectEpisode={(id) => {
               setSelectedId(id);
-              setShowCreate(false);
-              setForceEditorId(null);
+              setTopView("workspace");
             }}
+            onTriggerForensicWorkflow={handleTriggerForensicWorkflow}
+            onCloneWinnerEdge={handleCloneWinnerEdge}
+            onStartIdeaProduction={handleStartIdeaProduction}
           />
-        ) : null}
-
-        {!showCreate &&
-        activeEpisode &&
-        activeEpisode.status === "completed" &&
-        forceEditorId !== activeEpisode.id ? (
-          <CompletedOutputCard
-            episode={activeEpisode}
-            busy={busy}
-            extractingShorts={extractingShorts}
-            childShorts={activeEpisodeChildShorts}
-            onEditScript={() => setForceEditorId(activeEpisode.id)}
-            onReRender={() => void handleRetryEpisode(activeEpisode)}
-            onExtractShorts={() => void handleExtractThreeShorts(activeEpisode)}
-            onSelectEpisode={(id) => {
-              setSelectedId(id);
-              setShowCreate(false);
-              setForceEditorId(null);
+        ) : (
+          <FactoryLibraryView
+            episodes={episodes}
+            onSelectEpisode={(ep) => {
+              deriveBookFolderInfo(ep);
+              setSelectedId(ep.id);
+              setTopView("workspace");
             }}
+            onDeleteEpisode={(id, e) => void handleDeleteEpisode(id, e)}
+            onCreateNew={() => setTopView("create")}
           />
-        ) : null}
+        )}
       </main>
 
       <SettingsDrawer

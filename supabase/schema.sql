@@ -22,6 +22,12 @@ create table if not exists public.episodes (
   cover_b_url text,
   theme text not null default 'power' check (theme in ('power', 'mind', 'habits')),
   publish_kit jsonb,
+  book_slug text,
+  episode_dna jsonb,
+  timeline_map jsonb,
+  forensic_diagnosis jsonb,
+  performance_tier text,
+  composite_score numeric,
   actual_duration_sec numeric,
   error_log text,
   created_at timestamptz not null default now()
@@ -32,6 +38,12 @@ alter table public.episodes add column if not exists cover_a_url text;
 alter table public.episodes add column if not exists cover_b_url text;
 alter table public.episodes add column if not exists theme text default 'power';
 alter table public.episodes add column if not exists publish_kit jsonb;
+alter table public.episodes add column if not exists book_slug text;
+alter table public.episodes add column if not exists episode_dna jsonb;
+alter table public.episodes add column if not exists timeline_map jsonb;
+alter table public.episodes add column if not exists forensic_diagnosis jsonb;
+alter table public.episodes add column if not exists performance_tier text;
+alter table public.episodes add column if not exists composite_score numeric;
 
 create index if not exists idx_episodes_created_at
   on public.episodes (created_at desc);
