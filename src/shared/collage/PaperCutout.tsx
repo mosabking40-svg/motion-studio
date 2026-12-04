@@ -184,18 +184,18 @@ export const FallbackMotifSvg: React.FC<{ motif?: string }> = ({ motif = "bust" 
         <linearGradient id="engravingShade" x1="0" y1="0" x2="1" y2="1">
           <stop offset="0%" stopColor={palette.parchment} />
           <stop offset="55%" stopColor="#9E988D" />
-          <stop offset="100%" stopColor="#2E2C29" />
+          <stop offset="100%" stopColor="#262421" />
         </linearGradient>
       </defs>
-      <path
-        d="M200 44 C136 44 98 98 98 168 C98 220 120 264 144 294 C108 320 68 364 52 440 L348 440 C332 364 292 320 256 294 C280 264 302 220 302 168 C302 98 264 44 200 44 Z"
-        fill="url(#engravingShade)"
-        stroke={palette.ink}
-        strokeWidth="7"
-      />
-      <path d="M168 158 Q200 136 232 158" fill="none" stroke={palette.ink} strokeWidth="5" />
-      <path d="M200 136 L200 218" fill="none" stroke={palette.ink} strokeWidth="5" />
-      <path d="M166 250 Q200 272 234 250" fill="none" stroke={palette.ink} strokeWidth="5" />
+      {/* Classical Dorian Fluted Column & Pedestal Silhouette (editorial archival non-cartoon fallback) */}
+      <rect x="82" y="54" width="236" height="32" rx="4" fill="url(#engravingShade)" stroke={palette.gold} strokeWidth="5" />
+      <rect x="104" y="86" width="192" height="22" rx="2" fill={palette.ink} stroke={palette.gold} strokeWidth="3" />
+      <rect x="122" y="108" width="156" height="284" fill="url(#engravingShade)" stroke={palette.ink} strokeWidth="6" />
+      <line x1="154" y1="116" x2="154" y2="384" stroke={palette.ink} strokeWidth="4" opacity="0.55" />
+      <line x1="200" y1="116" x2="200" y2="384" stroke={palette.ink} strokeWidth="4" opacity="0.55" />
+      <line x1="246" y1="116" x2="246" y2="384" stroke={palette.ink} strokeWidth="4" opacity="0.55" />
+      <rect x="96" y="392" width="208" height="26" rx="3" fill={palette.ink} stroke={palette.gold} strokeWidth="3.5" />
+      <rect x="68" y="418" width="264" height="30" rx="4" fill="url(#engravingShade)" stroke={palette.gold} strokeWidth="5" />
     </svg>
   );
 };
@@ -311,38 +311,59 @@ export const BookCoverFrame: React.FC<{
         }}
       />
 
-      {/* 3D Tilted Paper-Lit Hardcover Book Container */}
+      {/* 3D Tilted True Portrait (2:3) Book-Jacket Container */}
       <div
         style={{
           position: "relative",
           width: "100%",
           height: "100%",
+          aspectRatio: "2 / 3",
           transform: `rotateY(${(tiltDeg + breathTilt).toFixed(2)}deg) rotateX(2.5deg)`,
-          borderRadius: "4px 10px 10px 4px",
-          backgroundColor: theme.surface,
-          border: `1.5px solid rgba(255, 255, 255, 0.16)`,
+          borderRadius: "4px 12px 12px 4px",
+          backgroundColor: theme.obsidian,
+          border: `1.5px solid rgba(201, 154, 46, 0.38)`,
           boxShadow: [
-            "0 26px 52px rgba(0, 0, 0, 0.72)",
-            "8px 6px 0px rgba(243, 239, 230, 0.88)",
-            "11px 9px 0px rgba(20, 20, 20, 0.45)",
+            "0 28px 58px rgba(0, 0, 0, 0.78)",
+            "9px 7px 0px rgba(243, 239, 230, 0.90)",
+            "12px 10px 0px rgba(20, 20, 20, 0.48)",
           ].join(", "),
           overflow: "hidden",
         }}
       >
         {showRealCover ? (
-          /* Real full-color book cover — zero heavy grayscale */
-          <SafeImg
-            src={bookCoverSrc}
-            alt={bookTitle}
-            onImageFail={() => setFailedCoverSrc(bookCoverSrc ?? null)}
+          /* Real full-color 2:3 book cover — uncropped (`contain`) so title & bottom author remain crisp */
+          <div
             style={{
+              position: "relative",
               width: "100%",
               height: "100%",
-              objectFit: "cover",
-              display: "block",
-              filter: "contrast(1.04) saturate(1.05)",
+              backgroundColor: theme.obsidian,
             }}
-          />
+          >
+            <SafeImg
+              src={bookCoverSrc}
+              alt={bookTitle}
+              onImageFail={() => setFailedCoverSrc(bookCoverSrc ?? null)}
+              style={{
+                width: "100%",
+                height: "100%",
+                objectFit: "contain",
+                display: "block",
+                filter: "contrast(1.04) saturate(1.05)",
+              }}
+            />
+            {/* Soft hardcover book spine crease highlight & sheen */}
+            <div
+              aria-hidden
+              style={{
+                position: "absolute",
+                inset: 0,
+                background:
+                  "linear-gradient(90deg, rgba(255,255,255,0.20) 0px, rgba(0,0,0,0.42) 10px, rgba(255,255,255,0.08) 18px, transparent 34px)",
+                pointerEvents: "none",
+              }}
+            />
+          </div>
         ) : (
           /* Styled Typographic Arabic Book Card Fallback */
           <div
@@ -503,17 +524,17 @@ export const PaperCutout: React.FC<PaperCutoutProps> = ({
   const animatedRotate = rotation + (1 - entrance) * (rotation >= 0 ? -6 : 6) + breathRot;
   const animatedY = (1 - entrance) * 42 + breathY;
 
-  // Continuous smooth Ken Burns motion inside documentary cutouts so screens stay dynamically alive
-  const kbSpan = Math.max(60, sceneDurationFrames);
-  const kenBurnsScale = interpolate(frame, [0, kbSpan], [1.02, 1.11], {
+  // Continuous smooth Ken Burns motion (1.0 -> 1.12 + pan drift) inside documentary cutouts so screens stay dynamically alive
+  const kbSpan = Math.max(45, sceneDurationFrames);
+  const kenBurnsScale = interpolate(frame, [0, kbSpan], [1.0, 1.12], {
     extrapolateLeft: "clamp",
     extrapolateRight: "clamp",
   });
-  const kenBurnsPanX = interpolate(frame, [0, kbSpan], [-8, 8], {
+  const kenBurnsPanX = interpolate(frame, [0, kbSpan], [-10, 10], {
     extrapolateLeft: "clamp",
     extrapolateRight: "clamp",
   });
-  const kenBurnsPanY = interpolate(frame, [0, kbSpan], [5, -6], {
+  const kenBurnsPanY = interpolate(frame, [0, kbSpan], [6, -7], {
     extrapolateLeft: "clamp",
     extrapolateRight: "clamp",
   });

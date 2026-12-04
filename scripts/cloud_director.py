@@ -521,8 +521,8 @@ def compute_scene_plan(
 ) -> Tuple[int, int]:
     """
     Returns (target_scenes, target_total_words) enforcing:
-    - 30-38 Arabic words across 3 ultra-tight scenes for 15s Loop-Shock (9:16)
-    - ~65-72 words for tight 24-28s Shorts (9:16)
+    - 30-38 Arabic words across 4-5 rapid scenes (~2.5-3.8s each) for 15s Loop-Shock (9:16)
+    - ~65-72 words across 7-8 rapid scenes (<= 4.0s each) for 30s Shorts (9:16)
     - ~135 words/minute (2.25 wps) for YouTube (16:9) & longer formats
     - Never truncating user-provided long scripts (>= 85 Arabic words)
     """
@@ -530,11 +530,11 @@ def compute_scene_plan(
     is_loop_shock = production_mode == "loop_shock_15s" or (platform == "tiktok" and dur <= 18)
 
     if is_loop_shock:
-        target_words = 34
-        scenes = 3
-    elif platform == "tiktok" and 20 <= dur <= 32:
+        target_words = 36
+        scenes = 5 if dur >= 15 else 4
+    elif platform == "tiktok" and 20 <= dur <= 35:
         target_words = 68
-        scenes = 5 if dur <= 28 else 6
+        scenes = 8 if dur >= 27 else 7
     else:
         words_per_sec = 135.0 / 60.0  # 2.25 wps (~135 wpm)
         target_words = max(32, int(round(dur * words_per_sec)))
@@ -544,12 +544,10 @@ def compute_scene_plan(
             else:
                 scenes = max(6, min(15, int(round(dur / 12))))
         else:
-            if dur <= 35:
-                scenes = 5 if dur <= 28 else 6
-            elif dur <= 50:
-                scenes = 6
+            if dur <= 50:
+                scenes = 8
             else:
-                scenes = max(6, min(9, int(round(dur / 8))))
+                scenes = max(8, min(11, int(round(dur / 6))))
 
     # Never silently truncate user-provided long scripts
     prompt_ar_words = len([w for w in (user_prompt or "").split() if ARABIC_CHAR_RE.search(w)])
@@ -750,7 +748,7 @@ def build_prompt(
         user_prompt=user_prompt,
         production_mode="loop_shock_15s" if is_loop_shock else resolved_mode,
     )
-    words_per_scene = max(10, int(round(total_words / scene_count)))
+    words_per_scene = max(7, int(round(total_words / scene_count)))
     is_youtube = platform == "youtube"
     chapter_count = 4 if scene_count <= 18 else (5 if scene_count <= 26 else 6)
     prompt_ar_words = len([w for w in (user_prompt or "").split() if ARABIC_CHAR_RE.search(w)])
@@ -762,7 +760,7 @@ def build_prompt(
 
     archetype_guide = (
         "Pair each scene's `template` (`hook`, `book_reveal`, `comparison`, `stat_timeline`, `cutout_story`, `peak_quote`, `practical`, `pause_dossier`) with an editorial `archetype`: "
-        "'hook-card' (Scene01), 'book-card' (Scene02 book reveal unless 3-scene 15s loop), 'author-quote', 'SplitPhilosophyScene', "
+        "'hook-card' (Scene01 — must be <= 4.0s), 'book-card' (Scene02 book reveal), 'author-quote', 'SplitPhilosophyScene', "
         "'RealityTensionScene', 'QuestionCardScene', 'twist-card', 'PracticalBlueprintScene', "
         "'real-world-card', and end the final scene with "
         + ("'LoopTakeawayScene' (incomplete grammatical loop lead-in)." if is_seamless else "'signature-outro'.")
@@ -779,12 +777,16 @@ def build_prompt(
 
     if is_loop_shock:
         duration_guide = (
-            f"- LOOP-SHOCK 15s ULTRA-TIGHT BUDGET: Strictly {total_words} Arabic words TOTAL (acceptable 30-38 words max) across {scene_count} rapid scenes (~{words_per_scene} words/scene, ~12-15 seconds total). Include ONE `pause_dossier` scene (Scene02) for Pause-Bait watch time!"
+            f"- LOOP-SHOCK 15s RAPID PACING: Strictly {total_words} Arabic words TOTAL (30-38 words max) split across {scene_count} brisk scenes (~{words_per_scene} words/scene, ~2.5-3.8 seconds per scene, ~12-15s total). Never hold Scene01 static! Include ONE sharp `pause_dossier` scene (Scene03)."
         )
     elif is_youtube:
         duration_guide = f"- Target narration budget: ~{total_words} Arabic words (~135 words/minute across {scene_count} scenes, ~{words_per_scene} words/scene)."
     else:
-        duration_guide = f"- Target narration budget: ~{total_words} Arabic words total across {scene_count} rapid scenes (~{words_per_scene} words/scene; tight 24-28s pacing for Shorts)."
+        duration_guide = f"- Target narration budget: ~{total_words} Arabic words total across {scene_count} rapid scenes (~{words_per_scene} words/scene; keep Scene01 and EVERY scene <= 4.0 seconds for fast orienting response!)."
+
+    dangling_guard_note = (
+        "\n- CLEAN CLAUSE BOUNDARIES (ZERO DANGLING WORDS): NEVER end an intermediate scene (`Scene01` .. penultimate scene) on a dangling conjunction/preposition (`\"لأن\"`, `\"لأنّ\"`, `\"و\"`, `\"ثم\"`, `\"لكن\"`, `\"أو\"`, `\"عندما\"`, `\"بينما\"`, `\"إذا\"`). Finish every intermediate scene cleanly on a complete phrase so TTS pauses never sound cut off!"
+    )
 
     loop_bridge_block = ""
     if is_seamless:
@@ -804,12 +806,13 @@ ELITE TRIBE POSITIONING & CUNNINGHAM'S LAW COMMENT-WAR (TONE: SHARP & PROVOCATIV
 
     pause_bait_block = """
 INTENTIONAL VISUAL FRICTION (`pause_dossier` PAUSE-BAIT CARD):
-- Assign `"template": "pause_dossier"` to AT LEAST ONE mid-episode scene (`Scene02` in 15s mode, or `Scene03`/`Scene04` in longer videos).
+- Assign `"template": "pause_dossier"` to AT LEAST ONE mid-episode scene (`Scene03` in 15s mode, or `Scene03`/`Scene04` in longer videos), kept crisp at ~2.3-3.2 seconds.
 - On a `pause_dossier` scene you MUST include:
-  * `"dossierTag"`: e.g. `"ملف مصنّف"` or `"سرّي للغاية"`
-  * `"dossier_items"`: array of 4 to 5 concise Arabic bullet clues (3-6 words each, ZERO diacritics) printed visually on the classified dossier sheet
-  * `"margin_note"`: sharp 3-6 word red margin warning written beside the list (ZERO diacritics)
-- While the visual card displays 4-5 numbered clues, the narrator's `displayText`/`spokenText` for that scene reads ONLY 1-2 of them briefly (~2 seconds), creating high visual friction that makes viewers pause to read all 5 clues!"""
+  * `"hookHeadline"`: crisp editorial title (e.g. `"ملف سري • 4 علامات"` or the direct clue headline) — NEVER write literal phrases like `"أوقف الشاشة للقراءة"` or `"إيقاف مؤقت"`!
+  * `"dossierTag"` / `"stampText"`: `"ملف سري • مصنّف"`
+  * `"dossier_items"`: array of 4 concise Arabic bullet clues (3-5 words each, ZERO diacritics) printed visually on the classified dossier sheet
+  * `"margin_note"`: sharp 3-6 word red margin note written beside the list (ZERO diacritics)
+- While the visual sheet shows 4 numbered clues, the narrator's `displayText`/`spokenText` for that scene reads ONLY 1-2 clues (~6-8 words, ~2.5s), triggering natural curiosity pauses without literal instructions.""" + dangling_guard_note
 
     dossier_block = ""
     if file_number:
@@ -1715,6 +1718,14 @@ def postprocess_director_output(
         if cand_tpl == "stat_timeline" and "statData" not in scene_obj:
             cand_tpl = "cutout_story"
         if cand_tpl == "pause_dossier":
+            literal_pause_re = re.compile(r"(?:—|-)?\s*(?:أوقف\s+الشاشة(?:\s+للقراءة)?|إيقاف\s+مؤقت)\s*")
+            for pk in ("hookHeadline", "secondaryText", "stampText", "dossierTag"):
+                if isinstance(scene_obj.get(pk), str):
+                    cleaned_pk = literal_pause_re.sub(" ", scene_obj[pk]).strip(" -—،:")
+                    if cleaned_pk:
+                        scene_obj[pk] = cleaned_pk
+                    else:
+                        scene_obj.pop(pk, None)
             if "dossier_items" not in scene_obj or len(scene_obj["dossier_items"]) < 3:
                 fallback_items = list(scene_obj.get("steps") or [])
                 chunks = [c.strip() for c in re.split(r"[،؛.!؟\n]+", display_text) if len(c.strip().split()) >= 2]
@@ -1728,11 +1739,15 @@ def postprocess_director_output(
                     if len(fallback_items) >= 4:
                         break
                     fallback_items.append(pad)
-                scene_obj["dossier_items"] = fallback_items[:5]
+                scene_obj["dossier_items"] = fallback_items[:4]
+            else:
+                scene_obj["dossier_items"] = scene_obj["dossier_items"][:4]
             if not scene_obj.get("margin_note"):
-                scene_obj["margin_note"] = "توقّف واقرأ البند الثالث بصمت"
+                scene_obj["margin_note"] = "البند الثالث يكشف الحقيقة الصامتة"
             if not scene_obj.get("dossierTag"):
-                scene_obj["dossierTag"] = "ملف مصنّف"
+                scene_obj["dossierTag"] = "ملف سري • مصنّف"
+            if not scene_obj.get("stampText"):
+                scene_obj["stampText"] = "ملف سري • مصنّف"
 
         if cand_tpl == prev_template:
             rotation = [
@@ -1771,6 +1786,36 @@ def postprocess_director_output(
     if not prelim_scenes:
         raise ValueError("No valid scenes remained after post-processing.")
 
+    # Prevent any intermediate scene from ending on a dangling Arabic conjunction (`لأن`, `و`, `ثم`, `لكن`...)
+    dangling_ends = {
+        "لان", "لأن", "و", "او", "أو", "ثم", "لكن", "حيث",
+        "ان", "أن", "إن", "بينما", "عندما", "اذا", "إذا", "كي", "لكي", "لذلك",
+    }
+    for i in range(len(prelim_scenes) - 1):
+        cur_sc = prelim_scenes[i]
+        nxt_sc = prelim_scenes[i + 1]
+        d_toks = cur_sc["displayText"].split()
+        s_toks = cur_sc["spokenText"].split()
+        if len(d_toks) >= 4 and len(d_toks) == len(s_toks):
+            last_norm = normalize_arabic(d_toks[-1].strip("،؛.!؟:-\"'()«»"))
+            if last_norm in dangling_ends:
+                moved_d = d_toks.pop()
+                moved_s = s_toks.pop()
+                # Strip trailing comma/punct artifact on previous token cleanly
+                d_toks[-1] = d_toks[-1].rstrip("،,") + ("،" if not d_toks[-1].endswith((".", "!", "؟")) else "")
+                s_toks[-1] = s_toks[-1].rstrip("،,")
+                cur_d = " ".join(d_toks)
+                cur_s = " ".join(s_toks)
+                nxt_d = f"{moved_d} {nxt_sc['displayText']}".strip()
+                nxt_s = f"{moved_s} {nxt_sc['spokenText']}".strip()
+                cur_sc["displayText"], cur_sc["spokenText"] = enforce_word_parity(cur_d, cur_s)
+                nxt_sc["displayText"], nxt_sc["spokenText"] = enforce_word_parity(nxt_d, nxt_s)
+                cur_sc["_wordCount"] = len(cur_sc["displayText"].split())
+                nxt_sc["_wordCount"] = len(nxt_sc["displayText"].split())
+                cur_sc["highlightWords"] = pick_highlight_words(cur_sc["displayText"], cur_sc.get("highlightWords"))
+                nxt_sc["highlightWords"] = pick_highlight_words(nxt_sc["displayText"], nxt_sc.get("highlightWords"))
+    raw_words_total = sum(int(sc.get("_wordCount") or 1) for sc in prelim_scenes)
+
     # Guarantee at least one `peak_quote` scene for the Peak-End Rule on multi-scene scripts
     if len(prelim_scenes) >= 5 and not any(s.get("template") == "peak_quote" for s in prelim_scenes):
         for i in range(len(prelim_scenes) - 2, 0, -1):
@@ -1782,10 +1827,13 @@ def postprocess_director_output(
                 break
 
     # Scale estimatedDurationSec proportionally to target_duration_sec
-    min_scene_sec = 2.0 if raw_mode == "loop_shock_15s" else 2.6
+    min_scene_sec = 2.0 if raw_mode == "loop_shock_15s" else 2.4
     for sc in prelim_scenes:
         wc = sc.pop("_wordCount", 10)
-        sc["estimatedDurationSec"] = round(max(min_scene_sec, (wc / max(1, raw_words_total)) * target_duration_sec), 2)
+        est = max(min_scene_sec, (wc / max(1, raw_words_total)) * target_duration_sec)
+        if sc.get("template") == "pause_dossier":
+            est = min(3.2, max(2.3, est))
+        sc["estimatedDurationSec"] = round(est, 2)
         scenes.append(sc)
 
     cover_asset = "cover-hero.png" if raw.get("coverPrompt") else (first_cutout_filename or "cover-hero.png")

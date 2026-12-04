@@ -115,8 +115,8 @@ export const FilmAtmosphere: React.FC<FilmAtmosphereProps> = ({
           lang="ar"
           style={{
             position: "absolute",
-            top: isLandscape ? YOUTUBE_SAFE_ZONE.top : Math.max(200, tiktokSafeZone.top + 50),
-            left: isLandscape ? YOUTUBE_SAFE_ZONE.left : tiktokSafeZone.left + 6,
+            top: isLandscape ? YOUTUBE_SAFE_ZONE.top : 114,
+            left: isLandscape ? YOUTUBE_SAFE_ZONE.left : tiktokSafeZone.left,
             display: "inline-flex",
             alignItems: "center",
             gap: 8,

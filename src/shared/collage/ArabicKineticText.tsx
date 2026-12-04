@@ -1,4 +1,4 @@
-import React, { useMemo } from "react";
+import React, { createContext, useContext, useMemo } from "react";
 import { loadFont as loadAmiri } from "@remotion/google-fonts/Amiri";
 import { loadFont as loadArefRuqaa } from "@remotion/google-fonts/ArefRuqaa";
 import { loadFont as loadIbmPlexSansArabic } from "@remotion/google-fonts/IBMPlexSansArabic";
@@ -685,6 +685,19 @@ export const LiveWordHighlighter: React.FC<LiveWordHighlighterProps> = ({
   );
 };
 
+export const CaptionLayerContext = createContext<{ suppressInSceneCaptions: boolean }>({
+  suppressInSceneCaptions: false,
+});
+
+export const CaptionLayerProvider: React.FC<{
+  suppressInSceneCaptions: boolean;
+  children: React.ReactNode;
+}> = ({ suppressInSceneCaptions, children }) => (
+  <CaptionLayerContext.Provider value={{ suppressInSceneCaptions }}>
+    {children}
+  </CaptionLayerContext.Provider>
+);
+
 /**
  * TikTok / Reels / Shorts Safe-Zone Word-Pop Caption Strip:
  * Positioned cleanly above bottom descriptions & clear of right-side action buttons in 9:16.
@@ -699,6 +712,8 @@ export const WordPopCaptionStage: React.FC<{
   highlightWords?: string[];
   fontRole?: "display" | "accent" | "body";
   fontSize?: number;
+  isFixedOverlay?: boolean;
+  containerStyle?: React.CSSProperties;
 }> = ({
   displayText,
   sceneWords,
@@ -709,26 +724,36 @@ export const WordPopCaptionStage: React.FC<{
   highlightWords,
   fontRole = "body",
   fontSize = 56,
+  isFixedOverlay = false,
+  containerStyle,
 }) => {
   const theme = useTheme();
+  const { suppressInSceneCaptions } = useContext(CaptionLayerContext);
+
+  if (suppressInSceneCaptions && !isFixedOverlay) {
+    return null;
+  }
+
   return (
     <div
       style={{
         position: "absolute",
-        bottom: 68,
-        left: 6,
-        right: 14,
-        minHeight: 160,
+        bottom: isFixedOverlay ? BRAND_CONFIG.tiktokSafeZone.bottom + 52 : 68,
+        left: isFixedOverlay ? BRAND_CONFIG.tiktokSafeZone.left + 6 : 6,
+        right: isFixedOverlay ? BRAND_CONFIG.tiktokSafeZone.right + 14 : 14,
+        minHeight: 156,
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
         padding: "14px 20px",
         borderRadius: 12,
-        backgroundColor: "rgba(10, 10, 10, 0.72)",
+        backgroundColor: "rgba(10, 10, 10, 0.78)",
         border: `1px solid rgba(255, 255, 255, 0.09)`,
         borderBottom: `3px solid ${theme.gold}`,
-        boxShadow: "0 14px 32px rgba(0, 0, 0, 0.55)",
-        zIndex: 60,
+        boxShadow: "0 14px 32px rgba(0, 0, 0, 0.6)",
+        zIndex: isFixedOverlay ? 420 : 60,
+        pointerEvents: "none",
+        ...containerStyle,
       }}
     >
       <LiveWordHighlighter

@@ -450,7 +450,7 @@ export const ScriptEditor: React.FC<ScriptEditorProps> = ({
                           type="text"
                           value={scene.margin_note || ""}
                           onChange={(e) => updateSceneField(idx, { margin_note: e.target.value })}
-                          placeholder="مثال: توقّف واقرأ البند الثالث بصمت"
+                          placeholder="مثال: البند الثالث يكشف الحقيقة الصامتة"
                           className="w-full h-9 px-3 rounded-lg bg-[#141311] border border-[#B91C1C]/45 text-xs text-red-200 focus:outline-none focus:border-[#C99A2E]"
                         />
                       </div>

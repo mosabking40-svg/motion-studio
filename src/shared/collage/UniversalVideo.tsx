@@ -1,10 +1,15 @@
 import React, { useMemo } from "react";
 import { getAudioDurationInSeconds } from "@remotion/media-utils";
 import type { CalculateMetadataFunction } from "remotion";
-import { AbsoluteFill, interpolate, spring, staticFile, useCurrentFrame, useVideoConfig } from "remotion";
+import { AbsoluteFill, Sequence, interpolate, spring, staticFile, useCurrentFrame, useVideoConfig } from "remotion";
 import { BRAND_CONFIG } from "../../config/brand";
 import { resolveTheme } from "../../config/themes";
-import { ARABIC_FONT_FAMILIES } from "./ArabicKineticText";
+import {
+  ARABIC_FONT_FAMILIES,
+  CaptionLayerProvider,
+  WordPopCaptionStage,
+  normalizeArabicToken,
+} from "./ArabicKineticText";
 import { AudioRig, useVoiceEnergy } from "./AudioRig";
 import { FilmAtmosphere } from "./FilmAtmosphere";
 import { InfiniteDeskCamera } from "./InfiniteDeskCamera";
@@ -29,10 +34,9 @@ export const calculateUniversalMetadata: CalculateMetadataFunction<
   const fps = props.timings?.fps || BRAND_CONFIG.canvas.fps;
   const targetSec = props.targetDurationSec ?? props.script?.targetDurationSec;
   const isSeamlessLoop = Boolean(
-    props.seamless_loop ||
-      props.script?.seamless_loop ||
-      (props.production_mode ?? props.script?.production_mode) === "loop_shock_15s" ||
-      props.timings?.seamlessLoop,
+    props.seamless_loop ??
+    props.script?.seamless_loop ??
+    (props.script?.production_mode === "loop_shock_15s" || props.timings?.seamlessLoop),
   );
   const outroTailFrames = isSeamlessLoop
     ? 0
@@ -88,9 +92,9 @@ const buildScaledFallbackTimings = (
       idx === scenes.length - 1
         ? durationInFrames
         : Math.min(
-            durationInFrames,
-            Math.max(startFrame + 30, Math.round(startFrame + weight * durationInFrames)),
-          );
+          durationInFrames,
+          Math.max(startFrame + 30, Math.round(startFrame + weight * durationInFrames)),
+        );
     cursorFrame = endFrame;
     return {
       sceneId: sc.id,
@@ -154,10 +158,9 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
   }, [slug, platform, resolvedThemeId, targetDurationSec, script, timings, durationInFrames, fps]);
 
   const isSeamlessLoop = Boolean(
-    seamless_loop ||
-      script?.seamless_loop ||
-      (production_mode ?? script?.production_mode) === "loop_shock_15s" ||
-      effectiveTimings.seamlessLoop,
+    seamless_loop ??
+    script?.seamless_loop ??
+    ((production_mode ?? script?.production_mode) === "loop_shock_15s" || effectiveTimings.seamlessLoop),
   );
 
   const outroFadeFrames = isSeamlessLoop
@@ -166,17 +169,17 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
   const visualOutroTailFrames = isSeamlessLoop
     ? 0
     : Math.max(
-        effectiveTimings.loopTailFrames ?? 0,
-        (effectiveTimings.outroSettleFrames ?? 0) + outroFadeFrames,
-      );
+      effectiveTimings.loopTailFrames ?? 0,
+      (effectiveTimings.outroSettleFrames ?? 0) + outroFadeFrames,
+    );
   const fadeOutAlpha =
     outroFadeFrames > 0
       ? interpolate(
-          frame,
-          [Math.max(0, durationInFrames - outroFadeFrames), durationInFrames],
-          [0, 1],
-          { extrapolateLeft: "clamp", extrapolateRight: "clamp" },
-        )
+        frame,
+        [Math.max(0, durationInFrames - outroFadeFrames), durationInFrames],
+        [0, 1],
+        { extrapolateLeft: "clamp", extrapolateRight: "clamp" },
+      )
       : 0;
 
   // Pavlovian 0.35s rubber ink-stamp entrance at frame 0 + numbered dossier badge
@@ -203,12 +206,63 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
           seamlessLoop={isSeamlessLoop}
         />
 
-        <InfiniteDeskCamera
-          slug={slug}
-          scenes={script.scenes}
-          timings={effectiveTimings}
-          bookCoverPath={script.bookCoverPath ?? undefined}
-        />
+        <CaptionLayerProvider suppressInSceneCaptions={!isLandscape}>
+          <InfiniteDeskCamera
+            slug={slug}
+            scenes={script.scenes}
+            timings={effectiveTimings}
+            bookCoverPath={script.bookCoverPath ?? undefined}
+          />
+        </CaptionLayerProvider>
+
+        {/* Rock-solid fixed caption overlay anchored in bottom safe zone outside camera pan/slide */}
+        {!isLandscape ? (
+          <AbsoluteFill style={{ pointerEvents: "none", zIndex: 420 }}>
+            {script.scenes.map((sc, idx) => {
+              const st = effectiveTimings.scenes[idx];
+              if (!st) return null;
+              const tpl = (sc.template || "").trim().toLowerCase();
+              const arch = (sc.archetype || sc.type || "").trim();
+              const quoteTextNorm = normalizeArabicToken(sc.quoteText || sc.displayText || "");
+              const displayNorm = normalizeArabicToken(sc.displayText || "");
+              const isCenteredPeakQuote =
+                (tpl === "peak_quote" || arch === "peak_quote") &&
+                (!sc.quoteText || quoteTextNorm === displayNorm);
+              if (isCenteredPeakQuote) return null;
+
+              const isLast = idx === script.scenes.length - 1;
+              const seqDur = isLast
+                ? Math.max(1, durationInFrames - st.startFrame)
+                : Math.max(1, st.durationFrames);
+              const sceneWords = (effectiveTimings.words || []).filter((w) => w.sceneId === sc.id);
+              const isBookCard =
+                tpl === "book_reveal" || arch === "book-card" || arch === "BookCardScene";
+
+              return (
+                <Sequence
+                  key={`fixed-cap-${sc.id}`}
+                  from={st.startFrame}
+                  durationInFrames={seqDur}
+                  layout="none"
+                  name={`FixedCaption-${sc.id}`}
+                >
+                  <WordPopCaptionStage
+                    isFixedOverlay
+                    displayText={sc.displayText}
+                    sceneWords={sceneWords}
+                    wordTimings={sc.word_timings ?? st.word_timings}
+                    sceneId={sc.id}
+                    sceneStartFrame={st.startFrame}
+                    sceneDurationFrames={isLast ? seqDur : st.durationFrames}
+                    highlightWords={sc.highlightWords}
+                    fontRole={isBookCard ? "display" : "body"}
+                    fontSize={sc.displayText.trim().split(/\s+/).length > 6 ? 52 : 56}
+                  />
+                </Sequence>
+              );
+            })}
+          </AbsoluteFill>
+        ) : null}
 
         <ProgressWhisperBar
           sceneTimings={effectiveTimings.scenes}
@@ -217,13 +271,13 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
           scenes={script.scenes}
         />
 
-        {/* Sleek Top Safe-Zone Classified Dossier Badge with 0.35s Ink-Stamp Entrance */}
+        {/* Sleek Top Safe-Zone Classified Dossier Badge positioned cleanly at top: 114px (clear of TikTok tabs & lower cards) */}
         <div
           dir="rtl"
           lang="ar"
           style={{
             position: "absolute",
-            top: isLandscape ? 88 : Math.max(204, BRAND_CONFIG.tiktokSafeZone.top + 54),
+            top: isLandscape ? 88 : 114,
             right: isLandscape ? YOUTUBE_SAFE_ZONE.right : BRAND_CONFIG.tiktokSafeZone.right,
             padding: isLandscape ? "5px 14px" : "6px 14px",
             borderRadius: 6,

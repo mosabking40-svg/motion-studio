@@ -415,19 +415,20 @@ def clean_segment_with_ffmpeg(
     in_wav: str,
     out_wav: str,
     sample_rate: int,
-    lead_silence_sec: float = 0.025,
-    tail_pad_sec: float = 0.035,
+    lead_silence_sec: float = 0.030,
+    tail_pad_sec: float = 0.110,
 ) -> None:
     """
     Compresses internal XTTS dead gaps (0.3s-0.7s -> <=0.13s) and trims leading/trailing
     silence cleanly, then applies smooth post-synthesis atempo=1.18 pacing with 12ms
-    edge fades and configurable edge padding.
+    edge fades and configurable edge padding (preserving ~90-120ms natural decay at
+    intermediate scene boundaries so trailing words are never clipped).
     """
     clean_filter = ",".join(
         [
-            f"silenceremove=start_periods=1:start_threshold=-36dB:start_silence={lead_silence_sec:.3f}:stop_periods=-1:stop_duration=0.13:stop_threshold=-34dB",
+            f"silenceremove=start_periods=1:start_threshold=-40dB:start_silence={lead_silence_sec:.3f}:stop_periods=-1:stop_duration=0.14:stop_threshold=-38dB",
             "areverse",
-            f"silenceremove=start_periods=1:start_duration=0.02:start_threshold=-38dB:start_silence={tail_pad_sec:.3f}",
+            f"silenceremove=start_periods=1:start_duration=0.025:start_threshold=-44dB:start_silence={tail_pad_sec:.3f}",
             "areverse",
             "atempo=1.18",
             f"apad=pad_dur={tail_pad_sec:.3f}",
@@ -643,8 +644,9 @@ def synthesize_xtts_scenes(
                 raw_clause_wav,
                 clean_clause_wav,
                 sample_rate,
-                lead_silence_sec=0.006 if (is_seamless_loop and idx == 0 and c_idx == 0) else 0.025,
-                tail_pad_sec=0.012 if (is_seamless_loop and idx == len(scenes) - 1 and c_idx == len(clauses) - 1) else 0.035,
+                # Tight zero-gap trim ONLY on Scene 1 opening start and Final Scene closing end; preserve ~110ms trailing decay buffer on intermediate boundaries
+                lead_silence_sec=0.006 if (is_seamless_loop and idx == 0 and c_idx == 0) else 0.030,
+                tail_pad_sec=0.015 if (is_seamless_loop and idx == len(scenes) - 1 and c_idx == len(clauses) - 1) else 0.110,
             )
             clause_wavs.append(clean_clause_wav)
 
@@ -1040,9 +1042,15 @@ def build_timings_json(
         total_matched += matched_count
 
         is_last = idx == len(scenes) - 1
-        sc_start_frame = int(round((s_start_ms / 1000.0) * fps))
+        sc_start_frame = 0 if idx == 0 else scene_timings[-1]["endFrame"]
         sc_end_ms = total_ms if is_last else s_slot_end_ms
-        sc_end_frame = total_frames if is_last else max(sc_start_frame + 2, int(round((s_slot_end_ms / 1000.0) * fps)))
+        # Compute durationFrames with ceil((actualDuration + trailingBuffer) / 1000 * fps) so trailing words never clip mid-syllable
+        inter_buf_ms = 0 if is_last else 20
+        sc_end_frame = (
+            total_frames
+            if is_last
+            else max(sc_start_frame + 2, int(math.ceil(((s_slot_end_ms + inter_buf_ms) / 1000.0) * fps)))
+        )
         sc_bumper_frames = int(round((s_bumper_ms / 1000.0) * fps)) if s_bumper_ms > 0 else 0
 
         scene_word_timings: List[Dict[str, Any]] = []

@@ -222,13 +222,13 @@ const AnimatedInkConnector: React.FC<{
 
 /**
  * Consistent 9:16 vertical framing helper inside SafeZoneBox (1080x1920, top=150, bottom=300):
- * - Hero card band occupies ~20%–63% height (`top: 190, bottom: 325` inside SafeZoneBox -> y = 340..1295px)
- * - Word-Pop captions sit lifted cleanly in safe zone above TikTok/Reels/Shorts bottom descriptions & right-side buttons
+ * - Top >= 86 inside SafeZoneBox (`y >= 236px` from top edge, cleanly clear of the 114px dossier badge & 155px progress bar)
+ * - Word-Pop fixed caption overlay sits cleanly below `bottom: 245` inside SafeZoneBox
  */
 const HERO_CARD_STAGE_STYLE: React.CSSProperties = {
   position: "absolute",
-  top: 190,
-  bottom: 325,
+  top: 86,
+  bottom: 245,
   left: 0,
   right: 0,
   display: "flex",
@@ -788,14 +788,14 @@ export const BookCardScene: React.FC<SceneTemplateProps> = ({
                 style={{ position: "absolute", top: 56, right: -28, zIndex: 30 }}
               />
 
-              {/* Book Cover Graphic: crisp full-color real book cover inside 3D paper-lit frame (with legacy cutout & typographic fallbacks) */}
+              {/* Book Cover Graphic: ~30% larger true portrait (2:3) real book cover in 3D tilted jacket frame */}
               <BookCoverFrame
                 bookCoverSrc={resolvedAssets.bookCoverPath}
                 fallbackCutoutSrc={resolvedAssets.heroCutout}
                 bookTitle={arabicBookTitle}
                 bookSubtitle={dossierSubtitle}
-                width={315}
-                height={445}
+                width={400}
+                height={600}
                 delayFrames={0}
                 annotation={heroAnnotation}
               />
@@ -1919,9 +1919,9 @@ export const HookCardScene: React.FC<SceneTemplateProps> = ({
                     motif={resolvedAssets.heroMotif || "watch"}
                     sceneDurationFrames={sceneDurationFrames}
                     delayFrames={0}
-                    rotation={3.2}
-                    maxWidth={360}
-                    maxHeight={385}
+                    rotation={2.8}
+                    maxWidth={430}
+                    maxHeight={420}
                     annotation={{
                       type: "circle",
                       color: "crimson",

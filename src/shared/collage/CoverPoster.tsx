@@ -298,14 +298,16 @@ export const CoverPoster: React.FC<CoverPosterProps> = ({
 
   const renderVisual = (targetW: number, targetH: number) => {
     if (isVariantB) {
+      const bookH = Math.round(targetH * 0.96);
+      const bookW = Math.round(bookH * (2 / 3));
       return (
         <BookCoverFrame
           bookCoverSrc={bookInfo.realCoverPath}
           fallbackCutoutSrc={bookInfo.fallbackCutoutPath}
           bookTitle={bookInfo.bookTitle}
           bookSubtitle={bookInfo.bookSubtitle}
-          width={Math.round(targetW * 0.72)}
-          height={Math.round(targetH * 0.92)}
+          width={Math.min(targetW, bookW)}
+          height={bookH}
           delayFrames={0}
           tiltDeg={-10}
         />

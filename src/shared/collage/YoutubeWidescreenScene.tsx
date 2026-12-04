@@ -864,8 +864,8 @@ const YoutubeStandardWidescreenScene: React.FC<YoutubeWidescreenSceneProps> = ({
                       fallbackCutoutSrc={resolvedAssets.heroCutout}
                       bookTitle={ensureArabicDisplayText(scene.bookTitle, "ملف الكتاب")}
                       bookSubtitle={ensureArabicDisplayText(scene.bookSubtitle, "")}
-                      width={290}
-                      height={415}
+                      width={340}
+                      height={510}
                       delayFrames={0}
                     />
                   ) : (

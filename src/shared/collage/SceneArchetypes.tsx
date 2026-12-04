@@ -281,7 +281,7 @@ export const HookImpactScene: React.FC<SceneTemplateProps> = ({
         </AbsoluteFill>
       }
       foreground={
-        <SafeZoneBox style={{ justifyContent: "space-evenly", paddingTop: 48, paddingBottom: 64 }}>
+        <SafeZoneBox style={{ justifyContent: "space-evenly", paddingTop: 82, paddingBottom: 64 }}>
           <div
             style={{
               position: "relative",
@@ -451,7 +451,7 @@ export const SplitPhilosophyScene: React.FC<SceneTemplateProps> = ({
         </AbsoluteFill>
       }
       foreground={
-        <SafeZoneBox style={{ justifyContent: "space-between", paddingTop: 48, paddingBottom: 68 }}>
+        <SafeZoneBox style={{ justifyContent: "space-between", paddingTop: 82, paddingBottom: 68 }}>
           {/* Top Parchment Concept Zone */}
           <div
             style={{
@@ -611,7 +611,7 @@ export const RealityTensionScene: React.FC<SceneTemplateProps> = ({
         </AbsoluteFill>
       }
       foreground={
-        <SafeZoneBox style={{ justifyContent: "space-evenly", paddingTop: 48, paddingBottom: 64 }}>
+        <SafeZoneBox style={{ justifyContent: "space-evenly", paddingTop: 82, paddingBottom: 64 }}>
           {/* Hero Cutout Zone */}
           <div
             style={{
@@ -787,7 +787,7 @@ export const QuestionCardScene: React.FC<SceneTemplateProps> = ({
         </AbsoluteFill>
       }
       foreground={
-        <SafeZoneBox style={{ justifyContent: "space-evenly", paddingTop: 48, paddingBottom: 60 }}>
+        <SafeZoneBox style={{ justifyContent: "space-evenly", paddingTop: 82, paddingBottom: 60 }}>
           <div
             style={{
               width: "100%",
@@ -945,7 +945,7 @@ export const PracticalBlueprintScene: React.FC<SceneTemplateProps> = ({
         </AbsoluteFill>
       }
       foreground={
-        <SafeZoneBox style={{ justifyContent: "space-between", paddingTop: 48, paddingBottom: 60 }}>
+        <SafeZoneBox style={{ justifyContent: "space-between", paddingTop: 82, paddingBottom: 60 }}>
           {/* Compact Compass/Blueprint Cutout */}
           <div
             style={{
@@ -1141,7 +1141,7 @@ export const LoopTakeawayScene: React.FC<SceneTemplateProps> = ({
         </AbsoluteFill>
       }
       foreground={
-        <SafeZoneBox style={{ justifyContent: "space-evenly", paddingTop: 48, paddingBottom: 64 }}>
+        <SafeZoneBox style={{ justifyContent: "space-evenly", paddingTop: 82, paddingBottom: 64 }}>
           <div
             style={{
               width: "100%",

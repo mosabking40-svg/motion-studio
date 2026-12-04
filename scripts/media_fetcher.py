@@ -50,9 +50,21 @@ DEFAULT_HISTORY_LIMIT = 250
 WIKIMEDIA_BLOCKLIST_RE = re.compile(
     r"\b(car|minivan|sedona|toyota|ford|truck|van|vehicle|tombstone|epitaph|grave|"
     r"logo|flag|screenshot|map_of|blank_map|coat_of_arms|signature|autograph|"
-    r"diagram|chart|stub|icon|button|arrow|qr_code|barcode)\b",
+    r"diagram|chart|stub|icon|button|arrow|qr_code|barcode|cartoon|clipart|smiley|"
+    r"emoji|mascot|stick_figure|comic|puppet|doll|vector_icon|avatar)\b",
     re.IGNORECASE,
 )
+
+SCENE_DOCUMENTARY_FALLBACK_QUERIES = [
+    "dark silhouette office window dramatic",
+    "chess pieces dark wooden board shadow",
+    "classical marble statue dark museum",
+    "antique pocket watch wooden desk",
+    "solitary figure misty bridge night",
+    "ancient library dark bookshelf",
+    "human eye portrait closeup monochrome",
+    "brass balance scale dark studio",
+]
 
 HISTORICAL_AUTHOR_HINTS_RE = re.compile(
     r"\b(portrait|painting|bust|statue|sculpture|philosopher|ancient|greek|roman|"
@@ -477,7 +489,10 @@ def search_openverse_candidates(query: str, limit: int = 10) -> List[str]:
         if w and w < MIN_WIDTH_PX:
             continue
         raw_url = str(item.get("url") or item.get("thumbnail") or "").strip()
+        title_str = str(item.get("title") or "")
         if not raw_url.startswith("http"):
+            continue
+        if WIKIMEDIA_BLOCKLIST_RE.search(raw_url) or WIKIMEDIA_BLOCKLIST_RE.search(title_str):
             continue
         if raw_url not in seen:
             seen.add(raw_url)
@@ -663,33 +678,45 @@ def fetch_contextual_image(
     used_hashes: Set[str],
     history_hashes: Set[str],
     pexels_api_key: str,
+    guarantee_documentary_photo: bool = False,
 ) -> Optional[Tuple[Path, str, str, str]]:
     clean_q = re.sub(r"\s+", " ", (query or "").strip())
-    if not clean_q:
-        return None
+    candidate_queries: List[str] = []
+    if clean_q:
+        candidate_queries.append(clean_q)
+        tokens = clean_q.split()
+        if len(tokens) > 2:
+            candidate_queries.append(" ".join(tokens[:2]))
 
-    historical = is_historical_or_author_query(clean_q)
-    use_pexels_first = bool(pexels_api_key) and not historical
+    if guarantee_documentary_photo or not clean_q:
+        for fb_q in SCENE_DOCUMENTARY_FALLBACK_QUERIES:
+            if fb_q not in candidate_queries:
+                candidate_queries.append(fb_q)
 
-    providers: List[Tuple[str, List[str]]] = []
-    if use_pexels_first:
-        providers.append(("pexels", search_pexels_candidates(clean_q, pexels_api_key)))
-        providers.append(("wikimedia", search_wikimedia_candidates(clean_q, limit=8)))
-        providers.append(("openverse", search_openverse_candidates(clean_q, limit=10)))
-    else:
-        providers.append(("wikimedia", search_wikimedia_candidates(clean_q, limit=8)))
-        providers.append(("openverse", search_openverse_candidates(clean_q, limit=10)))
-        if pexels_api_key:
-            providers.append(("pexels", search_pexels_candidates(clean_q, pexels_api_key)))
+    for q_idx, q_text in enumerate(candidate_queries):
+        historical = is_historical_or_author_query(q_text)
+        use_pexels_first = bool(pexels_api_key) and not historical
 
-    for provider_name, urls in providers:
-        if not urls:
-            continue
-        res = pick_and_download_distinct(
-            urls, dest_dir, file_stem, used_urls, used_hashes, history_hashes, max_axis=1280
-        )
-        if res:
-            return res[0], provider_name, res[1], res[2]
+        providers: List[Tuple[str, List[str]]] = []
+        if use_pexels_first:
+            providers.append(("pexels", search_pexels_candidates(q_text, pexels_api_key)))
+            providers.append(("openverse", search_openverse_candidates(q_text, limit=10)))
+            providers.append(("wikimedia", search_wikimedia_candidates(q_text, limit=8)))
+        else:
+            providers.append(("wikimedia", search_wikimedia_candidates(q_text, limit=8)))
+            providers.append(("openverse", search_openverse_candidates(q_text, limit=10)))
+            if pexels_api_key:
+                providers.append(("pexels", search_pexels_candidates(q_text, pexels_api_key)))
+
+        for provider_name, urls in providers:
+            if not urls:
+                continue
+            res = pick_and_download_distinct(
+                urls, dest_dir, file_stem, used_urls, used_hashes, history_hashes, max_axis=1280
+            )
+            if res:
+                label = provider_name if q_idx == 0 else f"{provider_name}-fallback"
+                return res[0], label, res[1], res[2]
 
     return None
 
@@ -1118,7 +1145,8 @@ def fetch_media_for_script(
                 continue
 
         query = derive_query_from_scene(sc)
-        if query:
+        must_have_real_photo = idx == 0 or tpl in ("hook", "pause_dossier", "comparison", "cutout_story")
+        if query or must_have_real_photo:
             res = fetch_contextual_image(
                 query,
                 asset_dir,
@@ -1127,6 +1155,7 @@ def fetch_media_for_script(
                 used_hashes,
                 history_hashes,
                 pexels_api_key,
+                guarantee_documentary_photo=must_have_real_photo,
             )
             if res:
                 saved_path, prov, src_url, sha = res

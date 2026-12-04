@@ -12,9 +12,11 @@ import {
   LiveWordHighlighter,
   WordPopCaptionStage,
   normalizeArabicToken,
+  resolveSceneWordTimings,
 } from "./ArabicKineticText";
 import { EditorialBackdrop, TornParchmentLayer } from "./EditorialBackdrop";
-import { KraftPaperTape, PaperCutout } from "./PaperCutout";
+import { BookCoverFrame, KraftPaperTape, PaperCutout } from "./PaperCutout";
+import { PAPER_GRAIN_PNG_DATA_URI } from "./paperGrain";
 import { ParallaxStage } from "./ParallaxStage";
 import { SafeZoneBox } from "./SafeZoneBox";
 import { useTheme } from "./ThemeContext";
@@ -35,6 +37,7 @@ export interface BehavioralTemplateProps {
     secondaryCutout?: string;
     heroMotif?: string;
     heroBottomFeather?: boolean;
+    bookCoverPath?: string;
   };
   chapterNumber?: number;
   chapterTitle?: string;
@@ -131,7 +134,7 @@ export const ComparisonScene: React.FC<BehavioralTemplateProps> = ({
         <SafeZoneBox
           style={{
             justifyContent: isLandscape ? "space-between" : "flex-start",
-            paddingTop: isLandscape ? 12 : 48,
+            paddingTop: isLandscape ? 12 : 80,
             paddingBottom: isLandscape ? 58 : 26,
             gap: isLandscape ? 18 : 20,
           }}
@@ -493,7 +496,7 @@ export const StatTimelineScene: React.FC<BehavioralTemplateProps> = ({
         <SafeZoneBox
           style={{
             justifyContent: "flex-start",
-            paddingTop: isLandscape ? 18 : 48,
+            paddingTop: isLandscape ? 18 : 80,
             paddingBottom: isLandscape ? 60 : 26,
           }}
         >
@@ -716,8 +719,8 @@ export const PeakQuoteScene: React.FC<BehavioralTemplateProps> = ({
     config: { damping: 15, stiffness: 145, mass: 0.9 },
   });
   const timeSec = frame / Math.max(1, fps);
-  const vignettePulse = 0.24 + Math.sin(timeSec * 2.2) * 0.05;
-  const subtleZoom = interpolate(frame, [0, Math.max(30, sceneDurationFrames)], [1.0, 1.055], {
+  const vignettePulse = 0.28 + Math.sin(timeSec * 2.2) * 0.06;
+  const subtleZoom = interpolate(frame, [0, Math.max(24, sceneDurationFrames)], [0.96, 1.03], {
     extrapolateLeft: "clamp",
     extrapolateRight: "clamp",
   });
@@ -733,6 +736,26 @@ export const PeakQuoteScene: React.FC<BehavioralTemplateProps> = ({
   }, [scene.highlightWords, scene.highlightPhrase]);
 
   const quoteWords = useMemo(() => quoteSource.split(/\s+/).filter(Boolean), [quoteSource]);
+  const liveWordTimings = useMemo(
+    () =>
+      resolveSceneWordTimings(
+        sceneWords,
+        scene.word_timings,
+        scene.id,
+        sceneStartFrame,
+        fps,
+      ),
+    [sceneWords, scene.word_timings, scene.id, sceneStartFrame, fps],
+  );
+  const globalFrame = sceneStartFrame + frame;
+  const quoteFontSize =
+    quoteWords.length > 14
+      ? isLandscape
+        ? 78
+        : 80
+      : isLandscape
+        ? 92
+        : 98;
 
   return (
     <ParallaxStage
@@ -748,15 +771,27 @@ export const PeakQuoteScene: React.FC<BehavioralTemplateProps> = ({
               sceneDurationFrames={sceneDurationFrames}
               showTape={false}
               shadowDepth="low"
-              style={{ width: "100%", height: "100%", opacity: 0.18 }}
-              imgStyle={{ objectFit: "cover", filter: "grayscale(1) contrast(1.2)" }}
+              style={{ width: "100%", height: "100%", opacity: 0.22 }}
+              imgStyle={{ objectFit: "cover", filter: "grayscale(1) contrast(1.25)" }}
             />
           ) : null}
-          {/* Dramatic Darkened Spotlight Vignette */}
+          {/* Faint Archival Paper/Grain Texture Overlay */}
+          <AbsoluteFill
+            style={{
+              backgroundImage: PAPER_GRAIN_PNG_DATA_URI,
+              backgroundRepeat: "repeat",
+              backgroundSize: "196px 196px",
+              opacity: 0.14,
+              mixBlendMode: "overlay",
+              pointerEvents: "none",
+            }}
+          />
+          {/* Rich Spotlight Vignette + Subtle Crimson/Gold Radial Depth */}
           <AbsoluteFill
             style={{
               background: [
-                `radial-gradient(circle at 50% 44%, ${theme.spotlightPrimary.replace(/[\d.]+\)$/, `${vignettePulse.toFixed(2)})`)} 0%, rgba(5,5,5,0.88) 62%, ${theme.obsidian} 100%)`,
+                `radial-gradient(circle at 50% 44%, ${theme.spotlightPrimary.replace(/[\d.]+\)$/, `${vignettePulse.toFixed(2)})`)} 0%, rgba(12,11,10,0.82) 56%, rgba(4,4,4,0.97) 100%)`,
+                "radial-gradient(circle at 50% 42%, rgba(201,154,46,0.10) 0%, transparent 52%)",
               ].join(", "),
             }}
           />
@@ -766,100 +801,102 @@ export const PeakQuoteScene: React.FC<BehavioralTemplateProps> = ({
         <SafeZoneBox
           style={{
             justifyContent: "center",
-            paddingTop: isLandscape ? 32 : 40,
-            paddingBottom: isLandscape ? 64 : 220,
+            paddingTop: isLandscape ? 32 : 80,
+            paddingBottom: isLandscape ? 64 : 210,
           }}
         >
           <div
             dir="rtl"
             lang="ar"
             style={{
-              maxWidth: isLandscape ? 1420 : 840,
+              maxWidth: isLandscape ? "88%" : "88%",
               width: "100%",
-              padding: isLandscape ? "48px 56px" : "42px 34px",
+              padding: isLandscape ? "44px 48px" : "36px 24px",
               display: "flex",
               flexDirection: "column",
               alignItems: "center",
               textAlign: "center",
               gap: 28,
               scale: `${subtleZoom.toFixed(4)}`,
-              opacity: Math.min(1, enter * 1.4),
-              translate: `0px ${((1 - enter) * 26).toFixed(1)}px`,
+              opacity: Math.min(1, enter * 1.45),
+              translate: `0px ${((1 - enter) * 24).toFixed(1)}px`,
             }}
           >
             {/* Ornamental Eyebrow */}
             <div style={{ display: "inline-flex", alignItems: "center", gap: 14 }}>
-              <span style={{ width: 52, height: 2, backgroundColor: theme.gold, opacity: 0.7 }} />
+              <span style={{ width: 56, height: 2.5, backgroundColor: theme.gold, opacity: 0.85 }} />
               <span
                 style={{
                   fontFamily: ARABIC_FONT_FAMILIES.body,
-                  fontSize: isLandscape ? 24 : 26,
-                  fontWeight: 700,
+                  fontSize: isLandscape ? 25 : 27,
+                  fontWeight: 800,
                   color: theme.gold,
                 }}
               >
                 {stripDiacritics(scene.stampText || scene.dossierTag || "لحظة الحقيقة")}
               </span>
-              <span style={{ width: 52, height: 2, backgroundColor: theme.gold, opacity: 0.7 }} />
+              <span style={{ width: 56, height: 2.5, backgroundColor: theme.gold, opacity: 0.85 }} />
             </div>
 
-            {/* Oversized Bold Arabic Quote with Word-Pop / Highlighted Keywords */}
-            {quoteMatchesDisplay ? (
-              <LiveWordHighlighter
-                displayText={quoteSource}
-                sceneWords={sceneWords}
-                wordTimings={scene.word_timings}
-                sceneId={scene.id}
-                sceneStartFrame={sceneStartFrame}
-                sceneDurationFrames={sceneDurationFrames}
-                highlightWords={scene.highlightWords}
-                fontRole="display"
-                fontSize={isLandscape ? 68 : 66}
-                maxWidth={isLandscape ? 1320 : 820}
-                surface="dark"
-              />
-            ) : (
-              <div
-                style={{
-                  fontFamily: ARABIC_FONT_FAMILIES.display,
-                  fontSize: isLandscape ? 66 : 62,
-                  fontWeight: 700,
-                  lineHeight: 1.56,
-                  color: theme.parchment,
-                  display: "flex",
-                  flexWrap: "wrap",
-                  justifyContent: "center",
-                  gap: "10px 16px",
-                  textShadow: "0 8px 30px rgba(0,0,0,0.92)",
-                }}
-              >
-                {quoteWords.map((w, idx) => {
-                  const wordDelay = Math.round(idx * Math.max(2, (sceneDurationFrames * 0.4) / Math.max(1, quoteWords.length)));
-                  const wordSpring = spring({
-                    frame: Math.max(0, frame - wordDelay),
-                    fps,
-                    config: { damping: 14, stiffness: 190 },
-                  });
-                  const norm = normalizeArabicToken(w);
-                  const isKw = highlightSet.has(norm);
-                  return (
-                    <span
-                      key={idx}
-                      style={{
-                        display: "inline-block",
-                        color: isKw ? theme.activeWordDark : theme.parchment,
-                        borderBottom: isKw ? `4px solid ${theme.crimson}` : undefined,
-                        paddingBottom: isKw ? 2 : 0,
-                        opacity: wordSpring,
-                        scale: `${(0.92 + wordSpring * (isKw ? 0.12 : 0.08)).toFixed(3)}`,
-                      }}
-                    >
-                      {w}
-                    </span>
-                  );
-                })}
-              </div>
-            )}
+            {/* Oversized Commanding Arabic Peak Quote (1.5x–1.7x scale, tight lineHeight 1.30, crimson/gold glow on punchline) */}
+            <div
+              style={{
+                fontFamily: ARABIC_FONT_FAMILIES.display,
+                fontSize: quoteFontSize,
+                fontWeight: 700,
+                lineHeight: 1.3,
+                color: theme.parchment,
+                display: "flex",
+                flexWrap: "wrap",
+                justifyContent: "center",
+                gap: "12px 20px",
+                textShadow: "0 10px 36px rgba(0,0,0,0.95)",
+              }}
+            >
+              {quoteWords.map((w, idx) => {
+                const timingHit = quoteMatchesDisplay ? liveWordTimings[idx] : undefined;
+                const isActiveSpoken = Boolean(
+                  timingHit && globalFrame >= timingHit.startFrame && globalFrame < timingHit.endFrame,
+                );
+                const wordDelay = timingHit
+                  ? Math.max(0, timingHit.startFrame - sceneStartFrame)
+                  : Math.round(idx * Math.max(1.5, (sceneDurationFrames * 0.35) / Math.max(1, quoteWords.length)));
+                const wordSpring = spring({
+                  frame: Math.max(0, frame - wordDelay),
+                  fps,
+                  config: { damping: 14, stiffness: 205 },
+                });
+                const norm = normalizeArabicToken(w);
+                const isExplicitKw = highlightSet.has(norm);
+                const isPunchTail =
+                  highlightSet.size === 0 && quoteWords.length >= 4 && idx >= quoteWords.length - 2;
+                const isAccented = isExplicitKw || isPunchTail || isActiveSpoken;
+
+                return (
+                  <span
+                    key={idx}
+                    style={{
+                      display: "inline-block",
+                      color: isActiveSpoken
+                        ? "#FFFFFF"
+                        : isExplicitKw || isPunchTail
+                          ? theme.activeWordDark
+                          : theme.parchment,
+                      borderBottom:
+                        isExplicitKw || isPunchTail ? `5px solid ${theme.crimson}` : undefined,
+                      paddingBottom: isExplicitKw || isPunchTail ? 4 : 0,
+                      textShadow: isAccented
+                        ? `0 0 26px ${theme.crimson}88, 0 8px 28px rgba(0,0,0,0.95)`
+                        : "0 10px 34px rgba(0,0,0,0.95)",
+                      opacity: quoteMatchesDisplay ? Math.max(0.28, wordSpring) : wordSpring,
+                      scale: `${(0.94 + wordSpring * (isActiveSpoken ? 0.12 : isAccented ? 0.09 : 0.06)).toFixed(3)}`,
+                    }}
+                  >
+                    {w}
+                  </span>
+                );
+              })}
+            </div>
 
             {scene.authorName ? (
               <div
@@ -970,11 +1007,15 @@ export const PauseDossierScene: React.FC<BehavioralTemplateProps> = ({
             "اختبار ردة فعلك في اللحظة الحرجة",
             "إخفاء النية الحقيقية خلف اللطف الزائد",
           ];
-  const clues = rawItems.slice(0, 5).map((item) => stripDiacritics(item)).filter(Boolean);
-  const sheetTitle = stripDiacritics(
-    scene.hookHeadline || scene.secondaryText || `${clues.length} علامات سرية — أوقف الشاشة للقراءة`,
-  );
-  const stampLabel = stripDiacritics(scene.stampText || "ملف سري — إيقاف مؤقت");
+  const clues = rawItems.slice(0, 4).map((item) => stripDiacritics(item)).filter(Boolean);
+  const rawHookTitle = stripDiacritics(scene.hookHeadline || scene.secondaryText || "")
+    .replace(/(?:—|-)?\s*أوقف\s+الشاشة(?:\s+للقراءة)?/g, "")
+    .trim();
+  const sheetTitle = rawHookTitle || `ملف سري • ${clues.length} علامات`;
+  const rawStamp = stripDiacritics(scene.stampText || scene.dossierTag || "")
+    .replace(/(?:—|-)?\s*إيقاف\s+مؤقت/g, "")
+    .trim();
+  const stampLabel = rawStamp || "ملف سري • مصنّف";
   const marginNote = stripDiacritics(
     scene.margin_note || "ملاحظة هامشية: النقطة الرابعة وحدها تكشف 90% من المتلاعبين.",
   );
@@ -996,8 +1037,8 @@ export const PauseDossierScene: React.FC<BehavioralTemplateProps> = ({
       midground={
         <AbsoluteFill style={{ pointerEvents: "none" }}>
           <TornParchmentLayer
-            top={isLandscape ? 110 : 210}
-            height={isLandscape ? 780 : 1060}
+            top={isLandscape ? 110 : 230}
+            height={isLandscape ? 780 : 1040}
             rotate="-1.2deg"
             opacity={0.08}
             accentColor={theme.crimson}
@@ -1008,9 +1049,9 @@ export const PauseDossierScene: React.FC<BehavioralTemplateProps> = ({
         <SafeZoneBox
           style={{
             justifyContent: isLandscape ? "space-between" : "flex-start",
-            paddingTop: isLandscape ? 18 : 54,
+            paddingTop: isLandscape ? 18 : 80,
             paddingBottom: isLandscape ? 58 : 26,
-            gap: isLandscape ? 16 : 18,
+            gap: isLandscape ? 16 : 14,
           }}
         >
           {/* Classified Archival Dossier Sheet */}
@@ -1086,20 +1127,20 @@ export const PauseDossierScene: React.FC<BehavioralTemplateProps> = ({
               </div>
             </div>
 
-            {/* 4-5 Rapid Micro-Clues Grid (Designed to Invite Pause/Rewind) */}
+            {/* 4 Rapid Micro-Clues Grid (Brisk stagger & tight spacing) */}
             <div
               style={{
                 display: "grid",
                 gridTemplateColumns: isLandscape ? "repeat(2, minmax(0, 1fr))" : "1fr",
-                gap: isLandscape ? 10 : 9,
+                gap: isLandscape ? 8 : 7,
               }}
             >
               {clues.map((clue, idx) => {
-                const itemDelay = Math.round(idx * Math.max(1.5, fps * 0.07));
+                const itemDelay = Math.round(idx * Math.max(1.2, fps * 0.045));
                 const itemSpring = spring({
                   frame: Math.max(0, frame - itemDelay),
                   fps,
-                  config: { damping: 15, stiffness: 240, mass: 0.7 },
+                  config: { damping: 14, stiffness: 280, mass: 0.62 },
                 });
                 return (
                   <div
@@ -1107,8 +1148,8 @@ export const PauseDossierScene: React.FC<BehavioralTemplateProps> = ({
                     style={{
                       display: "flex",
                       alignItems: "center",
-                      gap: 12,
-                      padding: isLandscape ? "10px 14px" : "10px 14px",
+                      gap: 10,
+                      padding: isLandscape ? "8px 13px" : "8px 13px",
                       borderRadius: 8,
                       backgroundColor: idx === clues.length - 1 ? "rgba(185, 28, 28, 0.1)" : "rgba(20, 19, 17, 0.06)",
                       borderRight: `4px solid ${idx === clues.length - 1 ? theme.crimson : theme.gold}`,
@@ -1173,19 +1214,29 @@ export const PauseDossierScene: React.FC<BehavioralTemplateProps> = ({
             ) : null}
           </div>
 
-          {!isLandscape && resolvedAssets.heroCutout ? (
+          {!isLandscape && (resolvedAssets.heroCutout || resolvedAssets.bookCoverPath) ? (
             <div style={{ marginTop: 4 }}>
-              <PaperCutout
-                src={resolvedAssets.heroCutout}
-                motif={resolvedAssets.heroMotif || "eye"}
-                sceneDurationFrames={sceneDurationFrames}
-                showTape
-                delayFrames={2}
-                rotation={-1.5}
-                maxWidth={270}
-                maxHeight={230}
-                shadowDepth="medium"
-              />
+              {resolvedAssets.bookCoverPath && !resolvedAssets.heroCutout ? (
+                <BookCoverFrame
+                  bookCoverSrc={resolvedAssets.bookCoverPath}
+                  width={160}
+                  height={240}
+                  delayFrames={1}
+                  tiltDeg={-6}
+                />
+              ) : (
+                <PaperCutout
+                  src={resolvedAssets.heroCutout}
+                  motif={resolvedAssets.heroMotif || "eye"}
+                  sceneDurationFrames={sceneDurationFrames}
+                  showTape
+                  delayFrames={2}
+                  rotation={-1.5}
+                  maxWidth={270}
+                  maxHeight={220}
+                  shadowDepth="medium"
+                />
+              )}
             </div>
           ) : null}
 

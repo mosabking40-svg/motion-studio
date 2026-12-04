@@ -47,6 +47,10 @@ export const SafeZoneBox: React.FC<SafeZoneBoxProps> = ({
     ? YOUTUBE_SAFE_ZONE
     : BRAND_CONFIG.tiktokSafeZone;
 
+  const requestedTop = typeof style?.paddingTop === "number" ? style.paddingTop : 0;
+  // In 9:16 vertical framing (SafeZoneBox top=150), guarantee content starts >= 226px (>=220px) clear of top dossier badge & progress bar
+  const enforcedTopPadding = isLandscape ? style?.paddingTop : Math.max(76, requestedTop);
+
   return (
     <div
       dir={dir}
@@ -63,6 +67,7 @@ export const SafeZoneBox: React.FC<SafeZoneBoxProps> = ({
         boxSizing: "border-box",
         border: debugGuides ? "2px dashed rgba(234, 179, 8, 0.55)" : undefined,
         ...style,
+        paddingTop: enforcedTopPadding,
       }}
     >
       {children}

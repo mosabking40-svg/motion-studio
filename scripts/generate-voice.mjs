@@ -469,14 +469,14 @@ async function synthesizeSceneWithBreaks(
       keptSpans.reduce((acc, sp) => acc + Math.max(0, sp.endMs - sp.startMs), 0) +
       Math.round(extraPadSec * 1000);
     const trimmedDurationSec = Math.max(0.12, totalKeptMs / 1000);
-    const fadeStartSec = Math.max(0.05, trimmedDurationSec - 0.025);
+    const fadeStartSec = Math.max(0.05, trimmedDurationSec - 0.015);
 
     if (keptSpans.length <= 1) {
       const segFilters = [
         `atrim=start=${(trimStartMs / 1000).toFixed(3)}:end=${(trimEndMs / 1000).toFixed(3)}`,
         "asetpts=PTS-STARTPTS",
         extraPadSec > 0.005 ? `apad=pad_dur=${extraPadSec.toFixed(3)}` : null,
-        `afade=t=out:st=${fadeStartSec.toFixed(3)}:d=0.025`,
+        `afade=t=out:st=${fadeStartSec.toFixed(3)}:d=0.015`,
       ]
         .filter(Boolean)
         .join(",");
@@ -1118,10 +1118,14 @@ async function main() {
           scene.id,
           isSeamlessLoop
             ? {
-                leadKeepMs: i === 0 ? 8 : 25,
-                finalTailPadMs: isLastScene ? 22 : 65,
+                // Tight zero-gap trim ONLY on Scene 1 start and final scene end; preserve 110ms natural decay on all intermediate boundaries
+                leadKeepMs: i === 0 ? 8 : 35,
+                finalTailPadMs: isLastScene ? 22 : 110,
               }
-            : {},
+            : {
+                leadKeepMs: 35,
+                finalTailPadMs: isLastScene ? 120 : 110,
+              },
         );
 
       const sceneDurationMs = probeDurationMs(ffprobe, normWavPath);
@@ -1187,9 +1191,12 @@ async function main() {
         timelineCursorMs += gapMs;
       }
 
-      const sceneStartFrame = Math.round((sceneStartMs / 1000) * FPS);
+      const sceneStartFrame = i === 0 ? 0 : sceneTimings[sceneTimings.length - 1].endFrame;
       const sceneSlotEndMs = sceneEndMs + gapMs;
-      const sceneEndFrame = Math.round((sceneSlotEndMs / 1000) * FPS);
+      const intermediateBufferMs = isLast ? 0 : 15;
+      const computedEndFrame = Math.ceil(((sceneSlotEndMs + intermediateBufferMs) / 1000) * FPS);
+      const minDurFrames = Math.ceil(((sceneDurationMs + (isLast ? 0 : Math.min(gapMs, 110))) / 1000) * FPS);
+      const sceneEndFrame = Math.max(sceneStartFrame + minDurFrames, computedEndFrame);
       const bumperFrames = bumperMs > 0 ? Math.round((bumperMs / 1000) * FPS) : 0;
 
       sceneTimings.push({
