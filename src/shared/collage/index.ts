@@ -1,4 +1,5 @@
 export * from "./types";
+export * from "./SafeImg";
 export * from "./ThemeContext";
 export * from "./SafeZoneBox";
 export * from "./PaperCutout";

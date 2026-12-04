@@ -525,16 +525,21 @@ def collect_asset_jobs(script: Dict[str, Any]) -> List[Dict[str, Any]]:
                 "type": "cutout",
                 "motif": "bust",
                 "tint": "parchment",
+                "is_cover_hero": True,
             }
         )
 
-    for sc in script.get("scenes") or []:
+    for sc_idx, sc in enumerate(script.get("scenes") or []):
+        arch = str(sc.get("archetype") or sc.get("type") or "").lower()
+        tpl = str(sc.get("template") or "").lower()
+        if arch in ("book-card", "bookcardscene") or tpl == "book_reveal":
+            continue
         if _public_asset_exists(sc.get("bookCoverPath")) or _public_asset_exists(sc.get("mediaPath")):
             continue
         assets = sc.get("assets") or []
         if assets:
-            for a in assets:
-                if _public_asset_exists(a.get("localPath")):
+            for a_idx, a in enumerate(assets):
+                if not isinstance(a, dict) or _public_asset_exists(a.get("localPath")):
                     continue
                 fname = str(a.get("filename") or f"{a.get('id', 'asset')}.png")
                 if fname in seen:
@@ -548,6 +553,8 @@ def collect_asset_jobs(script: Dict[str, Any]) -> List[Dict[str, Any]]:
                         "type": str(a.get("type") or "cutout"),
                         "motif": str(a.get("motif") or "bust"),
                         "tint": str(a.get("tint") or "parchment"),
+                        "scene_idx": sc_idx,
+                        "asset_idx": a_idx,
                     }
                 )
         elif sc.get("visualPrompt"):
@@ -564,6 +571,7 @@ def collect_asset_jobs(script: Dict[str, Any]) -> List[Dict[str, Any]]:
                         "type": atype,
                         "motif": "bust",
                         "tint": "parchment",
+                        "scene_idx": sc_idx,
                     }
                 )
     return jobs
@@ -596,42 +604,64 @@ def main() -> None:
         return
 
     remote_used = 0
+    script_modified = False
     for job in jobs:
         out_path = out_dir / job["filename"]
-        if not args.force and out_path.exists() and out_path.stat().st_size > MIN_VALID_BYTES:
-            print(f"[scene-assets] Skipping existing {job['filename']}", flush=True)
-            continue
+        if args.force or not (out_path.exists() and out_path.stat().st_size > MIN_VALID_BYTES):
+            is_cutout = job["type"] == "cutout"
+            rendered = False
+            source_label = "procedural-svg"
 
-        is_cutout = job["type"] == "cutout"
-        rendered = False
-        source_label = "procedural-svg"
+            # Skip Wikimedia random scraping for book covers so foreign/English cover scans never leak into Scene 2
+            if args.remote and remote_used < args.max_remote and is_cutout and job.get("motif") != "book":
+                remote_used += 1
+                remote_bytes = try_fetch_wikimedia_image(job["prompt"], job["motif"])
+                if remote_bytes:
+                    rendered = render_with_node_sharp(
+                        remote_bytes, out_path, is_cutout=True, is_svg=False, tint=job["tint"]
+                    )
+                    if rendered:
+                        source_label = "wikimedia-archival"
 
-        # Skip Wikimedia random scraping for book covers so foreign/English cover scans never leak into Scene 2
-        if args.remote and remote_used < args.max_remote and is_cutout and job.get("motif") != "book":
-            remote_used += 1
-            remote_bytes = try_fetch_wikimedia_image(job["prompt"], job["motif"])
-            if remote_bytes:
+            if not rendered:
+                svg_markup = generate_procedural_engraving_svg(
+                    job["prompt"], job["motif"], is_cutout=is_cutout, tint=job["tint"]
+                ).encode("utf-8")
                 rendered = render_with_node_sharp(
-                    remote_bytes, out_path, is_cutout=True, is_svg=False, tint=job["tint"]
+                    svg_markup, out_path, is_cutout=is_cutout, is_svg=True, tint=job["tint"]
                 )
-                if rendered:
-                    source_label = "wikimedia-archival"
 
-        if not rendered:
-            svg_markup = generate_procedural_engraving_svg(
-                job["prompt"], job["motif"], is_cutout=is_cutout, tint=job["tint"]
-            ).encode("utf-8")
-            rendered = render_with_node_sharp(
-                svg_markup, out_path, is_cutout=is_cutout, is_svg=True, tint=job["tint"]
+            if not rendered:
+                write_minimal_fallback_png(out_path)
+                source_label = "python-png-fallback"
+
+            print(
+                f"[scene-assets] Saved {out_path} ({out_path.stat().st_size} bytes, {source_label})",
+                flush=True,
             )
+        else:
+            print(f"[scene-assets] Skipping existing {job['filename']}", flush=True)
 
-        if not rendered:
-            write_minimal_fallback_png(out_path)
-            source_label = "python-png-fallback"
+        if out_path.is_file() and out_path.stat().st_size > 128:
+            rel = f"assets/{slug}/{out_path.name}"
+            if job.get("is_cover_hero"):
+                script["coverAHeroPath"] = rel
+                script["coverAsset"] = out_path.name
+                script_modified = True
+            elif "scene_idx" in job:
+                sc = script["scenes"][job["scene_idx"]]
+                if job["type"] == "cutout" and not sc.get("mediaPath"):
+                    sc["mediaPath"] = rel
+                    script_modified = True
+                if "asset_idx" in job and isinstance(sc.get("assets"), list) and job["asset_idx"] < len(sc["assets"]):
+                    sc["assets"][job["asset_idx"]]["localPath"] = rel
+                    sc["assets"][job["asset_idx"]]["filename"] = out_path.name
+                    script_modified = True
 
-        print(
-            f"[scene-assets] Saved {out_path} ({out_path.stat().st_size} bytes, {source_label})",
-            flush=True,
+    if script_modified:
+        script_path.write_text(
+            json.dumps(script, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
         )
 
 

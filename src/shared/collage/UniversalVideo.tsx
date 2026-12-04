@@ -207,7 +207,7 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
           slug={slug}
           scenes={script.scenes}
           timings={effectiveTimings}
-          bookCoverPath={script.bookCoverPath}
+          bookCoverPath={script.bookCoverPath ?? undefined}
         />
 
         <ProgressWhisperBar

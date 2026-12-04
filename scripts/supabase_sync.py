@@ -15,6 +15,7 @@ import http.client
 import json
 import mimetypes
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -184,9 +185,12 @@ def cmd_update(args: argparse.Namespace) -> None:
     if args.actual_duration_sec is not None:
         payload["actual_duration_sec"] = args.actual_duration_sec
     if args.error_log is not None:
-        payload["error_log"] = args.error_log[:8000]
+        cleaned_err = re.sub(r"\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])", "", args.error_log).replace("\r", "")
+        payload["error_log"] = cleaned_err[:8000]
     if args.error_log_file and Path(args.error_log_file).is_file():
-        payload["error_log"] = Path(args.error_log_file).read_text(encoding="utf-8", errors="replace")[-8000:]
+        raw_err = Path(args.error_log_file).read_text(encoding="utf-8", errors="replace")
+        cleaned_err = re.sub(r"\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])", "", raw_err).replace("\r", "")
+        payload["error_log"] = cleaned_err[-8000:]
     if args.clear_error:
         payload["error_log"] = None
     if args.script_json_file and Path(args.script_json_file).is_file():

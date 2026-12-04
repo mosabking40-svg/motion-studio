@@ -1,10 +1,11 @@
 import React from "react";
 import type { CalculateMetadataFunction } from "remotion";
-import { AbsoluteFill, Img, staticFile, useVideoConfig } from "remotion";
+import { AbsoluteFill, useVideoConfig } from "remotion";
 import { BRAND_CONFIG } from "../../config/brand";
 import { resolveTheme, type ThemeTokens } from "../../config/themes";
 import { ARABIC_FONT_FAMILIES } from "./ArabicKineticText";
-import { BookCoverFrame, FallbackMotifSvg, resolveAssetSrc } from "./PaperCutout";
+import { BookCoverFrame, FallbackMotifSvg } from "./PaperCutout";
+import { SafeImg, resolvePublicStaticFile } from "./SafeImg";
 import { SafeZoneBox } from "./SafeZoneBox";
 import { ThemeProvider } from "./ThemeContext";
 import type { CoverPosterProps } from "./types";
@@ -37,31 +38,45 @@ export const calculateThumbnailMetadata: CalculateMetadataFunction<
   };
 };
 
+const keepIfPresent = (cand?: string | null): string | undefined => {
+  if (!cand || typeof cand !== "string") return undefined;
+  return resolvePublicStaticFile(cand) ? cand : undefined;
+};
+
 const resolveCoverHeroSrc = (
   slug: string,
   script: CoverPosterProps["script"],
   heroImagePath?: string,
 ): string | undefined => {
-  if (heroImagePath) return heroImagePath;
-  if (script.coverAHeroPath) return script.coverAHeroPath;
+  const h = keepIfPresent(heroImagePath);
+  if (h) return h;
+  const ah = keepIfPresent(script.coverAHeroPath);
+  if (ah) return ah;
 
   for (const sc of script.scenes ?? []) {
     const arch = (sc.archetype ?? sc.type ?? "").toLowerCase();
-    if (sc.mediaPath && arch !== "book-card" && arch !== "bookcardscene") {
-      return sc.mediaPath;
+    if (arch !== "book-card" && arch !== "bookcardscene") {
+      const m = keepIfPresent(sc.mediaPath);
+      if (m) return m;
     }
   }
 
   if (script.coverAsset) {
-    return `assets/${slug}/${script.coverAsset}`;
+    const ca = keepIfPresent(
+      script.coverAsset.includes("/") ? script.coverAsset : `assets/${slug}/${script.coverAsset}`,
+    );
+    if (ca) return ca;
   }
   const firstScene = script.scenes?.[0];
   const cutout = firstScene?.assets?.find((a) => a.type === "cutout");
-  if (cutout) {
-    return cutout.localPath || `assets/${slug}/${cutout.filename || `${cutout.id}.png`}`;
+  if (cutout && cutout.localPath !== null) {
+    const cPath = keepIfPresent(
+      cutout.localPath || (cutout.filename ? `assets/${slug}/${cutout.filename}` : undefined),
+    );
+    if (cPath) return cPath;
   }
   if (firstScene?.visualPrompt && firstScene.assetType !== "backdrop") {
-    return `assets/${slug}/${firstScene.id}-hero.png`;
+    return keepIfPresent(`assets/${slug}/${firstScene.id}-hero.png`);
   }
   return undefined;
 };
@@ -77,14 +92,22 @@ const resolveBookCoverInfo = (
   });
 
   const realCoverPath =
-    explicitBookCoverPath || script.bookCoverPath || bookScene?.bookCoverPath;
+    keepIfPresent(explicitBookCoverPath) ||
+    keepIfPresent(script.bookCoverPath) ||
+    keepIfPresent(bookScene?.bookCoverPath);
 
   const fallbackAsset = bookScene?.assets?.find((a) => a.type === "cutout");
-  const fallbackCutoutPath = fallbackAsset
-    ? fallbackAsset.localPath || `assets/${slug}/${fallbackAsset.filename || `${fallbackAsset.id}.png`}`
-    : script.coverAsset
-      ? `assets/${slug}/${script.coverAsset}`
-      : undefined;
+  const fallbackCutoutPath =
+    fallbackAsset && fallbackAsset.localPath !== null
+      ? keepIfPresent(
+          fallbackAsset.localPath ||
+            (fallbackAsset.filename ? `assets/${slug}/${fallbackAsset.filename}` : undefined),
+        )
+      : script.coverAsset
+        ? keepIfPresent(
+            script.coverAsset.includes("/") ? script.coverAsset : `assets/${slug}/${script.coverAsset}`,
+          )
+        : undefined;
 
   const bookTitle = stripHeavyDiacritics(
     bookScene?.bookTitle || script.book_title_ar || script.title || "ملف الكتاب",
@@ -127,8 +150,8 @@ const AtharBrandStamp: React.FC<{
       }}
     >
       {logoPath.trim() ? (
-        <Img
-          src={logoPath.startsWith("/") ? logoPath : staticFile(logoPath)}
+        <SafeImg
+          src={logoPath}
           style={{ width: 28, height: 28, borderRadius: "50%" }}
         />
       ) : null}
@@ -233,9 +256,14 @@ export const CoverPoster: React.FC<CoverPosterProps> = ({
   const isVariantB = variant === "B";
 
   const heroSrc = resolveCoverHeroSrc(slug, script, heroImagePath);
-  const resolvedHeroSrc = heroSrc ? resolveAssetSrc(heroSrc) : undefined;
+  const resolvedHeroSrc = heroSrc;
   const isRealPhotoHero = Boolean(
-    heroSrc && (heroSrc.startsWith("media/") || heroSrc.endsWith(".jpg") || heroSrc.endsWith(".jpeg")),
+    heroSrc &&
+      (heroSrc.startsWith("media/") ||
+        heroSrc.endsWith(".jpg") ||
+        heroSrc.endsWith(".jpeg") ||
+        heroSrc.endsWith(".webp") ||
+        /-media\.|cover-a-hero\./i.test(heroSrc)),
   );
 
   const bookInfo = resolveBookCoverInfo(slug, script, bookCoverPath);
@@ -310,8 +338,9 @@ export const CoverPoster: React.FC<CoverPosterProps> = ({
               position: "relative",
             }}
           >
-            <Img
+            <SafeImg
               src={resolvedHeroSrc}
+              fallback={<FallbackMotifSvg motif="bust" />}
               style={{
                 width: "100%",
                 height: "100%",
@@ -333,8 +362,9 @@ export const CoverPoster: React.FC<CoverPosterProps> = ({
     }
 
     return (
-      <Img
+      <SafeImg
         src={resolvedHeroSrc}
+        fallback={<FallbackMotifSvg motif="bust" />}
         style={{
           maxWidth: targetW,
           maxHeight: targetH,

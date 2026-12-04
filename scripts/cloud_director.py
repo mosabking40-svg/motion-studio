@@ -2104,6 +2104,13 @@ def write_remotion_props(
     out_props_path: Path,
     episode_id: str = "",
 ) -> None:
+    try:
+        from media_fetcher import verify_and_sanitize_script_assets  # type: ignore
+
+        verify_and_sanitize_script_assets(script_path, episode_id=episode_id or slug)
+    except Exception as exc:
+        print(f"[cloud-director] Pre-render disk verify note: {exc}", flush=True)
+
     script = json.loads(script_path.read_text(encoding="utf-8"))
     timings = json.loads(timings_path.read_text(encoding="utf-8")) if timings_path.is_file() else {}
     theme = str(script.get("theme") or "power").strip().lower()

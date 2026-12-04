@@ -1,8 +1,9 @@
-import React, { useId } from "react";
-import { Img, interpolate, spring, staticFile, useCurrentFrame, useVideoConfig } from "remotion";
+import React, { useId, useState } from "react";
+import { interpolate, spring, useCurrentFrame, useVideoConfig } from "remotion";
 import { BRAND_CONFIG } from "../../config/brand";
 import { ARABIC_FONT_FAMILIES } from "./ArabicKineticText";
 import { RoughAnnotation } from "./RoughAnnotation";
+import { SafeImg, resolvePublicStaticFile } from "./SafeImg";
 import { useTheme } from "./ThemeContext";
 import type { RoughAnnotationType } from "./types";
 
@@ -116,15 +117,7 @@ const SHADOW_MAP: Record<NonNullable<PaperCutoutProps["shadowDepth"]>, string> =
 };
 
 export const resolveAssetSrc = (src: string): string => {
-  if (
-    src.startsWith("http://") ||
-    src.startsWith("https://") ||
-    src.startsWith("data:") ||
-    src.startsWith("/")
-  ) {
-    return src;
-  }
-  return staticFile(src);
+  return resolvePublicStaticFile(src) ?? "";
 };
 
 export const FallbackMotifSvg: React.FC<{ motif?: string }> = ({ motif = "bust" }) => {
@@ -247,12 +240,20 @@ export const BookCoverFrame: React.FC<{
   const breathY = Math.sin(timeSec * 1.9) * 5.0 * enter;
   const breathTilt = Math.cos(timeSec * 1.4) * 1.2 * enter;
 
-  const resolvedRealCover = bookCoverSrc ? resolveAssetSrc(bookCoverSrc) : undefined;
-  const resolvedFallback = !resolvedRealCover && fallbackCutoutSrc ? resolveAssetSrc(fallbackCutoutSrc) : undefined;
+  const [failedCoverSrc, setFailedCoverSrc] = useState<string | null>(null);
+
+  const verifiedRealCover = bookCoverSrc ? resolvePublicStaticFile(bookCoverSrc) : undefined;
+  const showRealCover = Boolean(
+    bookCoverSrc && verifiedRealCover && failedCoverSrc !== bookCoverSrc,
+  );
+  const resolvedFallback =
+    !showRealCover && fallbackCutoutSrc && resolvePublicStaticFile(fallbackCutoutSrc)
+      ? fallbackCutoutSrc
+      : undefined;
 
   // If no real cover image was fetched AND an existing engraving cutout asset exists (legacy episodes),
   // render it crisp inside our paper-lit frame
-  if (!resolvedRealCover && resolvedFallback) {
+  if (!showRealCover && resolvedFallback) {
     return (
       <div
         style={{
@@ -328,11 +329,12 @@ export const BookCoverFrame: React.FC<{
           overflow: "hidden",
         }}
       >
-        {resolvedRealCover ? (
+        {showRealCover ? (
           /* Real full-color book cover — zero heavy grayscale */
-          <Img
-            src={resolvedRealCover}
+          <SafeImg
+            src={bookCoverSrc}
             alt={bookTitle}
+            onImageFail={() => setFailedCoverSrc(bookCoverSrc ?? null)}
             style={{
               width: "100%",
               height: "100%",
@@ -466,11 +468,18 @@ export const PaperCutout: React.FC<PaperCutoutProps> = ({
   const filterId = useId().replace(/:/g, "");
 
   const isRealMediaPath = Boolean(
-    src && (src.startsWith("media/") || src.includes("/media/") || src.endsWith(".jpg") || src.endsWith(".jpeg")),
+    src &&
+      (src.startsWith("media/") ||
+        src.includes("/media/") ||
+        src.endsWith(".jpg") ||
+        src.endsWith(".jpeg") ||
+        src.endsWith(".webp") ||
+        /-media\.|-side[ab]\.|cover-a-hero\.|book-cover\./i.test(src)),
   );
   const resolvedVariant: CutoutVisualVariant =
     variant ?? (isRealMediaPath ? "documentary" : "engraving");
-  const isDocumentaryPhoto = resolvedVariant === "documentary" && Boolean(src);
+  const isDocumentaryPhoto =
+    resolvedVariant === "documentary" && Boolean(src && resolvePublicStaticFile(src));
 
   const step = BRAND_CONFIG.canvas.stopMotionStep;
   const steppedFrame = Math.floor(frame / step) * step;
@@ -598,9 +607,14 @@ export const PaperCutout: React.FC<PaperCutoutProps> = ({
               maskImage: maskCss,
             }}
           >
-            <Img
-              src={resolveAssetSrc(src!)}
+            <SafeImg
+              src={src}
               alt={alt}
+              fallback={
+                <div style={{ width: "100%", height: "100%", padding: 24, boxSizing: "border-box" }}>
+                  <FallbackMotifSvg motif={motif} />
+                </div>
+              }
               style={{
                 width: "100%",
                 height: "100%",
@@ -720,9 +734,21 @@ export const PaperCutout: React.FC<PaperCutoutProps> = ({
         }}
       >
         {src ? (
-          <Img
-            src={resolveAssetSrc(src)}
+          <SafeImg
+            src={src}
             alt={alt}
+            fallback={
+              <div
+                style={{
+                  width: Math.min(slotMaxW, 380),
+                  height: Math.min(slotMaxH, 380),
+                  WebkitMaskImage: maskCss,
+                  maskImage: maskCss,
+                }}
+              >
+                <FallbackMotifSvg motif={motif} />
+              </div>
+            }
             style={{
               display: "block",
               width: isCoverFill ? "100%" : "auto",

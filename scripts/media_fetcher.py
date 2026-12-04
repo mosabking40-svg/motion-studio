@@ -7,8 +7,10 @@ Athar Studio Zero-Cost Real Media & Book Cover Fetcher (Deduplicated, Local-Cach
   Wikimedia Commons + Openverse (+ optional Pexels API boost when PEXELS_API_KEY is set).
 - Validates HTTP 200, image integrity (Pillow / imghdr + header dimensions), and min width >= 220px.
 - Enforces strict intra-episode URL + SHA-256 deduplication AND cross-episode history cache.
-- Downloads & optimizes assets into `public/media/<episode_id>/` and records relative
-  paths (ready for Remotion `staticFile(...)`) inside `script.json`.
+- Downloads & optimizes assets into unified `public/assets/<slug>/` (plus `episodes/<book_slug>/<episode_id>/media/`)
+  and overwrites LLM-invented filenames with exact verified paths inside `script.json`.
+- Provides strict pre-render disk verification (`verify_and_sanitize_script_assets` / `--verify-only`) so
+  missing or corrupted paths fall back cleanly to `null` before Remotion ever runs.
 """
 
 import argparse
@@ -718,6 +720,184 @@ def derive_query_from_scene(scene: Dict[str, Any]) -> str:
     return ""
 
 
+def _has_valid_magic_bytes(raw: bytes, expected_kind: str = "image") -> bool:
+    if not raw or len(raw) < 64:
+        return False
+    if expected_kind == "audio":
+        return (
+            (raw.startswith(b"RIFF") and raw[8:12] == b"WAVE")
+            or raw.startswith(b"ID3")
+            or (len(raw) >= 2 and raw[0] == 0xFF and (raw[1] & 0xE0) == 0xE0)
+            or raw.startswith(b"OggS")
+            or raw[4:8] == b"ftyp"
+        )
+    if (
+        raw.startswith(b"\x89PNG\r\n\x1a\n")
+        or raw.startswith(b"\xff\xd8")
+        or (raw[:4] == b"RIFF" and raw[8:12] == b"WEBP")
+        or raw[:6] in (b"GIF87a", b"GIF89a")
+    ):
+        return True
+    head = raw[:512].lstrip().lower()
+    return head.startswith(b"<svg") or (b"<svg" in head and b"xmlns" in head)
+
+
+def is_valid_public_file(rel_path: Any, expected_kind: str = "image") -> Optional[str]:
+    """
+    Validates that `rel_path` points to a real, non-empty, uncorrupted file inside `public/`.
+    Returns normalized relative path string (e.g. `assets/<slug>/foo.jpg`) or None.
+    """
+    if not isinstance(rel_path, str):
+        return None
+    cleaned = rel_path.strip().replace("\\", "/").lstrip("/")
+    if not cleaned or ".." in Path(cleaned).parts:
+        return None
+    if cleaned.startswith(("http://", "https://", "data:")):
+        return None
+
+    disk_path = Path("public") / cleaned
+    if not disk_path.is_file():
+        return None
+    try:
+        if disk_path.stat().st_size <= 128:
+            return None
+        raw = disk_path.read_bytes()
+    except Exception:
+        return None
+
+    if expected_kind == "image" and HAS_PIL and Image is not None and disk_path.suffix.lower() != ".svg":
+        try:
+            with Image.open(io.BytesIO(raw)) as probe:
+                probe.verify()
+            return cleaned
+        except Exception:
+            return None
+
+    return cleaned if _has_valid_magic_bytes(raw, expected_kind=expected_kind) else None
+
+
+def _adopt_existing_or_remote_image(
+    source_val: Any,
+    asset_dir: Path,
+    ws_media_dir: Path,
+    slug: str,
+    file_stem: str,
+    used_urls: Set[str],
+    used_hashes: Set[str],
+    max_axis: int = 1280,
+) -> Optional[str]:
+    """
+    Resolves either an HTTPS/data URL (downloading & optimizing it locally) OR an existing
+    verified file inside `public/` (copying legacy `media/` assets cleanly into `public/assets/<slug>/`),
+    returning normalized `assets/<slug>/<filename>` or None.
+    """
+    if not isinstance(source_val, str) or not source_val.strip():
+        return None
+    val = source_val.strip()
+
+    if val.startswith(("http://", "https://", "data:image/")):
+        ov_res = save_user_override_image(
+            val,
+            asset_dir,
+            ws_media_dir,
+            file_stem,
+            used_urls,
+            used_hashes,
+            max_axis=max_axis,
+        )
+        if ov_res:
+            saved_path, _lbl, _sha = ov_res
+            return f"assets/{slug}/{saved_path.name}"
+        return None
+
+    verified = is_valid_public_file(val, expected_kind="image")
+    if not verified:
+        # Also allow bare filename inside asset_dir
+        if "/" not in val:
+            verified = is_valid_public_file(f"assets/{slug}/{val}", expected_kind="image")
+    if not verified:
+        return None
+
+    src_disk = Path("public") / verified
+    target_prefix = f"assets/{slug}/"
+    if verified.startswith(target_prefix):
+        try:
+            shutil.copy2(src_disk, ws_media_dir / src_disk.name)
+        except Exception:
+            pass
+        return verified
+
+    # Migrate legacy `media/<folder_id>/...` into unified `public/assets/<slug>/`
+    dest_path = asset_dir / src_disk.name
+    try:
+        shutil.copy2(src_disk, dest_path)
+        shutil.copy2(dest_path, ws_media_dir / dest_path.name)
+        return f"assets/{slug}/{dest_path.name}"
+    except Exception:
+        return None
+
+
+def _sync_scene_image_fields(sc: Dict[str, Any], rel_path: Optional[str], is_real_photo: bool = True, motif: str = "bust") -> None:
+    """
+    Explicitly writes the exact verified disk-relative path across ALL scene image fields,
+    overwriting any LLM-hallucinated filenames (`assets[].filename`, `image`, `cutout`, etc.).
+    If `rel_path` is None, sets missing references cleanly to None so Remotion uses fallbacks.
+    """
+    sc["mediaPath"] = rel_path
+    for alias_key in ("image", "cutout", "image_asset_path", "asset"):
+        if alias_key in sc:
+            if isinstance(sc[alias_key], dict):
+                sc[alias_key]["localPath"] = rel_path
+                sc[alias_key]["filename"] = Path(rel_path).name if rel_path else None
+            else:
+                sc[alias_key] = rel_path
+
+    raw_assets = sc.get("assets")
+    if not rel_path:
+        if isinstance(raw_assets, list):
+            for asset in raw_assets:
+                if isinstance(asset, dict):
+                    asset["localPath"] = None
+                    asset["filename"] = None
+        return
+
+    fname = Path(rel_path).name
+    if isinstance(raw_assets, list) and raw_assets and isinstance(raw_assets[0], dict):
+        primary = dict(raw_assets[0])
+        primary["localPath"] = rel_path
+        primary["filename"] = fname
+        if is_real_photo:
+            primary["isRealPhoto"] = True
+        kept: List[Dict[str, Any]] = [primary]
+        # Keep secondary cutout/backdrop assets ONLY if they already point to verified local files
+        for extra in raw_assets[1:]:
+            if not isinstance(extra, dict):
+                continue
+            ex_local = extra.get("localPath") or (
+                f"assets/{Path(rel_path).parts[1]}/{extra.get('filename')}"
+                if len(Path(rel_path).parts) >= 2 and extra.get("filename")
+                else ""
+            )
+            verified_ex = is_valid_public_file(ex_local, expected_kind="image")
+            if verified_ex:
+                ex_copy = dict(extra)
+                ex_copy["localPath"] = verified_ex
+                ex_copy["filename"] = Path(verified_ex).name
+                kept.append(ex_copy)
+        sc["assets"] = kept
+    else:
+        sc["assets"] = [
+            {
+                "id": f"{str(sc.get('id') or 'scene').lower()}-media",
+                "filename": fname,
+                "localPath": rel_path,
+                "type": "cutout",
+                "motif": motif,
+                **({"isRealPhoto": True} if is_real_photo else {}),
+            }
+        ]
+
+
 def fetch_media_for_script(
     script_path: Path,
     episode_id: str = "",
@@ -730,8 +910,9 @@ def fetch_media_for_script(
     slug = str(script.get("slug") or script_path.parent.name).strip()
     folder_id = re.sub(r"[^a-zA-Z0-9._-]+", "-", (episode_id or slug).strip()).strip("-") or slug
 
-    media_dir = Path("public") / "media" / folder_id
-    media_dir.mkdir(parents=True, exist_ok=True)
+    # Unified public asset directory under `public/assets/<slug>/`
+    asset_dir = Path("public") / "assets" / slug
+    asset_dir.mkdir(parents=True, exist_ok=True)
     book_slug = derive_book_slug(script)
     ws_paths = get_episode_workspace(book_slug, folder_id, create=True)
     ws_media_dir = ws_paths["media_dir"]
@@ -749,51 +930,64 @@ def fetch_media_for_script(
         "slug": slug,
         "episodeId": folder_id,
         "bookSlug": book_slug,
+        "assetDir": f"assets/{slug}",
         "bookCover": None,
         "coverAHero": None,
         "scenes": {},
     }
 
-    # 1. Real Book Cover (user swap/upload override first -> Google Books -> Open Library -> Wikimedia)
+    # 1. Real Book Cover (user swap/upload override first -> cached local -> Google Books -> Open Library -> Wikimedia)
     title_ar, title_en, author_en = extract_book_metadata(script)
-    existing_book = str(script.get("bookCoverPath") or "").strip()
+    existing_book = script.get("bookCoverPath") or script.get("book_cover")
     user_book_override = str(script.get("customBookCoverUrl") or "").strip()
+
+    resolved_book_rel: Optional[str] = None
     if user_book_override:
-        ov_res = save_user_override_image(
+        resolved_book_rel = _adopt_existing_or_remote_image(
             user_book_override,
-            media_dir,
+            asset_dir,
             ws_media_dir,
+            slug,
             "book-cover",
             used_urls,
             used_hashes,
             max_axis=960,
         )
-        if ov_res:
-            saved_path, src_label, sha = ov_res
-            rel_path = f"media/{folder_id}/{saved_path.name}"
-            script["bookCoverPath"] = rel_path
-            new_hashes.append(sha)
-            report["bookCover"] = {"path": rel_path, "source": "user-swap", "url": src_label}
-            print(f"[media-fetcher] User-selected book cover -> {rel_path}", flush=True)
+        if resolved_book_rel:
+            report["bookCover"] = {"path": resolved_book_rel, "source": "user-swap", "url": user_book_override[:120]}
+            print(f"[media-fetcher] User-selected book cover -> {resolved_book_rel}", flush=True)
 
-    if not report["bookCover"]:
-        if not force and existing_book and (Path("public") / existing_book).is_file():
-            shutil.copy2(Path("public") / existing_book, ws_media_dir / Path(existing_book).name)
-            report["bookCover"] = {"path": existing_book, "source": "cached"}
-        elif title_ar or title_en:
-            book_res = fetch_book_cover(
-                title_ar, title_en, author_en, media_dir, used_urls, used_hashes, history_hashes
-            )
-            if book_res:
-                saved_path, src_name, src_url, sha = book_res
-                shutil.copy2(saved_path, ws_media_dir / saved_path.name)
-                rel_path = f"media/{folder_id}/{saved_path.name}"
-                script["bookCoverPath"] = rel_path
-                new_hashes.append(sha)
-                report["bookCover"] = {"path": rel_path, "source": src_name, "url": src_url}
-                print(f"[media-fetcher] Book cover ({src_name}) -> {rel_path}", flush=True)
-            else:
-                print("[media-fetcher] No valid book cover found; will use typographic book card fallback.", flush=True)
+    if not resolved_book_rel and not force and existing_book:
+        resolved_book_rel = _adopt_existing_or_remote_image(
+            existing_book,
+            asset_dir,
+            ws_media_dir,
+            slug,
+            "book-cover",
+            used_urls,
+            used_hashes,
+            max_axis=960,
+        )
+        if resolved_book_rel:
+            report["bookCover"] = {"path": resolved_book_rel, "source": "cached-or-url"}
+
+    if not resolved_book_rel and (title_ar or title_en):
+        book_res = fetch_book_cover(
+            title_ar, title_en, author_en, asset_dir, used_urls, used_hashes, history_hashes
+        )
+        if book_res:
+            saved_path, src_name, src_url, sha = book_res
+            shutil.copy2(saved_path, ws_media_dir / saved_path.name)
+            resolved_book_rel = f"assets/{slug}/{saved_path.name}"
+            new_hashes.append(sha)
+            report["bookCover"] = {"path": resolved_book_rel, "source": src_name, "url": src_url}
+            print(f"[media-fetcher] Book cover ({src_name}) -> {resolved_book_rel}", flush=True)
+        else:
+            print("[media-fetcher] No valid book cover found; will use styled typographic book card fallback.", flush=True)
+
+    script["bookCoverPath"] = resolved_book_rel
+    if "book_cover" in script:
+        script["book_cover"] = resolved_book_rel
 
     # 2. Contextual Scene Images & Comparison Cutouts
     first_scene_hero_rel: Optional[str] = None
@@ -803,37 +997,49 @@ def fetch_media_for_script(
         scene_id = str(sc.get("id") or f"Scene{idx + 1:02d}")
         arch = str(sc.get("archetype") or sc.get("type") or "").lower()
         tpl = str(sc.get("template") or "").lower()
+        is_book_scene = arch in ("book-card", "bookcardscene") or tpl == "book_reveal"
 
-        if arch in ("book-card", "bookcardscene") and script.get("bookCoverPath"):
-            sc["bookCoverPath"] = script["bookCoverPath"]
-            report["scenes"][scene_id] = {"bookCoverPath": script["bookCoverPath"]}
-            continue
-
-        # Honor explicit pre-render user photo upload / 1-click swap choice first
+        # Honor explicit pre-render user photo upload / 1-click swap choice (even on book-card)
         scene_override = str(sc.get("customMediaDataUrl") or sc.get("selectedMediaUrl") or "").strip()
         if scene_override:
-            ov_res = save_user_override_image(
+            ov_rel = _adopt_existing_or_remote_image(
                 scene_override,
-                media_dir,
+                asset_dir,
                 ws_media_dir,
+                slug,
                 f"{scene_id.lower()}-media",
                 used_urls,
                 used_hashes,
                 max_axis=1280,
             )
-            if ov_res:
-                saved_path, prov_url, sha = ov_res
-                rel = f"media/{folder_id}/{saved_path.name}"
-                sc["mediaPath"] = rel
-                if isinstance(sc.get("assets"), list) and sc["assets"] and isinstance(sc["assets"][0], dict):
-                    sc["assets"][0]["localPath"] = rel
-                    sc["assets"][0]["isRealPhoto"] = True
-                new_hashes.append(sha)
-                if first_scene_hero_rel is None:
-                    first_scene_hero_rel = rel
-                report["scenes"].setdefault(scene_id, {})["mediaPath"] = rel
-                print(f"[media-fetcher] {scene_id} (user-override) -> {rel}", flush=True)
+            if ov_rel:
+                if is_book_scene:
+                    sc["bookCoverPath"] = ov_rel
+                    if not script.get("bookCoverPath"):
+                        script["bookCoverPath"] = ov_rel
+                _sync_scene_image_fields(sc, ov_rel, is_real_photo=True)
+                if first_scene_hero_rel is None and not is_book_scene:
+                    first_scene_hero_rel = ov_rel
+                report["scenes"].setdefault(scene_id, {})["mediaPath"] = ov_rel
+                print(f"[media-fetcher] {scene_id} (user-override) -> {ov_rel}", flush=True)
                 continue
+
+        if is_book_scene:
+            if resolved_book_rel:
+                sc["bookCoverPath"] = resolved_book_rel
+                if "book_cover" in sc:
+                    sc["book_cover"] = resolved_book_rel
+                _sync_scene_image_fields(sc, resolved_book_rel, is_real_photo=True, motif="book")
+                report["scenes"][scene_id] = {"bookCoverPath": resolved_book_rel}
+            else:
+                # Overwrite any hallucinated LLM filename so BookCardScene cleanly shows the 3D Arabic book card
+                sc["bookCoverPath"] = None
+                if "book_cover" in sc:
+                    sc["book_cover"] = None
+                _sync_scene_image_fields(sc, None)
+                sc["assets"] = []
+                report["scenes"][scene_id] = {"bookCoverPath": None, "fallback": "typographic-book-card"}
+            continue
 
         # Comparison split-screen dual queries (sideA / sideB)
         comp = sc.get("comparisonData")
@@ -844,13 +1050,24 @@ def fetch_media_for_script(
             ):
                 q_side = str(comp.get(query_key) or "").strip()
                 existing_side = str(comp.get(path_key) or "").strip()
-                if not force and existing_side and (Path("public") / existing_side).is_file():
-                    shutil.copy2(Path("public") / existing_side, ws_media_dir / Path(existing_side).name)
+                adopted_side = None if force else _adopt_existing_or_remote_image(
+                    existing_side,
+                    asset_dir,
+                    ws_media_dir,
+                    slug,
+                    f"{scene_id.lower()}-{side_key.lower()}",
+                    used_urls,
+                    used_hashes,
+                    max_axis=1280,
+                )
+                if adopted_side:
+                    comp[path_key] = adopted_side
+                    report["scenes"].setdefault(scene_id, {})[path_key] = adopted_side
                     continue
                 if q_side:
                     res = fetch_contextual_image(
                         q_side,
-                        media_dir,
+                        asset_dir,
                         f"{scene_id.lower()}-{side_key.lower()}",
                         used_urls,
                         used_hashes,
@@ -860,64 +1077,96 @@ def fetch_media_for_script(
                     if res:
                         saved_path, prov, src_url, sha = res
                         shutil.copy2(saved_path, ws_media_dir / saved_path.name)
-                        rel = f"media/{folder_id}/{saved_path.name}"
+                        rel = f"assets/{slug}/{saved_path.name}"
                         comp[path_key] = rel
                         new_hashes.append(sha)
                         report["scenes"].setdefault(scene_id, {})[path_key] = rel
                         print(f"[media-fetcher] {scene_id} {side_key} ({prov}) -> {rel}", flush=True)
+                    else:
+                        comp[path_key] = None
+                else:
+                    comp[path_key] = None
 
         if arch in ("signature-outro", "signatureoutroscene") and not sc.get("visual_search_query_en"):
+            _sync_scene_image_fields(sc, None)
+            sc["assets"] = []
             continue
 
-        existing_scene_media = str(sc.get("mediaPath") or "").strip()
-        if not force and existing_scene_media and (Path("public") / existing_scene_media).is_file():
-            shutil.copy2(Path("public") / existing_scene_media, ws_media_dir / Path(existing_scene_media).name)
-            if first_scene_hero_rel is None:
-                first_scene_hero_rel = existing_scene_media
-            report["scenes"].setdefault(scene_id, {})["mediaPath"] = existing_scene_media
-            continue
+        existing_scene_media = (
+            sc.get("mediaPath")
+            or sc.get("image_asset_path")
+            or sc.get("image")
+            or sc.get("cutout")
+            or ""
+        )
+        if not force and existing_scene_media:
+            adopted_scene = _adopt_existing_or_remote_image(
+                existing_scene_media,
+                asset_dir,
+                ws_media_dir,
+                slug,
+                f"{scene_id.lower()}-media",
+                used_urls,
+                used_hashes,
+                max_axis=1280,
+            )
+            if adopted_scene:
+                _sync_scene_image_fields(sc, adopted_scene, is_real_photo=True)
+                if first_scene_hero_rel is None:
+                    first_scene_hero_rel = adopted_scene
+                report["scenes"].setdefault(scene_id, {})["mediaPath"] = adopted_scene
+                continue
 
         query = derive_query_from_scene(sc)
-        if not query:
-            continue
+        if query:
+            res = fetch_contextual_image(
+                query,
+                asset_dir,
+                f"{scene_id.lower()}-media",
+                used_urls,
+                used_hashes,
+                history_hashes,
+                pexels_api_key,
+            )
+            if res:
+                saved_path, prov, src_url, sha = res
+                shutil.copy2(saved_path, ws_media_dir / saved_path.name)
+                rel = f"assets/{slug}/{saved_path.name}"
+                _sync_scene_image_fields(sc, rel, is_real_photo=True)
+                new_hashes.append(sha)
+                if first_scene_hero_rel is None:
+                    first_scene_hero_rel = rel
+                report["scenes"].setdefault(scene_id, {})["mediaPath"] = rel
+                print(f"[media-fetcher] {scene_id} ({prov}) '{query}' -> {rel}", flush=True)
+                continue
 
-        res = fetch_contextual_image(
-            query,
-            media_dir,
-            f"{scene_id.lower()}-media",
-            used_urls,
-            used_hashes,
-            history_hashes,
-            pexels_api_key,
-        )
-        if res:
-            saved_path, prov, src_url, sha = res
-            shutil.copy2(saved_path, ws_media_dir / saved_path.name)
-            rel = f"media/{folder_id}/{saved_path.name}"
-            sc["mediaPath"] = rel
-            if isinstance(sc.get("assets"), list) and sc["assets"]:
-                if isinstance(sc["assets"][0], dict):
-                    sc["assets"][0]["localPath"] = rel
-                    sc["assets"][0]["isRealPhoto"] = True
-            new_hashes.append(sha)
-            if first_scene_hero_rel is None:
-                first_scene_hero_rel = rel
-            report["scenes"].setdefault(scene_id, {})["mediaPath"] = rel
-            print(f"[media-fetcher] {scene_id} ({prov}) '{query}' -> {rel}", flush=True)
-        else:
-            print(f"[media-fetcher] {scene_id}: no remote match for '{query}'; fallback preserved.", flush=True)
+        print(f"[media-fetcher] {scene_id}: no remote match for '{query}'; clearing unverified asset filenames.", flush=True)
+        # Do NOT preserve hallucinated non-existent filenames; generate_scene_assets.py / FallbackMotifSvg will handle safely
+        _sync_scene_image_fields(sc, None)
 
     # 3. Cover A Hero Image (dramatic portrait/cutout)
-    existing_cover_a = str(script.get("coverAHeroPath") or "").strip()
-    if not force and existing_cover_a and (Path("public") / existing_cover_a).is_file():
-        shutil.copy2(Path("public") / existing_cover_a, ws_media_dir / Path(existing_cover_a).name)
-        report["coverAHero"] = {"path": existing_cover_a, "source": "cached"}
+    existing_cover_a = script.get("coverAHeroPath") or ""
+    adopted_cover_a = None if force else _adopt_existing_or_remote_image(
+        existing_cover_a,
+        asset_dir,
+        ws_media_dir,
+        slug,
+        "cover-a-hero",
+        used_urls,
+        used_hashes,
+        max_axis=1280,
+    )
+    if adopted_cover_a:
+        script["coverAHeroPath"] = adopted_cover_a
+        script["coverAsset"] = Path(adopted_cover_a).name
+        report["coverAHero"] = {"path": adopted_cover_a, "source": "cached-or-url"}
     else:
+        resolved_cover_a: Optional[str] = None
         cover_q = str(script.get("cover_search_query_en") or "").strip()
         if cover_q:
             res = fetch_contextual_image(
                 cover_q,
-                media_dir,
+                asset_dir,
                 "cover-a-hero",
                 used_urls,
                 used_hashes,
@@ -927,38 +1176,243 @@ def fetch_media_for_script(
             if res:
                 saved_path, prov, src_url, sha = res
                 shutil.copy2(saved_path, ws_media_dir / saved_path.name)
-                rel = f"media/{folder_id}/{saved_path.name}"
-                script["coverAHeroPath"] = rel
+                resolved_cover_a = f"assets/{slug}/{saved_path.name}"
                 new_hashes.append(sha)
-                report["coverAHero"] = {"path": rel, "source": prov, "url": src_url}
-                print(f"[media-fetcher] Cover A hero ({prov}) -> {rel}", flush=True)
-        if not script.get("coverAHeroPath") and first_scene_hero_rel:
-            script["coverAHeroPath"] = first_scene_hero_rel
+                report["coverAHero"] = {"path": resolved_cover_a, "source": prov, "url": src_url}
+                print(f"[media-fetcher] Cover A hero ({prov}) -> {resolved_cover_a}", flush=True)
+        if not resolved_cover_a and first_scene_hero_rel:
+            resolved_cover_a = first_scene_hero_rel
             report["coverAHero"] = {"path": first_scene_hero_rel, "source": "scene01-reuse-cover"}
+        script["coverAHeroPath"] = resolved_cover_a
+        script["coverAsset"] = Path(resolved_cover_a).name if resolved_cover_a else None
 
     if new_hashes:
         save_history_hashes(history_path, history_list + new_hashes)
-
-    # Refresh isolated workspace manifest & timeline map with resolved media paths
-    write_episode_workspace(script, episode_id=folder_id)
 
     script_path.write_text(
         json.dumps(script, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
     )
+
+    verify_rep = verify_and_sanitize_script_assets(script_path, episode_id=folder_id)
+    report["verification"] = verify_rep
     return report
+
+
+def verify_and_sanitize_script_assets(
+    script_path: Path,
+    episode_id: str = "",
+) -> Dict[str, Any]:
+    """
+    Strict pre-render disk verifier:
+    - Scans `public/assets/<slug>/` (and any legacy `public/media/<id>/` folder).
+    - Validates every image/cover/cutout/sfx path in `script.json` with `os.path.isfile` + Pillow/magic bytes.
+    - Matches existing local files when possible, or resets missing/corrupted image fields cleanly to `null`
+      with a clear warning so Remotion renders fallbacks cleanly instead of crashing with HTTP 404.
+    """
+    if not script_path.is_file():
+        raise FileNotFoundError(f"Script not found: {script_path}")
+
+    script = json.loads(script_path.read_text(encoding="utf-8"))
+    slug = str(script.get("slug") or script_path.parent.name).strip()
+    folder_id = re.sub(r"[^a-zA-Z0-9._-]+", "-", (episode_id or slug).strip()).strip("-") or slug
+
+    asset_dir = Path("public") / "assets" / slug
+    disk_images: List[str] = []
+    for base_dir in (asset_dir, Path("public") / "media" / folder_id, Path("public") / "media" / slug):
+        if base_dir.is_dir():
+            for fp in sorted(base_dir.iterdir()):
+                if fp.is_file():
+                    rel = fp.relative_to(Path("public")).as_posix()
+                    if is_valid_public_file(rel, expected_kind="image"):
+                        if rel not in disk_images:
+                            disk_images.append(rel)
+
+    warnings: List[str] = []
+    verified_count = 0
+
+    def _find_disk_match(*prefixes: str) -> Optional[str]:
+        low_prefixes = [p.lower() for p in prefixes if p]
+        for pref in low_prefixes:
+            for rel in disk_images:
+                if Path(rel).name.lower().startswith(pref):
+                    return rel
+        return None
+
+    def _check_img_field(raw_val: Any, label: str, fallback_prefixes: Tuple[str, ...] = ()) -> Optional[str]:
+        nonlocal verified_count
+        if not raw_val:
+            return None
+        v = is_valid_public_file(raw_val, expected_kind="image")
+        if v:
+            verified_count += 1
+            return v
+        # Allow matching bare cover filename in asset_dir
+        if isinstance(raw_val, str) and "/" not in raw_val.strip():
+            v2 = is_valid_public_file(f"assets/{slug}/{raw_val.strip()}", expected_kind="image")
+            if v2:
+                verified_count += 1
+                return v2
+        matched = _find_disk_match(*fallback_prefixes)
+        if matched:
+            warnings.append(f"{label}: replaced missing '{raw_val}' with verified '{matched}'")
+            verified_count += 1
+            return matched
+        warnings.append(f"{label}: missing/invalid '{raw_val}' -> set to null")
+        return None
+
+    # Top-level cover & hero checks
+    verified_book = _check_img_field(
+        script.get("bookCoverPath") or script.get("book_cover"),
+        "script.bookCoverPath",
+        ("book-cover",),
+    )
+    script["bookCoverPath"] = verified_book
+    if "book_cover" in script:
+        script["book_cover"] = verified_book
+
+    verified_cover_hero = _check_img_field(
+        script.get("coverAHeroPath"),
+        "script.coverAHeroPath",
+        ("cover-a-hero", "scene01-media", "scene01"),
+    )
+    script["coverAHeroPath"] = verified_cover_hero
+
+    cover_asset_raw = script.get("coverAsset")
+    if isinstance(cover_asset_raw, str) and cover_asset_raw.strip():
+        candidate_ca = cover_asset_raw if "/" in cover_asset_raw else f"assets/{slug}/{cover_asset_raw.strip()}"
+        verified_ca = is_valid_public_file(candidate_ca, expected_kind="image")
+        if verified_ca and verified_ca.startswith(f"assets/{slug}/"):
+            script["coverAsset"] = Path(verified_ca).name
+            verified_count += 1
+        elif verified_cover_hero and verified_cover_hero.startswith(f"assets/{slug}/"):
+            script["coverAsset"] = Path(verified_cover_hero).name
+        else:
+            warnings.append(f"script.coverAsset: missing '{cover_asset_raw}' -> set to null")
+            script["coverAsset"] = None
+    elif verified_cover_hero and verified_cover_hero.startswith(f"assets/{slug}/"):
+        script["coverAsset"] = Path(verified_cover_hero).name
+
+    # Per-scene image / cutout / comparison / book checks
+    for idx, sc in enumerate(script.get("scenes") or []):
+        if not isinstance(sc, dict):
+            continue
+        scene_id = str(sc.get("id") or f"Scene{idx + 1:02d}")
+        arch = str(sc.get("archetype") or sc.get("type") or "").lower()
+        tpl = str(sc.get("template") or "").lower()
+        is_book_scene = arch in ("book-card", "bookcardscene") or tpl == "book_reveal"
+
+        if "bookCoverPath" in sc or "book_cover" in sc or is_book_scene:
+            sc_book = _check_img_field(
+                sc.get("bookCoverPath") or sc.get("book_cover") or verified_book,
+                f"{scene_id}.bookCoverPath",
+                ("book-cover",),
+            )
+            sc["bookCoverPath"] = sc_book
+            if "book_cover" in sc:
+                sc["book_cover"] = sc_book
+
+        sc_media = _check_img_field(
+            sc.get("mediaPath") or sc.get("image") or sc.get("cutout") or sc.get("image_asset_path"),
+            f"{scene_id}.mediaPath",
+            (f"{scene_id.lower()}-media", f"{scene_id.lower()}-", "book-cover" if is_book_scene else ""),
+        )
+        if not sc_media and is_book_scene and verified_book:
+            sc_media = verified_book
+
+        # Inspect individual assets[] list for unbacked/hallucinated entries
+        if isinstance(sc.get("assets"), list):
+            clean_assets: List[Dict[str, Any]] = []
+            for a_idx, asset in enumerate(sc["assets"]):
+                if not isinstance(asset, dict):
+                    continue
+                cand_rel = asset.get("localPath") or (
+                    f"assets/{slug}/{asset.get('filename')}"
+                    if isinstance(asset.get("filename"), str) and asset.get("filename").strip()
+                    else None
+                )
+                valid_a = is_valid_public_file(cand_rel, expected_kind="image")
+                if not valid_a and a_idx == 0 and sc_media:
+                    valid_a = sc_media
+                if valid_a:
+                    a_copy = dict(asset)
+                    a_copy["localPath"] = valid_a
+                    a_copy["filename"] = Path(valid_a).name
+                    clean_assets.append(a_copy)
+                    if not sc_media and a_idx == 0:
+                        sc_media = valid_a
+                    verified_count += 1
+                else:
+                    if cand_rel:
+                        warnings.append(f"{scene_id}.assets[{a_idx}]: missing/invalid '{cand_rel}' -> cleared")
+            sc["assets"] = clean_assets
+
+        sc["mediaPath"] = sc_media
+        for alias_key in ("image", "cutout", "image_asset_path", "asset"):
+            if alias_key in sc:
+                if isinstance(sc[alias_key], dict):
+                    sc[alias_key]["localPath"] = sc_media
+                    sc[alias_key]["filename"] = Path(sc_media).name if sc_media else None
+                else:
+                    sc[alias_key] = sc_media
+
+        comp = sc.get("comparisonData")
+        if isinstance(comp, dict):
+            for path_key, side_tag in (("sideAMediaPath", "sidea"), ("sideBMediaPath", "sideb")):
+                if comp.get(path_key):
+                    comp[path_key] = _check_img_field(
+                        comp.get(path_key),
+                        f"{scene_id}.comparisonData.{path_key}",
+                        (f"{scene_id.lower()}-{side_tag}",),
+                    )
+
+    # Verify voice + core SFX presence
+    audio_warnings: List[str] = []
+    voice_rel = f"assets/{slug}/voice.mp3"
+    if not is_valid_public_file(voice_rel, expected_kind="audio"):
+        audio_warnings.append(f"voice: missing or empty '{voice_rel}'")
+    for req_sfx in ("sfx/athar_stamp.wav", "sfx/music-bed.mp3", "sfx/ambient-drone.mp3"):
+        if not is_valid_public_file(req_sfx, expected_kind="audio"):
+            audio_warnings.append(f"sfx: missing or empty '{req_sfx}'")
+
+    write_episode_workspace(script, episode_id=folder_id)
+    script_path.write_text(
+        json.dumps(script, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+    for w in warnings:
+        print(f"[media-verify] WARNING: {w}", flush=True)
+    for aw in audio_warnings:
+        print(f"[media-verify] AUDIO WARNING: {aw}", flush=True)
+    print(
+        f"[media-verify] Verified {verified_count} image refs on disk for '{slug}' (cleared={len(warnings)}, audio_warnings={len(audio_warnings)})",
+        flush=True,
+    )
+    return {
+        "slug": slug,
+        "verifiedImages": verified_count,
+        "clearedOrReplaced": len(warnings),
+        "warnings": warnings,
+        "audioWarnings": audio_warnings,
+    }
 
 
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Fetch real book covers & deduplicated scene media for Athar Studio")
     p.add_argument("--script", required=True, help="Path to src/videos/<slug>/script.json")
-    p.add_argument("--episode-id", default="", help="Episode ID or slug for public/media/<episode_id>/")
+    p.add_argument("--episode-id", default="", help="Episode ID or slug for factory workspace archival")
     p.add_argument("--force", action="store_true", help="Re-download even if local media files already exist")
+    p.add_argument("--verify-only", action="store_true", help="Only verify/sanitize all local public/ media refs on disk without remote fetching")
     return p.parse_args()
 
 
 def main() -> None:
     args = parse_args()
+    if args.verify_only:
+        report = verify_and_sanitize_script_assets(Path(args.script), episode_id=args.episode_id)
+        print(f"[media-verify] Summary: {json.dumps(report, ensure_ascii=False)}", flush=True)
+        return
     report = fetch_media_for_script(
         Path(args.script),
         episode_id=args.episode_id,

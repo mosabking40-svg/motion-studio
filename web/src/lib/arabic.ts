@@ -1,4 +1,9 @@
 const HEAVY_DIACRITICS_RE = /[\u064B-\u065F\u0670\u06D6-\u06ED\u0640]/g;
+const ANSI_ESCAPE_RE = new RegExp("\\u001B(?:[@-Z\\\\-_]|\\[[0-?]*[ -/]*[@-~])", "g");
+
+export function stripAnsiEscapeCodes(text: string): string {
+  return (text || "").replace(ANSI_ESCAPE_RE, "").replace(/\r/g, "");
+}
 
 export function stripHeavyDiacritics(text: string): string {
   return (text || "").replace(HEAVY_DIACRITICS_RE, "").replace(/\s+/g, " ").trim();
@@ -52,12 +57,13 @@ export function buildProxyDownloadUrl(
 }
 
 export function formatNetworkErrorAr(err: unknown, fallback: string): string {
-  const msg =
+  const rawMsg =
     err instanceof Error
       ? err.message
       : typeof err === "object" && err !== null && "message" in err
         ? String((err as { message?: unknown }).message || "")
         : String(err || "");
+  const msg = stripAnsiEscapeCodes(rawMsg);
 
   if (/failed to fetch|load failed|networkerror|fetch|invalid value/i.test(msg)) {
     return "تعذّر الاتصال بالسيرفر — تأكد من الإنترنت أو أوقف مانع الإعلانات/Brave Shields لهذا الموقع ثم أعد المحاولة";

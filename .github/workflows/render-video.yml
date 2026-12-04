@@ -400,6 +400,16 @@ jobs:
             fi
           } 2>&1 | tee -a /tmp/pipeline-error.log
 
+      - name: Verify all media, cover & SFX files on disk before render
+        run: |
+          set -o pipefail
+          {
+            SLUG="${{ steps.detect.outputs.slug }}"
+            EP_ARG="${{ inputs.episode_id }}"
+            if [ -z "$EP_ARG" ]; then EP_ARG="$SLUG"; fi
+            python scripts/media_fetcher.py --script "src/videos/${SLUG}/script.json" --episode-id "${EP_ARG}" --verify-only
+          } 2>&1 | tee -a /tmp/pipeline-error.log
+
       - name: Render final MP4 video & dual A/B cover stills
         run: |
           set -o pipefail

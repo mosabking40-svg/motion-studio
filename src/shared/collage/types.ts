@@ -100,8 +100,8 @@ export interface SceneAssetSpec {
   id: string;
   prompt: string;
   type: "cutout" | "backdrop";
-  filename?: string;
-  localPath?: string;
+  filename?: string | null;
+  localPath?: string | null;
   isRealPhoto?: boolean;
   isBookCover?: boolean;
   motif?: string;
@@ -114,12 +114,12 @@ export interface ComparisonData {
   sideAText?: string;
   sideAMotif?: string;
   sideAQueryEn?: string;
-  sideAMediaPath?: string;
+  sideAMediaPath?: string | null;
   sideBLabel: string;
   sideBText?: string;
   sideBMotif?: string;
   sideBQueryEn?: string;
-  sideBMediaPath?: string;
+  sideBMediaPath?: string | null;
 }
 
 export interface StatTimelineData {
@@ -208,8 +208,8 @@ export interface VideoSceneSpec {
   isChapterStart?: boolean;
   template?: SceneTemplateName | string;
   visual_search_query_en?: string;
-  mediaPath?: string;
-  bookCoverPath?: string;
+  mediaPath?: string | null;
+  bookCoverPath?: string | null;
   book_title_en?: string;
   author_en?: string;
   comparisonData?: ComparisonData;
@@ -282,15 +282,15 @@ export interface VideoScriptSpec {
   voiceRate?: string;
   voicePitch?: string;
   coverPrompt?: string;
-  coverAsset?: string;
-  coverAHeroPath?: string;
+  coverAsset?: string | null;
+  coverAHeroPath?: string | null;
   cover_search_query_en?: string;
   book_title_ar?: string;
   book_title_en?: string;
   author_ar?: string;
   author_en?: string;
   book_slug?: string;
-  bookCoverPath?: string;
+  bookCoverPath?: string | null;
   customBookCoverUrl?: string;
   file_number?: number;
   production_mode?: ProductionMode;

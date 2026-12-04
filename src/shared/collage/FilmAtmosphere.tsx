@@ -1,8 +1,9 @@
 import React from "react";
-import { AbsoluteFill, Img, staticFile, useCurrentFrame, useVideoConfig } from "remotion";
+import { AbsoluteFill, useCurrentFrame, useVideoConfig } from "remotion";
 import { BRAND_CONFIG } from "../../config/brand";
 import { ARABIC_FONT_FAMILIES } from "./ArabicKineticText";
 import { PAPER_GRAIN_PNG_DATA_URI } from "./paperGrain";
+import { SafeImg } from "./SafeImg";
 import { YOUTUBE_SAFE_ZONE } from "./SafeZoneBox";
 import { useTheme } from "./ThemeContext";
 
@@ -129,8 +130,8 @@ export const FilmAtmosphere: React.FC<FilmAtmosphereProps> = ({
           }}
         >
           {logoPath.trim() ? (
-            <Img
-              src={logoPath.startsWith("/") ? logoPath : staticFile(logoPath)}
+            <SafeImg
+              src={logoPath}
               style={{ width: 22, height: 22, borderRadius: "50%", objectFit: "cover" }}
             />
           ) : null}

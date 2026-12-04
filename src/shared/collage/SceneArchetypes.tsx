@@ -16,6 +16,7 @@ import { KineticAccent } from "./KineticAccent";
 import { PaperCutout } from "./PaperCutout";
 import type { CutoutAnnotationConfig } from "./PaperCutout";
 import { ParallaxStage } from "./ParallaxStage";
+import { resolvePublicStaticFile } from "./SafeImg";
 import { SafeZoneBox } from "./SafeZoneBox";
 import { useTheme } from "./ThemeContext";
 import {
@@ -82,14 +83,20 @@ export const resolveSceneAssetPaths = (
 
   const secondaryCutoutAsset = assets.filter((a) => a.type === "cutout")[1];
 
-  const toPublicPath = (asset?: SceneAssetSpec) => {
-    if (!asset) return undefined;
-    if (asset.localPath) return asset.localPath;
-    const file = asset.filename || `${asset.id}.png`;
-    return `assets/${slug}/${file}`;
+  const keepIfPresent = (pathVal?: string | null): string | undefined => {
+    if (!pathVal || typeof pathVal !== "string") return undefined;
+    return resolvePublicStaticFile(pathVal) ? pathVal : undefined;
   };
 
-  const heroCutout = scene.mediaPath || toPublicPath(heroCutoutAsset);
+  const toPublicPath = (asset?: SceneAssetSpec) => {
+    if (!asset || asset.localPath === null) return undefined;
+    const cand =
+      asset.localPath ||
+      (asset.filename ? `assets/${slug}/${asset.filename}` : undefined);
+    return keepIfPresent(cand);
+  };
+
+  const heroCutout = keepIfPresent(scene.mediaPath) || toPublicPath(heroCutoutAsset);
 
   const heroBottomFeather =
     heroCutoutAsset?.bottomFeather ??
@@ -106,7 +113,7 @@ export const resolveSceneAssetPaths = (
     secondaryCutout: toPublicPath(secondaryCutoutAsset),
     heroMotif: heroCutoutAsset?.motif ?? "bust",
     heroBottomFeather,
-    bookCoverPath: scene.bookCoverPath || episodeBookCoverPath,
+    bookCoverPath: keepIfPresent(scene.bookCoverPath) || keepIfPresent(episodeBookCoverPath),
   };
 };
 

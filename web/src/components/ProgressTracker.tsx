@@ -8,7 +8,7 @@ import {
   RotateCcw,
   Sparkles,
 } from "lucide-react";
-import { formatDurationAr } from "../lib/arabic";
+import { formatDurationAr, stripAnsiEscapeCodes } from "../lib/arabic";
 import type { Episode } from "../types";
 
 interface ProgressTrackerProps {
@@ -68,7 +68,7 @@ export const ProgressTracker: React.FC<ProgressTrackerProps> = ({
             dir="ltr"
             className="p-3.5 rounded-xl bg-[#0A0A0A] border border-[#B91C1C]/40 text-xs text-red-200/90 overflow-x-auto max-h-56 whitespace-pre-wrap leading-relaxed"
           >
-            {episode.error_log}
+            {stripAnsiEscapeCodes(episode.error_log)}
           </pre>
         ) : null}
 
