@@ -26,24 +26,26 @@ export const KineticAccent: React.FC<KineticAccentProps> = ({
   const palette = useTheme();
 
   const atProgress = spec.atProgress ?? 0.28;
-  const startFrame = Math.max(4, Math.round(atProgress * sceneDurationFrames));
+  const minStartF = Math.max(3, Math.round(0.13 * fps));
+  const leadSpringF = Math.round(0.2 * fps);
+  const startFrame = Math.max(minStartF, Math.round(atProgress * sceneDurationFrames));
   const enter = spring({
-    frame: Math.max(0, frame - startFrame + 6),
+    frame: Math.max(0, frame - startFrame + leadSpringF),
     fps,
-    config: { damping: 14, stiffness: 150 },
+    config: { damping: 14, stiffness: 160, mass: 0.75 },
   });
 
   if (enter <= 0.01) return null;
 
   const isLight = surface === "light";
-  const cardBg = isLight ? "rgba(20, 19, 17, 0.94)" : "rgba(20, 19, 17, 0.88)";
+  const cardBg = isLight ? "rgba(15, 14, 13, 0.94)" : "rgba(15, 14, 13, 0.88)";
   const gold = palette.gold;
   const parchment = palette.parchment;
 
   if (spec.type === "counter") {
     const fromVal = spec.from ?? 1;
     const toVal = spec.to ?? 37;
-    const rollFrames = Math.max(18, Math.round((spec.durationSec ?? 1.8) * fps));
+    const rollFrames = Math.max(Math.round(0.6 * fps), Math.round((spec.durationSec ?? 1.8) * fps));
     const rollProgress = interpolate(
       frame,
       [startFrame, startFrame + rollFrames],
@@ -57,7 +59,7 @@ export const KineticAccent: React.FC<KineticAccentProps> = ({
     const currentValue = Math.round(fromVal + (toVal - fromVal) * rollProgress);
     const settlePulse =
       rollProgress >= 0.96
-        ? 1 + Math.sin(Math.min(Math.PI, (frame - (startFrame + rollFrames)) * 0.35)) * 0.045
+        ? 1 + Math.sin(Math.min(Math.PI, ((frame - (startFrame + rollFrames)) / Math.max(1, fps)) * 10.5)) * 0.045
         : 1;
 
     return (

@@ -36,8 +36,9 @@ export async function onRequest(context) {
   const diag = ep.forensic_diagnosis || sj.forensic_diagnosis || {};
   const playbook = body.playbook || {};
   const coveredTitles = Array.isArray(body.coveredTitles) ? body.coveredTitles : [];
+  const channelHandle = String(body.channelHandle || "@.athar953").trim() || "@.athar953";
 
-  const prompt = `You are replicating a PROVEN VIRAL FORMULA for "أَثَر" (@athar.doc).
+  const prompt = `You are replicating a PROVEN VIRAL FORMULA for "أَثَر" (${channelHandle}).
 Generate **3 fresh, non-repeated Arabic episode concepts** ("استنساخ وصفة النجاح") that clone the exact psychological hook pattern, template rhythm, pacing, and ending question style of this winning episode — applied to NEW unrepeated books/laws/angles!
 
 WINNING DNA: ${JSON.stringify(dna)}

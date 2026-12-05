@@ -96,7 +96,13 @@ export async function onRequest(context) {
     });
   }
 
-  const action = body.action === "diagnose" ? "diagnose" : "extract";
+  const action =
+    body.action === "diagnose"
+      ? "diagnose"
+      : body.action === "batch_diagnose"
+        ? "batch_diagnose"
+        : "extract";
+  const channelHandle = String(body.channelHandle || "@.athar953").trim() || "@.athar953";
   const episode = body.episode || {};
   const platform = String(episode.platform || "tiktok");
 
@@ -143,6 +149,98 @@ Extract exact numeric metrics cleanly into STRICT JSON (use null when not visibl
       });
     }
 
+    if (action === "batch_diagnose") {
+      const items = Array.isArray(body.episodes) ? body.episodes.slice(0, 12) : [];
+      const diagnosedHistory = Array.isArray(body.diagnosedEpisodes) ? body.diagnosedEpisodes : [];
+      const diagnoses = [];
+      for (const item of items) {
+        const epObj = item.episode || {};
+        const sjItem = epObj.script_json || {};
+        const mObj = item.metrics || {};
+        const bPrompt = `You are the Lead Behavioral Video Analyst for "أَثَر" (${channelHandle}).
+Diagnose this synced episode from its real metrics cleanly into JSON:
+TITLE: ${epObj.title || sjItem.title || ""}
+DNA: ${JSON.stringify(epObj.episode_dna || sjItem.episode_dna || {})}
+TIMELINE: ${JSON.stringify((epObj.timeline_map || sjItem.timeline_map || []).slice(0, 8))}
+METRICS: ${JSON.stringify(mObj)}
+Output STRICT JSON:
+{
+  "performance_tier": "S | A | B | C",
+  "composite_score": 78,
+  "breakdown_scores": { "attention_grab": 80, "video_completion": 72, "saves_and_shares": 84, "debate_and_comments": 75 },
+  "drop_off_pinpoint": { "scene_index": 2, "timestamp_label": "00:05 - 00:10", "start_sec": 5.0, "end_sec": 10.0, "visual_headline": "...", "narration_excerpt": "...", "diagnosis": "..." },
+  "success_pinpoint": { "scene_indices": [1], "dominant_driver": "...", "highlight_quote": "...", "diagnosis": "..." },
+  "actionable_rules": ["..."],
+  "scene_verdicts": []
+}`;
+        try {
+          const diag = await callGeminiJson(geminiKey, [{ text: bPrompt }], 0.25);
+          diagnoses.push({ episode_id: epObj.id, diagnosis: diag });
+        } catch {
+          // skip failed item individually
+        }
+      }
+
+      const combined = [
+        ...diagnosedHistory.filter((d) => !diagnoses.some((x) => x.episode_id === d.id)),
+        ...diagnoses.map((d) => {
+          const src = items.find((i) => i.episode?.id === d.episode_id)?.episode || {};
+          const sjSrc = src.script_json || {};
+          return {
+            id: d.episode_id,
+            title: src.title || sjSrc.title || "",
+            platform: src.platform || "tiktok",
+            score: d.diagnosis?.composite_score || 60,
+            tier: d.diagnosis?.performance_tier || "B",
+            dna: src.episode_dna || sjSrc.episode_dna || {},
+            diagnosis: d.diagnosis,
+          };
+        }),
+      ].sort((a, b) => Number(b.score || 0) - Number(a.score || 0));
+
+      const top3 = combined.slice(0, 3);
+      const bottom2 = combined.filter((x) => !top3.includes(x)).reverse().slice(0, 2);
+      let playbook = null;
+      if (combined.length > 0) {
+        const pbPrompt = `Synthesize live Channel Playbook ("دستور القناة الحي") for ${channelHandle} contrasting TOP vs BOTTOM:
+TOP 3: ${JSON.stringify(top3)}
+BOTTOM 2: ${JSON.stringify(bottom2)}
+Output STRICT JSON:
+{
+  "winning_hooks": ["..."],
+  "winning_templates": ["comparison", "stat_timeline", "peak_quote"],
+  "winning_angles": ["..."],
+  "winning_debate_styles": ["..."],
+  "optimal_duration_sec": { "tiktok": 27, "youtube": 240 },
+  "drop_off_traps_to_avoid": ["..."]
+}`;
+        const synth = await callGeminiJson(geminiKey, [{ text: pbPrompt }], 0.25);
+        playbook = {
+          ...synth,
+          top_blueprints: top3.map((w) => ({
+            episode_id: w.id,
+            title: w.title,
+            composite_score: w.score,
+            hook_pattern: w.dna?.hook_pattern || "",
+            winning_formula: w.diagnosis?.success_pinpoint?.diagnosis || "",
+          })),
+          cautionary_examples: bottom2.map((c) => ({
+            episode_id: c.id,
+            title: c.title,
+            composite_score: c.score,
+            drop_off_reason: c.diagnosis?.drop_off_pinpoint?.diagnosis || "",
+          })),
+          diagnosed_count: combined.length,
+          updated_at: new Date().toISOString(),
+        };
+      }
+
+      return new Response(JSON.stringify({ ok: true, diagnoses, playbook }), {
+        status: 200,
+        headers: { "Content-Type": "application/json; charset=utf-8" },
+      });
+    }
+
     // action === "diagnose": Forensic Diagnosis + Live Playbook synthesis
     const sj = episode.script_json || {};
     const timeline = episode.timeline_map || sj.timeline_map || [];
@@ -151,7 +249,7 @@ Extract exact numeric metrics cleanly into STRICT JSON (use null when not visibl
     const metrics = body.metrics || {};
     const diagnosedHistory = Array.isArray(body.diagnosedEpisodes) ? body.diagnosedEpisodes : [];
 
-    const diagPrompt = `You are the Lead Behavioral Video Analyst for "أَثَر" (@athar.doc).
+    const diagPrompt = `You are the Lead Behavioral Video Analyst for "أَثَر" (${channelHandle}).
 Cross-reference measured audience analytics directly against EVERY rendered scene in timeline_map, episode_dna, and publish_kit.
 
 EPISODE DNA:

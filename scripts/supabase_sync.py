@@ -215,6 +215,11 @@ def cmd_update(args: argparse.Namespace) -> None:
             "tone_intensity",
             "cliffhanger_ref_file",
             "source_episode_id",
+            "jury_decision",
+            "auto_generated",
+            "user_prompt",
+            "platform",
+            "target_duration_sec",
         ):
             if meta.get(key) is not None:
                 optional_fields[key] = meta[key]
@@ -274,6 +279,8 @@ def cmd_save_shorts(args: argparse.Namespace) -> None:
             "tone_intensity",
             "cliffhanger_ref_file",
             "source_episode_id",
+            "jury_decision",
+            "auto_generated",
         ):
             if short.get(opt_k) is not None:
                 optional_fields[opt_k] = short[opt_k]
@@ -372,6 +379,11 @@ def cmd_upload(args: argparse.Namespace) -> None:
             supabase_url, service_key, f"{folder_prefix}/renders/cover_b.png", cover_b_path, ctype
         )
 
+    if isinstance(script_obj, dict):
+        jury = script_obj.get("jury_decision")
+        if isinstance(jury, dict) and str(jury.get("winning_cover_variant") or "").upper() == "B" and cover_b_url:
+            patch_payload["cover_url"] = cover_b_url
+
     if args.actual_duration_sec is not None:
         patch_payload["actual_duration_sec"] = args.actual_duration_sec
 
@@ -421,6 +433,8 @@ def cmd_upload(args: argparse.Namespace) -> None:
             "tone_intensity",
             "cliffhanger_ref_file",
             "source_episode_id",
+            "jury_decision",
+            "auto_generated",
         ):
             if script_obj.get(opt_k) is not None:
                 optional_fields[opt_k] = script_obj[opt_k]

@@ -1,9 +1,11 @@
 import React from "react";
 import { AbsoluteFill, interpolate, spring, useCurrentFrame, useVideoConfig } from "remotion";
-import { BRAND_CONFIG } from "../../config/brand";
+import { getStopMotionStep } from "../../config/brand";
 import {
   ARABIC_FONT_FAMILIES,
   LiveWordHighlighter,
+  toConciseCardHeadline,
+  useCaptionLayer,
 } from "./ArabicKineticText";
 import {
   ComparisonScene,
@@ -16,8 +18,10 @@ import { KineticAccent } from "./KineticAccent";
 import { PaperCutout } from "./PaperCutout";
 import type { CutoutAnnotationConfig } from "./PaperCutout";
 import { ParallaxStage } from "./ParallaxStage";
+import { BrushStrokeHighlight, InkUnderline } from "./RedInkMarks";
 import { resolvePublicStaticFile } from "./SafeImg";
 import { SafeZoneBox } from "./SafeZoneBox";
+import { useMicroPulse } from "./timingUtils";
 import { useTheme } from "./ThemeContext";
 import {
   AuthorQuoteScene,
@@ -96,7 +100,10 @@ export const resolveSceneAssetPaths = (
     return keepIfPresent(cand);
   };
 
-  const heroCutout = keepIfPresent(scene.mediaPath) || toPublicPath(heroCutoutAsset);
+  const skipHeroMedia = Boolean(scene.mediaRelevanceSkipped);
+  const heroCutout = skipHeroMedia
+    ? undefined
+    : keepIfPresent(scene.mediaPath) || toPublicPath(heroCutoutAsset);
 
   const heroBottomFeather =
     heroCutoutAsset?.bottomFeather ??
@@ -110,7 +117,7 @@ export const resolveSceneAssetPaths = (
   return {
     heroCutout,
     backdrop: toPublicPath(backdropAsset),
-    secondaryCutout: toPublicPath(secondaryCutoutAsset),
+    secondaryCutout: skipHeroMedia ? undefined : toPublicPath(secondaryCutoutAsset),
     heroMotif: heroCutoutAsset?.motif ?? "bust",
     heroBottomFeather,
     bookCoverPath: keepIfPresent(scene.bookCoverPath) || keepIfPresent(episodeBookCoverPath),
@@ -227,12 +234,29 @@ export const HookImpactScene: React.FC<SceneTemplateProps> = ({
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const palette = useTheme();
-  const heroPush = interpolate(
-    frame,
-    [0, Math.max(30, sceneDurationFrames)],
-    [1.0, 1.07],
-    { extrapolateLeft: "clamp", extrapolateRight: "clamp" },
+  const { suppressInSceneCaptions } = useCaptionLayer();
+  const microPulse = useMicroPulse(sceneDurationFrames, 1);
+  const hookImpactHeadline = toConciseCardHeadline(
+    scene.hookHeadline || scene.secondaryText || scene.displayText,
+    scene.displayText,
+    5,
   );
+  const impactSpring = spring({
+    frame,
+    fps,
+    config: { damping: 14, stiffness: 280, mass: 0.55 },
+  });
+  const impactZoom = 1.18 - impactSpring * 0.18;
+  const heroPush =
+    interpolate(
+      frame,
+      [0, Math.max(Math.round(fps), sceneDurationFrames)],
+      [1.0, 1.06],
+      { extrapolateLeft: "clamp", extrapolateRight: "clamp" },
+    ) *
+    impactZoom *
+    microPulse.scale;
+  const brushTrigger = Math.max(2, Math.round(0.065 * fps));
 
   const heroAnnotation = resolveHeroCutoutAnnotation(
     scene,
@@ -281,12 +305,18 @@ export const HookImpactScene: React.FC<SceneTemplateProps> = ({
         </AbsoluteFill>
       }
       foreground={
-        <SafeZoneBox style={{ justifyContent: "space-evenly", paddingTop: 82, paddingBottom: 64 }}>
+        <SafeZoneBox
+          style={{
+            justifyContent: "space-evenly",
+            paddingTop: suppressInSceneCaptions ? 72 : 82,
+            paddingBottom: suppressInSceneCaptions ? 16 : 64,
+          }}
+        >
           <div
             style={{
               position: "relative",
               width: "100%",
-              height: 550,
+              height: suppressInSceneCaptions ? 410 : 550,
               display: "flex",
               justifyContent: "center",
               alignItems: "center",
@@ -299,8 +329,8 @@ export const HookImpactScene: React.FC<SceneTemplateProps> = ({
               sceneDurationFrames={sceneDurationFrames}
               delayFrames={0}
               rotation={-2.2}
-              maxWidth={500}
-              maxHeight={510}
+              maxWidth={suppressInSceneCaptions ? 380 : 500}
+              maxHeight={suppressInSceneCaptions ? 390 : 510}
               bottomFeather={resolvedAssets.heroBottomFeather}
               annotation={heroAnnotation}
               shadowDepth="high"
@@ -322,28 +352,57 @@ export const HookImpactScene: React.FC<SceneTemplateProps> = ({
                 sceneDurationFrames={sceneDurationFrames}
                 surface="dark"
               />
-            ) : scene.secondaryText ? (
-              <EditorialEyebrow
-                text={scene.secondaryText}
-                accentColor={palette.gold}
-                textColor={palette.gold}
-                delayFrames={Math.min(Math.round(1.5 * fps), Math.round(sceneDurationFrames * 0.25))}
-                fontSize={32}
-              />
+            ) : !suppressInSceneCaptions && scene.secondaryText ? (
+              <div style={{ position: "relative", display: "inline-block", padding: "6px 18px" }}>
+                <BrushStrokeHighlight triggerFrame={brushTrigger} color={palette.crimson} />
+                <div style={{ position: "relative", zIndex: 2 }}>
+                  <EditorialEyebrow
+                    text={scene.secondaryText}
+                    accentColor={palette.gold}
+                    textColor="#FFFFFF"
+                    delayFrames={Math.max(2, Math.round(0.08 * fps))}
+                    fontSize={36}
+                  />
+                </div>
+              </div>
             ) : null}
 
-            <LiveWordHighlighter
-              displayText={scene.displayText}
-              sceneWords={sceneWords}
-              wordTimings={scene.word_timings}
-              sceneId={scene.id}
-              sceneStartFrame={sceneStartFrame}
-              sceneDurationFrames={sceneDurationFrames}
-              highlightWords={scene.highlightWords}
-              fontRole="display"
-              fontSize={62}
-              surface="dark"
-            />
+            {suppressInSceneCaptions ? (
+              hookImpactHeadline ? (
+                <div
+                  dir="rtl"
+                  lang="ar"
+                  style={{
+                    position: "relative",
+                    display: "inline-block",
+                    padding: "10px 26px",
+                    textAlign: "center",
+                    fontFamily: ARABIC_FONT_FAMILIES.display,
+                    fontSize: hookImpactHeadline.length > 24 ? 62 : 74,
+                    fontWeight: 800,
+                    lineHeight: 1.3,
+                    color: "#FFFFFF",
+                    textShadow: "0 6px 24px rgba(0, 0, 0, 0.92)",
+                  }}
+                >
+                  <BrushStrokeHighlight triggerFrame={brushTrigger} color={palette.crimson} />
+                  <span style={{ position: "relative", zIndex: 2 }}>{hookImpactHeadline}</span>
+                </div>
+              ) : null
+            ) : (
+              <LiveWordHighlighter
+                displayText={scene.displayText}
+                sceneWords={sceneWords}
+                wordTimings={scene.word_timings}
+                sceneId={scene.id}
+                sceneStartFrame={sceneStartFrame}
+                sceneDurationFrames={sceneDurationFrames}
+                highlightWords={scene.highlightWords}
+                fontRole="display"
+                fontSize={62}
+                surface="dark"
+              />
+            )}
           </div>
         </SafeZoneBox>
       }
@@ -366,7 +425,14 @@ export const SplitPhilosophyScene: React.FC<SceneTemplateProps> = ({
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const palette = useTheme();
-  const step = BRAND_CONFIG.canvas.stopMotionStep;
+  const { suppressInSceneCaptions } = useCaptionLayer();
+  const microPulse = useMicroPulse(sceneDurationFrames, 2);
+  const splitHeadline = toConciseCardHeadline(
+    scene.secondaryText || scene.displayText,
+    scene.displayText,
+    5,
+  );
+  const step = getStopMotionStep(fps);
   const steppedFrame = Math.floor(frame / step) * step;
 
   const splitSlide = spring({
@@ -382,12 +448,13 @@ export const SplitPhilosophyScene: React.FC<SceneTemplateProps> = ({
     config: { damping: 13, stiffness: 140 },
   });
 
-  const heroPush = interpolate(
-    frame,
-    [0, Math.max(30, sceneDurationFrames)],
-    [1.0, 1.06],
-    { extrapolateLeft: "clamp", extrapolateRight: "clamp" },
-  );
+  const heroPush =
+    interpolate(
+      frame,
+      [0, Math.max(Math.round(fps), sceneDurationFrames)],
+      [1.0, 1.06],
+      { extrapolateLeft: "clamp", extrapolateRight: "clamp" },
+    ) * microPulse.scale;
 
   const heroAnnotation = resolveHeroCutoutAnnotation(
     scene,
@@ -411,7 +478,7 @@ export const SplitPhilosophyScene: React.FC<SceneTemplateProps> = ({
       }
       midground={
         <AbsoluteFill style={{ pointerEvents: "none" }}>
-          {/* Upper textured parchment half */}
+          {/* Upper deep obsidian smoke veil + crimson/gold ambient split */}
           <div
             style={{
               position: "absolute",
@@ -419,11 +486,11 @@ export const SplitPhilosophyScene: React.FC<SceneTemplateProps> = ({
               left: 0,
               right: 0,
               height: "53%",
-              backgroundColor: palette.parchment,
+              backgroundColor: "rgba(18, 17, 15, 0.94)",
               backgroundImage:
-                "radial-gradient(circle at 50% 42%, rgba(255,255,255,0.45) 0%, rgba(214,205,188,0.28) 72%, rgba(170,158,138,0.35) 100%)",
+                "radial-gradient(circle at 50% 42%, rgba(212,175,55,0.16) 0%, rgba(220,38,38,0.12) 48%, rgba(10,10,10,0.92) 100%)",
               clipPath: "polygon(0 0, 100% 0, 100% 89%, 74% 94%, 49% 88%, 24% 95%, 0 88%)",
-              translate: `0px ${((1 - splitSlide) * -80).toFixed(1)}px`,
+              transform: `translate3d(0px, ${((1 - splitSlide) * -80).toFixed(1)}px, 0px)`,
             }}
           />
           {/* Gold torn accent ribbon across the seam */}
@@ -451,17 +518,23 @@ export const SplitPhilosophyScene: React.FC<SceneTemplateProps> = ({
         </AbsoluteFill>
       }
       foreground={
-        <SafeZoneBox style={{ justifyContent: "space-between", paddingTop: 82, paddingBottom: 68 }}>
+        <SafeZoneBox
+          style={{
+            justifyContent: suppressInSceneCaptions ? "space-evenly" : "space-between",
+            paddingTop: suppressInSceneCaptions ? 72 : 82,
+            paddingBottom: suppressInSceneCaptions ? 16 : 68,
+          }}
+        >
           {/* Top Parchment Concept Zone */}
           <div
             style={{
               width: "100%",
-              height: 550,
+              height: suppressInSceneCaptions ? undefined : 550,
               display: "flex",
               flexDirection: "column",
               alignItems: "center",
               justifyContent: "center",
-              gap: 20,
+              gap: 24,
             }}
           >
             <div style={{ scale: `${heroPush.toFixed(4)}` }}>
@@ -471,8 +544,8 @@ export const SplitPhilosophyScene: React.FC<SceneTemplateProps> = ({
                 sceneDurationFrames={sceneDurationFrames}
                 delayFrames={Math.round(0.1 * fps)}
                 rotation={1.5}
-                maxWidth={360}
-                maxHeight={360}
+                maxWidth={suppressInSceneCaptions ? 340 : 360}
+                maxHeight={suppressInSceneCaptions ? 340 : 360}
                 bottomFeather
                 annotation={heroAnnotation}
                 shadowDepth="medium"
@@ -483,55 +556,58 @@ export const SplitPhilosophyScene: React.FC<SceneTemplateProps> = ({
               <KineticAccent
                 spec={scene.kineticAccent}
                 sceneDurationFrames={sceneDurationFrames}
-                surface="light"
+                surface="dark"
               />
-            ) : scene.secondaryText ? (
+            ) : splitHeadline ? (
               <div
                 dir="rtl"
                 lang="ar"
                 style={{
-                  backgroundColor: palette.ink,
+                  backgroundColor: "rgba(15, 14, 13, 0.94)",
                   color: palette.gold,
-                  borderBottom: `3px solid ${palette.gold}`,
-                  padding: "10px 28px",
-                  borderRadius: 4,
+                  border: `1.5px solid rgba(212, 175, 55, 0.45)`,
+                  borderBottom: `3px solid ${palette.crimson}`,
+                  padding: "12px 30px",
+                  borderRadius: 8,
                   fontFamily: ARABIC_FONT_FAMILIES.accent,
-                  fontSize: 34,
+                  fontSize: suppressInSceneCaptions ? 42 : 34,
                   fontWeight: 700,
-                  boxShadow: "0 12px 26px rgba(0,0,0,0.42)",
+                  textAlign: "center",
+                  boxShadow: "0 14px 30px rgba(0,0,0,0.68)",
                   opacity: statEnter,
-                  translate: `0px ${((1 - statEnter) * 16).toFixed(1)}px`,
+                  transform: `translate3d(0px, ${((1 - statEnter) * 16).toFixed(1)}px, 0px)`,
                 }}
               >
-                {scene.secondaryText}
+                {suppressInSceneCaptions ? splitHeadline : scene.secondaryText}
               </div>
             ) : null}
           </div>
 
-          {/* Bottom Charcoal Editorial Zone with Spacious Word-Pop Kinetic Beats */}
-          <div
-            style={{
-              width: "100%",
-              minHeight: 260,
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              padding: "16px 12px",
-            }}
-          >
-            <LiveWordHighlighter
-              displayText={scene.displayText}
-              sceneWords={sceneWords}
-              wordTimings={scene.word_timings}
-              sceneId={scene.id}
-              sceneStartFrame={sceneStartFrame}
-              sceneDurationFrames={sceneDurationFrames}
-              highlightWords={scene.highlightWords}
-              fontRole="display"
-              fontSize={60}
-              surface="dark"
-            />
-          </div>
+          {!suppressInSceneCaptions ? (
+            <div
+              style={{
+                width: "100%",
+                minHeight: 260,
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                padding: "16px 12px",
+              }}
+            >
+              <LiveWordHighlighter
+                displayText={scene.displayText}
+                sceneWords={sceneWords}
+                wordTimings={scene.word_timings}
+                sceneId={scene.id}
+                sceneStartFrame={sceneStartFrame}
+                sceneDurationFrames={sceneDurationFrames}
+                highlightWords={scene.highlightWords}
+                fontRole="display"
+                fontSize={60}
+                surface="dark"
+              />
+            </div>
+          ) : null}
         </SafeZoneBox>
       }
     />
@@ -553,16 +629,24 @@ export const RealityTensionScene: React.FC<SceneTemplateProps> = ({
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const palette = useTheme();
-  const step = BRAND_CONFIG.canvas.stopMotionStep;
+  const { suppressInSceneCaptions } = useCaptionLayer();
+  const microPulse = useMicroPulse(sceneDurationFrames, 3);
+  const tensionKeyword = toConciseCardHeadline(
+    scene.secondaryText || scene.displayText,
+    scene.displayText,
+    4,
+  );
+  const step = getStopMotionStep(fps);
   const steppedSec = (Math.floor(frame / step) * step) / Math.max(1, fps);
 
   const floatA = Math.sin(steppedSec * 3.4) * 9;
-  const subtlePush = interpolate(
-    frame,
-    [0, Math.max(30, sceneDurationFrames)],
-    [0.98, 1.055],
-    { extrapolateLeft: "clamp", extrapolateRight: "clamp" },
-  );
+  const subtlePush =
+    interpolate(
+      frame,
+      [0, Math.max(Math.round(fps), sceneDurationFrames)],
+      [0.98, 1.055],
+      { extrapolateLeft: "clamp", extrapolateRight: "clamp" },
+    ) * microPulse.scale;
 
   const heroAnnotation = resolveHeroCutoutAnnotation(
     scene,
@@ -611,13 +695,19 @@ export const RealityTensionScene: React.FC<SceneTemplateProps> = ({
         </AbsoluteFill>
       }
       foreground={
-        <SafeZoneBox style={{ justifyContent: "space-evenly", paddingTop: 82, paddingBottom: 64 }}>
+        <SafeZoneBox
+          style={{
+            justifyContent: "space-evenly",
+            paddingTop: suppressInSceneCaptions ? 72 : 82,
+            paddingBottom: suppressInSceneCaptions ? 16 : 64,
+          }}
+        >
           {/* Hero Cutout Zone */}
           <div
             style={{
               position: "relative",
               width: "100%",
-              height: 555,
+              height: suppressInSceneCaptions ? 520 : 555,
               display: "flex",
               flexDirection: "column",
               justifyContent: "center",
@@ -637,8 +727,8 @@ export const RealityTensionScene: React.FC<SceneTemplateProps> = ({
                 sceneDurationFrames={sceneDurationFrames}
                 delayFrames={0}
                 rotation={-2.5}
-                maxWidth={470}
-                maxHeight={470}
+                maxWidth={430}
+                maxHeight={430}
                 bottomFeather={resolvedAssets.heroBottomFeather}
                 annotation={heroAnnotation}
                 shadowDepth="high"
@@ -671,41 +761,42 @@ export const RealityTensionScene: React.FC<SceneTemplateProps> = ({
                 sceneDurationFrames={sceneDurationFrames}
                 surface="dark"
               />
-            ) : scene.secondaryText ? (
+            ) : tensionKeyword ? (
               <EditorialEyebrow
-                text={scene.secondaryText}
+                text={suppressInSceneCaptions ? tensionKeyword : (scene.secondaryText || tensionKeyword)}
                 accentColor={palette.crimson}
                 textColor={palette.parchment}
                 delayFrames={Math.round(0.26 * fps)}
-                fontSize={32}
+                fontSize={suppressInSceneCaptions ? 42 : 32}
               />
             ) : null}
           </div>
 
-          {/* Spacious Word-Pop Kinetic Typography */}
-          <div
-            style={{
-              width: "100%",
-              minHeight: 240,
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              padding: "12px 10px",
-            }}
-          >
-            <LiveWordHighlighter
-              displayText={scene.displayText}
-              sceneWords={sceneWords}
-              wordTimings={scene.word_timings}
-              sceneId={scene.id}
-              sceneStartFrame={sceneStartFrame}
-              sceneDurationFrames={sceneDurationFrames}
-              highlightWords={scene.highlightWords}
-              fontRole="body"
-              fontSize={58}
-              surface="dark"
-            />
-          </div>
+          {!suppressInSceneCaptions ? (
+            <div
+              style={{
+                width: "100%",
+                minHeight: 240,
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                padding: "12px 10px",
+              }}
+            >
+              <LiveWordHighlighter
+                displayText={scene.displayText}
+                sceneWords={sceneWords}
+                wordTimings={scene.word_timings}
+                sceneId={scene.id}
+                sceneStartFrame={sceneStartFrame}
+                sceneDurationFrames={sceneDurationFrames}
+                highlightWords={scene.highlightWords}
+                fontRole="body"
+                fontSize={58}
+                surface="dark"
+              />
+            </div>
+          ) : null}
         </SafeZoneBox>
       }
     />
@@ -727,7 +818,16 @@ export const QuestionCardScene: React.FC<SceneTemplateProps> = ({
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const palette = useTheme();
-  const step = BRAND_CONFIG.canvas.stopMotionStep;
+  const { suppressInSceneCaptions } = useCaptionLayer();
+  const microPulse = useMicroPulse(sceneDurationFrames, 4);
+  const questionLabel =
+    toConciseCardHeadline(scene.secondaryText, scene.displayText, 4) || "سؤال للتأمّل";
+  const questionFocus = toConciseCardHeadline(
+    scene.hookHeadline || scene.displayText,
+    scene.displayText,
+    5,
+  );
+  const step = getStopMotionStep(fps);
   const steppedFrame = Math.floor(frame / step) * step;
 
   const cardSpring = spring({
@@ -736,12 +836,13 @@ export const QuestionCardScene: React.FC<SceneTemplateProps> = ({
     config: { damping: 13, stiffness: 135 },
   });
 
-  const heroPush = interpolate(
-    frame,
-    [0, Math.max(30, sceneDurationFrames)],
-    [1.0, 1.06],
-    { extrapolateLeft: "clamp", extrapolateRight: "clamp" },
-  );
+  const heroPush =
+    interpolate(
+      frame,
+      [0, Math.max(Math.round(fps), sceneDurationFrames)],
+      [1.0, 1.06],
+      { extrapolateLeft: "clamp", extrapolateRight: "clamp" },
+    ) * microPulse.scale;
 
   const heroAnnotation = resolveHeroCutoutAnnotation(
     scene,
@@ -787,11 +888,17 @@ export const QuestionCardScene: React.FC<SceneTemplateProps> = ({
         </AbsoluteFill>
       }
       foreground={
-        <SafeZoneBox style={{ justifyContent: "space-evenly", paddingTop: 82, paddingBottom: 60 }}>
+        <SafeZoneBox
+          style={{
+            justifyContent: "space-evenly",
+            paddingTop: suppressInSceneCaptions ? 72 : 82,
+            paddingBottom: suppressInSceneCaptions ? 16 : 60,
+          }}
+        >
           <div
             style={{
               width: "100%",
-              height: 410,
+              height: suppressInSceneCaptions ? 340 : 410,
               display: "flex",
               justifyContent: "center",
               alignItems: "center",
@@ -804,8 +911,8 @@ export const QuestionCardScene: React.FC<SceneTemplateProps> = ({
               sceneDurationFrames={sceneDurationFrames}
               delayFrames={Math.round(0.08 * fps)}
               rotation={1.5}
-              maxWidth={400}
-              maxHeight={400}
+              maxWidth={suppressInSceneCaptions ? 330 : 400}
+              maxHeight={suppressInSceneCaptions ? 330 : 400}
               bottomFeather={resolvedAssets.heroBottomFeather}
               annotation={heroAnnotation}
               shadowDepth="high"
@@ -820,52 +927,79 @@ export const QuestionCardScene: React.FC<SceneTemplateProps> = ({
             />
           ) : null}
 
-          {/* Spacious Editorial Parchment Question Card */}
+          {/* Spacious Dark Obsidian Question Box */}
           <div
             dir="rtl"
             lang="ar"
             style={{
               width: "100%",
-              backgroundColor: palette.parchment,
-              color: palette.ink,
-              padding: "32px 30px",
-              borderRadius: 6,
-              border: `3px solid ${palette.ink}`,
+              backgroundColor: "rgba(15, 14, 13, 0.95)",
+              backgroundImage:
+                "radial-gradient(circle at 50% 18%, rgba(212, 175, 55, 0.14) 0%, rgba(15, 14, 13, 0) 68%)",
+              color: palette.parchment,
+              padding: "28px 30px 32px",
+              borderRadius: 12,
+              border: `1.5px solid rgba(212, 175, 55, 0.45)`,
+              borderTop: `4px solid ${palette.crimson}`,
               boxShadow:
-                "0 24px 50px rgba(0,0,0,0.8), 10px 10px 0px rgba(201, 154, 46, 0.88)",
-              scale: `${(0.9 + cardSpring * 0.1).toFixed(4)}`,
+                "0 26px 56px rgba(0,0,0,0.86), 0 0 28px rgba(212, 175, 55, 0.14)",
+              transform: `scale(${((0.9 + cardSpring * 0.1) * microPulse.scale).toFixed(4)})`,
               opacity: cardSpring,
               display: "flex",
               flexDirection: "column",
-              gap: 20,
+              gap: 18,
               alignItems: "center",
             }}
           >
             <div
               style={{
+                position: "relative",
+                display: "inline-block",
                 fontFamily: ARABIC_FONT_FAMILIES.accent,
                 fontSize: 34,
                 fontWeight: 700,
-                color: palette.crimson,
-                borderBottom: `2px solid ${palette.crimson}`,
-                paddingBottom: 8,
+                color: palette.gold,
+                paddingBottom: 12,
               }}
             >
-              {scene.secondaryText || "سؤال للتأمّل"}
+              {suppressInSceneCaptions ? questionLabel : scene.secondaryText || "سؤال للتأمّل"}
+              <InkUnderline
+                triggerSeconds={0.22}
+                color={palette.crimson}
+                variant="single"
+                style={{ position: "absolute", left: 0, bottom: -4, height: 12 }}
+              />
             </div>
 
-            <LiveWordHighlighter
-              displayText={scene.displayText}
-              sceneWords={sceneWords}
-              wordTimings={scene.word_timings}
-              sceneId={scene.id}
-              sceneStartFrame={sceneStartFrame}
-              sceneDurationFrames={sceneDurationFrames}
-              highlightWords={scene.highlightWords}
-              fontRole="display"
-              fontSize={58}
-              surface="light"
-            />
+            {suppressInSceneCaptions ? (
+              questionFocus ? (
+                <div
+                  style={{
+                    fontFamily: ARABIC_FONT_FAMILIES.display,
+                    fontSize: 54,
+                    fontWeight: 800,
+                    lineHeight: 1.38,
+                    color: palette.parchment,
+                    textAlign: "center",
+                  }}
+                >
+                  {questionFocus}
+                </div>
+              ) : null
+            ) : (
+              <LiveWordHighlighter
+                displayText={scene.displayText}
+                sceneWords={sceneWords}
+                wordTimings={scene.word_timings}
+                sceneId={scene.id}
+                sceneStartFrame={sceneStartFrame}
+                sceneDurationFrames={sceneDurationFrames}
+                highlightWords={scene.highlightWords}
+                fontRole="display"
+                fontSize={58}
+                surface="dark"
+              />
+            )}
           </div>
         </SafeZoneBox>
       }
@@ -888,6 +1022,9 @@ export const PracticalBlueprintScene: React.FC<SceneTemplateProps> = ({
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const palette = useTheme();
+  const { suppressInSceneCaptions } = useCaptionLayer();
+  const microPulse = useMicroPulse(sceneDurationFrames, 5);
+  const stepsHeading = toConciseCardHeadline(scene.secondaryText, scene.displayText, 4);
 
   const stepsList =
     scene.steps && scene.steps.length > 0
@@ -898,12 +1035,13 @@ export const PracticalBlueprintScene: React.FC<SceneTemplateProps> = ({
         "وجّه طاقتك نحو الخطوة العملية",
       ];
 
-  const heroPush = interpolate(
-    frame,
-    [0, Math.max(30, sceneDurationFrames)],
-    [1.0, 1.055],
-    { extrapolateLeft: "clamp", extrapolateRight: "clamp" },
-  );
+  const heroPush =
+    interpolate(
+      frame,
+      [0, Math.max(Math.round(fps), sceneDurationFrames)],
+      [1.0, 1.055],
+      { extrapolateLeft: "clamp", extrapolateRight: "clamp" },
+    ) * microPulse.scale;
 
   const heroAnnotation = resolveHeroCutoutAnnotation(
     scene,
@@ -945,12 +1083,19 @@ export const PracticalBlueprintScene: React.FC<SceneTemplateProps> = ({
         </AbsoluteFill>
       }
       foreground={
-        <SafeZoneBox style={{ justifyContent: "space-between", paddingTop: 82, paddingBottom: 60 }}>
+        <SafeZoneBox
+          style={{
+            justifyContent: suppressInSceneCaptions ? "center" : "space-between",
+            gap: suppressInSceneCaptions ? 22 : undefined,
+            paddingTop: suppressInSceneCaptions ? 68 : 82,
+            paddingBottom: suppressInSceneCaptions ? 16 : 60,
+          }}
+        >
           {/* Compact Compass/Blueprint Cutout */}
           <div
             style={{
               width: "100%",
-              height: 380,
+              height: suppressInSceneCaptions ? 270 : 380,
               display: "flex",
               justifyContent: "center",
               alignItems: "center",
@@ -963,38 +1108,60 @@ export const PracticalBlueprintScene: React.FC<SceneTemplateProps> = ({
               sceneDurationFrames={sceneDurationFrames}
               delayFrames={0}
               rotation={-2}
-              maxWidth={360}
-              maxHeight={360}
+              maxWidth={suppressInSceneCaptions ? 270 : 360}
+              maxHeight={suppressInSceneCaptions ? 260 : 360}
               bottomFeather={resolvedAssets.heroBottomFeather}
               annotation={heroAnnotation}
               shadowDepth="high"
             />
           </div>
 
-          {/* Spacious Live Word-Pop Beat Typography */}
-          <div
-            style={{
-              width: "100%",
-              minHeight: 190,
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              padding: "6px 10px",
-            }}
-          >
-            <LiveWordHighlighter
-              displayText={scene.displayText}
-              sceneWords={sceneWords}
-              wordTimings={scene.word_timings}
-              sceneId={scene.id}
-              sceneStartFrame={sceneStartFrame}
-              sceneDurationFrames={sceneDurationFrames}
-              highlightWords={scene.highlightWords}
-              fontRole="body"
-              fontSize={56}
-              surface="dark"
-            />
-          </div>
+          {suppressInSceneCaptions ? (
+            stepsHeading ? (
+              <div
+                dir="rtl"
+                lang="ar"
+                style={{
+                  alignSelf: "center",
+                  backgroundColor: "rgba(15, 14, 13, 0.94)",
+                  color: palette.gold,
+                  border: `1.5px solid rgba(212, 175, 55, 0.45)`,
+                  borderBottom: `3px solid ${palette.crimson}`,
+                  padding: "8px 26px",
+                  borderRadius: 8,
+                  fontFamily: ARABIC_FONT_FAMILIES.accent,
+                  fontSize: 34,
+                  fontWeight: 700,
+                }}
+              >
+                {stepsHeading}
+              </div>
+            ) : null
+          ) : (
+            <div
+              style={{
+                width: "100%",
+                minHeight: 190,
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                padding: "6px 10px",
+              }}
+            >
+              <LiveWordHighlighter
+                displayText={scene.displayText}
+                sceneWords={sceneWords}
+                wordTimings={scene.word_timings}
+                sceneId={scene.id}
+                sceneStartFrame={sceneStartFrame}
+                sceneDurationFrames={sceneDurationFrames}
+                highlightWords={scene.highlightWords}
+                fontRole="body"
+                fontSize={56}
+                surface="dark"
+              />
+            </div>
+          )}
 
           {/* Progressive Staggered Practical Steps (triggered across beats) */}
           <div
@@ -1004,7 +1171,7 @@ export const PracticalBlueprintScene: React.FC<SceneTemplateProps> = ({
               width: "100%",
               display: "flex",
               flexDirection: "column",
-              gap: 14,
+              gap: suppressInSceneCaptions ? 12 : 14,
             }}
           >
             {stepsList.slice(0, 3).map((item, idx) => {
@@ -1022,15 +1189,16 @@ export const PracticalBlueprintScene: React.FC<SceneTemplateProps> = ({
                   style={{
                     display: "flex",
                     alignItems: "center",
-                    gap: 18,
-                    backgroundColor: "rgba(243, 239, 230, 0.94)",
-                    color: palette.ink,
-                    padding: "14px 24px",
-                    borderRadius: 6,
-                    borderRight: `8px solid ${idx === 2 ? palette.crimson : palette.gold}`,
-                    boxShadow: "0 12px 24px rgba(0,0,0,0.55)",
+                    gap: 16,
+                    backgroundColor: "rgba(16, 15, 13, 0.94)",
+                    color: palette.parchment,
+                    padding: suppressInSceneCaptions ? "12px 22px" : "14px 24px",
+                    borderRadius: 8,
+                    border: `1px solid ${idx === 2 ? "rgba(220, 38, 38, 0.42)" : "rgba(212, 175, 55, 0.25)"}`,
+                    borderRight: `6px solid ${idx === 2 ? palette.crimson : palette.gold}`,
+                    boxShadow: "0 14px 28px rgba(0,0,0,0.72)",
                     opacity: enter,
-                    translate: `${((1 - enter) * 48).toFixed(1)}px 0px`,
+                    transform: `translate3d(${((1 - enter) * 48).toFixed(1)}px, 0px, 0px)`,
                   }}
                 >
                   <span
@@ -1038,8 +1206,9 @@ export const PracticalBlueprintScene: React.FC<SceneTemplateProps> = ({
                       minWidth: 42,
                       height: 42,
                       borderRadius: "50%",
-                      backgroundColor: palette.ink,
-                      color: palette.gold,
+                      backgroundColor: idx === 2 ? palette.crimson : "rgba(212, 175, 55, 0.22)",
+                      border: `1.5px solid ${idx === 2 ? "#FCA5A5" : palette.gold}`,
+                      color: palette.parchment,
                       display: "flex",
                       alignItems: "center",
                       justifyContent: "center",
@@ -1055,7 +1224,7 @@ export const PracticalBlueprintScene: React.FC<SceneTemplateProps> = ({
                     style={{
                       fontFamily: ARABIC_FONT_FAMILIES.body,
                       fontWeight: 700,
-                      fontSize: 31,
+                      fontSize: suppressInSceneCaptions ? 29 : 31,
                       lineHeight: 1.38,
                     }}
                   >
@@ -1086,19 +1255,27 @@ export const LoopTakeawayScene: React.FC<SceneTemplateProps> = ({
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const palette = useTheme();
+  const { suppressInSceneCaptions } = useCaptionLayer();
+  const microPulse = useMicroPulse(sceneDurationFrames, 6);
+  const takeawayTitle = toConciseCardHeadline(
+    scene.hookHeadline || scene.secondaryText || scene.displayText,
+    scene.displayText,
+    4,
+  );
 
   // Smooth ongoing dolly-in that gently settles during final 0.7s + 0.5s fade-out
-  const safeDuration = Math.max(10, sceneDurationFrames);
+  const safeDuration = Math.max(Math.round(0.35 * fps), sceneDurationFrames);
   const settleStart = Math.max(
     2,
     Math.min(safeDuration - 2, safeDuration - Math.round(1.2 * fps)),
   );
-  const subtleDolly = interpolate(
-    frame,
-    [0, settleStart, safeDuration],
-    [1.0, 1.06, 1.06],
-    { extrapolateLeft: "clamp", extrapolateRight: "clamp" },
-  );
+  const subtleDolly =
+    interpolate(
+      frame,
+      [0, settleStart, safeDuration],
+      [1.0, 1.06, 1.06],
+      { extrapolateLeft: "clamp", extrapolateRight: "clamp" },
+    ) * microPulse.scale;
 
   const heroAnnotation = resolveHeroCutoutAnnotation(
     scene,
@@ -1141,11 +1318,17 @@ export const LoopTakeawayScene: React.FC<SceneTemplateProps> = ({
         </AbsoluteFill>
       }
       foreground={
-        <SafeZoneBox style={{ justifyContent: "space-evenly", paddingTop: 82, paddingBottom: 64 }}>
+        <SafeZoneBox
+          style={{
+            justifyContent: "space-evenly",
+            paddingTop: suppressInSceneCaptions ? 72 : 82,
+            paddingBottom: suppressInSceneCaptions ? 16 : 64,
+          }}
+        >
           <div
             style={{
               width: "100%",
-              height: 540,
+              height: suppressInSceneCaptions ? 460 : 540,
               display: "flex",
               justifyContent: "center",
               alignItems: "center",
@@ -1158,8 +1341,8 @@ export const LoopTakeawayScene: React.FC<SceneTemplateProps> = ({
               sceneDurationFrames={sceneDurationFrames}
               delayFrames={0}
               rotation={0}
-              maxWidth={480}
-              maxHeight={480}
+              maxWidth={suppressInSceneCaptions ? 420 : 480}
+              maxHeight={suppressInSceneCaptions ? 420 : 480}
               bottomFeather={resolvedAssets.heroBottomFeather ?? true}
               annotation={heroAnnotation}
               shadowDepth="high"
@@ -1174,29 +1357,53 @@ export const LoopTakeawayScene: React.FC<SceneTemplateProps> = ({
             />
           ) : null}
 
-          <div
-            style={{
-              width: "100%",
-              minHeight: 240,
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              padding: "12px 10px",
-            }}
-          >
-            <LiveWordHighlighter
-              displayText={scene.displayText}
-              sceneWords={sceneWords}
-              wordTimings={scene.word_timings}
-              sceneId={scene.id}
-              sceneStartFrame={sceneStartFrame}
-              sceneDurationFrames={sceneDurationFrames}
-              highlightWords={scene.highlightWords}
-              fontRole="display"
-              fontSize={60}
-              surface="dark"
-            />
-          </div>
+          {suppressInSceneCaptions ? (
+            takeawayTitle ? (
+              <div
+                dir="rtl"
+                lang="ar"
+                style={{
+                  backgroundColor: "rgba(15, 14, 13, 0.94)",
+                  color: palette.gold,
+                  border: `1.5px solid rgba(212, 175, 55, 0.45)`,
+                  borderTop: `3px solid ${palette.crimson}`,
+                  padding: "16px 34px",
+                  borderRadius: 10,
+                  fontFamily: ARABIC_FONT_FAMILIES.display,
+                  fontSize: 48,
+                  fontWeight: 800,
+                  textAlign: "center",
+                  boxShadow: "0 18px 36px rgba(0, 0, 0, 0.72)",
+                }}
+              >
+                {takeawayTitle}
+              </div>
+            ) : null
+          ) : (
+            <div
+              style={{
+                width: "100%",
+                minHeight: 240,
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                padding: "12px 10px",
+              }}
+            >
+              <LiveWordHighlighter
+                displayText={scene.displayText}
+                sceneWords={sceneWords}
+                wordTimings={scene.word_timings}
+                sceneId={scene.id}
+                sceneStartFrame={sceneStartFrame}
+                sceneDurationFrames={sceneDurationFrames}
+                highlightWords={scene.highlightWords}
+                fontRole="display"
+                fontSize={60}
+                surface="dark"
+              />
+            </div>
+          )}
         </SafeZoneBox>
       }
     />

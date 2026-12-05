@@ -11,6 +11,8 @@ import {
   Sparkles,
 } from "lucide-react";
 import { checkWordParity, stripHeavyDiacritics } from "../lib/arabic";
+import { resolveJuryDecision } from "../lib/factory";
+import { JuryDecisionBadge } from "./JuryDecisionBadge";
 import { PublishKitPanel, resolvePublishKit } from "./PublishKitPanel";
 import type { Episode, SceneSpec, ScriptJson } from "../types";
 
@@ -127,9 +129,11 @@ export const ScriptEditor: React.FC<ScriptEditorProps> = ({
   const mismatchCount = scenes.filter(
     (sc) => !checkWordParity(sc.displayText, sc.spokenText).matched,
   ).length;
+  const jury = resolveJuryDecision(episode);
 
   return (
     <div className="bg-[#141311] border border-[#C99A2E]/40 rounded-2xl p-4 sm:p-6 space-y-6 shadow-xl">
+      {jury ? <JuryDecisionBadge jury={jury} /> : null}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#C99A2E]/20 pb-4">
         <div className="flex items-center gap-2.5">
           <Sparkles className="w-5 h-5 text-[#C99A2E]" />

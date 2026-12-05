@@ -18,7 +18,9 @@ import { EditorialBackdrop, TornParchmentLayer } from "./EditorialBackdrop";
 import { BookCoverFrame, KraftPaperTape, PaperCutout } from "./PaperCutout";
 import { PAPER_GRAIN_PNG_DATA_URI } from "./paperGrain";
 import { ParallaxStage } from "./ParallaxStage";
+import { InkCircle, InkStrike, InkUnderline } from "./RedInkMarks";
 import { SafeZoneBox } from "./SafeZoneBox";
+import { useMicroPulse } from "./timingUtils";
 import { useTheme } from "./ThemeContext";
 import type { VideoSceneSpec, WordTiming } from "./types";
 
@@ -74,6 +76,8 @@ export const ComparisonScene: React.FC<BehavioralTemplateProps> = ({
   const { fps, width, height } = useVideoConfig();
   const isLandscape = width > height;
   const theme = useTheme();
+  const microPulse = useMicroPulse(sceneDurationFrames, 1);
+  const stdDelayB = Math.round(0.2 * fps);
 
   const enterA = spring({
     frame,
@@ -101,6 +105,19 @@ export const ComparisonScene: React.FC<BehavioralTemplateProps> = ({
   const sideBSrc = comp?.sideBMediaPath || resolvedAssets.secondaryCutout || resolvedAssets.heroCutout;
   const sideAMotif = comp?.sideAMotif || resolvedAssets.heroMotif || "watch";
   const sideBMotif = comp?.sideBMotif || "scale";
+  const maxCompChars = Math.max(sideAText.length, sideBText.length);
+  const compBodyFontSize = isLandscape
+    ? maxCompChars <= 24
+      ? 42
+      : maxCompChars <= 46
+        ? 35
+        : 30
+    : maxCompChars <= 20
+      ? 50
+      : maxCompChars <= 38
+        ? 42
+        : 36;
+  const compPillFontSize = isLandscape ? 25 : 28;
 
   const timeSec = frame / Math.max(1, fps);
   const floatA = Math.sin(timeSec * 2.0) * 5 * enterA;
@@ -133,10 +150,10 @@ export const ComparisonScene: React.FC<BehavioralTemplateProps> = ({
       foreground={
         <SafeZoneBox
           style={{
-            justifyContent: isLandscape ? "space-between" : "flex-start",
-            paddingTop: isLandscape ? 12 : 80,
-            paddingBottom: isLandscape ? 58 : 26,
-            gap: isLandscape ? 18 : 20,
+            justifyContent: isLandscape ? "space-between" : "center",
+            paddingTop: isLandscape ? 12 : 76,
+            paddingBottom: isLandscape ? 58 : 16,
+            gap: isLandscape ? 18 : 16,
           }}
         >
           {/* Split-Screen Contrasting Halves */}
@@ -146,8 +163,9 @@ export const ComparisonScene: React.FC<BehavioralTemplateProps> = ({
             style={{
               position: "relative",
               width: "100%",
-              flex: isLandscape ? 1 : undefined,
-              height: isLandscape ? undefined : 1020,
+              flex: 1,
+              minHeight: 0,
+              maxHeight: isLandscape ? undefined : 960,
               display: "flex",
               flexDirection: isLandscape ? "row" : "column",
               alignItems: "stretch",
@@ -162,14 +180,14 @@ export const ComparisonScene: React.FC<BehavioralTemplateProps> = ({
                 position: "relative",
                 backgroundColor: "rgba(18, 17, 15, 0.94)",
                 border: `2.5px solid ${theme.crimson}`,
-                borderRadius: 10,
-                padding: isLandscape ? "24px 26px" : "20px 24px",
+                borderRadius: 12,
+                padding: isLandscape ? "28px 30px" : "24px 26px",
                 boxShadow: "0 22px 48px rgba(0,0,0,0.72)",
                 display: "flex",
                 flexDirection: isLandscape ? "column" : "row",
                 alignItems: "center",
                 justifyContent: "space-between",
-                gap: 18,
+                gap: 20,
                 opacity: enterA,
                 translate: isLandscape
                   ? `${((1 - enterA) * 50).toFixed(1)}px 0px`
@@ -182,18 +200,19 @@ export const ComparisonScene: React.FC<BehavioralTemplateProps> = ({
                   display: "flex",
                   flexDirection: "column",
                   alignItems: isLandscape ? "center" : "flex-start",
+                  justifyContent: "center",
                   textAlign: isLandscape ? "center" : "right",
-                  gap: 10,
+                  gap: 14,
                 }}
               >
                 <span
                   style={{
-                    padding: "5px 16px",
-                    borderRadius: 4,
+                    padding: "7px 20px",
+                    borderRadius: 6,
                     backgroundColor: theme.crimson,
                     color: theme.parchment,
                     fontFamily: ARABIC_FONT_FAMILIES.body,
-                    fontSize: isLandscape ? 22 : 24,
+                    fontSize: compPillFontSize,
                     fontWeight: 700,
                   }}
                 >
@@ -202,14 +221,17 @@ export const ComparisonScene: React.FC<BehavioralTemplateProps> = ({
                 {sideAText ? (
                   <div
                     style={{
+                      position: "relative",
+                      display: "inline-block",
                       fontFamily: ARABIC_FONT_FAMILIES.display,
-                      fontSize: isLandscape ? 32 : 34,
+                      fontSize: compBodyFontSize,
                       fontWeight: 700,
                       color: theme.parchment,
-                      lineHeight: 1.42,
+                      lineHeight: 1.38,
                     }}
                   >
                     {sideAText}
+                    <InkStrike triggerSeconds={0.48} strokeWidth={5.5} />
                   </div>
                 ) : null}
               </div>
@@ -230,8 +252,8 @@ export const ComparisonScene: React.FC<BehavioralTemplateProps> = ({
                   showTape={false}
                   delayFrames={0}
                   rotation={-2}
-                  maxWidth={isLandscape ? 290 : 240}
-                  maxHeight={isLandscape ? 270 : 240}
+                  maxWidth={isLandscape ? 290 : 250}
+                  maxHeight={isLandscape ? 270 : 250}
                   shadowDepth="medium"
                 />
               </div>
@@ -245,8 +267,8 @@ export const ComparisonScene: React.FC<BehavioralTemplateProps> = ({
                 left: "50%",
                 top: "50%",
                 transform: `translate(-50%, -50%) scale(${vsPop.toFixed(3)})`,
-                width: 64,
-                height: 64,
+                width: 68,
+                height: 68,
                 borderRadius: "50%",
                 backgroundColor: theme.obsidian,
                 border: `3px solid ${theme.gold}`,
@@ -255,7 +277,7 @@ export const ComparisonScene: React.FC<BehavioralTemplateProps> = ({
                 alignItems: "center",
                 justifyContent: "center",
                 fontFamily: ARABIC_FONT_FAMILIES.body,
-                fontSize: 22,
+                fontSize: 23,
                 fontWeight: 700,
                 color: theme.gold,
                 zIndex: 35,
@@ -265,34 +287,34 @@ export const ComparisonScene: React.FC<BehavioralTemplateProps> = ({
               VS
             </div>
 
-            {/* Side B: Warm Parchment / Theme Accent Contrast */}
+            {/* Side B: Athar Dark Obsidian + Gold Rim Contrast */}
             <div
               style={{
                 flex: 1,
                 position: "relative",
-                backgroundColor: theme.parchment,
-                backgroundImage:
-                  "repeating-linear-gradient(0deg, rgba(20,20,20,0.05) 0px, rgba(20,20,20,0.05) 1px, transparent 1px, transparent 36px)",
-                border: `3px solid ${theme.gold}`,
-                borderRadius: 10,
-                padding: isLandscape ? "24px 26px" : "20px 24px",
-                boxShadow: `0 22px 48px rgba(0,0,0,0.72), 8px 8px 0px ${theme.gold}`,
+                backgroundColor: "rgba(15, 14, 13, 0.94)",
+                backgroundImage: [
+                  "radial-gradient(circle at 20% 20%, rgba(212, 175, 55, 0.14) 0%, rgba(15, 14, 13, 0) 62%)",
+                  "repeating-linear-gradient(0deg, rgba(243,239,230,0.035) 0px, rgba(243,239,230,0.035) 1px, transparent 1px, transparent 36px)",
+                ].join(", "),
+                border: `2.5px solid ${theme.gold}`,
+                borderRadius: 12,
+                padding: isLandscape ? "28px 30px" : "24px 26px",
+                boxShadow: `0 22px 48px rgba(0,0,0,0.82), 0 0 28px rgba(212, 175, 55, 0.18)`,
                 display: "flex",
                 flexDirection: isLandscape ? "column" : "row",
                 alignItems: "center",
                 justifyContent: "space-between",
-                gap: 18,
+                gap: 20,
                 opacity: enterB,
-                translate: isLandscape
-                  ? `${((1 - enterB) * -50).toFixed(1)}px 0px`
-                  : `0px ${((1 - enterB) * 32).toFixed(1)}px`,
+                transform: `translate3d(${isLandscape ? ((1 - enterB) * -50).toFixed(1) : "0"}px, ${isLandscape ? "0" : ((1 - enterB) * 32).toFixed(1)}px, 0px) scale(${microPulse.scale.toFixed(4)})`,
               }}
             >
               <KraftPaperTape
                 width={116}
                 height={30}
                 rotate={-7}
-                delayFrames={6}
+                delayFrames={stdDelayB}
                 style={{ top: -15, right: 24 }}
               />
 
@@ -302,18 +324,20 @@ export const ComparisonScene: React.FC<BehavioralTemplateProps> = ({
                   display: "flex",
                   flexDirection: "column",
                   alignItems: isLandscape ? "center" : "flex-start",
+                  justifyContent: "center",
                   textAlign: isLandscape ? "center" : "right",
-                  gap: 10,
+                  gap: 14,
                 }}
               >
                 <span
                   style={{
-                    padding: "5px 16px",
-                    borderRadius: 4,
-                    backgroundColor: theme.ink,
+                    padding: "7px 20px",
+                    borderRadius: 6,
+                    backgroundColor: "rgba(212, 175, 55, 0.18)",
+                    border: `1.5px solid ${theme.gold}`,
                     color: theme.gold,
                     fontFamily: ARABIC_FONT_FAMILIES.body,
-                    fontSize: isLandscape ? 22 : 24,
+                    fontSize: compPillFontSize,
                     fontWeight: 700,
                   }}
                 >
@@ -322,14 +346,23 @@ export const ComparisonScene: React.FC<BehavioralTemplateProps> = ({
                 {sideBText ? (
                   <div
                     style={{
+                      position: "relative",
+                      display: "inline-block",
                       fontFamily: ARABIC_FONT_FAMILIES.display,
-                      fontSize: isLandscape ? 32 : 34,
+                      fontSize: compBodyFontSize,
                       fontWeight: 700,
-                      color: theme.ink,
-                      lineHeight: 1.42,
+                      color: theme.parchment,
+                      lineHeight: 1.38,
+                      paddingBottom: 10,
                     }}
                   >
                     {sideBText}
+                    <InkUnderline
+                      triggerSeconds={0.58}
+                      color={theme.gold}
+                      variant="single"
+                      style={{ position: "absolute", left: 0, bottom: -4, height: 14 }}
+                    />
                   </div>
                 ) : null}
               </div>
@@ -348,10 +381,10 @@ export const ComparisonScene: React.FC<BehavioralTemplateProps> = ({
                   motif={sideBMotif}
                   sceneDurationFrames={sceneDurationFrames}
                   showTape={false}
-                  delayFrames={6}
+                  delayFrames={stdDelayB}
                   rotation={2}
-                  maxWidth={isLandscape ? 290 : 240}
-                  maxHeight={isLandscape ? 270 : 240}
+                  maxWidth={isLandscape ? 290 : 250}
+                  maxHeight={isLandscape ? 270 : 250}
                   shadowDepth="medium"
                 />
               </div>
@@ -420,6 +453,7 @@ export const StatTimelineScene: React.FC<BehavioralTemplateProps> = ({
   const { fps, width, height } = useVideoConfig();
   const isLandscape = width > height;
   const theme = useTheme();
+  const microPulse = useMicroPulse(sceneDurationFrames, 2);
 
   const stat = scene.statData;
   const ka = scene.kineticAccent;
@@ -448,8 +482,9 @@ export const StatTimelineScene: React.FC<BehavioralTemplateProps> = ({
     config: { damping: 14, stiffness: 155, mass: 0.85 },
   });
 
-  const rollFrames = Math.max(22, Math.min(Math.round(sceneDurationFrames * 0.55), Math.round(1.9 * fps)));
-  const rollProgress = interpolate(frame, [4, 4 + rollFrames], [0, 1], {
+  const rollStart = Math.max(2, Math.round(0.13 * fps));
+  const rollFrames = Math.max(Math.round(0.72 * fps), Math.min(Math.round(sceneDurationFrames * 0.55), Math.round(1.9 * fps)));
+  const rollProgress = interpolate(frame, [rollStart, rollStart + rollFrames], [0, 1], {
     extrapolateLeft: "clamp",
     extrapolateRight: "clamp",
     easing: Easing.out(Easing.cubic),
@@ -457,12 +492,13 @@ export const StatTimelineScene: React.FC<BehavioralTemplateProps> = ({
   const currentNum = Math.round(startVal + (targetVal - startVal) * rollProgress);
   const settleScale =
     rollProgress >= 0.96
-      ? 1 + Math.sin(Math.min(Math.PI, (frame - (4 + rollFrames)) * 0.35)) * 0.045
+      ? 1 + Math.sin(Math.min(Math.PI, ((frame - (rollStart + rollFrames)) / Math.max(1, fps)) * 10.5)) * 0.045
       : 1;
 
+  const lineStart = Math.max(6, Math.round(0.32 * fps));
   const lineProgress = interpolate(
     frame,
-    [10, Math.max(30, Math.round(sceneDurationFrames * 0.72))],
+    [lineStart, Math.max(lineStart + Math.round(0.8 * fps), Math.round(sceneDurationFrames * 0.72))],
     [0, 1],
     { extrapolateLeft: "clamp", extrapolateRight: "clamp", easing: Easing.out(Easing.quad) },
   );
@@ -495,9 +531,9 @@ export const StatTimelineScene: React.FC<BehavioralTemplateProps> = ({
       foreground={
         <SafeZoneBox
           style={{
-            justifyContent: "flex-start",
-            paddingTop: isLandscape ? 18 : 80,
-            paddingBottom: isLandscape ? 60 : 26,
+            justifyContent: isLandscape ? "flex-start" : "center",
+            paddingTop: isLandscape ? 18 : 76,
+            paddingBottom: isLandscape ? 60 : 16,
           }}
         >
           <div
@@ -505,13 +541,14 @@ export const StatTimelineScene: React.FC<BehavioralTemplateProps> = ({
             lang="ar"
             style={{
               width: "100%",
-              flex: isLandscape ? 1 : undefined,
-              height: isLandscape ? undefined : 1030,
+              flex: 1,
+              minHeight: 0,
+              maxHeight: isLandscape ? undefined : 980,
               display: "flex",
               flexDirection: isLandscape ? "row" : "column",
               alignItems: "center",
               justifyContent: "center",
-              gap: isLandscape ? 48 : 28,
+              gap: isLandscape ? 48 : 22,
             }}
           >
             {/* Stat / Year Counter Card */}
@@ -536,6 +573,9 @@ export const StatTimelineScene: React.FC<BehavioralTemplateProps> = ({
               <div
                 dir="ltr"
                 style={{
+                  position: "relative",
+                  display: "inline-block",
+                  padding: "8px 26px",
                   fontFamily: ARABIC_FONT_FAMILIES.body,
                   fontSize: isLandscape ? 128 : 118,
                   fontWeight: 700,
@@ -543,12 +583,13 @@ export const StatTimelineScene: React.FC<BehavioralTemplateProps> = ({
                   lineHeight: 1.0,
                   fontVariantNumeric: "tabular-nums",
                   textShadow: `0 8px 28px ${theme.activeWordGlow}`,
-                  scale: `${settleScale.toFixed(4)}`,
+                  transform: `scale(${(settleScale * microPulse.scale).toFixed(4)})`,
                 }}
               >
                 {prefix}
                 {currentNum}
                 {suffix}
+                <InkCircle triggerSeconds={0.78} strokeWidth={4.5} color={theme.crimson} />
               </div>
 
               <div
@@ -643,8 +684,8 @@ export const StatTimelineScene: React.FC<BehavioralTemplateProps> = ({
                 sceneDurationFrames={sceneDurationFrames}
                 delayFrames={3}
                 rotation={-2}
-                maxWidth={isLandscape ? 430 : 390}
-                maxHeight={isLandscape ? 430 : 360}
+                maxWidth={isLandscape ? 430 : 350}
+                maxHeight={isLandscape ? 430 : 290}
                 bottomFeather={resolvedAssets.heroBottomFeather}
                 shadowDepth="high"
               />
@@ -712,6 +753,7 @@ export const PeakQuoteScene: React.FC<BehavioralTemplateProps> = ({
   const { fps, width, height } = useVideoConfig();
   const isLandscape = width > height;
   const theme = useTheme();
+  const microPulse = useMicroPulse(sceneDurationFrames, 3);
 
   const enter = spring({
     frame,
@@ -719,11 +761,12 @@ export const PeakQuoteScene: React.FC<BehavioralTemplateProps> = ({
     config: { damping: 15, stiffness: 145, mass: 0.9 },
   });
   const timeSec = frame / Math.max(1, fps);
-  const vignettePulse = 0.28 + Math.sin(timeSec * 2.2) * 0.06;
-  const subtleZoom = interpolate(frame, [0, Math.max(24, sceneDurationFrames)], [0.96, 1.03], {
-    extrapolateLeft: "clamp",
-    extrapolateRight: "clamp",
-  });
+  const vignettePulse = 0.28 + Math.sin(timeSec * 2.2) * 0.06 + microPulse.spotlightBoost;
+  const subtleZoom =
+    interpolate(frame, [0, Math.max(Math.round(0.8 * fps), sceneDurationFrames)], [0.96, 1.03], {
+      extrapolateLeft: "clamp",
+      extrapolateRight: "clamp",
+    }) * microPulse.scale;
 
   const quoteSource = stripDiacritics(scene.quoteText || scene.displayText);
   const displayClean = stripDiacritics(scene.displayText);
@@ -801,8 +844,8 @@ export const PeakQuoteScene: React.FC<BehavioralTemplateProps> = ({
         <SafeZoneBox
           style={{
             justifyContent: "center",
-            paddingTop: isLandscape ? 32 : 80,
-            paddingBottom: isLandscape ? 64 : 210,
+            paddingTop: isLandscape ? 32 : 76,
+            paddingBottom: isLandscape ? 64 : 16,
           }}
         >
           <div
@@ -876,23 +919,31 @@ export const PeakQuoteScene: React.FC<BehavioralTemplateProps> = ({
                   <span
                     key={idx}
                     style={{
+                      position: "relative",
                       display: "inline-block",
                       color: isActiveSpoken
                         ? "#FFFFFF"
                         : isExplicitKw || isPunchTail
                           ? theme.activeWordDark
                           : theme.parchment,
-                      borderBottom:
-                        isExplicitKw || isPunchTail ? `5px solid ${theme.crimson}` : undefined,
-                      paddingBottom: isExplicitKw || isPunchTail ? 4 : 0,
+                      paddingBottom: isExplicitKw || isPunchTail ? 10 : 0,
                       textShadow: isAccented
                         ? `0 0 26px ${theme.crimson}88, 0 8px 28px rgba(0,0,0,0.95)`
                         : "0 10px 34px rgba(0,0,0,0.95)",
                       opacity: quoteMatchesDisplay ? Math.max(0.28, wordSpring) : wordSpring,
-                      scale: `${(0.94 + wordSpring * (isActiveSpoken ? 0.12 : isAccented ? 0.09 : 0.06)).toFixed(3)}`,
+                      transform: `scale(${(0.94 + wordSpring * (isActiveSpoken ? 0.12 : isAccented ? 0.09 : 0.06)).toFixed(3)})`,
                     }}
                   >
                     {w}
+                    {isExplicitKw || isPunchTail ? (
+                      <InkUnderline
+                        triggerFrame={wordDelay + Math.round(0.08 * fps)}
+                        color={theme.crimson}
+                        variant="single"
+                        strokeWidth={5}
+                        style={{ position: "absolute", left: 0, bottom: -4, height: 14 }}
+                      />
+                    ) : null}
                   </span>
                 );
               })}
@@ -982,6 +1033,10 @@ export const PauseDossierScene: React.FC<BehavioralTemplateProps> = ({
   const { fps, width, height } = useVideoConfig();
   const isLandscape = width > height;
   const theme = useTheme();
+  const microPulse = useMicroPulse(sceneDurationFrames, 4);
+  const timeSec = frame / Math.max(1, fps);
+  const tiltX = 2.4 + Math.sin(timeSec * 0.65) * 1.3;
+  const tiltY = -2.1 + Math.cos(timeSec * 0.52) * 1.5;
 
   const cardEnter = spring({
     frame,
@@ -1048,13 +1103,13 @@ export const PauseDossierScene: React.FC<BehavioralTemplateProps> = ({
       foreground={
         <SafeZoneBox
           style={{
-            justifyContent: isLandscape ? "space-between" : "flex-start",
-            paddingTop: isLandscape ? 18 : 80,
-            paddingBottom: isLandscape ? 58 : 26,
-            gap: isLandscape ? 16 : 14,
+            justifyContent: isLandscape ? "space-between" : "center",
+            paddingTop: isLandscape ? 18 : 76,
+            paddingBottom: isLandscape ? 58 : 16,
+            gap: isLandscape ? 16 : 10,
           }}
         >
-          {/* Classified Archival Dossier Sheet */}
+          {/* 3D Tilted Classified Dark Obsidian Dossier Sheet */}
           <div
             dir="rtl"
             lang="ar"
@@ -1062,24 +1117,28 @@ export const PauseDossierScene: React.FC<BehavioralTemplateProps> = ({
               position: "relative",
               width: "100%",
               maxWidth: isLandscape ? 1420 : 840,
-              backgroundColor: "rgba(243, 239, 230, 0.96)",
-              border: `3px solid ${theme.ink}`,
-              borderRight: `12px solid ${theme.crimson}`,
-              borderRadius: 10,
-              padding: isLandscape ? "24px 30px" : "24px 24px 32px",
-              boxShadow: "0 28px 66px rgba(0,0,0,0.86)",
+              backgroundColor: "rgba(15, 14, 13, 0.96)",
+              backgroundImage: [
+                "radial-gradient(circle at 84% 12%, rgba(220, 38, 38, 0.16) 0%, rgba(15, 14, 13, 0) 48%)",
+                "repeating-linear-gradient(0deg, rgba(243,239,230,0.032) 0px, rgba(243,239,230,0.032) 1px, transparent 1px, transparent 34px)",
+              ].join(", "),
+              border: `1.5px solid rgba(212, 175, 55, 0.42)`,
+              borderRight: `10px solid ${theme.crimson}`,
+              borderRadius: 12,
+              padding: isLandscape ? "24px 30px" : "18px 22px 22px",
+              boxShadow: `0 30px 72px rgba(0,0,0,0.88), 0 0 36px rgba(220, 38, 38, 0.16)`,
               display: "flex",
               flexDirection: "column",
-              gap: isLandscape ? 12 : 14,
+              gap: isLandscape ? 12 : 10,
               opacity: Math.min(1, cardEnter * 1.4),
-              translate: `0px ${((1 - cardEnter) * 28).toFixed(1)}px`,
+              transform: `perspective(1200px) rotateX(${tiltX.toFixed(2)}deg) rotateY(${tiltY.toFixed(2)}deg) translate3d(0px, ${((1 - cardEnter) * 28).toFixed(1)}px, 0px) scale(${microPulse.scale.toFixed(4)})`,
             }}
           >
             <KraftPaperTape
               width={126}
               height={32}
               rotate={-12}
-              delayFrames={1}
+              delayFrames={Math.round(0.05 * fps)}
               style={{ top: -15, right: 26 }}
             />
 
@@ -1091,34 +1150,42 @@ export const PauseDossierScene: React.FC<BehavioralTemplateProps> = ({
                 alignItems: "center",
                 justifyContent: "space-between",
                 gap: 12,
-                borderBottom: `2px solid rgba(20,19,17,0.16)`,
-                paddingBottom: 10,
+                borderBottom: `1.5px solid rgba(212, 175, 55, 0.25)`,
+                paddingBottom: 12,
               }}
             >
               <div
                 style={{
+                  position: "relative",
+                  display: "inline-block",
                   fontFamily: ARABIC_FONT_FAMILIES.display,
                   fontSize: isLandscape ? 36 : 38,
                   fontWeight: 800,
-                  color: theme.ink,
+                  color: theme.parchment,
                   lineHeight: 1.28,
+                  paddingBottom: 6,
                 }}
               >
                 {sheetTitle}
+                <InkUnderline
+                  triggerSeconds={0.28}
+                  color={theme.gold}
+                  variant="single"
+                  style={{ position: "absolute", left: 0, bottom: -4, height: 12 }}
+                />
               </div>
 
               <div
                 style={{
                   padding: "6px 14px",
                   borderRadius: 4,
-                  border: `3px solid ${theme.crimson}`,
-                  color: theme.crimson,
+                  border: `2.5px solid ${theme.crimson}`,
+                  color: "#FCA5A5",
                   fontFamily: ARABIC_FONT_FAMILIES.body,
                   fontSize: isLandscape ? 20 : 21,
                   fontWeight: 800,
-                  backgroundColor: "rgba(185, 28, 28, 0.08)",
-                  rotate: "-4deg",
-                  scale: `${(1.38 - stampPop * 0.38).toFixed(3)}`,
+                  backgroundColor: "rgba(220, 38, 38, 0.16)",
+                  transform: `rotate(-4deg) scale(${(1.38 - stampPop * 0.38).toFixed(3)})`,
                   opacity: stampPop,
                   flexShrink: 0,
                 }}
@@ -1127,12 +1194,12 @@ export const PauseDossierScene: React.FC<BehavioralTemplateProps> = ({
               </div>
             </div>
 
-            {/* 4 Rapid Micro-Clues Grid (Brisk stagger & tight spacing) */}
+            {/* 4 Rapid Micro-Clues Grid with Progressive Translucent Highlighter Sweep */}
             <div
               style={{
                 display: "grid",
                 gridTemplateColumns: isLandscape ? "repeat(2, minmax(0, 1fr))" : "1fr",
-                gap: isLandscape ? 8 : 7,
+                gap: isLandscape ? 10 : 8,
               }}
             >
               {clues.map((clue, idx) => {
@@ -1142,28 +1209,58 @@ export const PauseDossierScene: React.FC<BehavioralTemplateProps> = ({
                   fps,
                   config: { damping: 14, stiffness: 280, mass: 0.62 },
                 });
+                const sweepStart = Math.round((0.12 + idx * 0.19) * sceneDurationFrames);
+                const sweepDur = Math.max(8, Math.round(0.45 * fps));
+                const hlProgress = interpolate(
+                  frame,
+                  [sweepStart, sweepStart + sweepDur],
+                  [0, 1],
+                  { extrapolateLeft: "clamp", extrapolateRight: "clamp", easing: Easing.out(Easing.cubic) },
+                );
+                const isLastClue = idx === clues.length - 1;
                 return (
                   <div
                     key={idx}
                     style={{
+                      position: "relative",
+                      overflow: "hidden",
                       display: "flex",
                       alignItems: "center",
                       gap: 10,
-                      padding: isLandscape ? "8px 13px" : "8px 13px",
+                      padding: "9px 14px",
                       borderRadius: 8,
-                      backgroundColor: idx === clues.length - 1 ? "rgba(185, 28, 28, 0.1)" : "rgba(20, 19, 17, 0.06)",
-                      borderRight: `4px solid ${idx === clues.length - 1 ? theme.crimson : theme.gold}`,
+                      backgroundColor: isLastClue ? "rgba(220, 38, 38, 0.14)" : "rgba(255, 255, 255, 0.045)",
+                      border: `1px solid ${isLastClue ? "rgba(220, 38, 38, 0.35)" : "rgba(212, 175, 55, 0.18)"}`,
+                      borderRight: `4px solid ${isLastClue ? theme.crimson : theme.gold}`,
                       opacity: itemSpring,
-                      translate: `${((1 - itemSpring) * 18).toFixed(1)}px 0px`,
+                      transform: `translate3d(${((1 - itemSpring) * 18).toFixed(1)}px, 0px, 0px)`,
                     }}
                   >
+                    {/* Animated progressive translucent crimson/gold highlighter sweep */}
+                    <div
+                      aria-hidden
+                      style={{
+                        position: "absolute",
+                        top: 0,
+                        bottom: 0,
+                        right: 0,
+                        width: `${(hlProgress * 100).toFixed(1)}%`,
+                        background: isLastClue
+                          ? "linear-gradient(270deg, rgba(220, 38, 38, 0.28) 0%, rgba(212, 175, 55, 0.16) 100%)"
+                          : "linear-gradient(270deg, rgba(212, 175, 55, 0.22) 0%, rgba(220, 38, 38, 0.08) 100%)",
+                        pointerEvents: "none",
+                      }}
+                    />
                     <span
                       dir="ltr"
                       style={{
+                        position: "relative",
+                        zIndex: 2,
                         width: 30,
                         height: 30,
                         borderRadius: "50%",
-                        backgroundColor: idx === clues.length - 1 ? theme.crimson : theme.ink,
+                        backgroundColor: isLastClue ? theme.crimson : "rgba(212, 175, 55, 0.22)",
+                        border: `1px solid ${isLastClue ? "#FCA5A5" : theme.gold}`,
                         color: theme.parchment,
                         fontFamily: ARABIC_FONT_FAMILIES.body,
                         fontSize: 17,
@@ -1178,10 +1275,12 @@ export const PauseDossierScene: React.FC<BehavioralTemplateProps> = ({
                     </span>
                     <span
                       style={{
+                        position: "relative",
+                        zIndex: 2,
                         fontFamily: ARABIC_FONT_FAMILIES.body,
                         fontSize: isLandscape ? 23 : 25,
                         fontWeight: 700,
-                        color: theme.ink,
+                        color: theme.parchment,
                         lineHeight: 1.35,
                       }}
                     >
@@ -1215,13 +1314,13 @@ export const PauseDossierScene: React.FC<BehavioralTemplateProps> = ({
           </div>
 
           {!isLandscape && (resolvedAssets.heroCutout || resolvedAssets.bookCoverPath) ? (
-            <div style={{ marginTop: 4 }}>
+            <div style={{ marginTop: 2, flexShrink: 0 }}>
               {resolvedAssets.bookCoverPath && !resolvedAssets.heroCutout ? (
                 <BookCoverFrame
                   bookCoverSrc={resolvedAssets.bookCoverPath}
-                  width={160}
-                  height={240}
-                  delayFrames={1}
+                  width={130}
+                  height={195}
+                  delayFrames={Math.round(0.04 * fps)}
                   tiltDeg={-6}
                 />
               ) : (
@@ -1230,10 +1329,10 @@ export const PauseDossierScene: React.FC<BehavioralTemplateProps> = ({
                   motif={resolvedAssets.heroMotif || "eye"}
                   sceneDurationFrames={sceneDurationFrames}
                   showTape
-                  delayFrames={2}
+                  delayFrames={Math.round(0.07 * fps)}
                   rotation={-1.5}
-                  maxWidth={270}
-                  maxHeight={220}
+                  maxWidth={220}
+                  maxHeight={165}
                   shadowDepth="medium"
                 />
               )}

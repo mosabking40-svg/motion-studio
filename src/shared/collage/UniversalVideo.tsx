@@ -2,7 +2,7 @@ import React, { useMemo } from "react";
 import { getAudioDurationInSeconds } from "@remotion/media-utils";
 import type { CalculateMetadataFunction } from "remotion";
 import { AbsoluteFill, Sequence, interpolate, spring, staticFile, useCurrentFrame, useVideoConfig } from "remotion";
-import { BRAND_CONFIG } from "../../config/brand";
+import { BRAND_CONFIG, resolvePlatformFps } from "../../config/brand";
 import { resolveTheme } from "../../config/themes";
 import {
   ARABIC_FONT_FAMILIES,
@@ -16,12 +16,13 @@ import { InfiniteDeskCamera } from "./InfiniteDeskCamera";
 import { ProgressWhisperBar } from "./ProgressWhisperBar";
 import { YOUTUBE_SAFE_ZONE } from "./SafeZoneBox";
 import { ThemeProvider } from "./ThemeContext";
-import { ChapterBumperOverlay, YoutubeChaptersBar } from "./YoutubeChaptersBar";
+import { YoutubeChaptersBar, ChapterBumperOverlay } from "./YoutubeChaptersBar";
+import { normalizeTimingsToFps } from "./timingUtils";
 import type { SceneTiming, UniversalVideoProps, VideoTimings } from "./types";
 
 /**
- * Computes exact composition dimensions (9:16 TikTok vs 16:9 YouTube) and duration
- * from actual voice.mp3 audio + outro tail, or scales gracefully to targetDurationSec.
+ * Computes exact composition dimensions (9:16 TikTok/Reels/Shorts @ 60fps vs 16:9 YouTube @ 30fps default)
+ * and FPS-locked duration from actual voice.mp3 audio + outro tail, or scales gracefully to targetDurationSec.
  */
 export const calculateUniversalMetadata: CalculateMetadataFunction<
   UniversalVideoProps
@@ -31,17 +32,33 @@ export const calculateUniversalMetadata: CalculateMetadataFunction<
   const width = isYoutube ? 1920 : BRAND_CONFIG.canvas.width;
   const height = isYoutube ? 1080 : BRAND_CONFIG.canvas.height;
 
-  const fps = props.timings?.fps || BRAND_CONFIG.canvas.fps;
+  const explicitFps =
+    props.fps ??
+    props.script?.fps ??
+    (isYoutube && props.timings?.fps === 60 ? 60 : undefined);
+  const fps = resolvePlatformFps(platform, explicitFps);
+
   const targetSec = props.targetDurationSec ?? props.script?.targetDurationSec;
   const isSeamlessLoop = Boolean(
     props.seamless_loop ??
-    props.script?.seamless_loop ??
-    (props.script?.production_mode === "loop_shock_15s" || props.timings?.seamlessLoop),
+      props.script?.seamless_loop ??
+      (props.script?.production_mode === "loop_shock_15s" || props.timings?.seamlessLoop),
   );
-  const outroTailFrames = isSeamlessLoop
-    ? 0
-    : (props.timings?.loopTailFrames ?? Math.round(0.2 * fps));
-  let durationInFrames = props.timings?.totalFrames ?? 0;
+
+  const sourceTimingsFps = Math.max(1, props.timings?.fps || fps);
+  const rawTailFrames = props.timings?.loopTailFrames;
+  const tailSec =
+    rawTailFrames !== undefined
+      ? rawTailFrames / sourceTimingsFps
+      : 0.2;
+  const outroTailFrames = isSeamlessLoop ? 0 : Math.round(tailSec * fps);
+
+  const timingsScaledTotal =
+    props.timings?.totalFrames && props.timings.totalFrames > 0
+      ? Math.ceil((props.timings.totalFrames / sourceTimingsFps) * fps)
+      : 0;
+
+  let durationInFrames = timingsScaledTotal;
   let hasRealAudio = false;
 
   try {
@@ -56,7 +73,7 @@ export const calculateUniversalMetadata: CalculateMetadataFunction<
     // Fallback gracefully to timings.json or targetDurationSec when voice.mp3 is not yet generated
   }
 
-  if (!hasRealAudio && (!durationInFrames || durationInFrames < 60)) {
+  if (!hasRealAudio && (!durationInFrames || durationInFrames < Math.round(2 * fps))) {
     const estimatedSec = (props.script?.scenes ?? []).reduce(
       (sum, s) => sum + (s.estimatedDurationSec ?? 8),
       0,
@@ -85,6 +102,7 @@ const buildScaledFallbackTimings = (
     scenes.reduce((sum, s) => sum + (s.estimatedDurationSec ?? 8), 0),
   );
   let cursorFrame = 0;
+  const minSceneFrames = Math.max(15, Math.round(1.0 * fps));
   const sceneTimings: SceneTiming[] = scenes.map((sc, idx) => {
     const weight = (sc.estimatedDurationSec ?? 8) / totalEstimated;
     const startFrame = cursorFrame;
@@ -92,9 +110,9 @@ const buildScaledFallbackTimings = (
       idx === scenes.length - 1
         ? durationInFrames
         : Math.min(
-          durationInFrames,
-          Math.max(startFrame + 30, Math.round(startFrame + weight * durationInFrames)),
-        );
+            durationInFrames,
+            Math.max(startFrame + minSceneFrames, Math.round(startFrame + weight * durationInFrames)),
+          );
     cursorFrame = endFrame;
     return {
       sceneId: sc.id,
@@ -115,7 +133,7 @@ const buildScaledFallbackTimings = (
     audioDurationMs: Math.round((durationInFrames / fps) * 1000),
     loopTailFrames: Math.round(0.2 * fps),
     outroSettleFrames: Math.round(0.2 * fps),
-    outroFadeFrames: Math.round(0.15 * fps),
+    outroFadeFrames: Math.max(3, Math.round(0.15 * fps)),
     totalFrames: durationInFrames,
     usedFallbackTimings: true,
     scenes: sceneTimings,
@@ -125,12 +143,15 @@ const buildScaledFallbackTimings = (
 
 /**
  * Data-driven master composition assembling InfiniteDeskCamera, ProgressWhisperBar,
- * AudioRig, FilmAtmosphere, and clean outro fade-out for both 9:16 TikTok & 16:9 YouTube.
+ * AudioRig, FilmAtmosphere, fixed Word-Pop Pro overlay, and clean outro fade-out
+ * for both 9:16 Shorts (60 FPS) & 16:9 YouTube (30 FPS / optional 60 FPS).
  */
 export const UniversalVideo: React.FC<UniversalVideoProps> = ({
   slug,
   platform,
+  fps: _propFps,
   theme,
+  channel_handle,
   file_number,
   seamless_loop,
   production_mode,
@@ -138,6 +159,7 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
   script,
   timings,
 }) => {
+  void _propFps;
   const frame = useCurrentFrame();
   const { fps, durationInFrames, width, height } = useVideoConfig();
   const isLandscape = width > height;
@@ -145,10 +167,11 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
   const voiceEnergy = useVoiceEnergy(voiceSrc);
   const resolvedThemeId = theme ?? script?.theme ?? "power";
   const resolvedTheme = resolveTheme(resolvedThemeId);
+  const resolvedHandle = channel_handle ?? script?.channel_handle ?? BRAND_CONFIG.channelHandle;
 
   const effectiveTimings = useMemo(() => {
     if (timings && Array.isArray(timings.scenes) && timings.scenes.length > 0) {
-      return timings;
+      return normalizeTimingsToFps(timings, fps, durationInFrames);
     }
     return buildScaledFallbackTimings(
       { slug, platform, theme: resolvedThemeId, targetDurationSec, script, timings },
@@ -159,8 +182,8 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
 
   const isSeamlessLoop = Boolean(
     seamless_loop ??
-    script?.seamless_loop ??
-    ((production_mode ?? script?.production_mode) === "loop_shock_15s" || effectiveTimings.seamlessLoop),
+      script?.seamless_loop ??
+      ((production_mode ?? script?.production_mode) === "loop_shock_15s" || effectiveTimings.seamlessLoop),
   );
 
   const outroFadeFrames = isSeamlessLoop
@@ -169,17 +192,17 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
   const visualOutroTailFrames = isSeamlessLoop
     ? 0
     : Math.max(
-      effectiveTimings.loopTailFrames ?? 0,
-      (effectiveTimings.outroSettleFrames ?? 0) + outroFadeFrames,
-    );
+        effectiveTimings.loopTailFrames ?? 0,
+        (effectiveTimings.outroSettleFrames ?? 0) + outroFadeFrames,
+      );
   const fadeOutAlpha =
     outroFadeFrames > 0
       ? interpolate(
-        frame,
-        [Math.max(0, durationInFrames - outroFadeFrames), durationInFrames],
-        [0, 1],
-        { extrapolateLeft: "clamp", extrapolateRight: "clamp" },
-      )
+          frame,
+          [Math.max(0, durationInFrames - outroFadeFrames), durationInFrames],
+          [0, 1],
+          { extrapolateLeft: "clamp", extrapolateRight: "clamp" },
+        )
       : 0;
 
   // Pavlovian 0.35s rubber ink-stamp entrance at frame 0 + numbered dossier badge
@@ -196,8 +219,15 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
       : "ملف أَثَر";
 
   return (
-    <ThemeProvider themeId={resolvedThemeId}>
-      <AbsoluteFill style={{ backgroundColor: resolvedTheme.obsidian }}>
+    <ThemeProvider themeId={resolvedThemeId} channelHandle={resolvedHandle}>
+      <AbsoluteFill
+        style={{
+          backgroundColor: resolvedTheme.obsidian,
+          WebkitFontSmoothing: "antialiased",
+          MozOsxFontSmoothing: "grayscale",
+          textRendering: "optimizeLegibility",
+        }}
+      >
         <AudioRig
           voiceSrc={voiceSrc}
           scenes={script.scenes}
@@ -206,7 +236,7 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
           seamlessLoop={isSeamlessLoop}
         />
 
-        <CaptionLayerProvider suppressInSceneCaptions={!isLandscape}>
+        <CaptionLayerProvider suppressInSceneCaptions={!isLandscape} reserveCaptionZone={!isLandscape}>
           <InfiniteDeskCamera
             slug={slug}
             scenes={script.scenes}
@@ -215,7 +245,7 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
           />
         </CaptionLayerProvider>
 
-        {/* Rock-solid fixed caption overlay anchored in bottom safe zone outside camera pan/slide */}
+        {/* Rock-solid fixed Word-Pop Pro caption overlay anchored in bottom safe zone outside camera pan/slide */}
         {!isLandscape ? (
           <AbsoluteFill style={{ pointerEvents: "none", zIndex: 420 }}>
             {script.scenes.map((sc, idx) => {
@@ -228,7 +258,13 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
               const isCenteredPeakQuote =
                 (tpl === "peak_quote" || arch === "peak_quote") &&
                 (!sc.quoteText || quoteTextNorm === displayNorm);
-              if (isCenteredPeakQuote) return null;
+              const isCenteredSignatureOutro =
+                (arch === "signature-outro" || arch === "SignatureOutroScene") &&
+                tpl !== "comparison" &&
+                tpl !== "stat_timeline" &&
+                tpl !== "pause_dossier" &&
+                (!sc.quoteText || quoteTextNorm === displayNorm);
+              if (isCenteredPeakQuote || isCenteredSignatureOutro) return null;
 
               const isLast = idx === script.scenes.length - 1;
               const seqDur = isLast
@@ -237,6 +273,14 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
               const sceneWords = (effectiveTimings.words || []).filter((w) => w.sceneId === sc.id);
               const isBookCard =
                 tpl === "book_reveal" || arch === "book-card" || arch === "BookCardScene";
+              const sceneHighlightPhrase = [
+                sc.highlightPhrase,
+                sc.strikeWord,
+                sc.hookKeyword,
+                script.timeline_map?.[idx]?.highlighted_phrase,
+              ]
+                .filter(Boolean)
+                .join(" ");
 
               return (
                 <Sequence
@@ -255,6 +299,7 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
                     sceneStartFrame={st.startFrame}
                     sceneDurationFrames={isLast ? seqDur : st.durationFrames}
                     highlightWords={sc.highlightWords}
+                    highlightedPhrase={sceneHighlightPhrase || undefined}
                     fontRole={isBookCard ? "display" : "body"}
                     fontSize={sc.displayText.trim().split(/\s+/).length > 6 ? 52 : 56}
                   />
@@ -281,14 +326,14 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
             right: isLandscape ? YOUTUBE_SAFE_ZONE.right : BRAND_CONFIG.tiktokSafeZone.right,
             padding: isLandscape ? "5px 14px" : "6px 14px",
             borderRadius: 6,
-            backgroundColor: "rgba(18, 17, 15, 0.84)",
+            backgroundColor: "rgba(18, 17, 15, 0.88)",
             border: `1.5px solid ${resolvedTheme.crimson}`,
             borderRight: `4px solid ${resolvedTheme.gold}`,
             color: resolvedTheme.parchment,
             fontFamily: ARABIC_FONT_FAMILIES.body,
             fontSize: isLandscape ? 19 : 21,
-            fontWeight: 800,
-            boxShadow: "0 8px 20px rgba(0,0,0,0.55)",
+            fontWeight: 700,
+            boxShadow: "0 8px 20px rgba(0,0,0,0.65)",
             scale: `${(1.42 - stampEntrance * 0.42).toFixed(3)}`,
             opacity: Math.min(0.95, stampEntrance * 1.2),
             pointerEvents: "none",

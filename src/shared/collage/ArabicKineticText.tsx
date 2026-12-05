@@ -4,7 +4,7 @@ import { loadFont as loadArefRuqaa } from "@remotion/google-fonts/ArefRuqaa";
 import { loadFont as loadIbmPlexSansArabic } from "@remotion/google-fonts/IBMPlexSansArabic";
 import { interpolate, spring, useCurrentFrame, useVideoConfig } from "remotion";
 import rough from "roughjs";
-import { BRAND_CONFIG } from "../../config/brand";
+import { BRAND_CONFIG, getStopMotionStep } from "../../config/brand";
 import { useTheme } from "./ThemeContext";
 import type { WordTiming, WordTimingEntry } from "./types";
 
@@ -49,12 +49,49 @@ export interface AlignedDisplayWord {
  * Maps spoken word timings onto clean display words 1:1 without ever breaking Arabic word boundaries
  * or reordering tokens. Unmatched tokens interpolate monotonically between nearest matched anchors.
  */
+const POWER_IMPACT_KEYWORDS = [
+  "تنتبه",
+  "تخسر",
+  "أول",
+  "سر",
+  "قوة",
+  "خدعة",
+  "حيلة",
+  "وهم",
+  "خطر",
+  "دائما",
+  "أبدا",
+  "النفس",
+  "النفسي",
+  "العقل",
+  "تأثير",
+  "سيطرة",
+  "القرار",
+  "الفخ",
+  "التلاعب",
+  "الحقيقة",
+  "صدمة",
+  "قانون",
+  "سلطة",
+  "صمت",
+  "يكرهون",
+  "تتجاهل",
+  "الجميع",
+  "لحظة",
+  "خطأ",
+  "أخطر",
+  "أهم",
+].map(normalizeArabicToken);
+
 export const alignDisplayWordsToTimings = (
   displayText: string,
   sceneWords: WordTiming[],
   sceneStartFrame: number,
   sceneDurationFrames: number,
+  fps = 30,
 ): AlignedDisplayWord[] => {
+  const minWordFrames = Math.max(2, Math.round(0.066 * fps));
+  const minOpeningGapPerWord = Math.max(3, Math.round(0.1 * fps));
   const displayWords = displayText.trim().split(/\s+/).filter(Boolean);
   if (displayWords.length === 0) return [];
 
@@ -72,7 +109,7 @@ export const alignDisplayWordsToTimings = (
     let prevStart = sceneStartFrame;
     return displayWords.map((word, idx) => {
       const sf = Math.max(prevStart, sceneWords[idx].startFrame);
-      const ef = Math.max(sf + 2, sceneWords[idx].endFrame);
+      const ef = Math.max(sf + minWordFrames, sceneWords[idx].endFrame);
       prevStart = sf;
       return {
         word,
@@ -96,7 +133,7 @@ export const alignDisplayWordsToTimings = (
           word,
           startFrame: Math.max(sceneStartFrame, sceneWords[j].startFrame),
           endFrame: Math.max(
-            Math.max(sceneStartFrame, sceneWords[j].startFrame) + 2,
+            Math.max(sceneStartFrame, sceneWords[j].startFrame) + minWordFrames,
             sceneWords[j].endFrame,
           ),
         };
@@ -118,7 +155,7 @@ export const alignDisplayWordsToTimings = (
       return {
         word,
         startFrame: sf,
-        endFrame: Math.max(sf + 2, sceneWords[fallbackSubIdx].endFrame),
+        endFrame: Math.max(sf + minWordFrames, sceneWords[fallbackSubIdx].endFrame),
       };
     }
     return null;
@@ -127,15 +164,18 @@ export const alignDisplayWordsToTimings = (
   // Fill any unmatched gap monotonically between nearest matched left/right neighbors
   const firstFrame = Math.max(sceneStartFrame, sceneWords[0]?.startFrame ?? sceneStartFrame);
   const lastFrame = Math.max(
-    firstFrame + displayWords.length * 2,
+    firstFrame + displayWords.length * minWordFrames,
     sceneWords[sceneWords.length - 1]?.endFrame ?? sceneStartFrame + sceneDurationFrames,
   );
 
-  // Drop a colliding first matched anchor if it leaves < 3 frames per opening unmatched word
+  // Drop a colliding first matched anchor if it leaves < ~0.1s per opening unmatched word
   const firstMatchedIdx = aligned.findIndex((a) => a !== null);
-  if (firstMatchedIdx > 0 && aligned[firstMatchedIdx]!.startFrame - sceneStartFrame < firstMatchedIdx * 3) {
+  if (
+    firstMatchedIdx > 0 &&
+    aligned[firstMatchedIdx]!.startFrame - sceneStartFrame < firstMatchedIdx * minOpeningGapPerWord
+  ) {
     for (let i = firstMatchedIdx; i < aligned.length; i++) {
-      if (aligned[i] && aligned[i]!.startFrame - sceneStartFrame < i * 3) {
+      if (aligned[i] && aligned[i]!.startFrame - sceneStartFrame < i * minOpeningGapPerWord) {
         aligned[i] = null;
       } else {
         break;
@@ -155,14 +195,14 @@ export const alignDisplayWordsToTimings = (
     const leftFrame = prevIdx >= 0 ? aligned[prevIdx]!.endFrame : sceneStartFrame;
     const rightFrame =
       nextIdx < displayWords.length
-        ? Math.max(leftFrame + (nextIdx - prevIdx) * 2, aligned[nextIdx]!.startFrame)
-        : Math.max(leftFrame + (displayWords.length - prevIdx) * 2, lastFrame);
+        ? Math.max(leftFrame + (nextIdx - prevIdx) * minWordFrames, aligned[nextIdx]!.startFrame)
+        : Math.max(leftFrame + (displayWords.length - prevIdx) * minWordFrames, lastFrame);
     const gapCount = nextIdx - prevIdx;
     const posInGap = idx - prevIdx;
-    const span = Math.max(gapCount * 2, rightFrame - leftFrame);
+    const span = Math.max(gapCount * minWordFrames, rightFrame - leftFrame);
 
     const sf = Math.round(leftFrame + ((posInGap - 1) / gapCount) * span);
-    const ef = Math.max(sf + 2, Math.round(leftFrame + (posInGap / gapCount) * span));
+    const ef = Math.max(sf + minWordFrames, Math.round(leftFrame + (posInGap / gapCount) * span));
     return {
       word,
       startFrame: sf,
@@ -173,7 +213,7 @@ export const alignDisplayWordsToTimings = (
   let monotonicEnd = sceneStartFrame;
   return filled.map((item) => {
     const sf = Math.max(monotonicEnd, item.startFrame);
-    const ef = Math.max(sf + 2, item.endFrame);
+    const ef = Math.max(sf + minWordFrames, item.endFrame);
     monotonicEnd = sf;
     return { word: item.word, startFrame: sf, endFrame: ef };
   });
@@ -189,15 +229,21 @@ export const findPhraseFrameSpan = (
   sceneStartFrame: number,
   sceneDurationFrames: number,
   defaultStartProgress = 0.5,
-  defaultSpanFrames = 24,
+  defaultSpanFrames?: number,
+  fps = 30,
 ): { startFrame: number; endFrame: number } => {
+  const safeSpan = defaultSpanFrames ?? Math.max(12, Math.round(0.8 * fps));
+  const tailPad = Math.max(3, Math.round(0.13 * fps));
+  const headLead = Math.max(4, Math.round(0.26 * fps));
+  const minSpan = Math.max(8, Math.round(0.45 * fps));
+  const minFallback = Math.max(6, Math.round(0.33 * fps));
   const fallbackStart = sceneStartFrame + Math.round(sceneDurationFrames * defaultStartProgress);
   const fallbackEnd = Math.min(
-    sceneStartFrame + sceneDurationFrames - 4,
-    fallbackStart + defaultSpanFrames,
+    sceneStartFrame + sceneDurationFrames - tailPad,
+    fallbackStart + safeSpan,
   );
   if (!phrase || !sceneWords || sceneWords.length === 0) {
-    return { startFrame: fallbackStart, endFrame: Math.max(fallbackStart + 10, fallbackEnd) };
+    return { startFrame: fallbackStart, endFrame: Math.max(fallbackStart + minFallback, fallbackEnd) };
   }
 
   const targetTokens = phrase
@@ -206,7 +252,7 @@ export const findPhraseFrameSpan = (
     .map(normalizeArabicToken)
     .filter(Boolean);
   if (targetTokens.length === 0) {
-    return { startFrame: fallbackStart, endFrame: Math.max(fallbackStart + 10, fallbackEnd) };
+    return { startFrame: fallbackStart, endFrame: Math.max(fallbackStart + minFallback, fallbackEnd) };
   }
 
   const spokenNorms = sceneWords.map((w) => normalizeArabicToken(w.word));
@@ -225,7 +271,7 @@ export const findPhraseFrameSpan = (
     if (matched) {
       const startFrame = sceneWords[i].startFrame;
       const lastWord = sceneWords[i + targetTokens.length - 1];
-      const endFrame = Math.max(startFrame + 14, lastWord.endFrame + 4);
+      const endFrame = Math.max(startFrame + minSpan, lastWord.endFrame + tailPad);
       return { startFrame, endFrame };
     }
   }
@@ -243,14 +289,14 @@ export const findPhraseFrameSpan = (
           (spokenNorms[i].length >= 3 && spokenNorms[i].includes(lastTarget))) &&
         sceneWords[i].startFrame >= minFallbackStart
       ) {
-        const startFrame = Math.max(sceneStartFrame + 6, sceneWords[i].startFrame - 8);
-        const endFrame = Math.max(startFrame + 14, sceneWords[i].endFrame + 4);
+        const startFrame = Math.max(sceneStartFrame + headLead, sceneWords[i].startFrame - headLead);
+        const endFrame = Math.max(startFrame + minSpan, sceneWords[i].endFrame + tailPad);
         return { startFrame, endFrame };
       }
     }
   }
 
-  return { startFrame: fallbackStart, endFrame: Math.max(fallbackStart + 10, fallbackEnd) };
+  return { startFrame: fallbackStart, endFrame: Math.max(fallbackStart + minFallback, fallbackEnd) };
 };
 
 export interface KineticBeat {
@@ -277,11 +323,12 @@ export const resolveSceneWordTimings = (
     const sceneStartMs = Math.round((sceneStartFrame / Math.max(1, fps)) * 1000);
     const looksLocal = sceneStartMs > 300 && wordTimings[0].startMs < sceneStartMs - 150;
     const offsetMs = looksLocal ? sceneStartMs : 0;
+    const minWordFrames = Math.max(2, Math.round(0.066 * fps));
     return wordTimings.map((wt) => {
       const sMs = wt.startMs + offsetMs;
       const eMs = Math.max(sMs + 50, wt.endMs + offsetMs);
       const sf = Math.max(sceneStartFrame, Math.round((sMs / 1000) * fps));
-      const ef = Math.max(sf + 2, Math.round((eMs / 1000) * fps));
+      const ef = Math.max(sf + minWordFrames, Math.round((eMs / 1000) * fps));
       return {
         word: wt.text,
         sceneId,
@@ -477,9 +524,10 @@ export interface LiveWordHighlighterProps {
   sceneStartFrame: number;
   sceneDurationFrames: number;
   highlightWords?: string[];
+  highlightedPhrase?: string;
   fontRole?: "display" | "accent" | "body";
   fontSize?: number;
-  /** "dark" (warm charcoal) or "light" (parchment card) for figure-ground contrast */
+  /** "dark" (warm charcoal) or "light" (obsidian card) for figure-ground contrast */
   surface?: "dark" | "light";
   textColor?: string;
   keywordColor?: string;
@@ -502,6 +550,7 @@ export const LiveWordHighlighter: React.FC<LiveWordHighlighterProps> = ({
   sceneStartFrame,
   sceneDurationFrames,
   highlightWords = [],
+  highlightedPhrase,
   fontRole = "body",
   fontSize = 60,
   surface = "dark",
@@ -516,6 +565,33 @@ export const LiveWordHighlighter: React.FC<LiveWordHighlighterProps> = ({
   const theme = useTheme();
   const globalFrame = localFrame + sceneStartFrame;
 
+  const phraseTokens = useMemo(
+    () =>
+      (highlightedPhrase ?? "")
+        .trim()
+        .split(/\s+/)
+        .map(normalizeArabicToken)
+        .filter((t) => t.length >= 2),
+    [highlightedPhrase],
+  );
+
+  const mergedHighlightWords = useMemo(() => {
+    const out = [...highlightWords];
+    for (const token of phraseTokens) {
+      if (!out.includes(token)) out.push(token);
+    }
+    return out;
+  }, [highlightWords, phraseTokens]);
+
+  const boostTokenSet = useMemo(() => {
+    const set = new Set<string>(POWER_IMPACT_KEYWORDS);
+    for (const w of mergedHighlightWords) {
+      const norm = normalizeArabicToken(w);
+      if (norm) set.add(norm);
+    }
+    return set;
+  }, [mergedHighlightWords]);
+
   const effectiveSceneWords = useMemo(
     () => resolveSceneWordTimings(sceneWords, wordTimings, sceneId, sceneStartFrame, fps),
     [sceneWords, wordTimings, sceneId, sceneStartFrame, fps],
@@ -528,19 +604,20 @@ export const LiveWordHighlighter: React.FC<LiveWordHighlighterProps> = ({
         effectiveSceneWords,
         sceneStartFrame,
         sceneDurationFrames,
+        fps,
       ),
-    [displayText, effectiveSceneWords, sceneStartFrame, sceneDurationFrames],
+    [displayText, effectiveSceneWords, sceneStartFrame, sceneDurationFrames, fps],
   );
 
   const beats = useMemo(
     () =>
       buildKineticBeats(
         alignedWords,
-        highlightWords,
+        mergedHighlightWords,
         sceneStartFrame,
         sceneDurationFrames,
       ),
-    [alignedWords, highlightWords, sceneStartFrame, sceneDurationFrames],
+    [alignedWords, mergedHighlightWords, sceneStartFrame, sceneDurationFrames],
   );
 
   let activeBeatIndex = 0;
@@ -605,37 +682,49 @@ export const LiveWordHighlighter: React.FC<LiveWordHighlighterProps> = ({
       }}
     >
       {activeBeat.words.map((item, idx) => {
-        const wordSpan = Math.max(4, item.endFrame - item.startFrame);
+        const minWordSpan = Math.max(4, Math.round(0.13 * fps));
+        const maxGapMerge = Math.max(3, Math.round(0.13 * fps));
+        const activeTail = Math.max(2, Math.round(0.066 * fps));
+        const wordSpan = Math.max(minWordSpan, item.endFrame - item.startFrame);
         const nextStartFrame =
           idx < activeBeat.words.length - 1
             ? activeBeat.words[idx + 1].startFrame
             : activeBeat.switchEndFrame;
         const gapToNext = nextStartFrame - item.endFrame;
         const activeEnd =
-          gapToNext <= 4
+          gapToNext <= maxGapMerge
             ? Math.max(item.startFrame + 1, nextStartFrame - 1)
-            : Math.max(item.startFrame + 1, item.endFrame + 2);
+            : Math.max(item.startFrame + 1, item.endFrame + activeTail);
         const isSpokenNow =
           globalFrame >= item.startFrame && globalFrame <= activeEnd;
         const hasBeenSpoken = globalFrame > activeEnd;
         const isHeroKeyword = idx === activeBeat.heroWordIndex;
+        const normWord = normalizeArabicToken(item.word);
+        const isPowerBoost =
+          Boolean(normWord) &&
+          (boostTokenSet.has(normWord) ||
+            phraseTokens.some((pt) => normWord === pt || (pt.length >= 3 && normWord.includes(pt))));
+        const isBoosted = isHeroKeyword || isPowerBoost;
 
         const popSpring = isSpokenNow
           ? spring({
               frame: Math.max(0, globalFrame - item.startFrame),
               fps,
-              config: { damping: 12, stiffness: 260, mass: 0.55 },
+              config: { damping: 11, stiffness: 320, mass: 0.5 },
             })
           : 0;
+        const boostExtra = isPowerBoost ? 0.18 : 0.12;
         const scaleLift = isSpokenNow
-          ? 1.0 + popSpring * 0.12
+          ? 1.0 + popSpring * boostExtra
           : hasBeenSpoken
-            ? 1.0
+            ? isBoosted
+              ? 1.05
+              : 1.0
             : 0.98;
-        const popY = isSpokenNow ? -3 * popSpring : 0;
+        const popY = isSpokenNow ? (isPowerBoost ? -4 : -3) * popSpring : 0;
 
         const underlineSpan = Math.min(Math.round(0.28 * fps), Math.max(3, wordSpan));
-        const showUnderline = isSpokenNow || (isHeroKeyword && hasBeenSpoken);
+        const showUnderline = isSpokenNow || (isBoosted && hasBeenSpoken);
         const underlineProgress = showUnderline
           ? interpolate(
               globalFrame,
@@ -645,12 +734,22 @@ export const LiveWordHighlighter: React.FC<LiveWordHighlighterProps> = ({
             )
           : 0;
 
+        const dangerBoostAccent =
+          theme.crimson === "#DC2626" ? "#F87171" : theme.crimson;
+        const resolvedWordAccent = isPowerBoost && isSpokenNow
+          ? dangerBoostAccent
+          : activeWordAccent;
+
         let wordColor = mutedColor;
         if (isSpokenNow) {
-          wordColor = activeWordAccent;
+          wordColor = resolvedWordAccent;
         } else if (hasBeenSpoken) {
-          wordColor = isHeroKeyword ? activeWordAccent : spokenSettledColor;
+          wordColor = isBoosted ? activeWordAccent : spokenSettledColor;
         }
+
+        const glowShadow = isPowerBoost
+          ? `0 4px 18px rgba(0, 0, 0, 0.96), 0 0 26px rgba(220, 38, 38, 0.62), 0 0 14px ${theme.activeWordGlow}`
+          : `0 4px 16px rgba(0, 0, 0, 0.96), 0 0 22px ${theme.activeWordGlow}`;
 
         return (
           <span
@@ -658,14 +757,13 @@ export const LiveWordHighlighter: React.FC<LiveWordHighlighterProps> = ({
             style={{
               position: "relative",
               display: "inline-block",
-              padding: "0 4px",
+              padding: isBoosted ? "0 6px" : "0 4px",
               color: wordColor,
-              scale: `${scaleLift.toFixed(3)}`,
-              translate: `0px ${popY.toFixed(1)}px`,
+              transform: `translate3d(0px, ${popY.toFixed(1)}px, 0px) scale(${scaleLift.toFixed(3)})`,
               textShadow: !isLight
                 ? isSpokenNow
-                  ? `0 4px 16px rgba(0, 0, 0, 0.96), 0 0 22px ${theme.activeWordGlow}`
-                  : "0 3px 12px rgba(0, 0, 0, 0.92), 0 1px 4px rgba(0, 0, 0, 0.85)"
+                  ? glowShadow
+                  : "0 3px 12px rgba(0, 0, 0, 0.94), 0 1px 4px rgba(0, 0, 0, 0.88)"
                 : undefined,
             }}
           >
@@ -685,18 +783,74 @@ export const LiveWordHighlighter: React.FC<LiveWordHighlighterProps> = ({
   );
 };
 
-export const CaptionLayerContext = createContext<{ suppressInSceneCaptions: boolean }>({
+export const CaptionLayerContext = createContext<{
+  suppressInSceneCaptions: boolean;
+  reserveCaptionZone: boolean;
+}>({
   suppressInSceneCaptions: false,
+  reserveCaptionZone: false,
 });
+
+export const useCaptionLayer = () => useContext(CaptionLayerContext);
 
 export const CaptionLayerProvider: React.FC<{
   suppressInSceneCaptions: boolean;
+  reserveCaptionZone?: boolean;
   children: React.ReactNode;
-}> = ({ suppressInSceneCaptions, children }) => (
-  <CaptionLayerContext.Provider value={{ suppressInSceneCaptions }}>
+}> = ({ suppressInSceneCaptions, reserveCaptionZone = suppressInSceneCaptions, children }) => (
+  <CaptionLayerContext.Provider value={{ suppressInSceneCaptions, reserveCaptionZone }}>
     {children}
   </CaptionLayerContext.Provider>
 );
+
+const STOP_WORDS_AR = new Set([
+  "في", "من", "على", "إلى", "الى", "عن", "أن", "ان", "إن", "ما", "لا", "لم", "لن",
+  "أو", "او", "ثم", "لكن", "و", "هذا", "هذه", "التي", "الذي", "عندما", "لماذا", "كيف",
+].map(normalizeArabicToken));
+
+/**
+ * Prevents visual cards from repeating the exact verbatim spoken sentence rendered by Word-Pop:
+ * keeps concise card headlines to 2–5 punchy keywords when candidate matches `narrationText`.
+ */
+export const toConciseCardHeadline = (
+  candidate: string | undefined,
+  narrationText: string | undefined,
+  maxWords = 5,
+): string => {
+  const cleanCand = (candidate || "")
+    .replace(/[\u064B-\u065F\u0670\u06D6-\u06ED\u0640]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  const cleanNarr = (narrationText || "")
+    .replace(/[\u064B-\u065F\u0670\u06D6-\u06ED\u0640]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  if (!cleanCand) return "";
+  const candWords = cleanCand.split(/\s+/).filter(Boolean);
+  if (candWords.length <= maxWords) {
+    if (!cleanNarr) return cleanCand;
+    const candNorm = candWords.map(normalizeArabicToken).join(" ");
+    const narrNorm = cleanNarr.split(/\s+/).map(normalizeArabicToken).join(" ");
+    if (candNorm && candNorm === narrNorm && candWords.length > 3) {
+      return candWords.slice(0, 3).join(" ");
+    }
+    return cleanCand;
+  }
+
+  if (cleanNarr) {
+    const candNorms = candWords.map(normalizeArabicToken).filter(Boolean);
+    const narrSet = new Set(cleanNarr.split(/\s+/).map(normalizeArabicToken).filter(Boolean));
+    const overlap = candNorms.filter((t) => narrSet.has(t)).length / Math.max(1, candNorms.length);
+    if (overlap >= 0.72) {
+      const keywords = candWords.filter((w) => !STOP_WORDS_AR.has(normalizeArabicToken(w)));
+      const source = keywords.length >= 2 ? keywords : candWords;
+      return source.slice(0, Math.min(maxWords, 4)).join(" ");
+    }
+  }
+
+  return candWords.slice(0, maxWords).join(" ");
+};
 
 /**
  * TikTok / Reels / Shorts Safe-Zone Word-Pop Caption Strip:
@@ -710,6 +864,7 @@ export const WordPopCaptionStage: React.FC<{
   sceneStartFrame: number;
   sceneDurationFrames: number;
   highlightWords?: string[];
+  highlightedPhrase?: string;
   fontRole?: "display" | "accent" | "body";
   fontSize?: number;
   isFixedOverlay?: boolean;
@@ -722,6 +877,7 @@ export const WordPopCaptionStage: React.FC<{
   sceneStartFrame,
   sceneDurationFrames,
   highlightWords,
+  highlightedPhrase,
   fontRole = "body",
   fontSize = 56,
   isFixedOverlay = false,
@@ -738,19 +894,19 @@ export const WordPopCaptionStage: React.FC<{
     <div
       style={{
         position: "absolute",
-        bottom: isFixedOverlay ? BRAND_CONFIG.tiktokSafeZone.bottom + 52 : 68,
+        bottom: isFixedOverlay ? BRAND_CONFIG.tiktokSafeZone.bottom + 18 : 68,
         left: isFixedOverlay ? BRAND_CONFIG.tiktokSafeZone.left + 6 : 6,
         right: isFixedOverlay ? BRAND_CONFIG.tiktokSafeZone.right + 14 : 14,
-        minHeight: 156,
+        minHeight: 138,
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
-        padding: "14px 20px",
+        padding: "12px 20px",
         borderRadius: 12,
-        backgroundColor: "rgba(10, 10, 10, 0.78)",
-        border: `1px solid rgba(255, 255, 255, 0.09)`,
+        backgroundColor: "rgba(10, 10, 10, 0.86)",
+        border: "1px solid rgba(212, 175, 55, 0.24)",
         borderBottom: `3px solid ${theme.gold}`,
-        boxShadow: "0 14px 32px rgba(0, 0, 0, 0.6)",
+        boxShadow: "0 16px 36px rgba(0, 0, 0, 0.72), 0 0 24px rgba(0, 0, 0, 0.55)",
         zIndex: isFixedOverlay ? 420 : 60,
         pointerEvents: "none",
         ...containerStyle,
@@ -764,6 +920,7 @@ export const WordPopCaptionStage: React.FC<{
         sceneStartFrame={sceneStartFrame}
         sceneDurationFrames={sceneDurationFrames}
         highlightWords={highlightWords}
+        highlightedPhrase={highlightedPhrase}
         fontRole={fontRole}
         fontSize={fontSize}
         surface="dark"
@@ -806,13 +963,14 @@ export const ArabicKineticText: React.FC<ArabicKineticTextProps> = ({
   sceneStartFrame = 0,
   sceneDurationFrames = 300,
   delayFrames = 0,
-  staggerFrames = 4,
+  staggerFrames,
   style,
 }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
-  const step = BRAND_CONFIG.canvas.stopMotionStep;
+  const step = getStopMotionStep(fps);
   const steppedFrame = Math.floor(frame / step) * step;
+  const resolvedStagger = staggerFrames ?? Math.max(4, Math.round(0.133 * fps));
 
   const fontFamily = ARABIC_FONT_FAMILIES[fontRole];
   const words = useMemo(() => text.trim().split(/\s+/).filter(Boolean), [text]);
@@ -825,7 +983,7 @@ export const ArabicKineticText: React.FC<ArabicKineticTextProps> = ({
     const enter = spring({
       frame: Math.max(0, steppedFrame - delayFrames),
       fps,
-      config: { damping: 14, stiffness: 130 },
+      config: { damping: 14, stiffness: 150, mass: 0.75 },
     });
 
     return (
@@ -837,16 +995,16 @@ export const ArabicKineticText: React.FC<ArabicKineticTextProps> = ({
           fontSize,
           fontWeight: 700,
           lineHeight: 1.5,
-          color: BRAND_CONFIG.palette.ink,
-          backgroundColor: BRAND_CONFIG.palette.parchment,
+          color: BRAND_CONFIG.palette.parchment,
+          backgroundColor: "rgba(15, 14, 13, 0.94)",
           padding: "28px 34px",
-          borderRadius: 6,
-          border: `3px solid ${BRAND_CONFIG.palette.ink}`,
+          borderRadius: 10,
+          border: `2px solid rgba(212, 175, 55, 0.45)`,
           boxShadow:
-            "0 18px 38px rgba(0,0,0,0.65), 8px 8px 0px rgba(234, 179, 8, 0.9)",
+            "0 22px 44px rgba(0, 0, 0, 0.78), 0 0 0 1px rgba(255,255,255,0.06)",
           textAlign: "center",
           opacity: enter,
-          translate: `0px ${((1 - enter) * 28).toFixed(1)}px`,
+          transform: `translate3d(0px, ${((1 - enter) * 26).toFixed(1)}px, 0px)`,
           ...style,
         }}
       >
@@ -892,7 +1050,7 @@ export const ArabicKineticText: React.FC<ArabicKineticTextProps> = ({
       }}
     >
       {words.map((word, idx) => {
-        const wordStart = delayFrames + idx * staggerFrames;
+        const wordStart = delayFrames + idx * resolvedStagger;
         const pop = spring({
           frame: Math.max(0, steppedFrame - wordStart),
           fps,

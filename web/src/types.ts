@@ -189,6 +189,7 @@ export interface SceneSpec {
   template?: string;
   visual_search_query_en?: string;
   mediaPath?: string;
+  mediaRelevanceSkipped?: boolean;
   selectedMediaUrl?: string;
   customMediaDataUrl?: string;
   selectedMediaSource?: string;
@@ -227,11 +228,48 @@ export interface SceneSpec {
   kineticAccent?: Record<string, unknown>;
 }
 
+export interface JuryDecision {
+  winning_title: string;
+  winning_cover_variant: "A" | "B";
+  winning_cover_headline: string;
+  winning_hook_headline: string;
+  winning_hook_reason: string;
+  confidence_score: number;
+  scene_query_upgrades?: Array<{ id: string; visual_search_query_en: string }>;
+  panel_notes_ar?: {
+    algorithm_analyst?: string;
+    behavior_analyst?: string;
+    visual_director?: string;
+  };
+}
+
+export interface StudioSettings {
+  channel_handle: string;
+  autopilot_auto_render: boolean;
+  analytics_config: {
+    youtube_channel_id?: string;
+    preferred_tone?: ToneIntensity;
+    custom_tone_notes?: string;
+  };
+  updated_at?: string;
+}
+
+export interface CsvMatchedRow {
+  rowIndex: number;
+  videoTitle: string;
+  episode: Episode;
+  confidence: number;
+  metrics: AnalyticsMetrics;
+}
+
 export interface ScriptJson {
   slug: string;
   platform?: Platform;
   theme?: ThemeId;
   themeMode?: "auto" | "manual" | "resolved";
+  channel_handle?: string;
+  auto_generated?: boolean;
+  jury_decision?: JuryDecision | null;
   parentEpisodeId?: string;
   extractIndex?: number;
   targetDurationSec?: number;
@@ -304,6 +342,8 @@ export interface Episode {
   forensic_diagnosis?: ForensicDiagnosis | null;
   performance_tier?: PerformanceTier | null;
   composite_score?: number | null;
+  jury_decision?: JuryDecision | null;
+  auto_generated?: boolean | null;
   script_json: ScriptJson | null;
   video_url: string | null;
   cover_url: string | null;

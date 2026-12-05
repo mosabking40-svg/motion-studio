@@ -1,5 +1,5 @@
 import React, { useId, useMemo } from "react";
-import { Easing, interpolate, useCurrentFrame, useVideoConfig } from "remotion";
+import { Easing, interpolate, spring, useCurrentFrame, useVideoConfig } from "remotion";
 import rough from "roughjs";
 import { BRAND_CONFIG } from "../../config/brand";
 import type { RoughAnnotationType } from "./types";
@@ -74,8 +74,8 @@ export const RoughAnnotation: React.FC<RoughAnnotationProps> = ({
   height,
   color,
   strokeWidth = 7,
-  startFrame = 10,
-  durationFrames = 14,
+  startFrame,
+  durationFrames,
   seed = 42,
   opacity,
   inkDisplacementScale = 1.85,
@@ -208,17 +208,25 @@ export const RoughAnnotation: React.FC<RoughAnnotationProps> = ({
     return [...gen.toPaths(leftBracket), ...gen.toPaths(rightBracket)];
   }, [type, x, y, width, height, strokeColor, brushWidth, seed]);
 
-  const drawFrames = Math.max(4, durationFrames || Math.round(0.45 * fps));
-  const rawProgress = interpolate(
-    frame,
-    [startFrame, startFrame + drawFrames],
-    [0, 1],
-    {
-      extrapolateLeft: "clamp",
-      extrapolateRight: "clamp",
-      easing: Easing.out(Easing.cubic),
-    },
-  );
+  const resolvedStart = startFrame ?? Math.round(0.32 * fps);
+  const drawFrames = Math.max(4, durationFrames ?? Math.round(0.45 * fps));
+  const springDraw = spring({
+    frame: Math.max(0, frame - resolvedStart),
+    fps,
+    config: { damping: 15, stiffness: 190, mass: 0.7 },
+  });
+  const rawProgress = durationFrames !== undefined
+    ? interpolate(
+        frame,
+        [resolvedStart, resolvedStart + drawFrames],
+        [0, 1],
+        {
+          extrapolateLeft: "clamp",
+          extrapolateRight: "clamp",
+          easing: Easing.out(Easing.cubic),
+        },
+      )
+    : springDraw;
 
   if (rawProgress <= 0.001) {
     return null;

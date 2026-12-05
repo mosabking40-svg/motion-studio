@@ -22,6 +22,15 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 from factory_paths import build_episode_dna, build_timeline_map, derive_book_slug, write_episode_workspace
 
+DEFAULT_CHANNEL_HANDLE = "@.athar953"
+
+
+def normalize_channel_handle(raw_handle: Any) -> str:
+    cleaned = str(raw_handle or "").strip()
+    if not cleaned:
+        return DEFAULT_CHANNEL_HANDLE
+    return cleaned if cleaned.startswith("@") else f"@{cleaned}"
+
 
 DIACRITICS_RE = re.compile(r"[\u064B-\u065F\u0670\u06D6-\u06ED\u0640]")
 SSML_RE = re.compile(r"<[^>]+>")
@@ -128,6 +137,29 @@ def normalize_digits_for_tts(text: str) -> str:
     return re.sub(r"\s+", " ", s).strip()
 
 
+SCENE1_HUMAN_HOOK_QUERIES = [
+    "dramatic dark portrait man shadow",
+    "classical marble philosopher bust dark",
+    "person standing office window silhouette",
+    "dramatic closeup human eye dark",
+    "stressed businessman dark office portrait",
+    "two people talking dark silhouette",
+]
+
+SCENE1_HUMAN_OR_SUBJECT_RE = re.compile(
+    r"\b(portrait|face|person|people|man|woman|human|silhouette|statue|bust|sculpture|"
+    r"eye|iris|hands|handshake|meeting|office|worker|businessman|executive|philosopher|"
+    r"thinker|speaker|leader|crowd)\b",
+    re.IGNORECASE,
+)
+
+GENERIC_WALL_BUILDING_NOISE_RE = re.compile(
+    r"\b(wall|walls|brick|bricks|fence|fences|concrete|asphalt|pavement|sidewalk|"
+    r"sign|signage|billboard|parking|roof|rooftop|barn|shed|warehouse|empty|building|facade)\b",
+    re.IGNORECASE,
+)
+
+
 def sanitize_visual_query(
     raw_query: Optional[str],
     scene_idx: int,
@@ -135,10 +167,13 @@ def sanitize_visual_query(
     fallback_motif: str = "bust",
     author_en: str = "",
     book_title_en: str = "",
+    is_hook_scene: bool = False,
 ) -> str:
     """
     Ensures every scene carries a unique, concrete 2-5 word visual_search_query_en
     describing an actual photo/portrait/artwork/scene, free of generic abstract terms.
+    For Scene 1 (`hook`), strictly requires a human face, classical statue, dramatic
+    silhouette, or clear human workplace/psychological interaction (never walls/fences/buildings).
     """
     cleaned = re.sub(r"[^A-Za-z0-9\s\-']", " ", str(raw_query or "")).strip()
     words = [
@@ -148,9 +183,18 @@ def sanitize_visual_query(
     ]
     cand = " ".join(words[:5]).strip()
 
+    if is_hook_scene:
+        has_noise = bool(GENERIC_WALL_BUILDING_NOISE_RE.search(cand))
+        has_human_or_subject = bool(SCENE1_HUMAN_OR_SUBJECT_RE.search(cand))
+        if has_noise or not has_human_or_subject or len(cand.split()) < 2:
+            cand = SCENE1_HUMAN_HOOK_QUERIES[scene_idx % len(SCENE1_HUMAN_HOOK_QUERIES)]
+            words = cand.split()
+
     if len(cand.split()) < 2:
         motif_q = MOTIF_CONCRETE_QUERIES.get(fallback_motif, CONCRETE_QUERY_FALLBACKS[scene_idx % len(CONCRETE_QUERY_FALLBACKS)])
-        if scene_idx == 1 and book_title_en:
+        if is_hook_scene:
+            cand = SCENE1_HUMAN_HOOK_QUERIES[0]
+        elif scene_idx == 1 and book_title_en:
             cand = f"{book_title_en} book desk".strip()
         elif author_en and scene_idx in (2, 3):
             cand = f"{author_en} portrait painting".strip()
@@ -164,11 +208,15 @@ def sanitize_visual_query(
     if len(tokens) > 5:
         tokens = tokens[:5]
     elif len(tokens) == 1:
-        tokens.append("photography")
+        tokens.append("portrait" if is_hook_scene else "photography")
     cand = " ".join(tokens)
 
     # Deduplicate against previously used queries across the episode/campaign
-    disambiguators = ["closeup", "shadow", "desk", "archive", "dramatic", "window", "museum", "vintage"]
+    disambiguators = (
+        ["portrait", "shadow", "dramatic", "silhouette", "closeup", "studio"]
+        if is_hook_scene
+        else ["closeup", "shadow", "desk", "archive", "dramatic", "window", "museum", "vintage"]
+    )
     base_norm = cand.lower()
     if base_norm in used_queries:
         for qual in disambiguators:
@@ -178,7 +226,8 @@ def sanitize_visual_query(
                 cand = trial
                 break
         if cand.lower() in used_queries:
-            cand = CONCRETE_QUERY_FALLBACKS[scene_idx % len(CONCRETE_QUERY_FALLBACKS)]
+            pool = SCENE1_HUMAN_HOOK_QUERIES if is_hook_scene else CONCRETE_QUERY_FALLBACKS
+            cand = pool[scene_idx % len(pool)]
             for qual in disambiguators:
                 trial = " ".join((cand.split()[:4] + [qual])[:5])
                 if trial.lower() not in used_queries:
@@ -580,6 +629,7 @@ ATHAR BEHAVIORAL SCIENCE DIRECTOR CONSTITUTION (8 NON-NEGOTIABLE PRINCIPLES):
    - STRICTLY FORBIDDEN: Never assign the exact same `"template"` to two consecutive scenes (`scene[i].template != scene[i-1].template`). Alternate pacing dynamically instead of repeating flat bullet cards.
 4. REAL VISUAL QUERY GROUNDING:
    - Always supply accurate top-level `"book_title_ar"`, `"book_title_en"`, `"author_ar"`, `"author_en"`, and `"cover_search_query_en"`.
+   - SCENE 1 HOOK IMAGE RULE (STRICT): For Scene01 (`hook`), `"visual_search_query_en"` MUST strictly request a dramatic **human face, close-up portrait, classical marble statue/bust, dramatic human silhouette, or clear human workplace/psychological interaction** (e.g., `"dramatic dark portrait man shadow"`, `"classical marble bust dark studio"`, `"businessman standing office window silhouette"`). NEVER request empty walls, bricks, fences, signs, or generic exterior buildings for Scene01!
    - EVERY scene (Scene01..Final) MUST have a concrete, unique, non-generic 2-5 word `"visual_search_query_en"` depicting an observable object, historical portrait, artwork, or real-life scene matching that exact narration line (e.g. `"Niccolo Machiavelli oil portrait"`, `"chess king isolated shadow"`, `"stressed employee office desk"`).
    - NEVER repeat any `visual_search_query_en` across scenes and NEVER use vague abstract buzzwords like `"success"`, `"mindset"`, `"motivation"`, `"happiness"`, `"philosophy"`, or `"growth"`.
 5. SELF-REFERENCE EFFECT:
@@ -592,6 +642,71 @@ ATHAR BEHAVIORAL SCIENCE DIRECTOR CONSTITUTION (8 NON-NEGOTIABLE PRINCIPLES):
    - Always spell out ALL numbers in Arabic words inside `spokenText` AND matched `displayText` (e.g., `"ثمانيةٍ وأربعين"` / `"خمسةٍ وسبعين بالمئة"`), while keeping crisp digits (`48`, `1513`, `75%`) on visual card fields (`statData`, `hookHeadline`, `kineticAccent`, `steps`, `comparisonData`).
    - Do NOT summarize or silently drop sections if the user supplied a full script/text — honor the full word target cleanly.
 """
+
+
+def fetch_studio_settings_from_supabase() -> Dict[str, Any]:
+    """
+    Fetches live channel handle, autopilot toggle, and analytics settings from Supabase `studio_settings`.
+    Safely defaults to `@.athar953` when unconfigured or offline.
+    """
+    defaults: Dict[str, Any] = {
+        "channel_handle": DEFAULT_CHANNEL_HANDLE,
+        "autopilot_auto_render": True,
+        "analytics_config": {},
+    }
+    supa_url = os.environ.get("SUPABASE_URL", "").strip().rstrip("/")
+    supa_key = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+    if not supa_url or not supa_key:
+        return defaults
+    try:
+        headers = {
+            "apikey": supa_key,
+            "Authorization": f"Bearer {supa_key}",
+            "Accept": "application/json",
+        }
+        req = urllib.request.Request(
+            f"{supa_url}/rest/v1/studio_settings?id=eq.default&select=channel_handle,autopilot_auto_render,analytics_config",
+            headers=headers,
+            method="GET",
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            rows = json.loads(resp.read().decode("utf-8"))
+        if isinstance(rows, list) and rows and isinstance(rows[0], dict):
+            row = rows[0]
+            defaults["channel_handle"] = normalize_channel_handle(row.get("channel_handle"))
+            if row.get("autopilot_auto_render") is not None:
+                defaults["autopilot_auto_render"] = bool(row["autopilot_auto_render"])
+            if isinstance(row.get("analytics_config"), dict):
+                defaults["analytics_config"] = row["analytics_config"]
+    except Exception:
+        pass
+    return defaults
+
+
+def fetch_recent_episodes_for_autopilot(limit: int = 30) -> List[Dict[str, Any]]:
+    supa_url = os.environ.get("SUPABASE_URL", "").strip().rstrip("/")
+    supa_key = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+    if not supa_url or not supa_key:
+        return []
+    headers = {
+        "apikey": supa_key,
+        "Authorization": f"Bearer {supa_key}",
+        "Accept": "application/json",
+    }
+    for select_cols in (
+        "id,slug,title,platform,status,user_prompt,production_mode,performance_tier,composite_score,source_episode_id,script_json",
+        "id,slug,title,platform,status,user_prompt,script_json",
+    ):
+        try:
+            q = urllib.parse.urlencode({"select": select_cols, "order": "created_at.desc", "limit": str(limit)})
+            req = urllib.request.Request(f"{supa_url}/rest/v1/episodes?{q}", headers=headers, method="GET")
+            with urllib.request.urlopen(req, timeout=12) as resp:
+                rows = json.loads(resp.read().decode("utf-8"))
+            if isinstance(rows, list):
+                return rows
+        except Exception:
+            continue
+    return []
 
 
 def fetch_learning_context_from_supabase() -> Tuple[Optional[Dict[str, Any]], List[Dict[str, Any]]]:
@@ -728,6 +843,7 @@ def build_prompt(
     tone_intensity: str = "",
     file_number: Optional[int] = None,
     cliffhanger_ref_file: Optional[int] = None,
+    channel_handle: str = DEFAULT_CHANNEL_HANDLE,
 ) -> str:
     resolved_mode = (
         production_mode
@@ -841,7 +957,8 @@ INTENTIONAL VISUAL FRICTION (`pause_dossier` PAUSE-BAIT CARD):
         )
     )
 
-    return f"""You are the Lead Director & Behavioral Psychologist for "أَثَر" (@athar.doc), a premier Arabic editorial philosophy & psychology documentary studio.
+    resolved_handle = normalize_channel_handle(channel_handle)
+    return f"""You are the Lead Director & Behavioral Psychologist for "أَثَر" ({resolved_handle}), a premier Arabic editorial philosophy & psychology documentary studio.
 
 TASK:
 Create a complete production JSON script for the following topic/book/idea:
@@ -868,7 +985,7 @@ NON-NEGOTIABLE ARABIC & TECHNICAL PARITY RULES:
      * `book_title_ar`, `book_title_en`, `author_ar`, `author_en`, `cover_search_query_en`.
    - Every scene (Scene01..Final) MUST include unique concrete 2-5 word `"visual_search_query_en"` AND 1-2 `assets` (empty `[]` only on `signature-outro`):
      `id` (kebab-case ASCII), `filename` (`<id>.png`), `prompt`, `type` (`"cutout"`), `motif` (`bust`, `watch`, `hourglass`, `compass`, `scale`, `book`, `chess`, `handshake`, `pen`, `brain`, `pillar`, `lantern`, `key`, `crown`, `scroll`, `ship`, `mirror`, `mountain`, `eye`, `heart`).
-   - Clean Arabic visual card fields by archetype/template:
+   - Clean Arabic visual card fields by archetype/template (CRITICAL OVERLAP RULE: keep `hookHeadline`, `secondaryText`, and `fieldNoteAction` ultra-concise 2-5 punchy keywords summarizing the idea — NEVER repeat verbatim `displayText`!):
      * `hook-card`: `hookHeadline` (3-6 words, Loss Aversion!), `stampText`, optional `strikeWord` or `hookKeyword`
      * `book-card`: `bookTitle`, `bookSubtitle` (`author_ar`), `book_title_en`, `author_en`, `stampText`
      * `author-quote`: `authorName`, `authorRole`, `dossierTag`, `quoteText` (2-3 crisp lines `\n`), `line2CuePhrase`, `highlightPhrase`, `highlightCuePhrase`
@@ -958,6 +1075,7 @@ def build_extract_shorts_prompt(
     parent_ep: Dict[str, Any],
     playbook_context: Optional[Dict[str, Any]] = None,
     content_memory: Optional[List[Dict[str, Any]]] = None,
+    channel_handle: str = DEFAULT_CHANNEL_HANDLE,
 ) -> str:
     """
     Prompts Gemini to extract the 3 strongest standalone 25-30s (9:16) behavioral
@@ -988,7 +1106,8 @@ def build_extract_shorts_prompt(
 
     source_material = "\n".join(narrative_summary_lines) or str(parent_ep.get("user_prompt") or title_ar)
 
-    return f"""You are the Lead Director & Behavioral Strategist for "أَثَر" (@athar.doc).
+    resolved_handle = normalize_channel_handle(channel_handle)
+    return f"""You are the Lead Director & Behavioral Strategist for "أَثَر" ({resolved_handle}).
 CAMPAIGN TASK ("ONE BOOK = FULL CAMPAIGN"):
 Read the complete 16:9 YouTube documentary below and extract the **3 strongest standalone 25-30s vertical (9:16) Shorts/TikTok episodes** from distinct high-retention moments, counter-intuitive paradoxes, or psychological traps in the book.
 
@@ -1138,7 +1257,7 @@ def discover_gemini_models(api_key: str) -> List[Tuple[str, str]]:
     return ranked
 
 
-def _extract_json_from_response(parsed: Dict[str, Any]) -> Dict[str, Any]:
+def _extract_json_from_response(parsed: Dict[str, Any], require_script_keys: bool = True) -> Dict[str, Any]:
     candidates = parsed.get("candidates") or []
     if not candidates:
         raise ValueError(f"Empty Gemini candidates: {str(parsed)[:400]}")
@@ -1167,7 +1286,9 @@ def _extract_json_from_response(parsed: Dict[str, Any]) -> Dict[str, Any]:
         else:
             raise
 
-    if not isinstance(obj, dict) or (
+    if not isinstance(obj, dict):
+        raise ValueError("Parsed response is not a JSON object")
+    if require_script_keys and (
         not isinstance(obj.get("scenes"), list) and not isinstance(obj.get("shorts"), list)
     ):
         raise ValueError("Parsed JSON is missing valid 'scenes' or 'shorts' list")
@@ -1180,12 +1301,13 @@ def _post_generate_content(
     api_key: str,
     prompt: str,
     use_json_mime: bool,
+    require_script_keys: bool = True,
 ) -> Dict[str, Any]:
     url = (
         f"https://generativelanguage.googleapis.com/{api_version}/models/"
         f"{model_name}:generateContent?key={api_key}"
     )
-    gen_cfg: Dict[str, Any] = {"temperature": 0.65}
+    gen_cfg: Dict[str, Any] = {"temperature": 0.55 if not require_script_keys else 0.65}
     if use_json_mime:
         gen_cfg["responseMimeType"] = "application/json"
 
@@ -1202,10 +1324,10 @@ def _post_generate_content(
     )
     with urllib.request.urlopen(req, timeout=150) as resp:
         raw = resp.read().decode("utf-8")
-    return _extract_json_from_response(json.loads(raw))
+    return _extract_json_from_response(json.loads(raw), require_script_keys=require_script_keys)
 
 
-def call_gemini_flash(prompt: str, api_key: str) -> Dict[str, Any]:
+def call_gemini_json(prompt: str, api_key: str, require_script_keys: bool = False) -> Dict[str, Any]:
     candidates = discover_gemini_models(api_key)
     errors: List[str] = []
 
@@ -1216,7 +1338,12 @@ def call_gemini_flash(prompt: str, api_key: str) -> Dict[str, Any]:
         for attempt in range(1, 4):
             try:
                 result = _post_generate_content(
-                    api_version, model_name, api_key, prompt, use_json_mime=use_json_mime
+                    api_version,
+                    model_name,
+                    api_key,
+                    prompt,
+                    use_json_mime=use_json_mime,
+                    require_script_keys=require_script_keys,
                 )
                 print(f"[cloud-director] Success with {api_version}/{model_name}", flush=True)
                 return result
@@ -1225,7 +1352,6 @@ def call_gemini_flash(prompt: str, api_key: str) -> Dict[str, Any]:
                 msg = f"{api_version}/{model_name} HTTP {exc.code}: {err_body}"
                 print(f"[cloud-director] {msg}", flush=True)
 
-                # If model rejects responseMimeType with HTTP 400, retry once without it
                 if exc.code == 400 and use_json_mime:
                     print(
                         f"[cloud-director] Retrying {api_version}/{model_name} without responseMimeType...",
@@ -1234,7 +1360,6 @@ def call_gemini_flash(prompt: str, api_key: str) -> Dict[str, Any]:
                     use_json_mime = False
                     continue
 
-                # Transient server error: one quick retry before moving to next candidate
                 if exc.code in (500, 502, 503, 504) and attempt == 1:
                     time.sleep(2.0)
                     continue
@@ -1251,6 +1376,10 @@ def call_gemini_flash(prompt: str, api_key: str) -> Dict[str, Any]:
                 break
 
     raise RuntimeError("All discovered Gemini models failed:\n" + "\n".join(errors[-8:]))
+
+
+def call_gemini_flash(prompt: str, api_key: str) -> Dict[str, Any]:
+    return call_gemini_json(prompt, api_key, require_script_keys=True)
 
 
 def pick_highlight_words(display_text: str, candidate_words: Any) -> List[str]:
@@ -1288,6 +1417,29 @@ def sanitize_asset_id(raw_id: str, fallback: str) -> str:
     return cleaned or fallback
 
 
+def _condense_card_label(raw_val: str, display_text: str, max_words: int = 5) -> str:
+    clean_val = strip_diacritics(raw_val or "").strip()
+    if not clean_val:
+        return ""
+    tokens = clean_val.split()
+    narr_tokens = {normalize_arabic(t) for t in (display_text or "").split() if normalize_arabic(t)}
+    if len(tokens) <= max_words:
+        if narr_tokens:
+            cand_norm = " ".join(normalize_arabic(t) for t in tokens)
+            narr_norm = " ".join(normalize_arabic(t) for t in (display_text or "").split())
+            if cand_norm == narr_norm and len(tokens) > 3:
+                return " ".join(tokens[:3])
+        return clean_val
+    val_norms = [normalize_arabic(t) for t in tokens if normalize_arabic(t)]
+    overlap = sum(1 for n in val_norms if n in narr_tokens) / max(1, len(val_norms))
+    if overlap >= 0.72:
+        stop = {"في", "من", "على", "الى", "عن", "ان", "ما", "لا", "او", "ثم", "لكن", "و", "هذا", "هذه", "عندما"}
+        kw = [t for t in tokens if normalize_arabic(t) not in stop]
+        src = kw if len(kw) >= 2 else tokens
+        return " ".join(src[:min(max_words, 4)])
+    return " ".join(tokens[:max_words])
+
+
 def postprocess_director_output(
     raw: Dict[str, Any],
     slug: str,
@@ -1302,6 +1454,8 @@ def postprocess_director_output(
     file_number: Optional[int] = None,
     cliffhanger_ref_file: Optional[int] = None,
     source_episode_id: str = "",
+    channel_handle: str = DEFAULT_CHANNEL_HANDLE,
+    auto_generated: bool = False,
 ) -> Dict[str, Any]:
     raw_theme = str(preferred_theme or raw.get("theme") or "power").strip().lower()
     theme = raw_theme if raw_theme in VALID_THEMES else "power"
@@ -1779,7 +1933,13 @@ def postprocess_director_output(
             fallback_motif=primary_motif,
             author_en=author_en,
             book_title_en=book_title_en,
+            is_hook_scene=(idx == 0 or cand_tpl == "hook"),
         )
+
+        # Guarantee unique visual card headlines without repeating verbatim narration sentences
+        for card_key, lim in (("hookHeadline", 5), ("secondaryText", 5), ("fieldNoteAction", 5)):
+            if scene_obj.get(card_key):
+                scene_obj[card_key] = _condense_card_label(str(scene_obj[card_key]), display_text, max_words=lim)
 
         prelim_scenes.append(scene_obj)
 
@@ -1841,12 +2001,19 @@ def postprocess_director_output(
         scenes[0]["assets"][0]["prompt"] if scenes[0].get("assets") else "archival 19th-century ink engraving bust of classical philosopher"
     )
 
+    raw_fps = raw.get("fps")
+    resolved_fps = 60 if platform != "youtube" else (int(raw_fps) if raw_fps in (30, 60) else 30)
+
+    resolved_handle = normalize_channel_handle(channel_handle or raw.get("channel_handle"))
     raw_dna = raw.get("episode_dna") if isinstance(raw.get("episode_dna"), dict) else {}
     script_json: Dict[str, Any] = {
         "slug": slug,
         "platform": platform,
+        "fps": resolved_fps,
         "theme": theme,
         "themeMode": theme_mode,
+        "channel_handle": resolved_handle,
+        "auto_generated": bool(auto_generated),
         "targetDurationSec": int(target_duration_sec),
         "title": title,
         "coverHeadline": cover_headline,
@@ -1890,6 +2057,8 @@ def postprocess_director_output(
         "title": title,
         "theme": theme,
         "book_slug": book_slug,
+        "channel_handle": resolved_handle,
+        "auto_generated": bool(auto_generated),
         "production_mode": raw_mode,
         "seamless_loop": is_seamless,
         "tone_intensity": resolved_tone,
@@ -1906,6 +2075,394 @@ def postprocess_director_output(
         "timeline_map": timeline_map,
         "script_json": script_json,
     }
+
+
+def _law(item_id: str, book_ar: str, book_en: str, author_ar: str, author_en: str, theme: str, angle: str, prompt: str) -> Dict[str, str]:
+    return {
+        "id": item_id,
+        "book_ar": book_ar,
+        "book_en": book_en,
+        "author_ar": author_ar,
+        "author_en": author_en,
+        "theme": theme,
+        "angle": angle,
+        "prompt": prompt,
+    }
+
+
+AUTOPILOT_KNOWLEDGE_BANK: List[Dict[str, str]] = [
+    _law("48laws-01-outshine-master", "48 قانوناً للقوة", "The 48 Laws of Power", "روبرت غرين", "Robert Greene", "power", "لا تتفوق على من فوقك", "القانون الأول من 48 قانوناً للقوة: لماذا يدمر إظهار ذكائك أمام مديرك مستقبلك المهني دون أن يخبرك أحد؟"),
+    _law("48laws-03-conceal-intentions", "48 قانوناً للقوة", "The 48 Laws of Power", "روبرت غرين", "Robert Greene", "power", "إخفاء النوايا الحقيقية", "القانون الثالث من 48 قانوناً للقوة: لماذا يفشل الصادق دائماً في كشف نواياه مبكراً وكيف يحمي الغموض خططك؟"),
+    _law("48laws-04-say-less", "48 قانوناً للقوة", "The 48 Laws of Power", "روبرت غرين", "Robert Greene", "power", "هيبة قلة الكلام", "القانون الرابع من 48 قانوناً للقوة: كلما تكلمت أكثر لتثبت قيمتك، صغرت صورتك في عيون الحاضرين."),
+    _law("48laws-05-reputation", "48 قانوناً للقوة", "The 48 Laws of Power", "روبرت غرين", "Robert Greene", "power", "السمعة هي خط الدفاع الأول", "القانون الخامس من 48 قانوناً للقوة: كيف تسقط مكانتك في لحظة تردد واحدة دون أي خطأ مادي؟"),
+    _law("48laws-07-credit", "48 قانوناً للقوة", "The 48 Laws of Power", "روبرت غرين", "Robert Greene", "power", "حفظ الإنجاز دون احتكاك", "القانون السابع من 48 قانوناً للقوة: لماذا يأخذ غيرك الفضل على تعبك الصامت في الاجتماعات وكيف تغلق الثغرة؟"),
+    _law("48laws-09-win-through-actions", "48 قانوناً للقوة", "The 48 Laws of Power", "روبرت غرين", "Robert Greene", "power", "الانتصار بالفعل لا بالجدل", "القانون التاسع من 48 قانوناً للقوة: كل جدال كلامي تكسبه يصنع لك عدواً صامتاً ينتظر فرصته."),
+    _law("48laws-16-use-absence", "48 قانوناً للقوة", "The 48 Laws of Power", "روبرت غرين", "Robert Greene", "power", "قيمة الندرة والغياب", "القانون السادس عشر من 48 قانوناً للقوة: متى يجعلك حضورك الدائم رخيصاً ويمحو هيبتك مقابل انسحاب محسوب؟"),
+    _law("48laws-18-isolation-danger", "48 قانوناً للقوة", "The 48 Laws of Power", "روبرت غرين", "Robert Greene", "power", "خطر الانعزال المفرط", "القانون الثامن عشر من 48 قانوناً للقوة: لماذا يحولك بناء قلعة عاجية حول نفسك إلى هدف أعمى لأبسط المؤامرات؟"),
+    _law("48laws-19-know-who-dealing", "48 قانوناً للقوة", "The 48 Laws of Power", "روبرت غرين", "Robert Greene", "power", "قراءة نوع الخصم", "القانون التاسع عشر من 48 قانوناً للقوة: كيف تكتشف الشخص الذي ينتقم بصمت لسنوات بسبب إهانة عابرة؟"),
+    _law("48laws-20-do-not-commit", "48 قانوناً للقوة", "The 48 Laws of Power", "روبرت غرين", "Robert Greene", "power", "استقلالية القرار بين الأطراف", "القانون العشرون من 48 قانوناً للقوة: لماذا يخسر من ينحاز بسرعة في صراعات الآخرين ولا يملك أحد زمام استقلاله؟"),
+    _law("48laws-21-play-sucker", "48 قانوناً للقوة", "The 48 Laws of Power", "روبرت غرين", "Robert Greene", "power", "إخفاء دهائك مؤقتاً", "القانون الحادي والعشرون من 48 قانوناً للقوة: لماذا يستدرج التظاهر ببراءة السؤال خصمك لكشف أوراقه كاملة؟"),
+    _law("48laws-28-boldness", "48 قانوناً للقوة", "The 48 Laws of Power", "روبرت غرين", "Robert Greene", "power", "تكلفة التردد القاتلة", "القانون الثامن والعشرون من 48 قانوناً للقوة: التردد في اللحظة الحاسمة يضاعف المخاطر بينما يربك الحسم خصومك."),
+    _law("48laws-33-thumbscrew", "48 قانوناً للقوة", "The 48 Laws of Power", "روبرت غرين", "Robert Greene", "power", "اكتشاف نقطة الضعف العاطفية", "القانون الثالث والثلاثون من 48 قانوناً للقوة: ما الجوع الخفي في طفولة كل إنسان والذي يفتح لك مفاتيح قراره؟"),
+    _law("48laws-38-think-as-you-like", "48 قانوناً للقوة", "The 48 Laws of Power", "روبرت غرين", "Robert Greene", "power", "حرية التفكير تحت قناع الانسجام", "القانون الثامن والثلاثون من 48 قانوناً للقوة: متى تساير القطيع في القشور لتحمي أفكارك الجريئة من الرفض؟"),
+    _law("human-01-irrationality", "قوانين الطبيعة البشرية", "The Laws of Human Nature", "روبرت غرين", "Robert Greene", "mind", "وهم العقلانية في القرارات", "قانون اللاعقلانية من كتاب قوانين الطبيعة البشرية: كيف تتحكم مشاعرنا القديمة في قرارات نظنها منطقية تماماً؟"),
+    _law("human-02-narcissism", "قوانين الطبيعة البشرية", "The Laws of Human Nature", "روبرت غرين", "Robert Greene", "mind", "فخ النرجسية المبطنة", "قانون النرجسية من كتاب قوانين الطبيعة البشرية: ثلاث علامات صامتة تكشف الشخص النرجسي في أول لقاء عمل."),
+    _law("human-03-role-playing", "قوانين الطبيعة البشرية", "The Laws of Human Nature", "روبرت غرين", "Robert Greene", "mind", "كشف الأقنعة من الإشارات الصامتة", "قانون التظاهر من كتاب قوانين الطبيعة البشرية: لماذا تكشف النبرة ونظرة العين الخاطفة ما يخفيه اللسان المنمق؟"),
+    _law("human-06-myopia", "قوانين الطبيعة البشرية", "The Laws of Human Nature", "روبرت غرين", "Robert Greene", "mind", "قصر النظر الزمني", "قانون قصر النظر من كتاب قوانين الطبيعة البشرية: لماذا ينفجر الإنسان أمام مشكلة اليوم وينسى اللعبة الطويلة؟"),
+    _law("human-07-defensiveness", "قوانين الطبيعة البشرية", "The Laws of Human Nature", "روبرت غرين", "Robert Greene", "power", "إذابة الجدار الدفاعي", "قانون الدفاعية من كتاب قوانين الطبيعة البشرية: كلما حاولت إقناع أحد بخطئه زاد عناده، إلا بهذه الحيلة."),
+    _law("human-09-shadow-side", "قوانين الطبيعة البشرية", "The Laws of Human Nature", "روبرت غرين", "Robert Greene", "mind", "الجانب المظلم المكبوت", "قانون الكبت من كتاب قوانين الطبيعة البشرية: لماذا يتسرب عدوانك المكبوت في نكات بريئة تفضح حقيقتك للآخرين؟"),
+    _law("human-10-envy", "قوانين الطبيعة البشرية", "The Laws of Human Nature", "روبرت غرين", "Robert Greene", "power", "الحسد المقنّع بالمحبة", "قانون الحسد من كتاب قوانين الطبيعة البشرية: أخطر حسد هو الذي يأتي على لسان صديق يشكر نجاحك بابتسامة متوترة."),
+    _law("voss-01-mirroring", "لا تقسم الفرق أبداً", "Never Split the Difference", "كريس فوس", "Chris Voss", "power", "قوة تكرار الكلمات الثلاث", "تقنية المرآة من كتاب لا تقسم الفرق أبداً: ثلاث كلمات تكررها بصوت هادئ تجعل خصمك يكشف كل ما يخفيه."),
+    _law("voss-02-tactical-empathy", "لا تقسم الفرق أبداً", "Never Split the Difference", "كريس فوس", "Chris Voss", "mind", "تسمية خوف الخصم علناً", "التعاطف التكتيكي عند كريس فوس: عندما تصف قلق الشخص المقابل بكلماتك قبل أن يتكلم، يسقط دفاعه فوراً."),
+    _law("voss-03-power-of-no", "لا تقسم الفرق أبداً", "Never Split the Difference", "كريس فوس", "Chris Voss", "power", "لماذا تحرر كلمة لا المحاور", "مفارقة كلمة لا في التفاوض: لماذا يرتعب المحاور من قول نعم بينما تمنحه لا إحساساً بالسيطرة يجعله يلين؟"),
+    _law("voss-04-thats-right", "لا تقسم الفرق أبداً", "Never Split the Difference", "كريس فوس", "Chris Voss", "mind", "الفرق بين محق وأنت على حق", "خدعة المفاوض الخبير: إذا قال لك خصمك أنت محق فهو يريد التخلص منك، متى يتحقق الاختراق الحقيقي؟"),
+    _law("voss-05-calibrated-how", "لا تقسم الفرق أبداً", "Never Split the Difference", "كريس فوس", "Chris Voss", "power", "إعادة القوة بسؤال كيف", "السؤال المعاير عند كريس فوس: جملة واحدة تبدأ بكيف أفعل ذلك تجعل خصمك يحل مشكلتك بدلاً من مهاجمتك."),
+    _law("voss-06-accusation-audit", "لا تقسم الفرق أبداً", "Never Split the Difference", "كريس فوس", "Chris Voss", "power", "تسمية الاتهام قبل خصمك", "جرد الاتهامات في المفاوضات الصعبة: لماذا تبطل مفعول أخطر انتقادات خصمك حين تنطقها أنت أولاً؟"),
+    _law("voss-07-late-night-dj", "لا تقسم الفرق أبداً", "Never Split the Difference", "كريس فوس", "Chris Voss", "mind", "إيقاع الصوت الهابط للسلطة", "نبرة مذيع آخر الليل عند كريس فوس: كيف يغير خفض النبرة في نهاية الجملة استجابة الدماغ خلال ثانية؟"),
+    _law("prince-01-feared-loved", "الأمير", "The Prince", "نيكولو مكيافيلي", "Niccolo Machiavelli", "power", "المهابة مقابل المحبة المصلحية", "معضلة مكيافيلي الخالدة: لماذا يسهل كسر علاقة قائمة على الود مقارنة باحترام يخشى عواقب تجاوز الحدود؟"),
+    _law("prince-02-avoid-hated", "الأمير", "The Prince", "نيكولو مكيافيلي", "Niccolo Machiavelli", "power", "فرق المهابة عن الكراهية", "الخط الفاصل عند مكيافيلي: متى يتحول الحزم من هيبة تحمي قيادتك إلى احتقار يجمع الخصوم ضدك؟"),
+    _law("prince-03-flatterers", "الأمير", "The Prince", "نيكولو مكيافيلي", "Niccolo Machiavelli", "power", "سمّ المديح المبالغ فيه", "تحذير مكيافيلي من المتملقين: كيف تفرق بين نصيحة مخلصة وإطراء يعميك عن الفخ حتى فوات الأوان؟"),
+    _law("prince-04-fox-lion", "الأمير", "The Prince", "نيكولو مكيافيلي", "Niccolo Machiavelli", "power", "ازدواجية الأسد والثعلب", "قاعدة الأسد والثعلب في كتاب الأمير: لماذا لا تكفي القوة لكشف الفخاخ ولا يكفي الدهاء لهزيمة الذئاب؟"),
+    _law("prince-05-half-measures", "الأمير", "The Prince", "نيكولو مكيافيلي", "Niccolo Machiavelli", "power", "كلفة الحلول الوسط", "خطأ أنصاف الحلول عند مكيافيلي: لماذا يرتد العقاب الخفيف أو التساهل المؤقت بانتقام مضاعف لاحقاً؟"),
+    _law("atomic-01-cue-blindness", "العادات الذرية", "Atomic Habits", "جيمس كلير", "James Clear", "habits", "وهم ضعف الإرادة والبيئة", "فخ الإرادة في العادات الذرية: لماذا تفشل قوة العزيمة أمام غرفة مصممة لاستهلاك انتباهك دون وعي؟"),
+    _law("atomic-02-two-minute-rule", "العادات الذرية", "Atomic Habits", "جيمس كلير", "James Clear", "habits", "كسر مقاومة البداية", "قاعدة الدقيقتين من كتاب العادات الذرية: كيف تتحايل على مقاومة دماغك لأصعب مهمة دون حماس كاذب؟"),
+    _law("atomic-03-identity-habits", "العادات الذرية", "Atomic Habits", "جيمس كلير", "James Clear", "habits", "الهوية تسبق النتيجة", "سر التغيير العميق عند جيمس كلير: كل قرار يومي ليس خطوة نحو هدف، بل صوت انتخابي لشخصيتك القادمة."),
+    _law("atomic-04-plateau-latent", "العادات الذرية", "Atomic Habits", "جيمس كلير", "James Clear", "habits", "وادي الإحباط المخفي", "وادي الإحباط في العادات الذرية: لماذا يتوقف 90% من الناس قبل اللحظة التي يتفجر فيها التراكم؟"),
+    _law("atomic-05-never-miss-twice", "العادات الذرية", "Atomic Habits", "جيمس كلير", "James Clear", "habits", "قانون ألا تخطئ مرتين", "القاعدة الذهبية عند السقوط في العادات الذرية: ليست الزلة الأولى هي التي تدمرك، بل الاستسلام في اليوم الثاني."),
+    _law("atomic-06-friction-design", "العادات الذرية", "Atomic Habits", "جيمس كلير", "James Clear", "habits", "هندسة الاحتكاك السلوكي", "قانون الاحتكاك عند جيمس كلير: عشرون ثانية إضافية بينك وبين هاتفك تكفي لكسر عادة تسرق ثلاث ساعات يومياً."),
+    _law("kahneman-01-system1-trap", "التفكير السريع والبطيء", "Thinking, Fast and Slow", "دانيال كانيمان", "Daniel Kahneman", "mind", "فخ النظام الأول السريع", "فخ الدماغ الكسول عند كانيمان: كيف يصدر عقلك حكماً نهائياً خاطئاً في نصف ثانية ويدافع عنه بمنطق لاحق؟"),
+    _law("kahneman-02-anchoring", "التفكير السريع والبطيء", "Thinking, Fast and Slow", "دانيال كانيمان", "Daniel Kahneman", "mind", "سحر رقم الإرساء الأول", "تأثير الإرساء من كتاب التفكير السريع والبطيء: أول رقم يُطرح في أي صفقة يأسر عقلك دون أن تلاحظ."),
+    _law("kahneman-03-loss-aversion", "التفكير السريع والبطيء", "Thinking, Fast and Slow", "دانيال كانيمان", "Daniel Kahneman", "mind", "ألم الخسارة يضاعف متعة الربح", "سر الخسارة عند كانيمان: ألم فقدان مئة دولار يضرب أعصابك بقوة مضاعفة عن فرحة ربح المبلغ نفسه."),
+    _law("kahneman-04-halo-effect", "التفكير السريع والبطيء", "Thinking, Fast and Slow", "دانيال كانيمان", "Daniel Kahneman", "mind", "عمى هالة الانطباع الأول", "تأثير الهالة في علم النفس: كيف تخدع الثقة الظاهرية عقلك فتصدق كفاءة شخص لم يثبت جدارته بعد؟"),
+    _law("kahneman-05-peak-end", "التفكير السريع والبطيء", "Thinking, Fast and Slow", "دانيال كانيمان", "Daniel Kahneman", "mind", "تزوير الذاكرة عبر الذروة والنهاية", "قاعدة الذروة والنهاية عند كانيمان: الذاكرة لا تحفظ طول التجربة بل أقوى لحظة فيها وطريقة انتهائها فقط."),
+    _law("cialdini-01-reciprocity", "التأثير: علم نفس الإقناع", "Influence: The Psychology of Persuasion", "روبرت تشالديني", "Robert Cialdini", "power", "قيد الدين غير المرئي", "فخ المعاملة بالمثل عند تشالديني: هدية بسيطة مجانية قد تجعل الإنسان يقدم تنازلاً يفوق قيمتها بعشرة أضعاف."),
+    _law("cialdini-02-commitment", "التأثير: علم نفس الإقناع", "Influence: The Psychology of Persuasion", "روبرت تشالديني", "Robert Cialdini", "power", "تدرج الالتزام الصامت", "تقنية القدم في الباب عند تشالديني: الموافقة على طلب صغير تغير صورتك الذاتية لتقول نعم لأصعب الطلبات."),
+    _law("cialdini-03-social-proof", "التأثير: علم نفس الإقناع", "Influence: The Psychology of Persuasion", "روبرت تشالديني", "Robert Cialdini", "mind", "غريزة الدليل الاجتماعي", "خديعة الدليل الاجتماعي عند تشالديني: كلما زاد غموض الموقف قلّد الإنسان الحشد حتى لو كان يسير نحو الخطر."),
+    _law("cialdini-04-authority", "التأثير: علم نفس الإقناع", "Influence: The Psychology of Persuasion", "روبرت تشالديني", "Robert Cialdini", "power", "رموز السلطة والطاعة العمياء", "تأثير رموز السلطة عند تشالديني: بدلة رسمية ولقب أو نبرة حاسمة تعطل التفكير النقدي لدى معظم الناس."),
+    _law("cialdini-05-scarcity", "التأثير: علم نفس الإقناع", "Influence: The Psychology of Persuasion", "روبرت تشالديني", "Robert Cialdini", "power", "هوس الندرة والفرص المغلقة", "مبدأ الندرة عند تشالديني: لماذا تشتد رغبة الإنسان فجأة فيما كاد يرفضه لمجرد أن الباب يوشك أن يغلق؟"),
+    _law("suntzu-01-subdue-without-fight", "فن الحرب", "The Art of War", "سون تزو", "Sun Tzu", "power", "الانتصار قبل المواجهة", "أعلى مهارة في فن الحرب لسون تزو: هزيمة خطة خصمك بصمت قبل أن تبدأ أي مواجهة مكلفة."),
+    _law("suntzu-02-deception", "فن الحرب", "The Art of War", "سون تزو", "Sun Tzu", "power", "التضليل الهادئ حول القدرات", "قاعدة القوة والضعف عند سون تزو: عندما تكون مستعداً أظهر الهدوء العادي، وعندما تبعد أوهم خصمك بالقرب."),
+    _law("suntzu-03-anger-bait", "فن الحرب", "The Art of War", "سون تزو", "Sun Tzu", "power", "استفزاز خصم متوتر ليفقد توازنه", "خدعة استفزاز الغاضب في فن الحرب: من السهل هزيمة خصم يتخذ قراره تحت ضغط الاستفزاز لا الحساب."),
+    _law("suntzu-04-know-terrain", "فن الحرب", "The Art of War", "سون تزو", "Sun Tzu", "power", "اختيار ساحة النقاش", "قاعدة أرض المعركة عند سون تزو: لا تخض نقاشاً أو تفاوضاً في ملعب حدد خصمك قواعده وتوقيته مسبقاً."),
+    _law("marcus-01-control", "التأملات", "Meditations", "ماركوس أوريليوس", "Marcus Aurelius", "mind", "فصل السيطرة الداخلية", "مبدأ السيطرة في تأملات ماركوس أوريليوس: لماذا ينهار الإنسان حين يحاول حكم ردود أفعال الناس ويهمل عقله؟"),
+    _law("marcus-02-obstacle-way", "التأملات", "Meditations", "ماركوس أوريليوس", "Marcus Aurelius", "habits", "تحويل العقبة إلى مسار", "فلسفة ماركوس أوريليوس في الأزمات: العائق الذي يغلق طريقك اليوم هو نفسه المادة التي تصنع قوتك الجديدة."),
+    _law("marcus-03-opinion-vs-fact", "التأملات", "Meditations", "ماركوس أوريليوس", "Marcus Aurelius", "mind", "الحكم المضاف يصنع الألم", "سر الهدوء الرواقي عند ماركوس أوريليوس: الحدث لا يؤذيك؛ القصة المبالغ فيها التي تضيفها فوق الحدث هي السم."),
+    _law("berne-01-ego-states", "ألعاب يلعبها الناس", "Games People Play", "إريك بيرن", "Eric Berne", "mind", "فخ حوار الأب والطفل", "تحليل المعاملات لإريك بيرن: كيف تجرك نبرة لوم واحدة للرد بعقلية طفل غاضب رغم سنك ومنصبك؟"),
+    _law("berne-02-victim-rescuer", "ألعاب يلعبها الناس", "Games People Play", "إريك بيرن", "Eric Berne", "mind", "مثلث الضحية والمنقذ والجلاد", "مثلث الدراما من كتاب ألعاب يلعبها الناس: لماذا ينقلب الشخص الذي تتطوع لإنقاذه دائماً إلى لومك لاحقاً؟"),
+    _law("berne-03-kick-me", "ألعاب يلعبها الناس", "Games People Play", "إريك بيرن", "Eric Berne", "mind", "لعبة استدراج الرفض", "لعبة ارفضني في علم النفس السلوكي: أشخاص يستفزون كل علاقة جديدة حتى يفشل الطرف الآخر فيتحقق ظنهم القديم."),
+    _law("franklin-01-ben-franklin", "علم النفس المظلم والإقناع", "Dark Psychology & Persuasion", "بنجامين فرانكلين", "Benjamin Franklin", "power", "تأثير طلب المعروف الصغير", "تأثير بنجامين فرانكلين النفسي: أسرع طريقة لكسب احترام شخص يكرهك هي أن تطلب منه خدمة صغيرة لا أن تخدمه."),
+    _law("dark-01-spotlight-effect", "علم النفس المظلم والإقناع", "Dark Psychology & Persuasion", "علم النفس المعرفي", "Cognitive Psychology", "mind", "وهم بقعة الضوء", "وهم بقعة الضوء النفسي: أنت تظن الجميع يراقب خطأك، بينما في الحقيقة كل شخص منشغل بمظهره هو."),
+    _law("dark-02-door-in-face", "التأثير: علم نفس الإقناع", "Influence: The Psychology of Persuasion", "روبرت تشالديني", "Robert Cialdini", "power", "الباب في الوجه ثم التراجع", "تكتيك الباب في الوجه: ابدأ بطلب كبير يرفضه الطرف الآخر ليشعر بالذنب فيوافق فوراً على هدفك الحقيقي."),
+    _law("dark-03-strategic-silence", "لا تقسم الفرق أبداً", "Never Split the Difference", "كريس فوس", "Chris Voss", "power", "فخ الثواني الثلاث الصامتة", "قاعدة الثواني الثلاث من صمت المفاوض: صمتك الهادئ بعد سؤال حرج يدفع الكاذب لإضافة تبرير يفضح قصته."),
+    _law("war33-01-grand-strategy", "33 استراتيجية للحرب", "The 33 Strategies of War", "روبرت غرين", "Robert Greene", "power", "الهدف البعيد وسط الفوضى", "الاستراتيجية الكبرى عند روبرت غرين: لماذا يربح المعارك الصغيرة من يملك أعصاباً باردة ويرفض الاستفزاز الفوري؟"),
+    _law("money-01-quiet-wealth", "سيكولوجية المال", "The Psychology of Money", "مورغان هاوسل", "Morgan Housel", "habits", "الغرور مقابل الحرية الحقيقية", "أعمق مفارقة في سيكولوجية المال: ما تراه من سيارات فاخرة ليس الثروة بل المبلغ الذي خسره أصحابها لشراء نظرة الناس."),
+]
+
+
+def plan_next_autopilot_episode(
+    playbook: Optional[Dict[str, Any]],
+    content_memory: List[Dict[str, Any]],
+    recent_episodes: Optional[List[Dict[str, Any]]] = None,
+    studio_settings: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    recent = recent_episodes if isinstance(recent_episodes, list) else []
+    settings = studio_settings if isinstance(studio_settings, dict) else {}
+    handle = normalize_channel_handle(settings.get("channel_handle"))
+
+    promoted_source_ids = {
+        str(ep.get("source_episode_id") or (ep.get("script_json") or {}).get("source_episode_id") or "").strip()
+        for ep in recent
+        if ep.get("platform") == "youtube"
+    }
+    latest_platform = str(recent[0].get("platform") or "").strip().lower() if recent else ""
+
+    winning_short_to_promote: Optional[Dict[str, Any]] = None
+    if latest_platform != "youtube":
+        for ep in recent:
+            if ep.get("platform") != "tiktok" or ep.get("status") != "completed":
+                continue
+            eid = str(ep.get("id") or "").strip()
+            if not eid or eid in promoted_source_ids:
+                continue
+            tier = str(ep.get("performance_tier") or "").upper()
+            score = float(ep.get("composite_score") or 0)
+            if tier == "S" or score >= 78.0:
+                winning_short_to_promote = ep
+                break
+
+    if winning_short_to_promote is not None:
+        source_ep_id = str(winning_short_to_promote.get("id") or "")
+        promo_title = clean_label(winning_short_to_promote.get("title") or winning_short_to_promote.get("user_prompt") or "")
+        sj_win = winning_short_to_promote.get("script_json") if isinstance(winning_short_to_promote.get("script_json"), dict) else {}
+        promo_book_ar = clean_label(sj_win.get("book_title_ar") or "")
+        promo_theme = str(sj_win.get("theme") or winning_short_to_promote.get("theme") or "power")
+        if promo_theme not in VALID_THEMES:
+            promo_theme = "power"
+        return {
+            "platform": "youtube",
+            "production_mode": "youtube_long",
+            "target_duration_sec": 300,
+            "seamless_loop": False,
+            "tone_intensity": "balanced",
+            "theme": promo_theme,
+            "source_episode_id": source_ep_id,
+            "book_title_ar": promo_book_ar,
+            "book_title_en": str(sj_win.get("book_title_en") or ""),
+            "author_ar": clean_label(sj_win.get("author_ar") or ""),
+            "author_en": str(sj_win.get("author_en") or ""),
+            "prompt": (
+                f"تحويل وتوسيع هذا الشورت الفائز إلى حلقة يوتيوب وثائقية عميقة (5 دقائق): {promo_title}"
+                + (f" — الكتاب: {promo_book_ar}" if promo_book_ar else "")
+            ),
+            "strategy_reason_ar": "ترقية تلقائية لفيديو قصير فائز (فئة S / أداء مرتفع) إلى حلقة يوتيوب موسعة (5 دقائق).",
+            "channel_handle": handle,
+        }
+
+    shorts_since_loop = 0
+    for ep in recent:
+        if ep.get("platform") == "youtube":
+            continue
+        ep_mode = str(ep.get("production_mode") or (ep.get("script_json") or {}).get("production_mode") or "")
+        if ep_mode == "loop_shock_15s":
+            break
+        shorts_since_loop += 1
+
+    use_loop = shorts_since_loop >= 3
+    chosen_mode = "loop_shock_15s" if use_loop else "standard_30s"
+    target_duration_sec = 15 if use_loop else 28
+
+    used_blobs: List[str] = []
+    for item in content_memory:
+        used_blobs.append(f"{item.get('title') or ''} {item.get('book_title_ar') or ''} {item.get('angle') or ''}".lower())
+    for ep in recent:
+        used_blobs.append(f"{ep.get('title') or ''} {ep.get('user_prompt') or ''}".lower())
+    joined_used = "\n".join(used_blobs)
+
+    playbook_angles_txt = " ".join(
+        str(x) for x in ((playbook or {}).get("winning_angles") or []) + ((playbook or {}).get("winning_hooks") or [])
+    ).lower()
+
+    best_law = AUTOPILOT_KNOWLEDGE_BANK[0]
+    best_score = -999.0
+    for idx, law in enumerate(AUTOPILOT_KNOWLEDGE_BANK):
+        angle_tokens = [t for t in re.split(r"\s+", law["angle"]) if len(t) >= 3]
+        angle_hits = sum(1 for t in angle_tokens if t.lower() in joined_used)
+        already_covered = angle_hits >= max(2, len(angle_tokens) - 1)
+        score = -100.0 if already_covered else 50.0
+        latest_two_text = " ".join(used_blobs[:2])
+        if law["book_ar"].lower() in latest_two_text or law["book_en"].lower() in latest_two_text:
+            score -= 18.0
+        if playbook_angles_txt:
+            pb_hits = sum(1 for t in angle_tokens if t.lower() in playbook_angles_txt)
+            score += pb_hits * 8.0
+        score -= idx * 0.01
+        if score > best_score:
+            best_score = score
+            best_law = law
+
+    return {
+        "platform": "tiktok",
+        "production_mode": chosen_mode,
+        "target_duration_sec": target_duration_sec,
+        "seamless_loop": use_loop,
+        "tone_intensity": "sharp",
+        "theme": best_law["theme"] if best_law["theme"] in VALID_THEMES else "power",
+        "source_episode_id": "",
+        "book_title_ar": best_law["book_ar"],
+        "book_title_en": best_law["book_en"],
+        "author_ar": best_law["author_ar"],
+        "author_en": best_law["author_en"],
+        "prompt": best_law["prompt"],
+        "law_id": best_law["id"],
+        "strategy_reason_ar": (
+            f"تفعيل وضع صدمة 15 ثانية الدائري تلقائياً (دورية كل {shorts_since_loop + 1} مقاطع) لرفع معدل إعادة المشاهدة."
+            if use_loop
+            else "اختيار قانون نفسي جديد غير مكرر ومتوافق مع دستور القناة."
+        ),
+        "channel_handle": handle,
+    }
+
+
+def _fallback_jury_decision(meta: Dict[str, Any], script_json: Dict[str, Any]) -> Dict[str, Any]:
+    title_cand = clean_label(meta.get("title") or script_json.get("title") or "حلقة أثر")
+    cover_a = clean_label(meta.get("cover_a_headline") or meta.get("cover_headline") or title_cand)
+    cover_b = clean_label(meta.get("cover_b_headline") or "")
+    loss_triggers = ("تخسر", "خسارة", "فخ", "تهديد", "خطأ", "سر", "صمت", "عدو", "انهيار")
+    b_hits = sum(1 for w in loss_triggers if w in cover_b)
+    a_hits = sum(1 for w in loss_triggers if w in cover_a)
+    win_variant = "B" if (cover_b and b_hits > a_hits) else "A"
+    win_cover_hl = cover_b if win_variant == "B" else cover_a
+    scenes = script_json.get("scenes") or []
+    s1_hook = clean_label((scenes[0] or {}).get("hookHeadline") or cover_a) if scenes else cover_a
+    return {
+        "winning_title": title_cand,
+        "winning_cover_variant": win_variant,
+        "winning_cover_headline": win_cover_hl,
+        "winning_hook_headline": _condense_card_label(s1_hook, (scenes[0] or {}).get("displayText", "") if scenes else "", 5),
+        "winning_hook_reason": "اختارت اللجنة العنوان الأقوى في إثارة الفضول النفسي وتأثير الخسارة دون حرق الفكرة.",
+        "confidence_score": 86,
+        "scene_query_upgrades": [],
+        "panel_notes_ar": {
+            "algorithm_analyst": "خطاف الافتتاحية قصير ومشحون بتوتر نفسي مناسب لأول 3 ثوانٍ.",
+            "behavior_analyst": "الزاوية تضع المشاهد في اختبار سلوكي مباشر وتشجع النقاش.",
+            "visual_director": f"اعتماد الغلاف {win_variant} مع استعلامات بصرية واقعية محددة.",
+        },
+    }
+
+
+def run_analyst_jury(
+    meta: Dict[str, Any],
+    api_key: str,
+    playbook_context: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    script_json = meta.get("script_json") if isinstance(meta.get("script_json"), dict) else {}
+    scenes = script_json.get("scenes") if isinstance(script_json.get("scenes"), list) else []
+
+    scene_briefs = [
+        {
+            "id": sc.get("id"),
+            "template": sc.get("template"),
+            "displayText": sc.get("displayText"),
+            "hookHeadline": sc.get("hookHeadline", ""),
+            "visual_search_query_en": sc.get("visual_search_query_en", ""),
+        }
+        for sc in scenes[:12]
+        if isinstance(sc, dict)
+    ]
+
+    pb_note = ""
+    if isinstance(playbook_context, dict) and playbook_context:
+        pb_note = f"\nCHANNEL PLAYBOOK CONTEXT:\n{json.dumps(playbook_context, ensure_ascii=False)[:900]}"
+
+    prompt = f"""You are the Autonomous 3-Member Internal Analyst Jury ("لجنة المحللين") for Arabic psychology documentary studio "أَثَر".
+Evaluate the draft script package below using ALL 3 specialist personas in ONE strict JSON response:
+1. محلل الخوارزمية (Retention & Scroll-Stopper Analyst): evaluates Scene01 hook tension, scroll-stopping power, loop flow, and pacing.
+2. محلل السلوك والهوية (Behavioral & Comment-War Analyst): evaluates psychological tension, Loss Aversion, elite-tribe framing, and polarizing debate power.
+3. المدير البصري (Visual & Thumbnail Director): chooses the single stronger Cover variant ("A" or "B") between Cover A and Cover B, crafts/confirms the best Arabic title and short 3-5 word Scene01 hookHeadline, and upgrades any weak/abstract/cliché `visual_search_query_en` (especially ensuring Scene01 is a dramatic human face/portrait/classical statue/silhouette, NEVER empty buildings/objects/mountains).
+
+CANDIDATE PACKAGE:
+- Candidate Title: {json.dumps(meta.get("title"), ensure_ascii=False)}
+- Cover A (Loss Aversion): {json.dumps(meta.get("cover_a_headline") or meta.get("cover_headline"), ensure_ascii=False)}
+- Cover B (Curiosity Book Split): {json.dumps(meta.get("cover_b_headline"), ensure_ascii=False)}
+- Pinned Comment: {json.dumps(meta.get("pinned_comment"), ensure_ascii=False)}
+- Scenes: {json.dumps(scene_briefs, ensure_ascii=False)}
+{pb_note}
+
+OUTPUT STRICTLY VALID JSON matching this schema (NO markdown fences, NO Arabic diacritics in headlines):
+{{
+  "winning_title": "أقوى عنوان للحلقة بدون تشكيل (4-8 كلمات)",
+  "winning_cover_variant": "A" | "B",
+  "winning_cover_headline": "عنوان الغلاف الفائز (3-5 كلمات بدون تشكيل)",
+  "winning_hook_headline": "عنوان البطاقة الافتتاحية الخاطف (2-4 كلمات قوية)",
+  "winning_hook_reason": "مبرر موجز لاختيار القرار (جملة أو جملتان)",
+  "confidence_score": 92,
+  "scene_query_upgrades": [
+    {{"id": "Scene01", "visual_search_query_en": "dramatic dark portrait man shadow"}}
+  ],
+  "panel_notes_ar": {{
+    "algorithm_analyst": "ملاحظة محلل الخوارزمية (جملة موجزة)",
+    "behavior_analyst": "ملاحظة محلل السلوك والهوية (جملة موجزة)",
+    "visual_director": "ملاحظة المدير البصري ومبرر اختيار الغلاف (جملة موجزة)"
+  }}
+}}"""
+
+    jury: Optional[Dict[str, Any]] = None
+    if api_key.strip():
+        try:
+            raw_jury = call_gemini_json(prompt, api_key, require_script_keys=False)
+            win_var = "B" if str(raw_jury.get("winning_cover_variant") or "").strip().upper() == "B" else "A"
+            win_title = clean_label(raw_jury.get("winning_title")) or clean_label(meta.get("title") or "")
+            win_cover_hl = clean_label(raw_jury.get("winning_cover_headline")) or clean_label(
+                meta.get("cover_b_headline") if win_var == "B" else meta.get("cover_a_headline") or meta.get("cover_headline") or win_title
+            )
+            win_cover_hl = " ".join(win_cover_hl.split()[:6])
+            s1_display = str((scenes[0] or {}).get("displayText") or "") if scenes else ""
+            raw_s1_hl = clean_label(raw_jury.get("winning_hook_headline")) or clean_label((scenes[0] or {}).get("hookHeadline") or "")
+            win_hook_hl = _condense_card_label(raw_s1_hl, s1_display, 5)
+            conf_raw = raw_jury.get("confidence_score")
+            try:
+                conf = max(65, min(99, int(round(float(conf_raw)))))
+            except Exception:
+                conf = 90
+            notes_raw = raw_jury.get("panel_notes_ar") if isinstance(raw_jury.get("panel_notes_ar"), dict) else {}
+            upgrades_raw = raw_jury.get("scene_query_upgrades") if isinstance(raw_jury.get("scene_query_upgrades"), list) else []
+            upgrades_clean: List[Dict[str, str]] = []
+            for item in upgrades_raw:
+                if not isinstance(item, dict):
+                    continue
+                sid = str(item.get("id") or "").strip()
+                q_en = sanitize_visual_query(item.get("visual_search_query_en"), 0, set(), is_hook_scene=(sid == "Scene01"))
+                if sid and q_en:
+                    upgrades_clean.append({"id": sid, "visual_search_query_en": q_en})
+
+            jury = {
+                "winning_title": win_title,
+                "winning_cover_variant": win_var,
+                "winning_cover_headline": win_cover_hl,
+                "winning_hook_headline": win_hook_hl,
+                "winning_hook_reason": clean_label(raw_jury.get("winning_hook_reason")) or "اختارت اللجنة النسخة الأعلى في الصدمة البصرية والتشويق النفسي.",
+                "confidence_score": conf,
+                "scene_query_upgrades": upgrades_clean,
+                "panel_notes_ar": {
+                    "algorithm_analyst": clean_label(notes_raw.get("algorithm_analyst")) or "إيقاع الخطاف والوتيرة البصرية محسّنان للاحتفاظ بالمشاهد.",
+                    "behavior_analyst": clean_label(notes_raw.get("behavior_analyst")) or "الرسالة توظف تجنّب الخسارة والجدل الذكي.",
+                    "visual_director": clean_label(notes_raw.get("visual_director")) or f"الغلاف {win_var} يحقق التباين الأقوى.",
+                },
+            }
+        except Exception as exc:
+            print(f"[analyst-jury] Gemini jury fallback triggered: {exc}", flush=True)
+
+    if jury is None:
+        jury = _fallback_jury_decision(meta, script_json)
+
+    if jury.get("winning_title"):
+        meta["title"] = jury["winning_title"]
+        script_json["title"] = jury["winning_title"]
+        if isinstance(meta.get("publish_kit"), dict):
+            meta["publish_kit"]["title"] = jury["winning_title"]
+        if isinstance(script_json.get("publish_kit"), dict):
+            script_json["publish_kit"]["title"] = jury["winning_title"]
+
+    if jury.get("winning_cover_headline"):
+        meta["cover_headline"] = jury["winning_cover_headline"]
+        script_json["coverHeadline"] = jury["winning_cover_headline"]
+        if jury.get("winning_cover_variant") == "B":
+            meta["cover_b_headline"] = jury["winning_cover_headline"]
+            script_json["cover_b_headline"] = jury["winning_cover_headline"]
+            if isinstance(meta.get("publish_kit"), dict):
+                meta["publish_kit"]["cover_text_b"] = " ".join(jury["winning_cover_headline"].split()[:5])
+        else:
+            meta["cover_a_headline"] = jury["winning_cover_headline"]
+            script_json["cover_a_headline"] = jury["winning_cover_headline"]
+            if isinstance(meta.get("publish_kit"), dict):
+                meta["publish_kit"]["cover_text_a"] = " ".join(jury["winning_cover_headline"].split()[:5])
+
+    if scenes and isinstance(scenes[0], dict) and jury.get("winning_hook_headline"):
+        scenes[0]["hookHeadline"] = jury["winning_hook_headline"]
+
+    upgrades_by_id = {u["id"]: u["visual_search_query_en"] for u in (jury.get("scene_query_upgrades") or []) if u.get("id") and u.get("visual_search_query_en")}
+    used_qs: Set[str] = set()
+    for idx, sc in enumerate(scenes):
+        if not isinstance(sc, dict):
+            continue
+        sid = str(sc.get("id") or f"Scene{idx + 1:02d}")
+        if sid in upgrades_by_id:
+            sc["visual_search_query_en"] = sanitize_visual_query(
+                upgrades_by_id[sid],
+                idx,
+                used_qs,
+                is_hook_scene=(idx == 0),
+            )
+        elif sc.get("visual_search_query_en"):
+            used_qs.add(str(sc["visual_search_query_en"]).lower())
+
+    meta["jury_decision"] = jury
+    script_json["jury_decision"] = jury
+    print(
+        f"[analyst-jury] Decision locked (confidence={jury['confidence_score']}%, cover={jury['winning_cover_variant']}, title='{jury['winning_title']}')",
+        flush=True,
+    )
+    return jury
 
 
 def extract_shorts_from_episode(parent_ep: Dict[str, Any], api_key: str) -> Dict[str, Any]:
@@ -1987,20 +2544,32 @@ def extract_shorts_from_episode(parent_ep: Dict[str, Any], api_key: str) -> Dict
     }
 
 
-def write_post_kit(out_dir: Path, slug: str, meta: Dict[str, Any]) -> None:
+def write_post_kit(out_dir: Path, slug: str, meta: Dict[str, Any], channel_handle: str = "") -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     post_path = out_dir / f"{slug}-post.txt"
     pk = meta.get("publish_kit") if isinstance(meta.get("publish_kit"), dict) else {}
+    sj = meta.get("script_json") if isinstance(meta.get("script_json"), dict) else {}
+    resolved_handle = normalize_channel_handle(channel_handle or meta.get("channel_handle") or sj.get("channel_handle"))
     cover_a = pk.get("cover_text_a") or meta.get("cover_a_headline") or meta.get("cover_headline") or ""
     cover_b = pk.get("cover_text_b") or meta.get("cover_b_headline") or ""
-    fn = meta.get("file_number") or (meta.get("script_json") or {}).get("file_number")
-    dossier_line = f"DOSSIER:\nملف #{int(fn):02d}\n\n" if fn else ""
+    fn = meta.get("file_number") or sj.get("file_number")
+    dossier_line = f"DOSSIER:\nملف #{int(fn):02d} • {resolved_handle}\n\n" if fn else f"CHANNEL:\nأَثَر ({resolved_handle})\n\n"
+    caption_val = pk.get("caption") or meta.get("caption", "")
+    if resolved_handle not in caption_val:
+        caption_val = f"{caption_val.rstrip()}\n\nتابع السلسلة الكاملة على {resolved_handle}".strip()
+    jury = meta.get("jury_decision") or sj.get("jury_decision")
+    jury_line = (
+        f"JURY DECISION:\nالنسخة المختارة: غلاف {jury.get('winning_cover_variant', 'A')} (ثقة {jury.get('confidence_score', 90)}%) — {jury.get('winning_hook_reason', '')}\n\n"
+        if isinstance(jury, dict) and jury
+        else ""
+    )
     content = (
         f"{dossier_line}"
         f"TITLE:\n{pk.get('title') or meta.get('title', '')}\n\n"
+        f"{jury_line}"
         f"COVER TEXT A:\n{cover_a}\n\n"
         f"COVER TEXT B:\n{cover_b}\n\n"
-        f"CAPTION:\n{pk.get('caption') or meta.get('caption', '')}\n\n"
+        f"CAPTION:\n{caption_val}\n\n"
         f"PINNED COMMENT:\n{pk.get('pinned_comment') or meta.get('pinned_comment', '')}\n"
     )
     post_path.write_text(content, encoding="utf-8")
@@ -2028,6 +2597,8 @@ def sync_existing_episode(ep: Dict[str, Any], out_script_path: Path, out_meta_pa
 
     script_json["slug"] = slug
     script_json["platform"] = platform
+    raw_fps = script_json.get("fps") or ep.get("fps")
+    script_json["fps"] = 60 if platform != "youtube" else (int(raw_fps) if raw_fps in (30, 60) else 30)
     script_json["targetDurationSec"] = duration
     script_json["title"] = title
     script_json["coverHeadline"] = cover_headline
@@ -2165,6 +2736,11 @@ def write_remotion_props(
     if theme not in VALID_THEMES:
         theme = "power"
 
+    platform_val = str(script.get("platform") or "tiktok").strip().lower()
+    raw_fps = script.get("fps") or timings.get("fps")
+    resolved_fps = 60 if platform_val != "youtube" else (int(raw_fps) if raw_fps in (30, 60) else 30)
+    script["fps"] = resolved_fps
+
     # Refresh exact millisecond-synced timeline_map + actual_duration_sec before rendering
     write_episode_workspace(script, episode_id=episode_id or slug, timings=timings)
     script_path.write_text(
@@ -2174,8 +2750,10 @@ def write_remotion_props(
 
     props = {
         "slug": slug,
-        "platform": script.get("platform", "tiktok"),
+        "platform": platform_val,
+        "fps": resolved_fps,
         "theme": theme,
+        "channel_handle": normalize_channel_handle(script.get("channel_handle") or fetch_studio_settings_from_supabase().get("channel_handle")),
         "targetDurationSec": script.get("targetDurationSec", 30),
         "coverHeadline": script.get("coverHeadline") or script.get("title") or "",
         "coverHeadlineA": script.get("cover_a_headline") or script.get("coverHeadline") or script.get("title") or "",
@@ -2200,6 +2778,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--write-props", default="", help="Write combined Remotion input props JSON from script.json + timings.json")
     p.add_argument("--episode-id", default="", help="Supabase episode UUID for isolated episodes/<book_slug>/<episode_id>/ workspace")
     p.add_argument("--timings", default="", help="Path to timings.json when using --write-props")
+    p.add_argument("--autopilot", action="store_true", help="Autonomously pick next unrepeated topic & cadence via channel_playbook + knowledge bank")
     p.add_argument("--prompt", default="", help="Episode prompt / book / idea")
     p.add_argument("--platform", default="tiktok", choices=["tiktok", "youtube"])
     p.add_argument("--duration", type=int, default=30, help="Target duration in seconds")
@@ -2308,17 +2887,36 @@ def main() -> None:
         cliffhanger_enabled = bool(sj.get("cliffhangerEnabled") or sj.get("cliffhanger_enabled") or cliffhanger_ref_file)
         source_episode_id = str(ep.get("source_episode_id") or sj.get("source_episode_id") or "").strip()
 
+    studio_settings = fetch_studio_settings_from_supabase()
+    channel_handle = normalize_channel_handle(studio_settings.get("channel_handle"))
+    playbook, memory = fetch_learning_context_from_supabase()
+
+    is_auto_generated = bool(args.autopilot or ep.get("auto_generated"))
+    if args.autopilot or (ep and ep.get("auto_generated") and (not prompt_text or prompt_text.lower() in ("autopilot", "auto"))):
+        recent_eps = fetch_recent_episodes_for_autopilot()
+        plan = plan_next_autopilot_episode(playbook, memory, recent_eps, studio_settings)
+        prompt_text = plan["prompt"]
+        platform = plan["platform"]
+        duration = int(plan["target_duration_sec"])
+        production_mode = plan["production_mode"]
+        seamless_loop = bool(plan["seamless_loop"])
+        tone_intensity = plan["tone_intensity"]
+        preferred_theme = plan["theme"]
+        source_episode_id = plan.get("source_episode_id") or source_episode_id
+        print(
+            f"[cloud-director] Autopilot selected: mode={production_mode}, platform={platform}, book='{plan.get('book_title_ar')}', angle='{plan.get('strategy_reason_ar')}'",
+            flush=True,
+        )
+
     if not prompt_text:
         raise ValueError("Episode prompt is empty.")
     if not slug:
         slug = f"athar-{int(time.time())}"
 
-    playbook, memory = fetch_learning_context_from_supabase()
     if file_number is None and memory:
         max_fn = max((int(m["file_number"]) for m in memory if m.get("file_number")), default=len(memory))
         file_number = max_fn + 1
     if cliffhanger_enabled and cliffhanger_ref_file is None and memory:
-        prompt_low = prompt_text.lower()
         for mem_item in memory:
             mfn = mem_item.get("file_number")
             if not mfn or mfn == file_number:
@@ -2347,9 +2945,10 @@ def main() -> None:
         tone_intensity=tone_intensity,
         file_number=file_number,
         cliffhanger_ref_file=cliffhanger_ref_file,
+        channel_handle=channel_handle,
     )
     print(
-        f"[cloud-director] Generating {platform} script (mode={production_mode}, loop={seamless_loop}, tone={tone_intensity}, file=#{file_number or '?'}, {duration}s, theme={preferred_theme or 'auto'}, memory={len(memory)}) for '{slug}'...",
+        f"[cloud-director] Generating {platform} script (mode={production_mode}, loop={seamless_loop}, tone={tone_intensity}, file=#{file_number or '?'}, handle={channel_handle}, {duration}s, theme={preferred_theme or 'auto'}, memory={len(memory)}) for '{slug}'...",
         flush=True,
     )
     raw = call_gemini_flash(director_prompt, api_key)
@@ -2366,7 +2965,13 @@ def main() -> None:
         file_number=file_number,
         cliffhanger_ref_file=cliffhanger_ref_file,
         source_episode_id=source_episode_id,
+        channel_handle=channel_handle,
+        auto_generated=is_auto_generated,
     )
+    run_analyst_jury(meta, api_key, playbook_context=playbook)
+    meta["user_prompt"] = prompt_text
+    meta["platform"] = platform
+    meta["target_duration_sec"] = int(duration)
     if args.episode_file:
         ep_id_val = str(ep.get("id") or slug)
         write_episode_workspace(meta["script_json"], episode_id=ep_id_val)

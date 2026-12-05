@@ -532,6 +532,8 @@ def collect_asset_jobs(script: Dict[str, Any]) -> List[Dict[str, Any]]:
     for sc_idx, sc in enumerate(script.get("scenes") or []):
         arch = str(sc.get("archetype") or sc.get("type") or "").lower()
         tpl = str(sc.get("template") or "").lower()
+        if sc.get("mediaRelevanceSkipped"):
+            continue
         if arch in ("book-card", "bookcardscene") or tpl == "book_reveal":
             continue
         if _public_asset_exists(sc.get("bookCoverPath")) or _public_asset_exists(sc.get("mediaPath")):

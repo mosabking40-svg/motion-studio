@@ -62,7 +62,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onSuccess }) => {
             </div>
             <h1 className="font-accent text-5xl font-bold text-[#F3EFE6] pt-1">أَثَر</h1>
             <p className="text-sm text-[#A3A3A3]" dir="ltr">
-              @athar.doc • Mobile Studio
+              @.athar953 • Autonomous Studio OS
             </p>
           </div>
 

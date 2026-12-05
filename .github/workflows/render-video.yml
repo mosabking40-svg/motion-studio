@@ -203,6 +203,7 @@ jobs:
       SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
+      UNSPLASH_ACCESS_KEY: ${{ secrets.UNSPLASH_ACCESS_KEY }}
 
     steps:
       - name: Checkout repository
@@ -234,6 +235,11 @@ jobs:
                   --episode-file /tmp/episode.json \
                   --out-script "src/videos/${SLUG}/script.json" \
                   --out-meta /tmp/director-meta.json
+                RESOLVED_TITLE="$(python -c "import json; print((json.load(open('/tmp/director-meta.json', encoding='utf-8'))).get('title') or '')")"
+                RESOLVED_PROMPT="$(python -c "import json; m=json.load(open('/tmp/director-meta.json', encoding='utf-8')); print(m.get('user_prompt') or m.get('title') or '')")"
+                RESOLVED_MODE="$(python -c "import json; print((json.load(open('/tmp/director-meta.json', encoding='utf-8'))).get('production_mode') or '')")"
+                RESOLVED_PLAT="$(python -c "import json; sj=json.load(open('/tmp/director-meta.json', encoding='utf-8')).get('script_json') or {}; print(sj.get('platform') or 'tiktok')")"
+                if [ -n "$RESOLVED_PLAT" ]; then PLATFORM="$RESOLVED_PLAT"; fi
                 python scripts/supabase_sync.py update \
                   --episode-id "${{ inputs.episode_id }}" \
                   --status rendering \
@@ -347,11 +353,12 @@ jobs:
       - name: Ensure Remotion headless browser
         run: npx remotion browser ensure 2>&1 | tee -a /tmp/pipeline-error.log
 
-      - name: Ensure 12-sound SFX library & documentary music bed exist
+      - name: Ensure 12-sound SFX library, studio WAV suite & documentary music bed exist
         run: |
           set -o pipefail
           {
             node scripts/setup-sfx.mjs
+            python scripts/generate_sfx_suite.py
             if [ ! -f "public/sfx/music-bed.mp3" ]; then
               node scripts/generate-music-bed.mjs
             fi
@@ -426,14 +433,19 @@ jobs:
               --write-props /tmp/remotion-props.json
 
             if [ "${{ steps.detect.outputs.is_cloud }}" = "true" ]; then
-              npx remotion render AtharFactoryVideo "out/${SLUG}.mp4" --props="/tmp/remotion-props.json" --concurrency=50%
+              npx remotion render AtharFactoryVideo "out/${SLUG}.mp4" --props="/tmp/remotion-props.json" --codec=h264 --crf=16 --pixel-format=yuv420p --concurrency=50%
             else
-              npx remotion render "${SLUG}" "out/${SLUG}.mp4" --concurrency=50%
+              npx remotion render "${SLUG}" "out/${SLUG}.mp4" --codec=h264 --crf=16 --pixel-format=yuv420p --concurrency=50%
             fi
 
             npx remotion still ThumbnailA "out/cover_a.png" --props="/tmp/remotion-props.json"
             npx remotion still ThumbnailB "out/cover_b.png" --props="/tmp/remotion-props.json"
-            cp "out/cover_a.png" "out/${SLUG}-cover.png"
+            WIN_VAR="$(python -c "import json; s=json.load(open('src/videos/${SLUG}/script.json', encoding='utf-8')); j=s.get('jury_decision') or {}; print((j.get('winning_cover_variant') or 'A').upper())")"
+            if [ "$WIN_VAR" = "B" ] && [ -f "out/cover_b.png" ]; then
+              cp "out/cover_b.png" "out/${SLUG}-cover.png"
+            else
+              cp "out/cover_a.png" "out/${SLUG}-cover.png"
+            fi
           } 2>&1 | tee -a /tmp/pipeline-error.log
 
       - name: Optimize MP4 for mobile playback (FFmpeg)
@@ -444,8 +456,8 @@ jobs:
             FFMPEG_BIN="$(command -v ffmpeg || echo "./node_modules/ffmpeg-static/ffmpeg")"
             mv "out/${SLUG}.mp4" "out/${SLUG}-raw.mp4"
             "${FFMPEG_BIN}" -y -hide_banner -loglevel warning -i "out/${SLUG}-raw.mp4" \
-              -c:v libx264 -crf 22 -preset medium -pix_fmt yuv420p \
-              -movflags +faststart -c:a aac -b:a 128k \
+              -c:v copy \
+              -movflags +faststart -c:a aac -b:a 192k \
               "out/${SLUG}.mp4"
             rm -f "out/${SLUG}-raw.mp4"
             ls -lh "out/${SLUG}.mp4"

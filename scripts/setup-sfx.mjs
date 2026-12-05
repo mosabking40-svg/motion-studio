@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import ffmpegPath from "ffmpeg-static";
 
 const SAMPLE_RATE = 44100;
@@ -338,66 +338,358 @@ function buildSfxSpecs() {
   ];
 }
 
+function renderNormalizedWavBuffer(durationSec, sampleFn, targetPeak = 0.88) {
+  const totalSamples = Math.max(1, Math.floor(durationSec * SAMPLE_RATE));
+  const rawSamples = new Float64Array(totalSamples);
+  let peak = 0;
+
+  for (let i = 0; i < totalSamples; i++) {
+    const t = i / SAMPLE_RATE;
+    let env = 1.0;
+    if (t < 0.006) {
+      env *= 0.5 - 0.5 * Math.cos((Math.PI * t) / 0.006);
+    }
+    const rem = durationSec - t;
+    if (rem < 0.03) {
+      env *= 0.5 - 0.5 * Math.cos((Math.PI * Math.max(0, rem)) / 0.03);
+    }
+    const val = sampleFn(t, i, totalSamples) * Math.max(0, Math.min(1, env));
+    rawSamples[i] = val;
+    const aval = Math.abs(val);
+    if (aval > peak) peak = aval;
+  }
+
+  const gain = peak > 1e-6 ? Math.min(4.0, targetPeak / peak) : 1.0;
+  const dataBytes = totalSamples * 2;
+  const buf = Buffer.alloc(44 + dataBytes);
+
+  buf.write("RIFF", 0);
+  buf.writeUInt32LE(36 + dataBytes, 4);
+  buf.write("WAVE", 8);
+  buf.write("fmt ", 12);
+  buf.writeUInt32LE(16, 16);
+  buf.writeUInt16LE(1, 20);
+  buf.writeUInt16LE(1, 22);
+  buf.writeUInt32LE(SAMPLE_RATE, 24);
+  buf.writeUInt32LE(SAMPLE_RATE * 2, 28);
+  buf.writeUInt16LE(2, 32);
+  buf.writeUInt16LE(16, 34);
+  buf.write("data", 36);
+  buf.writeUInt32LE(dataBytes, 40);
+
+  for (let i = 0; i < totalSamples; i++) {
+    const clamped = Math.max(-0.96, Math.min(0.96, rawSamples[i] * gain));
+    buf.writeInt16LE(Math.round(clamped * 32767), 44 + i * 2);
+  }
+  return buf;
+}
+
+function tryRunPythonSfxSuite(force) {
+  const pySuitePath = path.resolve(process.cwd(), "scripts", "generate_sfx_suite.py");
+  if (!fs.existsSync(pySuitePath)) return false;
+
+  const candidates =
+    process.platform === "win32"
+      ? [
+          ["python", [pySuitePath]],
+          ["py", ["-3", pySuitePath]],
+        ]
+      : [
+          ["python3", [pySuitePath]],
+          ["python", [pySuitePath]],
+        ];
+
+  for (const [bin, baseArgs] of candidates) {
+    const args = force ? [...baseArgs, "--force"] : baseArgs;
+    const res = spawnSync(bin, args, { stdio: "inherit" });
+    if (res.status === 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function ensureWavSuiteInNode(force = false) {
+  const mkBandpass = (seed, lpAlpha, hpAlpha) => {
+    const rng = createRng(seed);
+    let lp1 = 0;
+    let lp2 = 0;
+    let hpPrevIn = 0;
+    let hpPrevOut = 0;
+    return {
+      lp: () => {
+        const white = rng() * 2 - 1;
+        lp1 += lpAlpha * (white - lp1);
+        lp2 += lpAlpha * (lp1 - lp2);
+        return lp2 * 2.4;
+      },
+      bp: () => {
+        const white = rng() * 2 - 1;
+        lp1 += lpAlpha * (white - lp1);
+        lp2 += lpAlpha * (lp1 - lp2);
+        const lp = lp2 * 2.4;
+        const out = hpAlpha * (hpPrevOut + lp - hpPrevIn);
+        hpPrevIn = lp;
+        hpPrevOut = out;
+        return out;
+      },
+    };
+  };
+
+  const wavSpecs = [
+    {
+      name: "athar_stamp.wav",
+      dur: 0.4,
+      peak: 0.88,
+      makeFn: () => {
+        const rng = createRng(20261203);
+        return (t) => {
+          const thudFreq = 40 + 56 * Math.exp(-t * 28);
+          const thud = Math.sin(2 * Math.PI * thudFreq * t) * Math.exp(-t * 14) * 0.72;
+          const snapEnv = Math.exp(-t * 36);
+          const metallic =
+            (Math.sin(2 * Math.PI * 1760 * t) * 0.22 +
+              Math.sin(2 * Math.PI * 2940 * t) * 0.14) *
+            snapEnv;
+          const paperSnap = (rng() * 2 - 1) * Math.exp(-t * 48) * 0.2;
+          return thud + metallic + paperSnap;
+        };
+      },
+    },
+    {
+      name: "bass_impact.wav",
+      dur: 0.95,
+      peak: 0.88,
+      makeFn: () => (t) => {
+        const phase = 2 * Math.PI * (31 * t + (47 / 11.5) * (1 - Math.exp(-t * 11.5)));
+        const sub = Math.sin(phase) * Math.exp(-t * 2.85);
+        const body = Math.sin(phase * 2 + 0.35) * 0.22 * Math.exp(-t * 6.2);
+        const click = Math.sin(2 * Math.PI * 115 * t) * Math.exp(-t * 55) * 0.18;
+        return sub + body + click;
+      },
+    },
+    {
+      name: "brush_slash.wav",
+      dur: 0.34,
+      peak: 0.8,
+      makeFn: () => {
+        const flt = mkBandpass(41101, 0.22, 0.92);
+        return (t) => {
+          const norm = t / 0.34;
+          const env = Math.sin(Math.PI * Math.min(1, norm)) ** 1.4 * Math.exp(-t * 4.2);
+          return (flt.bp() * 0.95 + Math.sin(2 * Math.PI * (320 + 260 * norm) * t) * 0.16) * env;
+        };
+      },
+    },
+    {
+      name: "whip_whoosh.wav",
+      dur: 0.28,
+      peak: 0.78,
+      makeFn: () => {
+        const flt = mkBandpass(41102, 0.11, 0.95);
+        return (t) => {
+          const norm = Math.min(1, t / 0.28);
+          const bell = Math.sin(Math.PI * norm) ** 1.8;
+          const subAir = Math.sin(2 * Math.PI * (95 + 85 * Math.sin(Math.PI * norm)) * t) * 0.18;
+          return (flt.bp() * 0.9 + subAir) * bell;
+        };
+      },
+    },
+    {
+      name: "light_flare.wav",
+      dur: 0.48,
+      peak: 0.74,
+      makeFn: () => {
+        const flt = mkBandpass(41103, 0.09, 0.97);
+        return (t) => {
+          const norm = Math.min(1, t / 0.48);
+          const swell = Math.sin(Math.PI * norm) ** 1.5 * Math.exp(-t * 1.4);
+          const shimmer =
+            0.48 * Math.sin(2 * Math.PI * 293.66 * t) +
+            0.34 * Math.sin(2 * Math.PI * 440.0 * t + 0.4) +
+            0.22 * Math.sin(2 * Math.PI * 587.33 * t + 0.9);
+          return (shimmer + flt.lp() * 0.28) * swell;
+        };
+      },
+    },
+    {
+      name: "paper_rip.wav",
+      dur: 0.36,
+      peak: 0.82,
+      makeFn: () => {
+        const flt = mkBandpass(41104, 0.28, 0.88);
+        return (t) => {
+          const env =
+            Math.exp(-t * 9.5) * (0.45 + 0.55 * Math.abs(Math.sin(t * 72))) +
+            0.35 * Math.exp(-(((t - 0.11) / 0.045) ** 2));
+          return flt.bp() * env;
+        };
+      },
+    },
+    {
+      name: "punch_thud.wav",
+      dur: 0.24,
+      peak: 0.84,
+      makeFn: () => (t) => {
+        const phase = 2 * Math.PI * (46 * t + (74 / 26) * (1 - Math.exp(-t * 26)));
+        return (
+          Math.sin(phase) * Math.exp(-t * 15) * 0.85 +
+          Math.sin(2 * Math.PI * 140 * t) * Math.exp(-t * 38) * 0.3
+        );
+      },
+    },
+    {
+      name: "ink_scratch.wav",
+      dur: 0.2,
+      peak: 0.76,
+      makeFn: () => {
+        const flt = mkBandpass(41105, 0.24, 0.86);
+        return (t) => {
+          const tap1 =
+            t >= 0.008
+              ? Math.exp(-(t - 0.008) * 85) *
+                (0.55 * Math.sin(2 * Math.PI * 1050 * t) + 0.45 * flt.bp())
+              : 0;
+          const tap2 =
+            t >= 0.078
+              ? Math.exp(-(t - 0.078) * 95) *
+                (0.45 * Math.sin(2 * Math.PI * 1280 * t) + 0.55 * flt.bp()) *
+                0.7
+              : 0;
+          return tap1 + tap2;
+        };
+      },
+    },
+    {
+      name: "highlighter_sweep.wav",
+      dur: 0.28,
+      peak: 0.74,
+      makeFn: () => {
+        const flt = mkBandpass(41106, 0.18, 0.91);
+        return (t) => {
+          const env = Math.sin(Math.PI * Math.min(1, t / 0.28)) * Math.exp(-t * 3.4);
+          return (flt.bp() * 0.72 + Math.sin(2 * Math.PI * 540 * t) * 0.14) * env;
+        };
+      },
+    },
+    {
+      name: "stat_tick.wav",
+      dur: 0.12,
+      peak: 0.76,
+      makeFn: () => (t) => {
+        if (t < 0.004) return 0;
+        const dt = t - 0.004;
+        return (
+          Math.exp(-dt * 88) *
+          (0.65 * Math.sin(2 * Math.PI * 1380 * dt) + 0.35 * Math.sin(2 * Math.PI * 2120 * dt))
+        );
+      },
+    },
+    {
+      name: "dossier_flip.wav",
+      dur: 0.32,
+      peak: 0.78,
+      makeFn: () => {
+        const flt = mkBandpass(41107, 0.15, 0.93);
+        return (t) => {
+          const p1 = Math.exp(-(((t - 0.07) / 0.04) ** 2));
+          const p2 = Math.exp(-(((t - 0.18) / 0.055) ** 2)) * 0.75;
+          return flt.bp() * (p1 + p2);
+        };
+      },
+    },
+    {
+      name: "chime_revelation.wav",
+      dur: 1.4,
+      peak: 0.76,
+      makeFn: () => (t) => {
+        const attack = Math.min(1, t / 0.018);
+        return (
+          (Math.sin(2 * Math.PI * 293.66 * t) * 0.5 * Math.exp(-t * 1.9) +
+            Math.sin(2 * Math.PI * 440 * t + 0.2) * 0.32 * Math.exp(-t * 2.5) +
+            Math.sin(2 * Math.PI * 587.33 * t + 0.5) * 0.16 * Math.exp(-t * 3.4)) *
+          attack
+        );
+      },
+    },
+    {
+      name: "riser_tension.wav",
+      dur: 1.2,
+      peak: 0.75,
+      makeFn: () => {
+        const flt = mkBandpass(41108, 0.13, 0.94);
+        return (t) => {
+          const norm = Math.min(1, t / 1.2);
+          return (flt.bp() * 0.75 + Math.sin(2 * Math.PI * (110 + 130 * norm) * t) * 0.22) * norm ** 2.4;
+        };
+      },
+    },
+  ];
+
+  for (const spec of wavSpecs) {
+    const outPath = path.join(SFX_DIR, spec.name);
+    if (!force && fs.existsSync(outPath) && fs.statSync(outPath).size > 512) {
+      continue;
+    }
+    const wavBuf = renderNormalizedWavBuffer(spec.dur, spec.makeFn(), spec.peak);
+    fs.writeFileSync(outPath, wavBuf);
+    console.log(`[setup-sfx] Ready ${spec.name} (${wavBuf.length} bytes, studio-wav)`);
+  }
+}
+
 async function main() {
+  const args = process.argv.slice(2);
+  const force = args.includes("--force");
+  const wavOnly = args.includes("--wav-only");
   const ffmpeg = ensureFfmpeg();
   fs.mkdirSync(SFX_DIR, { recursive: true });
 
   const specs = buildSfxSpecs();
-  for (const spec of specs) {
-    const outPath = path.join(SFX_DIR, spec.name);
-    let sourceLabel = "fallback-warm-filtered";
-    let downloadedOk = false;
-
-    for (const commonsTitle of spec.commonsFiles || []) {
-      try {
-        const rawPath = await resolveCommonsAudioFile(commonsTitle);
-        encodeFileWithFfmpeg(ffmpeg, rawPath, outPath, spec.inputArgs || [], spec.filter || "");
-        downloadedOk = true;
-        sourceLabel = commonsTitle;
-        break;
-      } catch (err) {
-        console.warn(`[setup-sfx] Could not use ${commonsTitle} for ${spec.name}: ${err.message}`);
+  if (!wavOnly) {
+    for (const spec of specs) {
+      const outPath = path.join(SFX_DIR, spec.name);
+      if (!force && fs.existsSync(outPath) && fs.statSync(outPath).size > 512) {
+        continue;
       }
-    }
+      let sourceLabel = "fallback-warm-filtered";
+      let downloadedOk = false;
 
-    if (!downloadedOk) {
-      const wav = renderWavBuffer(spec.fallbackDuration, spec.fallbackFn);
-      const tmpWav = path.join(os.tmpdir(), `sfx-fb-${path.basename(spec.name, ".mp3")}-${Date.now()}.wav`);
-      fs.writeFileSync(tmpWav, wav);
-      try {
-        encodeFileWithFfmpeg(ffmpeg, tmpWav, outPath, [], spec.fallbackFilter || "");
-      } finally {
-        if (fs.existsSync(tmpWav)) fs.unlinkSync(tmpWav);
+      for (const commonsTitle of spec.commonsFiles || []) {
+        try {
+          const rawPath = await resolveCommonsAudioFile(commonsTitle);
+          encodeFileWithFfmpeg(ffmpeg, rawPath, outPath, spec.inputArgs || [], spec.filter || "");
+          downloadedOk = true;
+          sourceLabel = commonsTitle;
+          break;
+        } catch (err) {
+          console.warn(`[setup-sfx] Could not use ${commonsTitle} for ${spec.name}: ${err.message}`);
+        }
       }
-    }
 
-    const stat = fs.statSync(outPath);
-    if (!stat.isFile() || stat.size === 0) {
-      throw new Error(`Failed to generate valid SFX file: ${outPath}`);
+      if (!downloadedOk) {
+        const wav = renderWavBuffer(spec.fallbackDuration, spec.fallbackFn);
+        const tmpWav = path.join(os.tmpdir(), `sfx-fb-${path.basename(spec.name, ".mp3")}-${Date.now()}.wav`);
+        fs.writeFileSync(tmpWav, wav);
+        try {
+          encodeFileWithFfmpeg(ffmpeg, tmpWav, outPath, [], spec.fallbackFilter || "");
+        } finally {
+          if (fs.existsSync(tmpWav)) fs.unlinkSync(tmpWav);
+        }
+      }
+
+      const stat = fs.statSync(outPath);
+      if (!stat.isFile() || stat.size === 0) {
+        throw new Error(`Failed to generate valid SFX file: ${outPath}`);
+      }
+      console.log(`[setup-sfx] Ready ${spec.name} (${stat.size} bytes, src=${sourceLabel})`);
     }
-    console.log(`[setup-sfx] Ready ${spec.name} (${stat.size} bytes, src=${sourceLabel})`);
   }
 
-  // Synthesize crisp 0.40s Pavlovian dossier ink-stamp WAV at public/sfx/athar_stamp.wav
-  const stampWavOut = path.join(SFX_DIR, "athar_stamp.wav");
-  const stampRng = createRng(20261203);
-  const stampBuf = renderWavBuffer(0.4, (t) => {
-    const attack = Math.min(1, t / 0.004);
-    const tailFade = Math.min(1, Math.max(0, (0.4 - t) / 0.03));
-    const thudFreq = 40 + 56 * Math.exp(-t * 28);
-    const thud = Math.sin(2 * Math.PI * thudFreq * t) * Math.exp(-t * 14) * 0.72;
-    const snapEnv = Math.exp(-t * 36);
-    const metallic =
-      (Math.sin(2 * Math.PI * 1760 * t) * 0.22 +
-        Math.sin(2 * Math.PI * 2940 * t) * 0.14) *
-      snapEnv;
-    const paperSnap = (stampRng() * 2 - 1) * Math.exp(-t * 48) * 0.2;
-    return (thud + metallic + paperSnap) * attack * tailFade * 0.92;
-  });
-  fs.writeFileSync(stampWavOut, stampBuf);
-  console.log(`[setup-sfx] Ready athar_stamp.wav (${stampBuf.length} bytes, src=pavlovian-stamp)`);
+  if (!tryRunPythonSfxSuite(force)) {
+    ensureWavSuiteInNode(force);
+  }
 
-  console.log(`[setup-sfx] All ${specs.length + 1} clean SFX files ready in ${SFX_DIR}`);
+  console.log(`[setup-sfx] All MP3 & 44.1kHz WAV SFX files ready in ${SFX_DIR}`);
 }
 
 main().catch((err) => {

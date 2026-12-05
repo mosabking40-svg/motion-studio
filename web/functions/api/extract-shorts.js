@@ -14,7 +14,7 @@ function cleanLabel(text) {
   return String(text || "").replace(DIACRITICS_RE, "").replace(/\s+/g, " ").trim();
 }
 
-function buildShortsPrompt(episode) {
+function buildShortsPrompt(episode, channelHandle = "@.athar953") {
   const sj = episode && typeof episode.script_json === "object" && episode.script_json ? episode.script_json : {};
   const theme = VALID_THEMES.has(String(episode.theme || sj.theme || "").toLowerCase())
     ? String(episode.theme || sj.theme).toLowerCase()
@@ -35,7 +35,7 @@ function buildShortsPrompt(episode) {
     .filter(Boolean)
     .join("\n");
 
-  return `You are the Lead Director & Behavioral Strategist for "أَثَر" (@athar.doc).
+  return `You are the Lead Director & Behavioral Strategist for "أَثَر" (${channelHandle}).
 Read the 16:9 YouTube episode below and extract the 3 strongest standalone 25-30s (9:16) vertical Shorts.
 
 PARENT METADATA:
@@ -237,7 +237,8 @@ export async function onRequest(context) {
     });
   }
 
-  const prompt = buildShortsPrompt(parentEpisode);
+  const channelHandle = String(body.channelHandle || "@.athar953").trim() || "@.athar953";
+  const prompt = buildShortsPrompt(parentEpisode, channelHandle);
   const models = ["gemini-2.5-flash", "gemini-flash-latest"];
   let parsed = null;
   let lastError = "";

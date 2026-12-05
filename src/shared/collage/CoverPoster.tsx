@@ -7,7 +7,7 @@ import { ARABIC_FONT_FAMILIES } from "./ArabicKineticText";
 import { BookCoverFrame, FallbackMotifSvg } from "./PaperCutout";
 import { SafeImg, resolvePublicStaticFile } from "./SafeImg";
 import { SafeZoneBox } from "./SafeZoneBox";
-import { ThemeProvider } from "./ThemeContext";
+import { ThemeProvider, useChannelHandle } from "./ThemeContext";
 import type { CoverPosterProps } from "./types";
 
 const stripHeavyDiacritics = (text: string): string =>
@@ -100,13 +100,13 @@ const resolveBookCoverInfo = (
   const fallbackCutoutPath =
     fallbackAsset && fallbackAsset.localPath !== null
       ? keepIfPresent(
-          fallbackAsset.localPath ||
-            (fallbackAsset.filename ? `assets/${slug}/${fallbackAsset.filename}` : undefined),
-        )
+        fallbackAsset.localPath ||
+        (fallbackAsset.filename ? `assets/${slug}/${fallbackAsset.filename}` : undefined),
+      )
       : script.coverAsset
         ? keepIfPresent(
-            script.coverAsset.includes("/") ? script.coverAsset : `assets/${slug}/${script.coverAsset}`,
-          )
+          script.coverAsset.includes("/") ? script.coverAsset : `assets/${slug}/${script.coverAsset}`,
+        )
         : undefined;
 
   const bookTitle = stripHeavyDiacritics(
@@ -128,7 +128,8 @@ const AtharBrandStamp: React.FC<{
   palette: ThemeTokens;
   compact?: boolean;
 }> = ({ palette, compact = false }) => {
-  const { showWatermark, channelName, channelHandle, logoPath } = BRAND_CONFIG;
+  const { showWatermark, channelName, logoPath } = BRAND_CONFIG;
+  const channelHandle = useChannelHandle();
   if (!showWatermark) return null;
   if (!channelName.trim() && !channelHandle.trim()) return null;
 
@@ -241,6 +242,7 @@ const renderSplitHeadline = (headline: string, palette: ThemeTokens, fontSize: n
 export const CoverPoster: React.FC<CoverPosterProps> = ({
   slug,
   theme,
+  channel_handle,
   variant = "A",
   file_number,
   coverHeadline,
@@ -253,17 +255,18 @@ export const CoverPoster: React.FC<CoverPosterProps> = ({
   const { width, height } = useVideoConfig();
   const isLandscape = width > height;
   const palette = resolveTheme(theme ?? script?.theme);
+  const resolvedHandle = channel_handle ?? script?.channel_handle ?? BRAND_CONFIG.channelHandle;
   const isVariantB = variant === "B";
 
   const heroSrc = resolveCoverHeroSrc(slug, script, heroImagePath);
   const resolvedHeroSrc = heroSrc;
   const isRealPhotoHero = Boolean(
     heroSrc &&
-      (heroSrc.startsWith("media/") ||
-        heroSrc.endsWith(".jpg") ||
-        heroSrc.endsWith(".jpeg") ||
-        heroSrc.endsWith(".webp") ||
-        /-media\.|cover-a-hero\./i.test(heroSrc)),
+    (heroSrc.startsWith("media/") ||
+      heroSrc.endsWith(".jpg") ||
+      heroSrc.endsWith(".jpeg") ||
+      heroSrc.endsWith(".webp") ||
+      /-media\.|cover-a-hero\./i.test(heroSrc)),
   );
 
   const bookInfo = resolveBookCoverInfo(slug, script, bookCoverPath);
@@ -289,9 +292,9 @@ export const CoverPoster: React.FC<CoverPosterProps> = ({
   const baseLabel = isVariantB
     ? "السر المخفي في الكتاب"
     : script.scenes?.some((s) => {
-          const kind = (s.archetype ?? s.type ?? "").toLowerCase();
-          return kind === "book-card" || kind === "bookcardscene";
-        })
+      const kind = (s.archetype ?? s.type ?? "").toLowerCase();
+      return kind === "book-card" || kind === "bookcardscene";
+    })
       ? "ملف كتاب"
       : "ملف فلسفي";
   const categoryLabel = fileTag ? `${fileTag} • ${baseLabel}` : baseLabel;
@@ -323,11 +326,12 @@ export const CoverPoster: React.FC<CoverPosterProps> = ({
         <div
           style={{
             position: "relative",
-            padding: 12,
-            backgroundColor: palette.parchment,
+            padding: 10,
+            backgroundColor: "rgba(15, 14, 13, 0.96)",
+            border: `1.5px solid rgba(212, 175, 55, 0.42)`,
             clipPath:
               "polygon(1% 2%, 22% 0%, 44% 2%, 68% 0%, 98% 2%, 100% 24%, 98% 49%, 100% 74%, 98% 98%, 74% 100%, 52% 98%, 26% 100%, 2% 98%, 0% 72%, 2% 48%, 0% 22%)",
-            boxShadow: "0 24px 48px rgba(0,0,0,0.85)",
+            boxShadow: `0 24px 52px rgba(0,0,0,0.88), 0 0 28px ${palette.spotlightPrimary}`,
           }}
         >
           <div
@@ -382,7 +386,7 @@ export const CoverPoster: React.FC<CoverPosterProps> = ({
 
   if (isLandscape) {
     return (
-      <ThemeProvider themeId={palette.id}>
+      <ThemeProvider themeId={palette.id} channelHandle={resolvedHandle}>
         <AbsoluteFill
           style={{
             backgroundColor: palette.obsidian,
@@ -402,7 +406,7 @@ export const CoverPoster: React.FC<CoverPosterProps> = ({
             }}
           />
 
-          {/* Torn showcase band behind left hero artwork */}
+          {/* Torn showcase band behind left hero artwork (Dark Obsidian / Smoked Crimson Velvet) */}
           <div
             style={{
               position: "absolute",
@@ -410,13 +414,13 @@ export const CoverPoster: React.FC<CoverPosterProps> = ({
               left: isVariantB ? -20 : -40,
               width: 550,
               height: 555,
-              backgroundColor: isVariantB ? palette.surface : palette.parchment,
-              border: isVariantB ? `2px solid ${palette.gold}` : undefined,
+              backgroundColor: isVariantB ? palette.surface : "rgba(24, 18, 17, 0.94)",
+              border: `2px solid ${isVariantB ? palette.gold : palette.crimson}`,
               opacity: 0.94,
               rotate: isVariantB ? "2.4deg" : "-3.5deg",
               clipPath:
                 "polygon(0% 4%, 24% 0%, 56% 3%, 88% 0%, 100% 5%, 97% 95%, 72% 100%, 42% 96%, 16% 100%, 0% 94%)",
-              boxShadow: "0 28px 66px rgba(0,0,0,0.86)",
+              boxShadow: "0 28px 66px rgba(0,0,0,0.88)",
             }}
           />
 
@@ -489,8 +493,8 @@ export const CoverPoster: React.FC<CoverPosterProps> = ({
                 lang="ar"
                 style={{
                   width: "100%",
-                  backgroundColor: isVariantB ? palette.parchment : "rgba(10, 10, 10, 0.92)",
-                  border: `3px solid ${isVariantB ? palette.ink : palette.gold}`,
+                  backgroundColor: isVariantB ? "rgba(18, 17, 15, 0.96)" : "rgba(10, 10, 10, 0.94)",
+                  border: `2.5px solid ${isVariantB ? palette.gold : palette.crimson}`,
                   borderRight: `10px solid ${palette.crimson}`,
                   boxShadow: `0 22px 52px rgba(0,0,0,0.88), 10px 10px 0px ${isVariantB ? palette.gold : palette.crimson}`,
                   padding: "30px 32px",
@@ -506,8 +510,9 @@ export const CoverPoster: React.FC<CoverPosterProps> = ({
                       fontFamily: ARABIC_FONT_FAMILIES.display,
                       fontSize: cleanHeadline.length > 32 ? 50 : 60,
                       fontWeight: 700,
-                      color: palette.ink,
+                      color: palette.gold,
                       lineHeight: 1.3,
+                      textShadow: "0 4px 16px rgba(0,0,0,0.92)",
                     }}
                   >
                     {cleanHeadline}
@@ -526,7 +531,7 @@ export const CoverPoster: React.FC<CoverPosterProps> = ({
                       fontFamily: ARABIC_FONT_FAMILIES.body,
                       fontSize: 25,
                       fontWeight: 700,
-                      color: isVariantB ? palette.activeWordLight : palette.parchment,
+                      color: palette.parchment,
                       lineHeight: 1.45,
                       opacity: 0.94,
                     }}
@@ -581,7 +586,7 @@ export const CoverPoster: React.FC<CoverPosterProps> = ({
   }
 
   return (
-    <ThemeProvider themeId={palette.id}>
+    <ThemeProvider themeId={palette.id} channelHandle={resolvedHandle}>
       <AbsoluteFill
         style={{
           backgroundColor: palette.obsidian,
@@ -604,13 +609,13 @@ export const CoverPoster: React.FC<CoverPosterProps> = ({
             left: -120,
             right: -120,
             height: 620,
-            backgroundColor: isVariantB ? palette.surface : palette.parchment,
-            borderTop: isVariantB ? `3px solid ${palette.gold}` : undefined,
+            backgroundColor: isVariantB ? palette.surface : "rgba(22, 16, 15, 0.94)",
+            borderTop: `3px solid ${isVariantB ? palette.gold : palette.crimson}`,
             opacity: 0.94,
             rotate: isVariantB ? "3deg" : "-4deg",
             clipPath:
               "polygon(0 5%, 18% 0%, 42% 4%, 68% 1%, 100% 6%, 100% 94%, 76% 99%, 48% 95%, 21% 99%, 0 93%)",
-            boxShadow: "0 30px 70px rgba(0,0,0,0.85)",
+            boxShadow: "0 30px 70px rgba(0,0,0,0.88)",
           }}
         />
 
@@ -683,8 +688,8 @@ export const CoverPoster: React.FC<CoverPosterProps> = ({
             lang="ar"
             style={{
               width: "100%",
-              backgroundColor: isVariantB ? palette.parchment : "rgba(10, 10, 10, 0.92)",
-              border: `3px solid ${isVariantB ? palette.ink : palette.gold}`,
+              backgroundColor: isVariantB ? "rgba(18, 17, 15, 0.96)" : "rgba(10, 10, 10, 0.94)",
+              border: `2.5px solid ${palette.gold}`,
               boxShadow: `0 24px 56px rgba(0,0,0,0.9), 10px 10px 0px ${isVariantB ? palette.gold : palette.crimson}`,
               padding: "30px 28px",
               borderRadius: 6,
@@ -701,8 +706,9 @@ export const CoverPoster: React.FC<CoverPosterProps> = ({
                   fontFamily: ARABIC_FONT_FAMILIES.display,
                   fontSize: cleanHeadline.length > 34 ? 54 : 62,
                   fontWeight: 700,
-                  color: palette.ink,
+                  color: palette.gold,
                   lineHeight: 1.32,
+                  textShadow: "0 4px 16px rgba(0,0,0,0.92)",
                 }}
               >
                 {cleanHeadline}
@@ -721,7 +727,7 @@ export const CoverPoster: React.FC<CoverPosterProps> = ({
                   fontFamily: ARABIC_FONT_FAMILIES.body,
                   fontSize: 32,
                   fontWeight: 600,
-                  color: isVariantB ? palette.activeWordLight : palette.parchment,
+                  color: palette.parchment,
                   lineHeight: 1.45,
                   maxWidth: 780,
                 }}

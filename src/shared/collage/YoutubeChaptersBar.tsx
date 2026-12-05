@@ -266,12 +266,14 @@ export const ChapterBumperOverlay: React.FC<{
     Math.min(Math.round(1.2 * fps), activeBumper.bumperFrames),
   );
   const localFrame = frame - activeBumper.startFrame;
+  const fadeEdge = Math.max(2, Math.round(0.13 * fps));
+  const fadeOutEdge = Math.max(fadeEdge, Math.round(0.2 * fps));
 
-  const fadeIn = interpolate(localFrame, [0, 4], [0, 1], {
+  const fadeIn = interpolate(localFrame, [0, fadeEdge], [0, 1], {
     extrapolateLeft: "clamp",
     extrapolateRight: "clamp",
   });
-  const fadeOut = interpolate(localFrame, [Math.max(4, bumperDur - 6), bumperDur], [1, 0], {
+  const fadeOut = interpolate(localFrame, [Math.max(fadeEdge, bumperDur - fadeOutEdge), bumperDur], [1, 0], {
     extrapolateLeft: "clamp",
     extrapolateRight: "clamp",
   });

@@ -11,6 +11,8 @@ import {
   Sparkles,
 } from "lucide-react";
 import { buildProxyDownloadUrl, formatDurationAr } from "../lib/arabic";
+import { resolveJuryDecision } from "../lib/factory";
+import { JuryDecisionBadge } from "./JuryDecisionBadge";
 import { PublishKitPanel } from "./PublishKitPanel";
 import type { Episode, ThemeId } from "../types";
 
@@ -67,9 +69,11 @@ export const CompletedOutputCard: React.FC<CompletedOutputCardProps> = ({
     : "#";
 
   const hasScenes = Boolean(episode.script_json?.scenes?.length);
+  const jury = resolveJuryDecision(episode);
 
   return (
     <div className="bg-[#141311] border border-[#C99A2E]/45 rounded-2xl p-4 sm:p-6 space-y-6 shadow-2xl">
+      {jury ? <JuryDecisionBadge jury={jury} onManualOverride={onEditScript} /> : null}
       {/* Header */}
       <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#C99A2E]/20 pb-4">
         <div className="space-y-1">

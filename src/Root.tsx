@@ -1,5 +1,5 @@
 import { Composition, Still } from "remotion";
-import { BRAND_CONFIG } from "./config/brand";
+import { BRAND_CONFIG, resolvePlatformFps } from "./config/brand";
 import { MyComposition } from "./Composition";
 import {
   CoverPoster,
@@ -24,6 +24,12 @@ import midnightMotivationTimings from "./videos/midnight-motivation/timings.json
 import benFranklinScript from "./videos/ben-franklin-effect/script.json";
 import benFranklinTimings from "./videos/ben-franklin-effect/timings.json";
 
+const scaleTimingsInitialFrames = (timings: VideoTimings, platform = "tiktok"): number => {
+  const targetFps = resolvePlatformFps(platform);
+  const srcFps = Math.max(1, timings.fps || targetFps);
+  return Math.max(1, Math.ceil((timings.totalFrames / srcFps) * targetFps));
+};
+
 export const RemotionRoot: React.FC = () => {
   return (
     <>
@@ -40,7 +46,7 @@ export const RemotionRoot: React.FC = () => {
       <Composition
         id="compound-habits"
         component={UniversalVideo}
-        durationInFrames={compoundHabitsTimings.totalFrames}
+        durationInFrames={scaleTimingsInitialFrames(compoundHabitsTimings as VideoTimings)}
         fps={BRAND_CONFIG.canvas.fps}
         width={BRAND_CONFIG.canvas.width}
         height={BRAND_CONFIG.canvas.height}
@@ -64,7 +70,7 @@ export const RemotionRoot: React.FC = () => {
       <Composition
         id="book-test-10s"
         component={UniversalVideo}
-        durationInFrames={bookTest10sTimings.totalFrames}
+        durationInFrames={scaleTimingsInitialFrames(bookTest10sTimings as VideoTimings)}
         fps={BRAND_CONFIG.canvas.fps}
         width={BRAND_CONFIG.canvas.width}
         height={BRAND_CONFIG.canvas.height}
@@ -88,7 +94,7 @@ export const RemotionRoot: React.FC = () => {
       <Composition
         id="midnight-motivation"
         component={UniversalVideo}
-        durationInFrames={midnightMotivationTimings.totalFrames}
+        durationInFrames={scaleTimingsInitialFrames(midnightMotivationTimings as VideoTimings)}
         fps={BRAND_CONFIG.canvas.fps}
         width={BRAND_CONFIG.canvas.width}
         height={BRAND_CONFIG.canvas.height}
@@ -112,7 +118,7 @@ export const RemotionRoot: React.FC = () => {
       <Composition
         id="ben-franklin-effect"
         component={UniversalVideo}
-        durationInFrames={benFranklinTimings.totalFrames}
+        durationInFrames={scaleTimingsInitialFrames(benFranklinTimings as VideoTimings)}
         fps={BRAND_CONFIG.canvas.fps}
         width={BRAND_CONFIG.canvas.width}
         height={BRAND_CONFIG.canvas.height}
@@ -136,7 +142,7 @@ export const RemotionRoot: React.FC = () => {
       <Composition
         id="AtharFactoryVideo"
         component={UniversalVideo}
-        durationInFrames={benFranklinTimings.totalFrames}
+        durationInFrames={scaleTimingsInitialFrames(benFranklinTimings as VideoTimings)}
         fps={BRAND_CONFIG.canvas.fps}
         width={BRAND_CONFIG.canvas.width}
         height={BRAND_CONFIG.canvas.height}
@@ -144,6 +150,7 @@ export const RemotionRoot: React.FC = () => {
         defaultProps={{
           slug: "ben-franklin-effect",
           platform: "tiktok",
+          fps: BRAND_CONFIG.canvas.fps,
           targetDurationSec: 30,
           script: benFranklinScript as VideoScriptSpec,
           timings: benFranklinTimings as VideoTimings,

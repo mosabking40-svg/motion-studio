@@ -12,13 +12,13 @@ function getFfprobePath() {
 }
 
 function probeStreams(ffprobe, filePath) {
-  const raw = execFileSync(
+    const raw = execFileSync(
     ffprobe,
     [
       "-v",
       "error",
       "-show_entries",
-      "stream=codec_type,codec_name,width,height,duration",
+      "stream=codec_type,codec_name,width,height,duration,r_frame_rate,avg_frame_rate,pix_fmt",
       "-show_entries",
       "format=duration,size",
       "-of",
@@ -72,15 +72,17 @@ function main() {
     detail: voiceSize > 0 ? `${voiceSize} bytes` : "missing",
   });
 
-  // 2. timings.json valid JSON & totalFrames >= 150 (>= 5s @ 30fps)
+  // 2. timings.json valid JSON & totalFrames >= 5s * fps (FPS-agnostic)
   let timingsPassed = false;
   let timingsDetail = "missing";
   if (fs.existsSync(timingsPath)) {
     try {
       const parsed = JSON.parse(fs.readFileSync(timingsPath, "utf8"));
       const tf = Number(parsed?.totalFrames || 0);
-      timingsPassed = Number.isFinite(tf) && tf >= 150;
-      timingsDetail = `totalFrames=${tf}`;
+      const tFps = Number(parsed?.fps || (platform === "youtube" ? 30 : 60));
+      const minFrames = Math.max(120, Math.round(5 * tFps));
+      timingsPassed = Number.isFinite(tf) && tf >= minFrames;
+      timingsDetail = `totalFrames=${tf} @ ${tFps}fps`;
     } catch (err) {
       timingsDetail = `invalid JSON: ${err.message}`;
     }
@@ -107,7 +109,7 @@ function main() {
         video && Number(video.width) === expectedWidth && Number(video.height) === expectedHeight;
       const audioOk = Boolean(audio);
       mp4Passed = Boolean(dimsOk && audioOk);
-      mp4Detail = `size=${mp4Size}, video=${video ? `${video.width}x${video.height}` : "none"}, audio=${audio ? audio.codec_name : "none"}`;
+      mp4Detail = `size=${mp4Size}, video=${video ? `${video.width}x${video.height}@${video.r_frame_rate || "?"}(${video.pix_fmt || "?"})` : "none"}, audio=${audio ? audio.codec_name : "none"}`;
     } catch (err) {
       mp4Detail = `ffprobe error: ${err.message}`;
     }

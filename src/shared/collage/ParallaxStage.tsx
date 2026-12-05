@@ -1,6 +1,6 @@
 import React from "react";
 import { AbsoluteFill, interpolate, useCurrentFrame, useVideoConfig } from "remotion";
-import { BRAND_CONFIG } from "../../config/brand";
+import { getStopMotionStep } from "../../config/brand";
 
 export interface ParallaxStageProps {
   /** Background layer rendered behind the desk with optional depth-of-field blur */
@@ -18,15 +18,16 @@ export interface ParallaxStageProps {
   sceneDurationFrames?: number;
 }
 
-const DUST_MOTES = Array.from({ length: 18 }, (_, i) => ({
+const DUST_MOTES = Array.from({ length: 24 }, (_, i) => ({
   id: i,
   baseX: ((i * 197 + 83) % 980) + 50,
   baseY: ((i * 313 + 127) % 1680) + 120,
-  size: 2.5 + (i % 4) * 1.1,
+  size: 2.2 + (i % 4) * 1.15,
   speedX: (i % 2 === 0 ? 1 : -1) * (10 + (i % 5) * 4),
-  speedY: -(18 + (i % 6) * 6),
+  speedY: -(16 + (i % 6) * 5.5),
   phase: i * 0.73,
-  isGold: i % 3 === 0,
+  isGold: i % 3 !== 2,
+  isForeground: i >= 16,
 }));
 
 /**
@@ -49,27 +50,25 @@ const ArchivalDepthLayer: React.FC<{
       style={{
         pointerEvents: "none",
         overflow: "hidden",
-        scale: `${slowScale.toFixed(4)}`,
-        translate: `${(panX * 0.4).toFixed(1)}px ${(Math.cos(sec * 0.31) * 14).toFixed(1)}px`,
+        transform: `translate3d(${(panX * 0.4).toFixed(1)}px, ${(Math.cos(sec * 0.31) * 14).toFixed(1)}px, 0px) scale(${slowScale.toFixed(4)})`,
       }}
     >
-      {/* Aged parchment notebook ruled sheet & double margin line */}
+      {/* Subtle dark architectural drafting grid & obsidian manuscript lines */}
       <div
         style={{
           position: "absolute",
           inset: -120,
-          opacity: 0.11,
-          rotate: "-1.6deg",
-          translate: `${(panX * 0.35).toFixed(1)}px ${(panY * 0.25).toFixed(1)}px`,
+          opacity: 0.085,
+          transform: `translate3d(${(panX * 0.35).toFixed(1)}px, ${(panY * 0.25).toFixed(1)}px, 0px) rotate(-1.6deg)`,
           backgroundImage: [
-            "repeating-linear-gradient(0deg, rgba(243,239,230,0.42) 0px, rgba(243,239,230,0.42) 1px, transparent 1px, transparent 42px)",
-            "repeating-linear-gradient(90deg, rgba(201,154,46,0.22) 0px, rgba(201,154,46,0.22) 1px, transparent 1px, transparent 84px)",
-            "linear-gradient(90deg, transparent 178px, rgba(185,28,28,0.65) 178px, rgba(185,28,28,0.65) 180px, transparent 180px, transparent 186px, rgba(185,28,28,0.45) 186px, rgba(185,28,28,0.45) 187px, transparent 187px)",
+            "repeating-linear-gradient(0deg, rgba(243,239,230,0.38) 0px, rgba(243,239,230,0.38) 1px, transparent 1px, transparent 42px)",
+            "repeating-linear-gradient(90deg, rgba(212,175,55,0.22) 0px, rgba(212,175,55,0.22) 1px, transparent 1px, transparent 84px)",
+            "linear-gradient(90deg, transparent 178px, rgba(220,38,38,0.55) 178px, rgba(220,38,38,0.55) 180px, transparent 180px, transparent 186px, rgba(220,38,38,0.38) 186px, rgba(220,38,38,0.38) 187px, transparent 187px)",
           ].join(", "),
         }}
       />
 
-      {/* Faint archival book-page / manuscript column texture */}
+      {/* Faint archival manuscript guide texture */}
       <svg
         viewBox="0 0 1080 1920"
         preserveAspectRatio="xMidYMid slice"
@@ -78,8 +77,8 @@ const ArchivalDepthLayer: React.FC<{
         style={{
           position: "absolute",
           inset: 0,
-          opacity: 0.12,
-          translate: `${(-panX * 0.28).toFixed(1)}px ${(Math.sin(sec * 0.42) * 12).toFixed(1)}px`,
+          opacity: 0.095,
+          transform: `translate3d(${(-panX * 0.28).toFixed(1)}px, ${(Math.sin(sec * 0.42) * 12).toFixed(1)}px, 0px)`,
         }}
       >
         <g stroke="#F3EFE6" strokeWidth="1.2" fill="none" opacity="0.5">
@@ -102,23 +101,24 @@ const ArchivalDepthLayer: React.FC<{
         </g>
       </svg>
 
-      {/* Drifting light-catching dust motes */}
-      {DUST_MOTES.map((m) => {
+      {/* Deterministic lightweight background gold dust particles (CSS translate3d only) */}
+      {DUST_MOTES.filter((m) => !m.isForeground).map((m) => {
         const mx = (((m.baseX / 1080) * width + sec * m.speedX + Math.sin(sec * 1.1 + m.phase) * 16) % width + width) % width;
         const my = (((m.baseY / 1920) * height + sec * m.speedY) % height + height) % height;
-        const alpha = 0.14 + 0.16 * (0.5 + 0.5 * Math.sin(sec * 2.2 + m.phase));
+        const alpha = 0.16 + 0.18 * (0.5 + 0.5 * Math.sin(sec * 2.2 + m.phase));
         return (
           <div
             key={m.id}
             style={{
               position: "absolute",
-              left: mx,
-              top: my,
+              left: 0,
+              top: 0,
               width: m.size * 2,
               height: m.size * 2,
               borderRadius: "50%",
+              transform: `translate3d(${mx.toFixed(1)}px, ${my.toFixed(1)}px, 0px)`,
               background: m.isGold
-                ? `radial-gradient(circle, rgba(201,154,46,${(alpha * 1.4).toFixed(2)}) 0%, rgba(201,154,46,0) 70%)`
+                ? `radial-gradient(circle, rgba(212,175,55,${(alpha * 1.45).toFixed(2)}) 0%, rgba(212,175,55,0) 70%)`
                 : `radial-gradient(circle, rgba(243,239,230,${alpha.toFixed(2)}) 0%, rgba(243,239,230,0) 70%)`,
             }}
           />
@@ -128,8 +128,43 @@ const ArchivalDepthLayer: React.FC<{
   );
 };
 
+const ForegroundGoldMotes: React.FC<{
+  driftX: number;
+  driftY: number;
+}> = ({ driftX, driftY }) => {
+  const frame = useCurrentFrame();
+  const { fps, width, height } = useVideoConfig();
+  const sec = frame / Math.max(1, fps);
+
+  return (
+    <AbsoluteFill style={{ pointerEvents: "none", overflow: "hidden" }}>
+      {DUST_MOTES.filter((m) => m.isForeground).map((m) => {
+        const mx = (((m.baseX / 1080) * width + sec * m.speedX * 1.55 + driftX * 1.35 + Math.sin(sec * 1.4 + m.phase) * 24) % width + width) % width;
+        const my = (((m.baseY / 1920) * height + sec * m.speedY * 1.45 + driftY * 1.35) % height + height) % height;
+        const alpha = 0.22 + 0.22 * (0.5 + 0.5 * Math.sin(sec * 2.6 + m.phase));
+        return (
+          <div
+            key={m.id}
+            style={{
+              position: "absolute",
+              left: 0,
+              top: 0,
+              width: m.size * 2.5,
+              height: m.size * 2.5,
+              borderRadius: "50%",
+              transform: `translate3d(${mx.toFixed(1)}px, ${my.toFixed(1)}px, 0px)`,
+              background: `radial-gradient(circle, rgba(212,175,55,${alpha.toFixed(2)}) 0%, rgba(245,158,11,${(alpha * 0.4).toFixed(2)}) 45%, rgba(212,175,55,0) 74%)`,
+            }}
+          />
+        );
+      })}
+    </AbsoluteFill>
+  );
+};
+
 /**
- * 3-layer 3D parallax stage (Background DoF + Archival Depth -> Midground Desk -> Foreground Cutouts).
+ * 3-layer 3D parallax stage (perspective(1200px) with breathing rotateY ±1.6deg,
+ * Back Grid/DoF -> Mid Photo/Cutout -> Front Typography + Gold Motes).
  */
 export const ParallaxStage: React.FC<ParallaxStageProps> = ({
   background,
@@ -142,61 +177,70 @@ export const ParallaxStage: React.FC<ParallaxStageProps> = ({
 }) => {
   const frame = useCurrentFrame();
   const { fps, durationInFrames } = useVideoConfig();
-  const step = BRAND_CONFIG.canvas.stopMotionStep;
+  const step = getStopMotionStep(fps);
   const steppedSec = (Math.floor(frame / step) * step) / Math.max(1, fps);
   const smoothSec = frame / Math.max(1, fps);
-  const spanFrames = Math.max(30, sceneDurationFrames ?? Math.min(durationInFrames, fps * 6));
+  const spanFrames = Math.max(Math.round(fps), sceneDurationFrames ?? Math.min(durationInFrames, fps * 6));
 
-  // Subtle slow camera drift (scale 1.0 -> 1.07 + gentle pan)
-  const slowCameraDriftScale = interpolate(frame, [0, spanFrames], [1.0, 1.07], {
+  // Subtle slow camera drift (scale 1.0 -> 1.06 + breathing 3D tilt)
+  const slowCameraDriftScale = interpolate(frame, [0, spanFrames], [1.0, 1.06], {
     extrapolateLeft: "clamp",
     extrapolateRight: "clamp",
   });
+  const camRotateY = Math.sin(smoothSec * 0.48) * 1.55;
+  const camRotateX = Math.cos(smoothSec * 0.36) * 0.65;
   const bgParallaxX = Math.sin(smoothSec * 0.55) * 10;
   const bgParallaxY = Math.cos(smoothSec * 0.42) * 8;
-  const midParallaxX = Math.cos(smoothSec * 0.65) * 11;
-  const midParallaxY = Math.sin(smoothSec * 0.5) * 8;
+  const midParallaxX = Math.cos(smoothSec * 0.65) * 12;
+  const midParallaxY = Math.sin(smoothSec * 0.5) * 9;
   const microBreathX = Math.sin(steppedSec * 2.1) * 5.0;
   const microBreathY = Math.cos(steppedSec * 1.65) * 5.0;
 
   return (
-    <AbsoluteFill style={{ overflow: "hidden" }}>
-      {background ? (
-        <AbsoluteFill
-          style={{
-            translate: `${(driftX * 0.35 + bgParallaxX).toFixed(1)}px ${(driftY * 0.35 + bgParallaxY).toFixed(1)}px`,
-            scale: `${(slowCameraDriftScale * 1.02).toFixed(4)}`,
-            filter: backgroundBlurPx > 0 ? `blur(${backgroundBlurPx}px)` : undefined,
-            opacity: 0.85,
-          }}
-        >
-          {background}
-        </AbsoluteFill>
-      ) : null}
-
-      <ArchivalDepthLayer
-        driftX={driftX}
-        driftY={driftY}
-        slowScale={slowCameraDriftScale}
-      />
-
-      {midground ? (
-        <AbsoluteFill
-          style={{
-            translate: `${(driftX * 0.75 + midParallaxX).toFixed(1)}px ${(driftY * 0.75 + midParallaxY).toFixed(1)}px`,
-            scale: `${(1 + (slowCameraDriftScale - 1) * 0.38).toFixed(4)}`,
-          }}
-        >
-          {midground}
-        </AbsoluteFill>
-      ) : null}
-
+    <AbsoluteFill style={{ overflow: "hidden", perspective: "1200px" }}>
       <AbsoluteFill
         style={{
-          translate: `${(driftX * 1.1 - microBreathX * 0.42).toFixed(1)}px ${(driftY * 1.1 - microBreathY * 0.42).toFixed(1)}px`,
+          transformStyle: "preserve-3d",
+          transform: `rotateY(${camRotateY.toFixed(3)}deg) rotateX(${camRotateX.toFixed(3)}deg)`,
         }}
       >
-        {foreground}
+        {background ? (
+          <AbsoluteFill
+            style={{
+              transform: `translate3d(${(driftX * 0.35 + bgParallaxX).toFixed(1)}px, ${(driftY * 0.35 + bgParallaxY).toFixed(1)}px, -28px) scale(${(slowCameraDriftScale * 1.03).toFixed(4)})`,
+              filter: backgroundBlurPx > 0 ? `blur(${backgroundBlurPx}px)` : undefined,
+              opacity: 0.85,
+            }}
+          >
+            {background}
+          </AbsoluteFill>
+        ) : null}
+
+        <ArchivalDepthLayer
+          driftX={driftX}
+          driftY={driftY}
+          slowScale={slowCameraDriftScale}
+        />
+
+        {midground ? (
+          <AbsoluteFill
+            style={{
+              transform: `translate3d(${(driftX * 0.78 + midParallaxX).toFixed(1)}px, ${(driftY * 0.78 + midParallaxY).toFixed(1)}px, 0px) scale(${(1 + (slowCameraDriftScale - 1) * 0.42).toFixed(4)})`,
+            }}
+          >
+            {midground}
+          </AbsoluteFill>
+        ) : null}
+
+        <AbsoluteFill
+          style={{
+            transform: `translate3d(${(driftX * 1.18 - microBreathX * 0.45).toFixed(1)}px, ${(driftY * 1.18 - microBreathY * 0.45).toFixed(1)}px, 16px)`,
+          }}
+        >
+          {foreground}
+        </AbsoluteFill>
+
+        <ForegroundGoldMotes driftX={driftX} driftY={driftY} />
       </AbsoluteFill>
     </AbsoluteFill>
   );

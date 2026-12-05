@@ -33,16 +33,22 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 from factory_paths import derive_book_slug, get_episode_workspace, write_episode_workspace
 
 try:
-    from PIL import Image, ImageOps  # type: ignore
+    from PIL import Image, ImageEnhance, ImageFilter, ImageOps  # type: ignore
     HAS_PIL = True
 except Exception:
     Image = None  # type: ignore
+    ImageEnhance = None  # type: ignore
+    ImageFilter = None  # type: ignore
     ImageOps = None  # type: ignore
     HAS_PIL = False
 
 
 USER_AGENT = "AtharDocumentaryStudio/2.0 (https://github.com/mosabking40-svg/motion-studio; media-fetcher)"
-MIN_WIDTH_PX = 220
+HD_MIN_WIDTH_PX = 900
+FALLBACK_MIN_WIDTH_PX = 500
+MIN_WIDTH_PX = FALLBACK_MIN_WIDTH_PX
+BOOK_MIN_WIDTH_PX = 360
+MAX_SCENE_AXIS_PX = 1600
 MIN_IMAGE_BYTES = 4 * 1024
 MAX_IMAGE_BYTES = 18 * 1024 * 1024
 DEFAULT_HISTORY_LIMIT = 250
@@ -51,9 +57,45 @@ WIKIMEDIA_BLOCKLIST_RE = re.compile(
     r"\b(car|minivan|sedona|toyota|ford|truck|van|vehicle|tombstone|epitaph|grave|"
     r"logo|flag|screenshot|map_of|blank_map|coat_of_arms|signature|autograph|"
     r"diagram|chart|stub|icon|button|arrow|qr_code|barcode|cartoon|clipart|smiley|"
-    r"emoji|mascot|stick_figure|comic|puppet|doll|vector_icon|avatar)\b",
+    r"emoji|mascot|stick_figure|comic|puppet|doll|vector_icon|avatar|"
+    r"cannon|cannons|artillery|warship|battleship|frigate|destroyer|tank|missile|"
+    r"weapon|weapons|rifle|gunshot|ammunition|cannonball|naval|ordnance|"
+    r"microscope|microscopic|bacteria|virus|cell|cells|cellular|histology|"
+    r"chromosome|mitosis|amoeba|specimen|petri|pathology|insect|spider|beetle|"
+    r"mushroom|fungus|pollen)\b",
     re.IGNORECASE,
 )
+
+GENERIC_ARCHITECTURE_NOISE_RE = re.compile(
+    r"\b(brick|bricks|fence|fencing|concrete|asphalt|pavement|sidewalk|signage|"
+    r"street_sign|traffic_sign|billboard|parking|dumpster|construction|scaffolding|"
+    r"rooftop|barn|shed|warehouse|highway|stone_wall|brick_wall|wooden_fence|"
+    r"wire_fence|empty_street|empty_room|facade|cabin|shack|cottage|hut|ruins|"
+    r"cemetery|log_cabin|abandoned_house)\b",
+    re.IGNORECASE,
+)
+
+DISTANT_LANDSCAPE_NOISE_RE = re.compile(
+    r"\b(tiny\s+figure|distant\s+figure|distant\s+person|hiking|trail|mountain\s+peak|"
+    r"mountain\s+range|valley|aerial|drone|panorama|horizon\s+landscape|cliff\s+landscape|"
+    r"wilderness|snowy\s+peak|mountain\s+ridge)\b",
+    re.IGNORECASE,
+)
+
+HUMAN_SUBJECT_HINT_RE = re.compile(
+    r"\b(portrait|face|person|people|man|woman|human|silhouette|statue|bust|"
+    r"sculpture|eye|iris|worker|businessman|executive|thinker|philosopher|"
+    r"crowd|meeting|hand|hands|actor|leader)\b",
+    re.IGNORECASE,
+)
+
+SCENE1_HOOK_FALLBACK_QUERIES = [
+    "dramatic dark portrait man shadow",
+    "classical marble philosopher bust dark",
+    "person standing office window silhouette",
+    "human eye portrait closeup monochrome",
+    "stressed businessman dark office portrait",
+]
 
 SCENE_DOCUMENTARY_FALLBACK_QUERIES = [
     "dark silhouette office window dramatic",
@@ -291,14 +333,38 @@ def _parse_image_dimensions_stdlib(raw: bytes) -> Tuple[Optional[str], int, int]
     return kind, 0, 0
 
 
+_DOCUMENTARY_CURVE_LUT = [
+    max(0, min(255, int(round(255.0 * ((x / 255.0) ** 1.08)))))
+    for x in range(256)
+]
+
+
+def _apply_documentary_grade_rgb(rgb_img: Any) -> Any:
+    """
+    Applies clean Pillow documentary pre-processing on downloaded scene cutouts:
+    auto-contrast, subtle unsharp mask sharpening, and a moody dark documentary tone curve.
+    Never called on real book covers (which stay vibrant and full-color).
+    """
+    if not HAS_PIL or ImageOps is None or ImageEnhance is None or ImageFilter is None:
+        return rgb_img
+    graded = ImageOps.autocontrast(rgb_img, cutoff=1)
+    graded = graded.filter(ImageFilter.UnsharpMask(radius=1.4, percent=135, threshold=3))
+    graded = ImageEnhance.Color(graded).enhance(0.76)
+    graded = ImageEnhance.Contrast(graded).enhance(1.12)
+    graded = graded.point(_DOCUMENTARY_CURVE_LUT * 3)
+    return graded
+
+
 def validate_and_optimize_image(
     raw: bytes,
-    min_width: int = MIN_WIDTH_PX,
-    max_axis: int = 1280,
+    min_width: int = HD_MIN_WIDTH_PX,
+    max_axis: int = MAX_SCENE_AXIS_PX,
+    documentary_grade: bool = False,
 ) -> Optional[Tuple[bytes, str, int, int]]:
     """
-    Validates image bytes (Pillow primary + imghdr/header fallback), enforces min_width >= 220px,
-    and optimizes/resizes cleanly into JPEG or PNG (preserving transparency when present).
+    Validates image bytes (Pillow primary + header fallback), enforces `min_width`,
+    optionally applies moody documentary Pillow grading on scene cutouts (keeping real
+    book covers crisp & full-color), and optimizes cleanly into JPEG or PNG.
     Returns (optimized_bytes, ext, width, height) or None if invalid.
     """
     if HAS_PIL and Image is not None:
@@ -327,10 +393,21 @@ def validate_and_optimize_image(
 
                 out = io.BytesIO()
                 if has_alpha:
-                    img.convert("RGBA").save(out, format="PNG", optimize=True)
+                    rgba = img.convert("RGBA")
+                    if documentary_grade:
+                        alpha_ch = rgba.getchannel("A")
+                        graded_rgb = _apply_documentary_grade_rgb(rgba.convert("RGB"))
+                        rgba = graded_rgb.convert("RGBA")
+                        rgba.putalpha(alpha_ch)
+                    rgba.save(out, format="PNG", optimize=True)
                     return out.getvalue(), "png", w, h
 
-                img.convert("RGB").save(out, format="JPEG", quality=88, optimize=True)
+                rgb = img.convert("RGB")
+                if documentary_grade:
+                    rgb = _apply_documentary_grade_rgb(rgb)
+                elif ImageFilter is not None and w < 850:
+                    rgb = rgb.filter(ImageFilter.UnsharpMask(radius=0.8, percent=65, threshold=4))
+                rgb.save(out, format="JPEG", quality=90, optimize=True)
                 return out.getvalue(), "jpg", w, h
         except Exception:
             return None
@@ -429,7 +506,183 @@ def search_openlibrary_cover_candidates(
     return urls
 
 
-def search_wikimedia_candidates(query: str, limit: int = 8, is_book: bool = False) -> List[str]:
+def score_candidate_relevance(
+    meta_text: str,
+    query: str,
+    is_hook_scene: bool = False,
+) -> float:
+    """
+    Scores candidate image metadata/URL against the scene's search intent (0.0..1.0).
+    Strictly rejects military hardware (cannons/warships), microscopic biology/cells,
+    cabins/fences/buildings, and tiny distant figures on Hook scenes.
+    """
+    text = re.sub(r"[_/\-.]+", " ", (meta_text or "").lower()).strip()
+    if not text:
+        return 0.0
+    if WIKIMEDIA_BLOCKLIST_RE.search(text) or GENERIC_ARCHITECTURE_NOISE_RE.search(text):
+        return 0.0
+    if is_hook_scene and DISTANT_LANDSCAPE_NOISE_RE.search(text):
+        return 0.0
+
+    stopwords = {
+        "the", "and", "or", "with", "in", "on", "of", "a", "an", "to", "for", "at",
+        "dark", "shadow", "shadows", "dramatic", "moody", "cinematic", "photo",
+        "photography", "documentary", "scene", "closeup", "monochrome", "editorial",
+    }
+    q_tokens = [
+        t for t in re.findall(r"[a-z]{3,}", (query or "").lower())
+        if t not in stopwords
+    ]
+
+    score = 0.25
+    if q_tokens:
+        hits = sum(1 for t in q_tokens if t in text)
+        if hits > 0:
+            score += min(0.50, 0.28 + 0.16 * (hits - 1))
+        else:
+            score -= 0.10
+
+    if HUMAN_SUBJECT_HINT_RE.search(text):
+        score += 0.30 if is_hook_scene else 0.16
+
+    if re.search(r"\b(psychology|mirror|reflection|chess|office|suit|meeting|negotiation|watch|scale|book|library|philosophy|thinking|eyes)\b", text):
+        score += 0.14
+
+    if is_hook_scene and not HUMAN_SUBJECT_HINT_RE.search(text):
+        score -= 0.18
+
+    return max(0.0, min(1.0, score))
+
+
+_CACHED_VISION_MODEL: Optional[str] = None
+
+
+def _resolve_gemini_vision_model(api_key: str) -> str:
+    global _CACHED_VISION_MODEL
+    if _CACHED_VISION_MODEL:
+        return _CACHED_VISION_MODEL
+    list_url = f"https://generativelanguage.googleapis.com/v1beta/models?key={urllib.parse.quote(api_key)}"
+    data = http_get_json(list_url, timeout=8.0)
+    names: List[str] = []
+    if isinstance(data, dict):
+        for item in data.get("models") or []:
+            methods = item.get("supportedGenerationMethods") or []
+            if "generateContent" not in methods:
+                continue
+            raw_name = str(item.get("name") or "").replace("models/", "")
+            if raw_name and "flash" in raw_name.lower():
+                names.append(raw_name)
+    for pref in ("gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"):
+        if pref in names:
+            _CACHED_VISION_MODEL = pref
+            return pref
+    _CACHED_VISION_MODEL = names[0] if names else "gemini-2.5-flash"
+    return _CACHED_VISION_MODEL
+
+
+def verify_image_relevance_with_gemini(
+    raw_bytes: bytes,
+    query: str,
+    scene_text: str,
+    is_hook_scene: bool,
+    gemini_api_key: str,
+) -> Tuple[bool, str]:
+    """
+    Uses zero-cost existing GEMINI_API_KEY multimodal flash vision check on downloaded image
+    thumbnails to block random cannons, microscopic cells, empty cabins, or tiny distant figures.
+    """
+    key = (gemini_api_key or "").strip()
+    if not key or not raw_bytes:
+        return True, "no-gemini-key"
+
+    thumb_bytes = raw_bytes
+    mime = "image/jpeg"
+    if HAS_PIL and Image is not None:
+        try:
+            with Image.open(io.BytesIO(raw_bytes)) as im:
+                im = im.convert("RGB")
+                im.thumbnail((512, 512), Image.Resampling.LANCZOS)
+                buf = io.BytesIO()
+                im.save(buf, format="JPEG", quality=72)
+                thumb_bytes = buf.getvalue()
+        except Exception:
+            pass
+    elif raw_bytes.startswith(b"\x89PNG"):
+        mime = "image/png"
+
+    b64 = base64.b64encode(thumb_bytes).decode("ascii")
+    model = _resolve_gemini_vision_model(key)
+    api_url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={urllib.parse.quote(key)}"
+
+    hook_rule = (
+        "- THIS IS SCENE 1 (HOOK): the image MUST show a clear human face, human silhouette, eye, or classical human statue portrait up close or medium framing. REJECT tiny distant figures in wide mountain/nature landscapes, objects alone, cabins, warships, cannons, or cells."
+        if is_hook_scene
+        else "- INNER SCENE: reject unrelated random images such as military cannons, warships, artillery, microscopic biology/cells/petri dishes, empty log cabins, wooden fences, or unrelated nature/buildings unless explicitly requested."
+    )
+
+    prompt_txt = (
+        "You are the Visual Quality Director for an Arabic documentary channel on human psychology, power, and communication.\n"
+        f"Search query: {query or 'psychology scene'}\n"
+        f"Arabic scene line: {scene_text[:180] if scene_text else 'N/A'}\n"
+        "Inspect this candidate image and reply ONLY with strict JSON:\n"
+        '{"relevant": true|false, "has_human_or_statue": true|false, "reason": "short 6-word reason"}\n'
+        "Rules:\n"
+        f"{hook_rule}\n"
+        "- Mark relevant=false if the photo is cliché/absurd for psychology/negotiation (cannons, artillery, warships, microscopic cells, abandoned cabins, blank brick walls, random animals)."
+    )
+
+    payload = {
+        "contents": [
+            {
+                "role": "user",
+                "parts": [
+                    {"text": prompt_txt},
+                    {"inline_data": {"mime_type": mime, "data": b64}},
+                ],
+            }
+        ],
+        "generationConfig": {
+            "temperature": 0.1,
+            "maxOutputTokens": 120,
+            "responseMimeType": "application/json",
+        },
+    }
+
+    req = urllib.request.Request(
+        api_url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=12.0) as resp:
+            raw_json = json.loads(resp.read().decode("utf-8"))
+        text_out = (
+            (((raw_json.get("candidates") or [{}])[0].get("content") or {}).get("parts") or [{}])[0].get("text")
+            or ""
+        )
+        cleaned = re.sub(r"^```(?:json)?|```$", "", text_out.strip(), flags=re.IGNORECASE).strip()
+        parsed = json.loads(cleaned)
+        relevant = bool(parsed.get("relevant", True))
+        has_human = bool(parsed.get("has_human_or_statue", True))
+        reason = str(parsed.get("reason") or "")
+        if not relevant:
+            return False, reason or "irrelevant-subject"
+        if is_hook_scene and not has_human:
+            return False, f"hook-needs-human ({reason})"
+        return True, reason or "approved"
+    except Exception:
+        return True, "vision-fallback"
+
+
+def search_wikimedia_candidates(
+    query: str,
+    limit: int = 10,
+    is_book: bool = False,
+    min_width: int = HD_MIN_WIDTH_PX,
+    require_human_or_subject: bool = False,
+    meta_out: Optional[Dict[str, str]] = None,
+) -> List[str]:
     if not query.strip():
         return []
     search_variants = (
@@ -437,70 +690,97 @@ def search_wikimedia_candidates(query: str, limit: int = 8, is_book: bool = Fals
         if is_book
         else [query]
     )
-    urls: List[str] = []
+    scored: List[Tuple[float, int, str]] = []
     seen: Set[str] = set()
 
     for q in search_variants:
         api_url = (
             "https://commons.wikimedia.org/w/api.php?"
             f"action=query&generator=search&gsrnamespace=6&gsrsearch={urllib.parse.quote(q)}"
-            f"&gsrlimit={limit}&prop=imageinfo&iiprop=url|mime|size&iiurlwidth=1200&format=json"
+            f"&gsrlimit={limit}&prop=imageinfo&iiprop=url|mime|size&iiurlwidth=1600&format=json"
         )
         data = http_get_json(api_url, timeout=12.0)
         if not isinstance(data, dict):
             continue
         pages = list(((data.get("query") or {}).get("pages") or {}).values())
-        # Keep deterministic search rank order if available
         pages.sort(key=lambda p: int(p.get("index", 999)) if isinstance(p, dict) else 999)
         for page in pages:
             title = str(page.get("title") or "")
-            if WIKIMEDIA_BLOCKLIST_RE.search(title):
+            if WIKIMEDIA_BLOCKLIST_RE.search(title) or GENERIC_ARCHITECTURE_NOISE_RE.search(title):
+                continue
+            rel_score = 1.0 if is_book else score_candidate_relevance(title, query, is_hook_scene=require_human_or_subject)
+            if not is_book and rel_score < 0.35:
                 continue
             info = (page.get("imageinfo") or [{}])[0]
             mime = str(info.get("mime") or "").lower()
             if mime not in ("image/jpeg", "image/png", "image/webp"):
                 continue
             orig_w = int(info.get("width") or 0)
-            if orig_w and orig_w < MIN_WIDTH_PX:
+            if orig_w and orig_w < min_width:
                 continue
             img_url = str(info.get("thumburl") or info.get("url") or "").strip()
             if img_url and img_url not in seen:
                 seen.add(img_url)
-                urls.append(img_url)
-    return urls
+                if meta_out is not None:
+                    meta_out[img_url] = title
+                hd_bonus = 1 if orig_w >= HD_MIN_WIDTH_PX else 0
+                scored.append((-rel_score, -hd_bonus, img_url))
+    scored.sort(key=lambda item: (item[0], item[1]))
+    return [item[2] for item in scored]
 
 
-def search_openverse_candidates(query: str, limit: int = 10) -> List[str]:
+def search_openverse_candidates(
+    query: str,
+    limit: int = 12,
+    min_width: int = HD_MIN_WIDTH_PX,
+    require_human_or_subject: bool = False,
+    meta_out: Optional[Dict[str, str]] = None,
+) -> List[str]:
     if not query.strip():
         return []
     api_url = (
         "https://api.openverse.org/v1/images/?"
-        f"q={urllib.parse.quote(query)}&page_size={limit}"
+        f"q={urllib.parse.quote(query)}&category=photograph&page_size={limit}"
     )
     data = http_get_json(api_url, timeout=12.0)
     if not isinstance(data, dict):
         return []
-    urls: List[str] = []
+    scored: List[Tuple[float, int, str]] = []
     seen: Set[str] = set()
     for item in data.get("results") or []:
         if not isinstance(item, dict):
             continue
         w = int(item.get("width") or 0)
-        if w and w < MIN_WIDTH_PX:
+        if w and w < min_width:
             continue
         raw_url = str(item.get("url") or item.get("thumbnail") or "").strip()
         title_str = str(item.get("title") or "")
+        tags_list = item.get("tags") if isinstance(item.get("tags"), list) else []
+        tag_str = " ".join(str((t or {}).get("name") if isinstance(t, dict) else t) for t in tags_list)
+        combined_meta = f"{title_str} {tag_str} {raw_url}"
         if not raw_url.startswith("http"):
             continue
-        if WIKIMEDIA_BLOCKLIST_RE.search(raw_url) or WIKIMEDIA_BLOCKLIST_RE.search(title_str):
+        rel_score = score_candidate_relevance(combined_meta, query, is_hook_scene=require_human_or_subject)
+        if rel_score < 0.35:
             continue
         if raw_url not in seen:
             seen.add(raw_url)
-            urls.append(raw_url)
-    return urls
+            if meta_out is not None:
+                meta_out[raw_url] = combined_meta
+            hd_bonus = 1 if w >= HD_MIN_WIDTH_PX else 0
+            scored.append((-rel_score, -hd_bonus, raw_url))
+    scored.sort(key=lambda item: (item[0], item[1]))
+    return [item[2] for item in scored]
 
 
-def search_pexels_candidates(query: str, api_key: str, limit: int = 8) -> List[str]:
+def search_pexels_candidates(
+    query: str,
+    api_key: str,
+    limit: int = 10,
+    min_width: int = HD_MIN_WIDTH_PX,
+    require_human_or_subject: bool = False,
+    meta_out: Optional[Dict[str, str]] = None,
+) -> List[str]:
     if not query.strip() or not api_key.strip():
         return []
     api_url = (
@@ -510,15 +790,69 @@ def search_pexels_candidates(query: str, api_key: str, limit: int = 8) -> List[s
     data = http_get_json(api_url, headers={"Authorization": api_key.strip()}, timeout=12.0)
     if not isinstance(data, dict):
         return []
-    urls: List[str] = []
+    scored: List[Tuple[float, int, str]] = []
     seen: Set[str] = set()
     for photo in data.get("photos") or []:
-        src = (photo or {}).get("src") or {}
-        cand = str(src.get("large2x") or src.get("large") or src.get("original") or "").strip()
+        if not isinstance(photo, dict):
+            continue
+        pw = int(photo.get("width") or 0)
+        if pw and pw < min_width:
+            continue
+        alt_txt = str(photo.get("alt") or "")
+        rel_score = score_candidate_relevance(alt_txt or query, query, is_hook_scene=require_human_or_subject)
+        if alt_txt and rel_score < 0.32:
+            continue
+        src = photo.get("src") or {}
+        cand = str(src.get("large2x") or src.get("original") or src.get("large") or "").strip()
         if cand and cand not in seen:
             seen.add(cand)
-            urls.append(cand)
-    return urls
+            if meta_out is not None:
+                meta_out[cand] = alt_txt or query
+            hd_bonus = 1 if pw >= HD_MIN_WIDTH_PX else 0
+            scored.append((-rel_score, -hd_bonus, cand))
+    scored.sort(key=lambda item: (item[0], item[1]))
+    return [item[2] for item in scored]
+
+
+def search_unsplash_candidates(
+    query: str,
+    access_key: str,
+    limit: int = 10,
+    min_width: int = HD_MIN_WIDTH_PX,
+    require_human_or_subject: bool = False,
+    meta_out: Optional[Dict[str, str]] = None,
+) -> List[str]:
+    if not query.strip() or not access_key.strip():
+        return []
+    api_url = (
+        "https://api.unsplash.com/search/photos?"
+        f"query={urllib.parse.quote(query)}&per_page={limit}&client_id={urllib.parse.quote(access_key.strip())}"
+    )
+    data = http_get_json(api_url, timeout=12.0)
+    if not isinstance(data, dict):
+        return []
+    scored: List[Tuple[float, int, str]] = []
+    seen: Set[str] = set()
+    for item in data.get("results") or []:
+        if not isinstance(item, dict):
+            continue
+        pw = int(item.get("width") or 0)
+        if pw and pw < min_width:
+            continue
+        desc = f"{item.get('alt_description') or ''} {item.get('description') or ''}".strip()
+        rel_score = score_candidate_relevance(desc or query, query, is_hook_scene=require_human_or_subject)
+        if desc and rel_score < 0.32:
+            continue
+        urls_obj = item.get("urls") or {}
+        cand = str(urls_obj.get("regular") or urls_obj.get("full") or "").strip()
+        if cand and cand not in seen:
+            seen.add(cand)
+            if meta_out is not None:
+                meta_out[cand] = desc or query
+            hd_bonus = 1 if pw >= HD_MIN_WIDTH_PX else 0
+            scored.append((-rel_score, -hd_bonus, cand))
+    scored.sort(key=lambda item: (item[0], item[1]))
+    return [item[2] for item in scored]
 
 
 def pick_and_download_distinct(
@@ -528,10 +862,13 @@ def pick_and_download_distinct(
     used_urls: Set[str],
     used_hashes: Set[str],
     history_hashes: Set[str],
-    max_axis: int = 1280,
+    max_axis: int = MAX_SCENE_AXIS_PX,
+    min_width: int = HD_MIN_WIDTH_PX,
+    documentary_grade: bool = False,
+    vision_validator: Any = None,
 ) -> Optional[Tuple[Path, str, str]]:
     """
-    Downloads ranked candidate URLs, validates HTTP 200 & image >= 220px wide,
+    Downloads ranked candidate URLs, validates HTTP 200 & pixel width >= `min_width`,
     rejects duplicates in `used_urls` / `used_hashes`, and skips `history_hashes`
     on first pass (only falling back to a historically seen image if every valid
     result across providers was already in history, still never repeating in session).
@@ -550,10 +887,20 @@ def pick_and_download_distinct(
         if raw_hash in used_hashes:
             continue
 
-        validated = validate_and_optimize_image(raw_bytes, min_width=MIN_WIDTH_PX, max_axis=max_axis)
+        validated = validate_and_optimize_image(
+            raw_bytes,
+            min_width=min_width,
+            max_axis=max_axis,
+            documentary_grade=documentary_grade,
+        )
         if not validated:
             continue
         opt_bytes, ext, _w, _h = validated
+        if callable(vision_validator):
+            ok_vis, vis_reason = vision_validator(opt_bytes)
+            if not ok_vis:
+                print(f"[media-fetcher] Vision gate rejected candidate: {vis_reason}", flush=True)
+                continue
         opt_hash = hashlib.sha256(opt_bytes).hexdigest()
         if opt_hash in used_hashes:
             continue
@@ -637,7 +984,15 @@ def fetch_book_cover(
 
     gb_urls = search_google_books_candidates(gb_queries)
     res = pick_and_download_distinct(
-        gb_urls, dest_dir, "book-cover", used_urls, used_hashes, history_hashes, max_axis=960
+        gb_urls,
+        dest_dir,
+        "book-cover",
+        used_urls,
+        used_hashes,
+        history_hashes,
+        max_axis=1100,
+        min_width=BOOK_MIN_WIDTH_PX,
+        documentary_grade=False,
     )
     if res:
         return res[0], "google-books", res[1], res[2]
@@ -645,16 +1000,34 @@ def fetch_book_cover(
     # 2. Open Library Search + Covers API
     ol_urls = search_openlibrary_cover_candidates(title_ar, title_en, author_en)
     res = pick_and_download_distinct(
-        ol_urls, dest_dir, "book-cover", used_urls, used_hashes, history_hashes, max_axis=960
+        ol_urls,
+        dest_dir,
+        "book-cover",
+        used_urls,
+        used_hashes,
+        history_hashes,
+        max_axis=1100,
+        min_width=BOOK_MIN_WIDTH_PX,
+        documentary_grade=False,
     )
     if res:
         return res[0], "open-library", res[1], res[2]
 
     # 3. Wikimedia Commons book cover search
     wiki_q = f"{title_en} {author_en}".strip() or title_ar
-    wm_urls = search_wikimedia_candidates(wiki_q, limit=8, is_book=True)
+    wm_urls = search_wikimedia_candidates(
+        wiki_q, limit=8, is_book=True, min_width=BOOK_MIN_WIDTH_PX, require_human_or_subject=False
+    )
     res = pick_and_download_distinct(
-        wm_urls, dest_dir, "book-cover", used_urls, used_hashes, history_hashes, max_axis=960
+        wm_urls,
+        dest_dir,
+        "book-cover",
+        used_urls,
+        used_hashes,
+        history_hashes,
+        max_axis=1100,
+        min_width=BOOK_MIN_WIDTH_PX,
+        documentary_grade=False,
     )
     if res:
         return res[0], "wikimedia-commons", res[1], res[2]
@@ -663,11 +1036,9 @@ def fetch_book_cover(
 
 
 def is_historical_or_author_query(query: str) -> bool:
-    if HISTORICAL_AUTHOR_HINTS_RE.search(query):
-        return True
     if MODERN_SCENE_HINTS_RE.search(query):
         return False
-    return True
+    return bool(HISTORICAL_AUTHOR_HINTS_RE.search(query))
 
 
 def fetch_contextual_image(
@@ -679,44 +1050,88 @@ def fetch_contextual_image(
     history_hashes: Set[str],
     pexels_api_key: str,
     guarantee_documentary_photo: bool = False,
+    is_hook_scene: bool = False,
+    unsplash_access_key: str = "",
+    gemini_api_key: str = "",
+    scene_text: str = "",
 ) -> Optional[Tuple[Path, str, str, str]]:
     clean_q = re.sub(r"\s+", " ", (query or "").strip())
+    require_human = is_hook_scene or bool(HUMAN_SUBJECT_HINT_RE.search(clean_q))
+
     candidate_queries: List[str] = []
-    if clean_q:
+    if clean_q and not (
+        WIKIMEDIA_BLOCKLIST_RE.search(clean_q)
+        or GENERIC_ARCHITECTURE_NOISE_RE.search(clean_q)
+        or (is_hook_scene and DISTANT_LANDSCAPE_NOISE_RE.search(clean_q))
+    ):
         candidate_queries.append(clean_q)
         tokens = clean_q.split()
-        if len(tokens) > 2:
-            candidate_queries.append(" ".join(tokens[:2]))
+        if len(tokens) > 3:
+            candidate_queries.append(" ".join(tokens[:3]))
 
-    if guarantee_documentary_photo or not clean_q:
-        for fb_q in SCENE_DOCUMENTARY_FALLBACK_QUERIES:
+    # Scene 1 ALWAYS receives curated portrait/statue/human fallbacks if initial query misses;
+    # Inner scenes NEVER fall back to random generic stock unless explicitly guaranteed.
+    if is_hook_scene or (guarantee_documentary_photo and not clean_q):
+        fallback_pool = SCENE1_HOOK_FALLBACK_QUERIES if is_hook_scene else SCENE_DOCUMENTARY_FALLBACK_QUERIES
+        for fb_q in fallback_pool:
             if fb_q not in candidate_queries:
                 candidate_queries.append(fb_q)
 
-    for q_idx, q_text in enumerate(candidate_queries):
-        historical = is_historical_or_author_query(q_text)
-        use_pexels_first = bool(pexels_api_key) and not historical
+    if not candidate_queries:
+        return None
 
-        providers: List[Tuple[str, List[str]]] = []
-        if use_pexels_first:
-            providers.append(("pexels", search_pexels_candidates(q_text, pexels_api_key)))
-            providers.append(("openverse", search_openverse_candidates(q_text, limit=10)))
-            providers.append(("wikimedia", search_wikimedia_candidates(q_text, limit=8)))
-        else:
-            providers.append(("wikimedia", search_wikimedia_candidates(q_text, limit=8)))
-            providers.append(("openverse", search_openverse_candidates(q_text, limit=10)))
+    vision_fn = (
+        (lambda img_bytes: verify_image_relevance_with_gemini(
+            img_bytes,
+            clean_q or candidate_queries[0],
+            scene_text,
+            is_hook_scene,
+            gemini_api_key,
+        ))
+        if gemini_api_key.strip()
+        else None
+    )
+
+    # Pass 1: Strict HD >= 900px width; Pass 2: >= 500px fallback
+    for min_w in (HD_MIN_WIDTH_PX, FALLBACK_MIN_WIDTH_PX):
+        for q_idx, q_text in enumerate(candidate_queries):
+            historical = is_historical_or_author_query(q_text)
+            providers: List[Tuple[str, List[str]]] = []
+
             if pexels_api_key:
-                providers.append(("pexels", search_pexels_candidates(q_text, pexels_api_key)))
-
-        for provider_name, urls in providers:
-            if not urls:
-                continue
-            res = pick_and_download_distinct(
-                urls, dest_dir, file_stem, used_urls, used_hashes, history_hashes, max_axis=1280
+                providers.append(
+                    ("pexels", search_pexels_candidates(q_text, pexels_api_key, limit=8, min_width=min_w, require_human_or_subject=require_human))
+                )
+            if unsplash_access_key:
+                providers.append(
+                    ("unsplash", search_unsplash_candidates(q_text, unsplash_access_key, limit=8, min_width=min_w, require_human_or_subject=require_human))
+                )
+            providers.append(
+                ("openverse", search_openverse_candidates(q_text, limit=10, min_width=min_w, require_human_or_subject=require_human))
             )
-            if res:
-                label = provider_name if q_idx == 0 else f"{provider_name}-fallback"
-                return res[0], label, res[1], res[2]
+            if historical or is_hook_scene:
+                providers.append(
+                    ("wikimedia", search_wikimedia_candidates(q_text, limit=8, min_width=min_w, require_human_or_subject=require_human))
+                )
+
+            for provider_name, urls in providers:
+                if not urls:
+                    continue
+                res = pick_and_download_distinct(
+                    urls[:5],
+                    dest_dir,
+                    file_stem,
+                    used_urls,
+                    used_hashes,
+                    history_hashes,
+                    max_axis=MAX_SCENE_AXIS_PX,
+                    min_width=min_w,
+                    documentary_grade=True,
+                    vision_validator=vision_fn,
+                )
+                if res:
+                    suffix = "-fallback" if q_idx > 0 else ("-500px" if min_w < HD_MIN_WIDTH_PX else "")
+                    return res[0], f"{provider_name}{suffix}", res[1], res[2]
 
     return None
 
@@ -952,6 +1367,8 @@ def fetch_media_for_script(
     used_hashes: Set[str] = set()
     new_hashes: List[str] = []
     pexels_api_key = os.environ.get("PEXELS_API_KEY", "").strip()
+    unsplash_access_key = os.environ.get("UNSPLASH_ACCESS_KEY", "").strip()
+    gemini_api_key = os.environ.get("GEMINI_API_KEY", "").strip()
 
     report: Dict[str, Any] = {
         "slug": slug,
@@ -1100,6 +1517,9 @@ def fetch_media_for_script(
                         used_hashes,
                         history_hashes,
                         pexels_api_key,
+                        unsplash_access_key=unsplash_access_key,
+                        gemini_api_key=gemini_api_key,
+                        scene_text=str(sc.get("displayText") or ""),
                     )
                     if res:
                         saved_path, prov, src_url, sha = res
@@ -1145,7 +1565,8 @@ def fetch_media_for_script(
                 continue
 
         query = derive_query_from_scene(sc)
-        must_have_real_photo = idx == 0 or tpl in ("hook", "pause_dossier", "comparison", "cutout_story")
+        is_hook_scene = idx == 0 or tpl == "hook"
+        must_have_real_photo = is_hook_scene
         if query or must_have_real_photo:
             res = fetch_contextual_image(
                 query,
@@ -1156,11 +1577,16 @@ def fetch_media_for_script(
                 history_hashes,
                 pexels_api_key,
                 guarantee_documentary_photo=must_have_real_photo,
+                is_hook_scene=is_hook_scene,
+                unsplash_access_key=unsplash_access_key,
+                gemini_api_key=gemini_api_key,
+                scene_text=str(sc.get("displayText") or ""),
             )
             if res:
                 saved_path, prov, src_url, sha = res
                 shutil.copy2(saved_path, ws_media_dir / saved_path.name)
                 rel = f"assets/{slug}/{saved_path.name}"
+                sc["mediaRelevanceSkipped"] = False
                 _sync_scene_image_fields(sc, rel, is_real_photo=True)
                 new_hashes.append(sha)
                 if first_scene_hero_rel is None:
@@ -1169,8 +1595,8 @@ def fetch_media_for_script(
                 print(f"[media-fetcher] {scene_id} ({prov}) '{query}' -> {rel}", flush=True)
                 continue
 
-        print(f"[media-fetcher] {scene_id}: no remote match for '{query}'; clearing unverified asset filenames.", flush=True)
-        # Do NOT preserve hallucinated non-existent filenames; generate_scene_assets.py / FallbackMotifSvg will handle safely
+        print(f"[media-fetcher] {scene_id}: no relevant match for '{query}'; using editorial crimson ink graphic fallback.", flush=True)
+        sc["mediaRelevanceSkipped"] = True
         _sync_scene_image_fields(sc, None)
 
     # 3. Cover A Hero Image (dramatic portrait/cutout)
@@ -1201,6 +1627,10 @@ def fetch_media_for_script(
                 used_hashes,
                 history_hashes,
                 pexels_api_key,
+                is_hook_scene=True,
+                unsplash_access_key=unsplash_access_key,
+                gemini_api_key=gemini_api_key,
+                scene_text=str(script.get("topic") or script.get("title") or ""),
             )
             if res:
                 saved_path, prov, src_url, sha = res
@@ -1400,7 +1830,17 @@ def verify_and_sanitize_script_assets(
     voice_rel = f"assets/{slug}/voice.mp3"
     if not is_valid_public_file(voice_rel, expected_kind="audio"):
         audio_warnings.append(f"voice: missing or empty '{voice_rel}'")
-    for req_sfx in ("sfx/athar_stamp.wav", "sfx/music-bed.mp3", "sfx/ambient-drone.mp3"):
+    for req_sfx in (
+        "sfx/athar_stamp.wav",
+        "sfx/bass_impact.wav",
+        "sfx/brush_slash.wav",
+        "sfx/whip_whoosh.wav",
+        "sfx/light_flare.wav",
+        "sfx/paper_rip.wav",
+        "sfx/punch_thud.wav",
+        "sfx/music-bed.mp3",
+        "sfx/ambient-drone.mp3",
+    ):
         if not is_valid_public_file(req_sfx, expected_kind="audio"):
             audio_warnings.append(f"sfx: missing or empty '{req_sfx}'")
 

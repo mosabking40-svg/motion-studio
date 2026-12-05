@@ -40,7 +40,22 @@ export type SfxCueName =
   | "ambient-drone"
   | "paper-slide"
   | "marker-swipe"
-  | "stat-tick";
+  | "stat-tick"
+  | "athar_stamp"
+  | "bass_impact"
+  | "brush_slash"
+  | "whip_whoosh"
+  | "light_flare"
+  | "paper_rip"
+  | "punch_thud"
+  | "ink_scratch"
+  | "highlighter_sweep"
+  | "stat_tick"
+  | "dossier_flip"
+  | "chime_revelation"
+  | "riser_tension";
+
+export type TransitionKind = "whip_pan" | "light_leak" | "paper_rip" | "punch_zoom";
 
 export type SceneArchetypeName =
   | "HookImpactScene"
@@ -216,7 +231,29 @@ export interface VideoSceneSpec {
   statData?: StatTimelineData;
   dossier_items?: string[];
   margin_note?: string;
+  transition?: TransitionKind;
   word_timings?: WordTimingEntry[];
+  mediaRelevanceSkipped?: boolean;
+}
+
+export interface AnalystJuryDecision {
+  winning_title: string;
+  winning_cover_variant: "A" | "B";
+  winning_cover_headline?: string;
+  winning_hook_headline?: string;
+  winning_hook_reason: string;
+  confidence_score: number;
+  panel_notes_ar: {
+    algorithm_analyst: string;
+    behavioral_analyst: string;
+    visual_director: string;
+  };
+  scores?: {
+    retention: number;
+    behavior: number;
+    visual: number;
+  };
+  applied_automatically?: boolean;
 }
 
 export interface ViralPostKit {
@@ -270,6 +307,7 @@ export interface VideoChapterSpec {
 export interface VideoScriptSpec {
   slug: string;
   platform?: PlatformType;
+  fps?: number;
   theme?: ThemeId;
   themeMode?: "auto" | "manual" | "resolved";
   targetDurationSec?: number;
@@ -298,6 +336,9 @@ export interface VideoScriptSpec {
   tone_intensity?: ToneIntensity;
   cliffhanger_ref_file?: number;
   source_episode_id?: string;
+  channel_handle?: string;
+  auto_generated?: boolean;
+  jury_decision?: AnalystJuryDecision;
   chapters?: VideoChapterSpec[];
   postKit?: ViralPostKit;
   publish_kit?: PublishKitSpec;
@@ -351,7 +392,9 @@ export interface VideoTimings {
 export type UniversalVideoProps = {
   slug: string;
   platform?: PlatformType;
+  fps?: number;
   theme?: ThemeId;
+  channel_handle?: string;
   file_number?: number;
   seamless_loop?: boolean;
   production_mode?: ProductionMode;
@@ -364,6 +407,7 @@ export type CoverPosterProps = {
   slug: string;
   platform?: PlatformType;
   theme?: ThemeId;
+  channel_handle?: string;
   variant?: "A" | "B";
   file_number?: number;
   coverHeadline?: string;

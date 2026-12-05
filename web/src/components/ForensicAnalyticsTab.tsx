@@ -4,6 +4,8 @@ import {
   AlertTriangle,
   BarChart3,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clock,
   CopyPlus,
   Flame,
@@ -75,6 +77,7 @@ export const ForensicAnalyticsTab: React.FC<ForensicAnalyticsTabProps> = ({
   onExploitWinner,
 }) => {
   const [snapshotHours, setSnapshotHours] = useState<number>(24);
+  const [screenshotOpen, setScreenshotOpen] = useState(false);
   const [uploadedScreenshots, setUploadedScreenshots] = useState<string[]>([]);
   const [uploadingFiles, setUploadingFiles] = useState(false);
   const [extractingVision, setExtractingVision] = useState(false);
@@ -290,8 +293,26 @@ export const ForensicAnalyticsTab: React.FC<ForensicAnalyticsTabProps> = ({
 
   return (
     <div className="space-y-6">
-      {/* 1. Snapshot Uploader & Vision Metric Extractor */}
-      <div className="bg-[#141311] border border-[#C99A2E]/35 rounded-2xl p-4 sm:p-6 space-y-5">
+      {/* 1. Secondary Collapsed Per-Episode Screenshot Uploader */}
+      <div className="bg-[#141311] border border-white/10 rounded-2xl overflow-hidden">
+        <button
+          type="button"
+          onClick={() => setScreenshotOpen((v) => !v)}
+          className="w-full px-5 py-3.5 flex items-center justify-between text-right hover:bg-white/[0.02] cursor-pointer"
+        >
+          <span className="text-xs sm:text-sm font-bold text-[#F3EFE6] flex items-center gap-2">
+            <UploadCloud className="w-4 h-4 text-[#C99A2E]" />
+            <span>رفع لقطة شاشة إضافية لمنحنى الاحتفاظ (خيار ثانوي)</span>
+          </span>
+          {screenshotOpen ? (
+            <ChevronUp className="w-4 h-4 text-[#C99A2E]" />
+          ) : (
+            <ChevronDown className="w-4 h-4 text-[#A3A3A3]" />
+          )}
+        </button>
+
+        {screenshotOpen ? (
+          <div className="p-4 sm:p-6 space-y-5 border-t border-white/10">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3.5">
           <div>
             <h3 className="font-display text-lg sm:text-xl font-bold text-[#F3EFE6] flex items-center gap-2">
@@ -434,6 +455,8 @@ export const ForensicAnalyticsTab: React.FC<ForensicAnalyticsTabProps> = ({
             )}
           </button>
         </form>
+          </div>
+        ) : null}
       </div>
 
       {/* Saved Snapshots History */}

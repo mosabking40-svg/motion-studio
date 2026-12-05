@@ -24,11 +24,13 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from cloud_director import (
+    DEFAULT_CHANNEL_HANDLE,
     build_prompt,
     call_gemini_flash,
     clean_label,
     discover_gemini_models,
     fetch_learning_context_from_supabase,
+    fetch_studio_settings_from_supabase,
     postprocess_director_output,
 )
 from factory_paths import build_episode_dna, build_timeline_map, derive_book_slug, get_episode_workspace, write_episode_workspace
@@ -227,7 +229,8 @@ def diagnose_episode(
     timeline_map = episode.get("timeline_map") or sj.get("timeline_map") or build_timeline_map(sj)
     publish_kit = episode.get("publish_kit") or sj.get("publish_kit") or {}
 
-    prompt = f"""You are the Lead Behavioral Video Analyst for "أَثَر" (@athar.doc).
+    channel_handle = str(sj.get("channel_handle") or DEFAULT_CHANNEL_HANDLE).strip() or DEFAULT_CHANNEL_HANDLE
+    prompt = f"""You are the Lead Behavioral Video Analyst for "أَثَر" ({channel_handle}).
 Perform a timestamp-accurate **Scene-Level Forensic Diagnosis** of this video by cross-referencing the audience analytics directly against EVERY rendered scene in `timeline_map` and its `episode_dna`.
 
 EPISODE DNA:
@@ -352,7 +355,8 @@ def recompute_channel_playbook(supa_url: str, service_key: str, api_key: str) ->
     top_winners = diagnosed[:3]
     bottom_cautions = [d for d in reversed(diagnosed) if d not in top_winners][:2]
 
-    prompt = f"""You are synthesizing the self-learning **Channel Playbook (`دستور القناة الحي`)** for Athar Studio (@athar.doc).
+    ch_handle = fetch_studio_settings_from_supabase().get("channel_handle") or DEFAULT_CHANNEL_HANDLE
+    prompt = f"""You are synthesizing the self-learning **Channel Playbook (`دستور القناة الحي`)** for Athar Studio ({ch_handle}).
 Contrast TOP PERFORMING WINNERS against UNDERPERFORMING CAUTIONARY EPISODES:
 
 TOP 3 WINNERS:
@@ -430,7 +434,8 @@ def generate_clone_winner_ideas(
 
     mem_titles = [clean_label(m.get("title") or "") for m in (content_memory or []) if m.get("title")]
 
-    prompt = f"""You are replicating a PROVEN VIRAL FORMULA for "أَثَر" (@athar.doc).
+    ch_handle = str(sj.get("channel_handle") or DEFAULT_CHANNEL_HANDLE).strip() or DEFAULT_CHANNEL_HANDLE
+    prompt = f"""You are replicating a PROVEN VIRAL FORMULA for "أَثَر" ({ch_handle}).
 Analyze the winning video's structure and generate **3 fresh, non-repeated Arabic episode concepts** ("استنساخ وصفة النجاح") that clone the EXACT psychological hook pattern, template rhythm, pacing, and binary ending style — using completely NEW books/laws/angles NEVER covered in `COVERED_TOPICS`.
 
 WINNING EPISODE DNA:

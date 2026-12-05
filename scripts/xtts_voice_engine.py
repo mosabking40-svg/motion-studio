@@ -1054,10 +1054,11 @@ def build_timings_json(
         sc_bumper_frames = int(round((s_bumper_ms / 1000.0) * fps)) if s_bumper_ms > 0 else 0
 
         scene_word_timings: List[Dict[str, Any]] = []
+        min_word_frames = max(2, int(round(0.06 * fps)))
         prev_sf = int(round((s_speech_start_ms / 1000.0) * fps))
         for tok, (w_start_ms, w_end_ms) in zip(display_tokens, aligned_spans):
-            sf = max(prev_sf, min(sc_end_frame - 2, int(round((w_start_ms / 1000.0) * fps))))
-            ef = max(sf + 1, min(sc_end_frame, int(round((w_end_ms / 1000.0) * fps))))
+            sf = max(prev_sf, min(sc_end_frame - min_word_frames, int(round((w_start_ms / 1000.0) * fps))))
+            ef = max(sf + min_word_frames, min(sc_end_frame, int(round((w_end_ms / 1000.0) * fps))))
             prev_sf = sf
             scene_word_timings.append(
                 {
@@ -1122,9 +1123,19 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--ref", default="", help="Path to public/voice/voice-ref.mp3")
     parser.add_argument("--out-audio", required=True, help="Output mastered MP3 path")
     parser.add_argument("--out-timings", required=True, help="Output timings.json path")
-    parser.add_argument("--fps", type=int, default=30, help="Composition FPS (default: 30)")
+    parser.add_argument("--fps", type=int, default=0, help="Composition FPS (0 = auto: 60 for 9:16 vertical, 30 for 16:9 youtube)")
     parser.add_argument("--align-only", default="", help="Existing audio file to align without XTTS synthesis")
     return parser.parse_args()
+
+
+def resolve_target_fps(script: Dict[str, Any], cli_fps: int) -> int:
+    if cli_fps in (30, 60):
+        return cli_fps
+    script_fps = script.get("fps")
+    if script_fps in (30, 60):
+        return int(script_fps)
+    platform_val = str(script.get("platform") or "tiktok").strip().lower()
+    return 30 if platform_val == "youtube" else 60
 
 
 def main() -> None:
@@ -1134,6 +1145,7 @@ def main() -> None:
         raise FileNotFoundError(f"Script not found: {script_path}")
 
     script = json.loads(script_path.read_text(encoding="utf-8"))
+    resolved_fps = resolve_target_fps(script, int(args.fps or 0))
     slug = str(script.get("slug") or script_path.parent.name)
     scenes = script.get("scenes") or []
     if not scenes:
@@ -1180,7 +1192,7 @@ def main() -> None:
         timings = build_timings_json(
             slug=slug,
             voice_label=voice_label,
-            fps=args.fps,
+            fps=resolved_fps,
             audio_duration_ms=audio_duration_ms,
             has_embedded_settle_tail=has_embedded_settle_tail,
             scenes=scenes,
@@ -1193,7 +1205,7 @@ def main() -> None:
     out_timings_path.parent.mkdir(parents=True, exist_ok=True)
     out_timings_path.write_text(json.dumps(timings, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(
-        f"[xtts-voice] Done: {args.out_audio} ({audio_duration_ms}ms) & {args.out_timings} ({timings['totalFrames']} frames @ {args.fps}fps)",
+        f"[xtts-voice] Done: {args.out_audio} ({audio_duration_ms}ms) & {args.out_timings} ({timings['totalFrames']} frames @ {resolved_fps}fps)",
         flush=True,
     )
 

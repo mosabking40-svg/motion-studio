@@ -14,12 +14,16 @@ import {
   WordPopCaptionStage,
   findPhraseFrameSpan,
   normalizeArabicToken,
+  toConciseCardHeadline,
+  useCaptionLayer,
 } from "./ArabicKineticText";
 import { BookCoverFrame, KraftPaperTape, PaperCutout } from "./PaperCutout";
 import { ParallaxStage } from "./ParallaxStage";
+import { BrushStrokeHighlight, InkStrike, InkUnderline } from "./RedInkMarks";
 import { RoughAnnotation } from "./RoughAnnotation";
 import { SafeZoneBox } from "./SafeZoneBox";
-import { useTheme } from "./ThemeContext";
+import { useMicroPulse } from "./timingUtils";
+import { useChannelHandle, useTheme } from "./ThemeContext";
 import type { SceneTemplateProps } from "./SceneArchetypes";
 import {
   EditorialBackdrop,
@@ -65,6 +69,9 @@ export const InkStampBadge: React.FC<{
       extrapolateRight: "clamp",
     });
 
+    const badgeTextColor =
+      stampColor === theme.crimson ? "#FCA5A5" : stampColor;
+
     return (
       <div
         dir="rtl"
@@ -74,13 +81,12 @@ export const InkStampBadge: React.FC<{
           alignItems: "center",
           justifyContent: "center",
           padding: "8px 24px",
-          border: `3.5px solid ${stampColor}`,
+          border: `3px solid ${stampColor}`,
           borderRadius: 6,
-          backgroundColor: "rgba(243, 239, 230, 0.94)",
-          boxShadow: `inset 0 0 0 2px rgba(185, 28, 28, 0.28), 0 8px 20px rgba(0,0,0,0.38)`,
-          rotate: `${rotate}deg`,
-          scale: `${impactScale.toFixed(4)}`,
-          opacity: Math.min(0.95, slam * 1.4),
+          backgroundColor: "rgba(15, 14, 13, 0.94)",
+          boxShadow: `inset 0 0 0 1.5px rgba(212, 175, 55, 0.28), 0 10px 24px rgba(0,0,0,0.68)`,
+          transform: `rotate(${rotate}deg) scale(${impactScale.toFixed(4)})`,
+          opacity: Math.min(0.96, slam * 1.4),
           pointerEvents: "none",
           ...style,
         }}
@@ -90,7 +96,7 @@ export const InkStampBadge: React.FC<{
             fontFamily: ARABIC_FONT_FAMILIES.body,
             fontSize,
             fontWeight: 700,
-            color: stampColor,
+            color: badgeTextColor,
             lineHeight: 1.32,
             wordSpacing: "0.06em",
           }}
@@ -110,15 +116,17 @@ const AnimatedInkConnector: React.FC<{
   color?: string;
 }> = ({
   startFrame,
-  durationFrames = 16,
+  durationFrames,
   color,
 }) => {
     const frame = useCurrentFrame();
+    const { fps } = useVideoConfig();
     const theme = useTheme();
     const inkColor = color ?? theme.crimson;
+    const minDur = Math.max(6, durationFrames ?? Math.round(0.52 * fps));
     const progress = interpolate(
       frame,
-      [startFrame, startFrame + Math.max(6, durationFrames)],
+      [startFrame, startFrame + minDur],
       [0, 1],
       {
         extrapolateLeft: "clamp",
@@ -227,8 +235,8 @@ const AnimatedInkConnector: React.FC<{
  */
 const HERO_CARD_STAGE_STYLE: React.CSSProperties = {
   position: "absolute",
-  top: 86,
-  bottom: 245,
+  top: 76,
+  bottom: 16,
   left: 0,
   right: 0,
   display: "flex",
@@ -408,9 +416,10 @@ const AnimatedHighlighterSweep: React.FC<{
     const { fps } = useVideoConfig();
     const palette = useTheme();
 
+    const minSweepFrames = Math.max(8, Math.round(0.32 * fps));
     const sweepProgress = interpolate(
       frame,
-      [startFrame, Math.max(startFrame + 10, endFrame)],
+      [startFrame, Math.max(startFrame + minSweepFrames, endFrame)],
       [0, 1],
       {
         extrapolateLeft: "clamp",
@@ -449,8 +458,8 @@ const AnimatedHighlighterSweep: React.FC<{
 
     const markerGradient =
       colorVariant === "gold"
-        ? "linear-gradient(95deg, rgba(201,154,46,0.44) 0%, rgba(234,179,8,0.52) 100%)"
-        : "linear-gradient(95deg, rgba(185,28,28,0.28) 0%, rgba(220,38,38,0.36) 55%, rgba(201,154,46,0.32) 100%)";
+        ? "linear-gradient(95deg, rgba(212,175,55,0.28) 0%, rgba(245,158,11,0.42) 100%)"
+        : "linear-gradient(95deg, rgba(220,38,38,0.34) 0%, rgba(220,38,38,0.48) 55%, rgba(212,175,55,0.34) 100%)";
     const accentStroke = colorVariant === "gold" ? palette.gold : palette.crimson;
 
     const renderLine = (parts: HighlightMatchParts) => (
@@ -461,11 +470,11 @@ const AnimatedHighlighterSweep: React.FC<{
             style={{
               position: "relative",
               display: "inline-block",
-              padding: "2px 7px",
+              padding: "2px 8px",
               marginInline: 2,
             }}
           >
-            {/* RTL sweeping highlighter wash behind ink text */}
+            {/* RTL sweeping highlighter wash behind parchment text */}
             <span
               aria-hidden
               style={{
@@ -481,7 +490,7 @@ const AnimatedHighlighterSweep: React.FC<{
             <span
               style={{
                 position: "relative",
-                color: sweepProgress > 0.35 ? "#7F1D1D" : palette.ink,
+                color: sweepProgress > 0.35 ? "#FDE68A" : palette.parchment,
               }}
             >
               {parts.matchWords.join(" ")}
@@ -502,7 +511,7 @@ const AnimatedHighlighterSweep: React.FC<{
           fontWeight: 700,
           lineHeight: 1.68,
           wordSpacing: "0.04em",
-          color: palette.ink,
+          color: palette.parchment,
           textAlign: "center",
           paddingBlock: 4,
           display: "flex",
@@ -512,7 +521,7 @@ const AnimatedHighlighterSweep: React.FC<{
         }}
       >
         {parsedBullets.map((parts, idx) => {
-          const trigger = bulletStartFrames[idx] ?? (idx === 0 ? 8 : Math.max(18, idx * 45));
+          const trigger = bulletStartFrames[idx] ?? (idx === 0 ? Math.round(0.26 * fps) : Math.max(Math.round(0.6 * fps), idx * Math.round(1.5 * fps)));
           const enter = spring({
             frame: Math.max(0, frame - trigger),
             fps,
@@ -572,7 +581,9 @@ const LiveCheckmarkPinPop: React.FC<{ triggerFrame: number }> = ({ triggerFrame 
     fps,
     config: { damping: 10, stiffness: 220, mass: 0.7 },
   });
-  const checkDraw = interpolate(frame, [triggerFrame + 3, triggerFrame + 14], [0, 1], {
+  const checkStart = triggerFrame + Math.max(2, Math.round(0.1 * fps));
+  const checkEnd = triggerFrame + Math.max(6, Math.round(0.46 * fps));
+  const checkDraw = interpolate(frame, [checkStart, checkEnd], [0, 1], {
     extrapolateLeft: "clamp",
     extrapolateRight: "clamp",
     easing: Easing.out(Easing.cubic),
@@ -630,6 +641,10 @@ export const BookCardScene: React.FC<SceneTemplateProps> = ({
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const palette = useTheme();
+  const microPulse = useMicroPulse(sceneDurationFrames, 1);
+  const timeSec = frame / Math.max(1, fps);
+  const tiltX = 2.0 + Math.sin(timeSec * 0.62) * 1.1;
+  const tiltY = -1.8 + Math.cos(timeSec * 0.5) * 1.3;
 
   const slideEnter = spring({
     frame,
@@ -637,11 +652,12 @@ export const BookCardScene: React.FC<SceneTemplateProps> = ({
     config: { damping: 13, stiffness: 150, mass: 0.85 },
   });
 
-  const stampFrame = Math.min(10, Math.round(sceneDurationFrames * 0.16));
+  const stampFrame = Math.min(Math.round(0.32 * fps), Math.round(sceneDurationFrames * 0.16));
   const stampElapsed = frame - stampFrame;
+  const stampWindow = Math.max(3, Math.round(0.16 * fps));
   const stampThudShakeX =
-    stampElapsed >= 0 && stampElapsed <= 5
-      ? Math.sin(stampElapsed * 2.4) * (1 - stampElapsed / 5) * 4.5
+    stampElapsed >= 0 && stampElapsed <= stampWindow
+      ? Math.sin((stampElapsed / stampWindow) * Math.PI * 3.8) * (1 - stampElapsed / stampWindow) * 4.5
       : 0;
 
   const arabicBookTitle = useMemo(() => resolveArabicBookTitle(scene), [scene]);
@@ -659,11 +675,12 @@ export const BookCardScene: React.FC<SceneTemplateProps> = ({
         sceneStartFrame,
         sceneDurationFrames,
         0.38,
-        Math.round(0.45 * fps),
+        undefined,
+        fps,
       ),
     [arabicBookTitle, sceneWords, sceneStartFrame, sceneDurationFrames, fps],
   );
-  const titleHighlightStart = Math.max(6, Math.min(Math.round(sceneDurationFrames * 0.45), titleSpan.startFrame - sceneStartFrame));
+  const titleHighlightStart = Math.max(Math.round(0.2 * fps), Math.min(Math.round(sceneDurationFrames * 0.45), titleSpan.startFrame - sceneStartFrame));
   const titleHighlightProgress = interpolate(
     frame,
     [titleHighlightStart, titleHighlightStart + Math.max(10, Math.round(0.45 * fps))],
@@ -674,7 +691,7 @@ export const BookCardScene: React.FC<SceneTemplateProps> = ({
       easing: Easing.out(Easing.cubic),
     },
   );
-  const underlineStart = Math.max(10, titleSpan.startFrame - sceneStartFrame);
+  const underlineStart = Math.max(Math.round(0.32 * fps), titleSpan.startFrame - sceneStartFrame);
   const underlineProgress = interpolate(
     frame,
     [underlineStart, underlineStart + Math.max(10, Math.round(0.42 * fps))],
@@ -694,7 +711,7 @@ export const BookCardScene: React.FC<SceneTemplateProps> = ({
       0.032
       : 1;
 
-  const slowDrift = interpolate(frame, [0, Math.max(30, sceneDurationFrames)], [1.0, 1.055], {
+  const slowDrift = interpolate(frame, [0, Math.max(Math.round(fps), sceneDurationFrames)], [1.0, 1.055], {
     extrapolateLeft: "clamp",
     extrapolateRight: "clamp",
   });
@@ -743,7 +760,7 @@ export const BookCardScene: React.FC<SceneTemplateProps> = ({
       foreground={
         <SafeZoneBox>
           <div style={HERO_CARD_STAGE_STYLE}>
-            {/* Taped Editorial Book Dossier Card (~15% larger, centered in 22%–66% sweet spot) */}
+            {/* 3D Tilted Obsidian Book Collector Case (~15% larger, crisp full-color 2:3 cover) */}
             <div
               style={{
                 position: "relative",
@@ -752,14 +769,16 @@ export const BookCardScene: React.FC<SceneTemplateProps> = ({
                 alignItems: "center",
                 justifyContent: "center",
                 padding: "26px 34px 24px",
-                backgroundColor: "rgba(243, 239, 230, 0.96)",
-                borderRadius: 6,
-                border: `2.5px solid ${palette.ink}`,
+                backgroundColor: "rgba(15, 14, 13, 0.95)",
+                backgroundImage: [
+                  "radial-gradient(circle at 50% 34%, rgba(212, 175, 55, 0.16) 0%, rgba(15, 14, 13, 0) 64%)",
+                  "repeating-linear-gradient(0deg, rgba(243,239,230,0.035) 0px, rgba(243,239,230,0.035) 1px, transparent 1px, transparent 36px)",
+                ].join(", "),
+                borderRadius: 12,
+                border: `1.5px solid rgba(212, 175, 55, 0.48)`,
                 boxShadow:
-                  "0 30px 64px rgba(0,0,0,0.82), 12px 12px 0px rgba(201, 154, 46, 0.35)",
-                rotate: `${(-2.4 + (1 - slideEnter) * -4).toFixed(2)}deg`,
-                translate: `${(stampThudShakeX + (1 - slideEnter) * 90).toFixed(1)}px ${((1 - slideEnter) * 44).toFixed(1)}px`,
-                scale: `${(slowDrift * lateZoomPulse * (0.9 + slideEnter * 0.1)).toFixed(4)}`,
+                  "0 34px 74px rgba(0,0,0,0.88), 0 0 36px rgba(212, 175, 55, 0.18)",
+                transform: `perspective(1200px) rotateX(${tiltX.toFixed(2)}deg) rotateY(${tiltY.toFixed(2)}deg) rotate(${(-2.0 + (1 - slideEnter) * -3.5).toFixed(2)}deg) translate3d(${(stampThudShakeX + (1 - slideEnter) * 90).toFixed(1)}px, ${((1 - slideEnter) * 44).toFixed(1)}px, 0px) scale(${(slowDrift * lateZoomPulse * microPulse.scale * (0.9 + slideEnter * 0.1)).toFixed(4)})`,
                 opacity: Math.min(1, slideEnter * 1.4),
               }}
             >
@@ -768,14 +787,14 @@ export const BookCardScene: React.FC<SceneTemplateProps> = ({
                 width={154}
                 height={40}
                 rotate={-19}
-                delayFrames={2}
+                delayFrames={Math.round(0.07 * fps)}
                 style={{ top: -20, left: -26 }}
               />
               <KraftPaperTape
                 width={142}
                 height={38}
                 rotate={17}
-                delayFrames={5}
+                delayFrames={Math.round(0.16 * fps)}
                 style={{ top: -18, right: -24 }}
               />
 
@@ -794,13 +813,13 @@ export const BookCardScene: React.FC<SceneTemplateProps> = ({
                 fallbackCutoutSrc={resolvedAssets.heroCutout}
                 bookTitle={arabicBookTitle}
                 bookSubtitle={dossierSubtitle}
-                width={400}
-                height={600}
+                width={340}
+                height={510}
                 delayFrames={0}
                 annotation={heroAnnotation}
               />
 
-              {/* Yellow-Highlighted Arabic Book Title Strip ALWAYS rendered cleanly above author/subtitle */}
+              {/* Glowing Crimson/Gold Highlighter Strip behind Arabic Book Title */}
               <div
                 dir="rtl"
                 lang="ar"
@@ -820,9 +839,9 @@ export const BookCardScene: React.FC<SceneTemplateProps> = ({
                     position: "absolute",
                     inset: 0,
                     backgroundImage:
-                      "linear-gradient(95deg, rgba(234,179,8,0.42) 0%, rgba(245,196,81,0.78) 52%, rgba(201,154,46,0.48) 100%)",
-                    borderRadius: 5,
-                    borderBottom: `3.5px solid ${palette.gold}`,
+                      "linear-gradient(95deg, rgba(220,38,38,0.34) 0%, rgba(212,175,55,0.42) 52%, rgba(220,38,38,0.28) 100%)",
+                    borderRadius: 6,
+                    borderBottom: `3px solid ${palette.gold}`,
                     clipPath: `inset(0 0 0 ${((1 - titleHighlightProgress) * 100).toFixed(1)}%)`,
                     pointerEvents: "none",
                   }}
@@ -833,8 +852,9 @@ export const BookCardScene: React.FC<SceneTemplateProps> = ({
                     fontFamily: ARABIC_FONT_FAMILIES.display,
                     fontSize: arabicBookTitle.length > 22 ? 33 : 38,
                     fontWeight: 700,
-                    color: palette.ink,
+                    color: "#FFFFFF",
                     lineHeight: 1.38,
+                    textShadow: "0 4px 16px rgba(0, 0, 0, 0.9)",
                   }}
                 >
                   {arabicBookTitle}
@@ -848,7 +868,7 @@ export const BookCardScene: React.FC<SceneTemplateProps> = ({
                 style={{
                   position: "relative",
                   marginTop: 6,
-                  padding: "4px 20px 6px",
+                  padding: "4px 20px 10px",
                   display: "inline-flex",
                   flexDirection: "column",
                   alignItems: "center",
@@ -859,31 +879,19 @@ export const BookCardScene: React.FC<SceneTemplateProps> = ({
                     fontFamily: ARABIC_FONT_FAMILIES.body,
                     fontSize: 28,
                     fontWeight: 700,
-                    color: "rgba(20, 20, 20, 0.88)",
+                    color: "rgba(243, 239, 230, 0.9)",
                     lineHeight: 1.42,
                     wordSpacing: "0.06em",
                   }}
                 >
                   {dossierSubtitle}
                 </span>
-                {underlineProgress > 0.02 ? (
-                  <svg
-                    viewBox="0 0 260 16"
-                    preserveAspectRatio="none"
-                    style={{ width: "100%", height: 14, marginTop: 4 }}
-                  >
-                    <path
-                      d="M6 10 Q130 3 254 9"
-                      fill="none"
-                      stroke={palette.crimson}
-                      strokeWidth={5.5}
-                      strokeLinecap="round"
-                      pathLength={1}
-                      strokeDasharray={underlineProgress >= 0.995 ? undefined : "1 1"}
-                      strokeDashoffset={underlineProgress >= 0.995 ? undefined : 1 - underlineProgress}
-                    />
-                  </svg>
-                ) : null}
+                <InkUnderline
+                  progress={underlineProgress}
+                  variant="double"
+                  color={palette.crimson}
+                  style={{ width: "100%", height: 14, marginTop: 4 }}
+                />
               </div>
             </div>
           </div>
@@ -923,6 +931,7 @@ export const AuthorQuoteScene: React.FC<SceneTemplateProps> = ({
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const palette = useTheme();
+  const microPulse = useMicroPulse(sceneDurationFrames, 2);
 
   const portraitEnter = spring({
     frame,
@@ -931,12 +940,18 @@ export const AuthorQuoteScene: React.FC<SceneTemplateProps> = ({
   });
 
   const quoteCardEnter = spring({
-    frame: Math.max(0, frame - 6),
+    frame: Math.max(0, frame - Math.round(0.2 * fps)),
     fps,
     config: { damping: 14, stiffness: 155, mass: 0.85 },
   });
 
-  const quoteText = scene.quoteText || scene.displayText;
+  const { suppressInSceneCaptions } = useCaptionLayer();
+  const rawQuoteText = scene.quoteText || scene.displayText;
+  const quoteText =
+    suppressInSceneCaptions && (!scene.steps || scene.steps.length === 0)
+      ? toConciseCardHeadline(scene.quoteText || scene.displayText, scene.displayText, 6) ||
+        rawQuoteText
+      : rawQuoteText;
   const bullets = useMemo(
     () => splitQuoteIntoBullets(quoteText, scene.steps),
     [quoteText, scene.steps],
@@ -953,7 +968,8 @@ export const AuthorQuoteScene: React.FC<SceneTemplateProps> = ({
         sceneStartFrame,
         sceneDurationFrames,
         0.52,
-        Math.round(0.65 * fps),
+        undefined,
+        fps,
       ),
     [line2Cue, sceneWords, sceneStartFrame, sceneDurationFrames, fps],
   );
@@ -974,7 +990,8 @@ export const AuthorQuoteScene: React.FC<SceneTemplateProps> = ({
         sceneStartFrame,
         sceneDurationFrames,
         0.64,
-        Math.round(0.65 * fps),
+        undefined,
+        fps,
       ),
     [highlightCue, sceneWords, sceneStartFrame, sceneDurationFrames, fps],
   );
@@ -986,35 +1003,37 @@ export const AuthorQuoteScene: React.FC<SceneTemplateProps> = ({
         sceneStartFrame,
         sceneDurationFrames,
         0.74,
-        Math.round(0.45 * fps),
+        undefined,
+        fps,
       ),
     [highlightLastWord, sceneWords, sceneStartFrame, sceneDurationFrames, fps],
   );
 
   const bulletStartFrames = useMemo(() => {
-    if (bullets.length <= 1) return [8];
-    const halfMin = Math.max(18, Math.round(sceneDurationFrames * 0.48));
-    const halfMax = Math.max(halfMin + 6, Math.round(sceneDurationFrames * 0.72));
-    const rawCueStart = Math.max(16, line2Span.startFrame - sceneStartFrame - 2);
+    const b1Start = Math.round(0.26 * fps);
+    if (bullets.length <= 1) return [b1Start];
+    const halfMin = Math.max(Math.round(0.6 * fps), Math.round(sceneDurationFrames * 0.48));
+    const halfMax = Math.max(halfMin + Math.round(0.2 * fps), Math.round(sceneDurationFrames * 0.72));
+    const rawCueStart = Math.max(Math.round(0.52 * fps), line2Span.startFrame - sceneStartFrame - Math.round(0.07 * fps));
     const secondHalfStart = Math.max(halfMin, Math.min(halfMax, rawCueStart));
 
     if (bullets.length === 2) {
-      return [8, secondHalfStart];
+      return [b1Start, secondHalfStart];
     }
     const midStart = Math.max(
-      14,
-      Math.min(secondHalfStart - 12, Math.round(sceneDurationFrames * 0.31)),
+      Math.round(0.46 * fps),
+      Math.min(secondHalfStart - Math.round(0.4 * fps), Math.round(sceneDurationFrames * 0.31)),
     );
-    return [8, midStart, secondHalfStart];
-  }, [bullets.length, line2Span.startFrame, sceneStartFrame, sceneDurationFrames]);
+    return [b1Start, midStart, secondHalfStart];
+  }, [bullets.length, line2Span.startFrame, sceneStartFrame, sceneDurationFrames, fps]);
 
-  const finalBulletStart = bulletStartFrames[bulletStartFrames.length - 1] ?? 8;
+  const finalBulletStart = bulletStartFrames[bulletStartFrames.length - 1] ?? Math.round(0.26 * fps);
   const sweepMinStart = Math.max(
-    finalBulletStart + 4,
+    finalBulletStart + Math.round(0.14 * fps),
     Math.round(sceneDurationFrames * 0.54),
   );
   const sweepMaxStart = Math.max(
-    sweepMinStart + 4,
+    sweepMinStart + Math.round(0.14 * fps),
     Math.round(sceneDurationFrames * 0.78),
   );
   const localSweepStart = Math.max(
@@ -1022,8 +1041,8 @@ export const AuthorQuoteScene: React.FC<SceneTemplateProps> = ({
     Math.min(sweepMaxStart, phraseSpan.startFrame - sceneStartFrame),
   );
   const localSweepEnd = Math.min(
-    Math.max(localSweepStart + 14, sceneDurationFrames - 8),
-    Math.max(localSweepStart + 16, Math.max(phraseSpan.endFrame, targetWordSpan.endFrame) - sceneStartFrame),
+    Math.max(localSweepStart + Math.round(0.46 * fps), sceneDurationFrames - Math.round(0.26 * fps)),
+    Math.max(localSweepStart + Math.round(0.52 * fps), Math.max(phraseSpan.endFrame, targetWordSpan.endFrame) - sceneStartFrame),
   );
 
   const sweepPulse =
@@ -1032,14 +1051,14 @@ export const AuthorQuoteScene: React.FC<SceneTemplateProps> = ({
       Math.sin(
         Math.min(
           Math.PI,
-          ((frame - localSweepStart) / Math.max(12, localSweepEnd - localSweepStart)) * Math.PI,
+          ((frame - localSweepStart) / Math.max(Math.round(0.4 * fps), localSweepEnd - localSweepStart)) * Math.PI,
         ),
       ) *
       0.028
       : 1;
   const continuousPush = interpolate(
     frame,
-    [0, Math.max(30, sceneDurationFrames)],
+    [0, Math.max(Math.round(fps), sceneDurationFrames)],
     [1.0, 1.045],
     { extrapolateLeft: "clamp", extrapolateRight: "clamp" },
   );
@@ -1111,18 +1130,17 @@ export const AuthorQuoteScene: React.FC<SceneTemplateProps> = ({
                   gap: 28,
                 }}
               >
-                {/* Archival Monochrome Portrait Card (~15% larger) */}
+                {/* Archival Monochrome Portrait Card (Dark Obsidian Collector Plate) */}
                 <div
                   style={{
                     position: "relative",
                     width: 316,
                     padding: "16px 16px 18px",
-                    backgroundColor: palette.parchment,
-                    border: `2.5px solid ${palette.ink}`,
-                    borderRadius: 4,
-                    boxShadow: "0 20px 44px rgba(0,0,0,0.75)",
-                    rotate: `${(2.2 + (1 - portraitEnter) * -5 + portraitBreathRot).toFixed(2)}deg`,
-                    translate: `0px ${((1 - portraitEnter) * -28).toFixed(1)}px`,
+                    backgroundColor: "rgba(15, 14, 13, 0.96)",
+                    border: `2px solid rgba(212, 175, 55, 0.45)`,
+                    borderRadius: 10,
+                    boxShadow: "0 24px 52px rgba(0,0,0,0.84)",
+                    transform: `rotate(${(2.2 + (1 - portraitEnter) * -5 + portraitBreathRot).toFixed(2)}deg) translate3d(0px, ${((1 - portraitEnter) * -28).toFixed(1)}px, 0px)`,
                     opacity: Math.min(1, portraitEnter * 1.4),
                     display: "flex",
                     flexDirection: "column",
@@ -1135,15 +1153,15 @@ export const AuthorQuoteScene: React.FC<SceneTemplateProps> = ({
                     width={122}
                     height={32}
                     rotate={-8}
-                    delayFrames={2}
+                    delayFrames={Math.round(0.07 * fps)}
                     style={{ top: -16, left: "28%" }}
                   />
                   <div
                     style={{
                       width: 280,
                       height: 280,
-                      backgroundColor: "#EAE4D6",
-                      border: "1.5px solid rgba(20,20,20,0.28)",
+                      backgroundColor: "#141311",
+                      border: "1.5px solid rgba(212, 175, 55, 0.25)",
                       display: "flex",
                       alignItems: "center",
                       justifyContent: "center",
@@ -1168,7 +1186,7 @@ export const AuthorQuoteScene: React.FC<SceneTemplateProps> = ({
                       fontFamily: ARABIC_FONT_FAMILIES.display,
                       fontSize: 33,
                       fontWeight: 700,
-                      color: palette.ink,
+                      color: palette.parchment,
                       lineHeight: 1.32,
                       wordSpacing: "0.05em",
                     }}
@@ -1228,28 +1246,29 @@ export const AuthorQuoteScene: React.FC<SceneTemplateProps> = ({
 
               {/* Row 2: Animated Drawn Crimson Ink Line Physically Connecting Portrait -> Quote */}
               <AnimatedInkConnector
-                startFrame={8}
+                startFrame={Math.round(0.26 * fps)}
                 durationFrames={Math.max(12, Math.round(0.45 * fps))}
                 color={palette.crimson}
               />
 
-              {/* Row 3: Torn Book-Page Excerpt Card + Synced Crimson Highlighter Sweep */}
+              {/* Row 3: Torn Obsidian Manuscript Excerpt Card + Synced Crimson Highlighter Sweep */}
               <div
                 style={{
                   position: "relative",
                   width: "100%",
                   maxWidth: 868,
                   padding: "36px 38px 34px",
-                  backgroundColor: palette.parchment,
-                  backgroundImage:
-                    "repeating-linear-gradient(0deg, rgba(20,20,20,0.055) 0px, rgba(20,20,20,0.055) 1px, transparent 1px, transparent 44px)",
+                  backgroundColor: "rgba(15, 14, 13, 0.95)",
+                  backgroundImage: [
+                    "radial-gradient(circle at 18% 22%, rgba(220, 38, 38, 0.14) 0%, rgba(15, 14, 13, 0) 60%)",
+                    "repeating-linear-gradient(0deg, rgba(243,239,230,0.038) 0px, rgba(243,239,230,0.038) 1px, transparent 1px, transparent 44px)",
+                  ].join(", "),
                   clipPath:
                     "polygon(1% 3%, 18% 0%, 41% 3%, 66% 0%, 89% 3%, 99% 1%, 100% 96%, 82% 100%, 58% 96%, 32% 100%, 10% 97%, 0% 99%)",
-                  boxShadow: "0 26px 56px rgba(0,0,0,0.78)",
-                  borderTop: `4px solid ${palette.crimson}`,
-                  scale: `${(sweepPulse * (0.92 + quoteCardEnter * 0.08)).toFixed(4)}`,
+                  boxShadow: "0 28px 60px rgba(0,0,0,0.85)",
+                  borderTop: `3.5px solid ${palette.crimson}`,
+                  transform: `translate3d(0px, ${((1 - quoteCardEnter) * 28).toFixed(1)}px, 0px) scale(${(sweepPulse * microPulse.scale * (0.92 + quoteCardEnter * 0.08)).toFixed(4)})`,
                   opacity: Math.min(1, quoteCardEnter * 1.4),
-                  translate: `0px ${((1 - quoteCardEnter) * 28).toFixed(1)}px`,
                   zIndex: 10,
                 }}
               >
@@ -1260,7 +1279,7 @@ export const AuthorQuoteScene: React.FC<SceneTemplateProps> = ({
                     left: 22,
                     fontFamily: ARABIC_FONT_FAMILIES.display,
                     fontSize: 54,
-                    color: "rgba(185, 28, 28, 0.25)",
+                    color: "rgba(220, 38, 38, 0.32)",
                     lineHeight: 1,
                     pointerEvents: "none",
                   }}
@@ -1316,6 +1335,7 @@ export const RealWorldCardScene: React.FC<SceneTemplateProps> = ({
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const palette = useTheme();
+  const microPulse = useMicroPulse(sceneDurationFrames, 3);
 
   const flipEnter = spring({
     frame,
@@ -1323,12 +1343,26 @@ export const RealWorldCardScene: React.FC<SceneTemplateProps> = ({
     config: { damping: 14, stiffness: 165, mass: 0.8 },
   });
 
+  const { suppressInSceneCaptions } = useCaptionLayer();
   const stampText = sanitizeArabicCardLabel(scene.stampText, "على أرض الواقع");
-  const fieldNoteAction = sanitizeArabicCardLabel(
-    scene.fieldNoteAction || scene.secondaryText || scene.displayText,
-    normalizeArabicCardTypos(scene.displayText || ""),
+  const rawFieldAction = sanitizeArabicCardLabel(
+    scene.fieldNoteAction || scene.secondaryText,
+    "",
     true,
   );
+  const fieldNoteAction = suppressInSceneCaptions
+    ? toConciseCardHeadline(
+        rawFieldAction || scene.displayText,
+        scene.displayText,
+        5,
+      ) ||
+      sanitizeArabicCardLabel(rawFieldAction, "تطبيق واقعي", true)
+    : rawFieldAction ||
+      sanitizeArabicCardLabel(
+        scene.displayText || "",
+        normalizeArabicCardTypos(scene.displayText || ""),
+        true,
+      );
   const fieldNoteLabel = sanitizeArabicCardLabel(
     scene.fieldNoteLabel,
     "خطوة التطبيق العملي",
@@ -1343,18 +1377,20 @@ export const RealWorldCardScene: React.FC<SceneTemplateProps> = ({
         sceneStartFrame,
         sceneDurationFrames,
         0.05,
-        12,
+        undefined,
+        fps,
       ),
-    [stampText, sceneWords, sceneStartFrame, sceneDurationFrames],
+    [stampText, sceneWords, sceneStartFrame, sceneDurationFrames, fps],
   );
   const stampFrame = Math.max(
-    2,
-    Math.min(10, stampSpan.startFrame - sceneStartFrame),
+    Math.round(0.066 * fps),
+    Math.min(Math.round(0.32 * fps), stampSpan.startFrame - sceneStartFrame),
   );
   const stampElapsed = frame - stampFrame;
+  const stampShakeWin = Math.max(3, Math.round(0.16 * fps));
   const stampShakeY =
-    stampElapsed >= 0 && stampElapsed <= 5
-      ? Math.sin(stampElapsed * 2.5) * (1 - stampElapsed / 5) * 4.5
+    stampElapsed >= 0 && stampElapsed <= stampShakeWin
+      ? Math.sin((stampElapsed / stampShakeWin) * Math.PI * 3.8) * (1 - stampElapsed / stampShakeWin) * 4.5
       : 0;
 
   // Sync illustration pop + gold underline to narration cue
@@ -1370,11 +1406,12 @@ export const RealWorldCardScene: React.FC<SceneTemplateProps> = ({
         sceneStartFrame,
         sceneDurationFrames,
         0.34,
-        Math.round(0.65 * fps),
+        undefined,
+        fps,
       ),
     [illustrationCue, sceneWords, sceneStartFrame, sceneDurationFrames, fps],
   );
-  const pillowPopStart = Math.max(8, pillowSpan.startFrame - sceneStartFrame);
+  const pillowPopStart = Math.max(Math.round(0.26 * fps), pillowSpan.startFrame - sceneStartFrame);
   const pillowPop = spring({
     frame: Math.max(0, frame - pillowPopStart),
     fps,
@@ -1423,11 +1460,12 @@ export const RealWorldCardScene: React.FC<SceneTemplateProps> = ({
         sceneStartFrame,
         sceneDurationFrames,
         0.58,
-        Math.round(0.5 * fps),
+        undefined,
+        fps,
       ),
     [finalClauseTrigger, sceneWords, sceneStartFrame, sceneDurationFrames, fps],
   );
-  const pinPopFrame = Math.max(14, pinSpan.startFrame - sceneStartFrame);
+  const pinPopFrame = Math.max(Math.round(0.45 * fps), pinSpan.startFrame - sceneStartFrame);
 
   return (
     <ParallaxStage
@@ -1465,24 +1503,24 @@ export const RealWorldCardScene: React.FC<SceneTemplateProps> = ({
       foreground={
         <SafeZoneBox>
           <div style={HERO_CARD_STAGE_STYLE}>
-            {/* Warm Parchment Field Note Card (~15% larger, centered in 22%–66% sweet spot) */}
+            {/* Dark Obsidian Field Note Case (centered in sweet spot, zero beige slab) */}
             <div
               style={{
                 position: "relative",
                 width: "100%",
                 maxWidth: 868,
                 padding: "34px 36px 26px",
-                backgroundColor: palette.parchment,
+                backgroundColor: "rgba(15, 14, 13, 0.95)",
                 backgroundImage: [
-                  "repeating-linear-gradient(0deg, rgba(20,20,20,0.06) 0px, rgba(20,20,20,0.06) 1px, transparent 1px, transparent 42px)",
-                  "linear-gradient(90deg, transparent 58px, rgba(185,28,28,0.22) 58px, rgba(185,28,28,0.22) 60px, transparent 60px)",
+                  "radial-gradient(circle at 22% 18%, rgba(212, 175, 55, 0.14) 0%, rgba(15, 14, 13, 0) 60%)",
+                  "repeating-linear-gradient(0deg, rgba(243,239,230,0.038) 0px, rgba(243,239,230,0.038) 1px, transparent 1px, transparent 42px)",
+                  "linear-gradient(90deg, transparent 58px, rgba(220,38,38,0.28) 58px, rgba(220,38,38,0.28) 60px, transparent 60px)",
                 ].join(", "),
-                borderRadius: 6,
-                border: `3px solid ${palette.ink}`,
+                borderRadius: 10,
+                border: `1.5px solid rgba(212, 175, 55, 0.44)`,
                 boxShadow:
-                  "0 30px 64px rgba(0,0,0,0.82), 10px 10px 0px rgba(201, 154, 46, 0.85)",
-                transform: `perspective(1200px) rotateY(${((1 - flipEnter) * 26).toFixed(2)}deg) rotate(${(1.1 + (1 - flipEnter) * -3).toFixed(2)}deg)`,
-                translate: `0px ${((1 - flipEnter) * 52 + stampShakeY).toFixed(1)}px`,
+                  "0 32px 68px rgba(0,0,0,0.88), 0 0 32px rgba(212, 175, 55, 0.14)",
+                transform: `perspective(1200px) rotateY(${((1 - flipEnter) * 26).toFixed(2)}deg) rotate(${(1.1 + (1 - flipEnter) * -3).toFixed(2)}deg) translate3d(0px, ${((1 - flipEnter) * 52 + stampShakeY).toFixed(1)}px, 0px) scale(${microPulse.scale.toFixed(4)})`,
                 opacity: Math.min(1, flipEnter * 1.4),
                 display: "flex",
                 flexDirection: "column",
@@ -1495,7 +1533,7 @@ export const RealWorldCardScene: React.FC<SceneTemplateProps> = ({
                 width={156}
                 height={38}
                 rotate={-4}
-                delayFrames={2}
+                delayFrames={Math.round(0.07 * fps)}
                 style={{ top: -19, left: "38%" }}
               />
 
@@ -1509,7 +1547,7 @@ export const RealWorldCardScene: React.FC<SceneTemplateProps> = ({
                   alignItems: "center",
                   justifyContent: "space-between",
                   gap: 16,
-                  borderBottom: `2px solid rgba(20,20,20,0.16)`,
+                  borderBottom: `1.5px solid rgba(212, 175, 55, 0.25)`,
                   paddingBottom: 14,
                 }}
               >
@@ -1524,7 +1562,7 @@ export const RealWorldCardScene: React.FC<SceneTemplateProps> = ({
                     fontFamily: ARABIC_FONT_FAMILIES.body,
                     fontSize: 28,
                     fontWeight: 700,
-                    color: "rgba(20, 20, 20, 0.78)",
+                    color: palette.gold,
                     lineHeight: 1.4,
                     wordSpacing: "0.06em",
                   }}
@@ -1541,16 +1579,14 @@ export const RealWorldCardScene: React.FC<SceneTemplateProps> = ({
                   display: "flex",
                   justifyContent: "center",
                   alignItems: "center",
-                  translate: `0px ${pillowFloatY.toFixed(1)}px`,
-                  rotate: `${pillowFloatRot.toFixed(2)}deg`,
-                  scale: `${pillowPopPulse.toFixed(4)}`,
+                  transform: `translate3d(0px, ${pillowFloatY.toFixed(1)}px, 0px) rotate(${pillowFloatRot.toFixed(2)}deg) scale(${pillowPopPulse.toFixed(4)})`,
                 }}
               >
                 <PaperCutout
                   src={resolvedAssets.heroCutout}
                   motif={resolvedAssets.heroMotif || "book"}
                   sceneDurationFrames={sceneDurationFrames}
-                  delayFrames={4}
+                  delayFrames={Math.round(0.13 * fps)}
                   rotation={-1.5}
                   maxWidth={420}
                   maxHeight={330}
@@ -1568,9 +1604,9 @@ export const RealWorldCardScene: React.FC<SceneTemplateProps> = ({
                   alignItems: "center",
                   justifyContent: "space-between",
                   gap: 18,
-                  backgroundColor: "rgba(20, 19, 17, 0.06)",
+                  backgroundColor: "rgba(255, 255, 255, 0.045)",
                   borderRight: `6px solid ${palette.crimson}`,
-                  borderRadius: 4,
+                  borderRadius: 6,
                   padding: "18px 22px",
                 }}
               >
@@ -1580,31 +1616,19 @@ export const RealWorldCardScene: React.FC<SceneTemplateProps> = ({
                       fontFamily: ARABIC_FONT_FAMILIES.body,
                       fontSize: 42,
                       fontWeight: 700,
-                      color: palette.ink,
+                      color: palette.parchment,
                       lineHeight: 1.52,
                       wordSpacing: "0.05em",
                     }}
                   >
                     {renderArabicSafeText(fieldNoteAction)}
                   </div>
-                  {actionUnderlineProg > 0.02 ? (
-                    <svg
-                      viewBox="0 0 360 12"
-                      preserveAspectRatio="none"
-                      style={{ width: "86%", height: 10, marginTop: 6 }}
-                    >
-                      <path
-                        d="M4 7 Q180 2 356 8"
-                        fill="none"
-                        stroke={palette.gold}
-                        strokeWidth={4.5}
-                        strokeLinecap="round"
-                        pathLength={1}
-                        strokeDasharray={actionUnderlineProg >= 0.995 ? undefined : "1 1"}
-                        strokeDashoffset={actionUnderlineProg >= 0.995 ? undefined : 1 - actionUnderlineProg}
-                      />
-                    </svg>
-                  ) : null}
+                  <InkUnderline
+                    progress={actionUnderlineProg}
+                    color={palette.gold}
+                    variant="single"
+                    style={{ width: "86%", height: 12, marginTop: 6 }}
+                  />
                 </div>
 
                 <LiveCheckmarkPinPop triggerFrame={pinPopFrame} />
@@ -1648,28 +1672,31 @@ export const HookCardScene: React.FC<SceneTemplateProps> = ({
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const palette = useTheme();
+  const microPulse = useMicroPulse(sceneDurationFrames, 4);
 
-  // Immediate frame-0 kinetic zoom-punch (1.08 -> 1.0) paired with continuous camera push-in (1.0 -> 1.08)
-  const zoomPunch = interpolate(frame, [0, 4, 10], [1.08, 0.992, 1.0], {
-    extrapolateLeft: "clamp",
-    extrapolateRight: "clamp",
-    easing: Easing.out(Easing.cubic),
+  // Scroll-Stopper 0.0s-0.5s punchy spring impact zoom (1.18 -> 1.0) paired with gentle camera push
+  const impactSpring = spring({
+    frame,
+    fps,
+    config: { damping: 14, stiffness: 280, mass: 0.55 },
   });
+  const zoomPunch = 1.18 - impactSpring * 0.18;
   const cardEnter = spring({
     frame,
     fps,
-    config: { damping: 14, stiffness: 210, mass: 0.72 },
+    config: { damping: 14, stiffness: 220, mass: 0.68 },
   });
-  const cameraPush = interpolate(frame, [0, Math.max(30, sceneDurationFrames)], [1.0, 1.08], {
+  const cameraPush = interpolate(frame, [0, Math.max(Math.round(fps), sceneDurationFrames)], [1.0, 1.06], {
     extrapolateLeft: "clamp",
     extrapolateRight: "clamp",
   });
 
-  // Crimson ink circle / slash finishes within the first 0.6s (18 frames @ 30fps)
-  const circleTrigger = 4;
-  const circleDuration = Math.max(8, Math.round(0.4 * fps));
-  const slashStart = 5;
-  const slashDuration = Math.max(8, Math.round(0.43 * fps));
+  // Crimson brush-stroke & ink circle slash completing within the first 0.45s (frames 4..16 @ 60fps)
+  const brushTrigger = Math.max(2, Math.round(0.065 * fps));
+  const circleTrigger = Math.max(2, Math.round(0.12 * fps));
+  const circleDuration = Math.max(8, Math.round(0.38 * fps));
+  const slashStart = Math.max(3, Math.round(0.15 * fps));
+  const slashDuration = Math.max(8, Math.round(0.42 * fps));
   const slashProgress = interpolate(
     frame,
     [slashStart, slashStart + slashDuration],
@@ -1695,10 +1722,18 @@ export const HookCardScene: React.FC<SceneTemplateProps> = ({
   const secondaryTilt = Math.sin(timeSec * 1.6) * 1.2 * cardEnter;
   const borderGlowAlpha = 0.45 + 0.25 * (0.5 + 0.5 * Math.sin(timeSec * 2.6));
 
-  const heroHeadline = sanitizeArabicCardLabel(
+  const { suppressInSceneCaptions } = useCaptionLayer();
+  const rawHeroHeadline = sanitizeArabicCardLabel(
     scene.hookHeadline || scene.secondaryText || scene.stampText,
     "",
   );
+  const heroHeadline = suppressInSceneCaptions
+    ? toConciseCardHeadline(
+        rawHeroHeadline || scene.displayText,
+        scene.displayText,
+        5,
+      ) || rawHeroHeadline
+    : rawHeroHeadline;
   const { headlineLead, headlinePunch } = useMemo(() => {
     if (!heroHeadline) return { headlineLead: "", headlinePunch: "" };
     const punctSplit = /^(.+?[…:؟!])\s+(.+)$/.exec(heroHeadline);
@@ -1725,19 +1760,10 @@ export const HookCardScene: React.FC<SceneTemplateProps> = ({
     (scene.clockLabel || "").trim()
   ).trim();
   const isHookPillArabic = hasArabicLetters(hookPillLabel);
-  const bannerHighlightProgress = interpolate(
-    frame,
-    [6, Math.max(18, Math.round(0.75 * fps))],
-    [0, 1],
-    {
-      extrapolateLeft: "clamp",
-      extrapolateRight: "clamp",
-      easing: Easing.out(Easing.cubic),
-    },
-  );
+  const emphasisDelaySec = 0.42;
   const headlineEmphasisPulse =
-    frame >= 14
-      ? 1 + Math.max(0, Math.sin((timeSec - 14 / fps) * 3.1)) * 0.032
+    timeSec >= emphasisDelaySec
+      ? 1 + Math.max(0, Math.sin((timeSec - emphasisDelaySec) * 3.1)) * 0.036
       : 1;
 
   return (
@@ -1776,24 +1802,24 @@ export const HookCardScene: React.FC<SceneTemplateProps> = ({
       foreground={
         <SafeZoneBox>
           <div style={HERO_CARD_STAGE_STYLE}>
+            {/* Scroll-Stopper Dark Obsidian Impact Card (1.18 -> 1.0 entrance) */}
             <div
               style={{
                 position: "relative",
                 width: "100%",
-                maxWidth: 868,
-                padding: "24px 28px 24px",
-                backgroundColor: "rgba(24, 22, 19, 0.95)",
+                maxWidth: 888,
+                padding: "22px 26px 22px",
+                backgroundColor: "rgba(14, 13, 12, 0.95)",
                 backgroundImage: [
-                  `radial-gradient(circle at 50% 48%, rgba(201, 154, 46, ${(0.14 + 0.08 * Math.sin(timeSec * 2.4)).toFixed(3)}) 0%, rgba(24, 22, 19, 0) 72%)`,
-                  "repeating-linear-gradient(0deg, rgba(243,239,230,0.045) 0px, rgba(243,239,230,0.045) 1px, transparent 1px, transparent 42px)",
+                  `radial-gradient(circle at 50% 42%, rgba(220, 38, 38, ${(0.18 + 0.08 * Math.sin(timeSec * 2.4)).toFixed(3)}) 0%, rgba(14, 13, 12, 0) 68%)`,
+                  "repeating-linear-gradient(0deg, rgba(243,239,230,0.038) 0px, rgba(243,239,230,0.038) 1px, transparent 1px, transparent 42px)",
                 ].join(", "),
-                borderRadius: 6,
-                border: `2.5px solid rgba(201, 154, 46, ${borderGlowAlpha.toFixed(2)})`,
+                borderRadius: 12,
+                border: `2px solid rgba(212, 175, 55, ${borderGlowAlpha.toFixed(2)})`,
                 boxShadow:
-                  "0 30px 68px rgba(0,0,0,0.86), 10px 10px 0px rgba(185, 28, 28, 0.50)",
-                scale: `${(zoomPunch * cameraPush).toFixed(4)}`,
-                rotate: `${(-1.0 + (1 - cardEnter) * -1.4).toFixed(2)}deg`,
-                opacity: Math.min(1, 0.84 + cardEnter * 0.16),
+                  "0 34px 72px rgba(0,0,0,0.9), 0 0 38px rgba(220, 38, 38, 0.22)",
+                transform: `rotate(${(-0.9 + (1 - cardEnter) * -1.2).toFixed(2)}deg) scale(${(zoomPunch * cameraPush * microPulse.scale).toFixed(4)})`,
+                opacity: Math.min(1, 0.86 + cardEnter * 0.14),
                 display: "flex",
                 flexDirection: "column",
                 alignItems: "center",
@@ -1811,62 +1837,90 @@ export const HookCardScene: React.FC<SceneTemplateProps> = ({
                 width={142}
                 height={36}
                 rotate={14}
-                delayFrames={2}
+                delayFrames={Math.round(0.066 * fps)}
                 style={{ top: -16, right: -18 }}
               />
 
-              {/* Bold High-Contrast Hero Hook Headline Banner with Animated Keyword Emphasis */}
+              {/* Huge Upper-Center Scroll-Stopper Headline + Signature Crimson Brush-Stroke Sweep (Frames 4-16) */}
               {heroHeadline ? (
                 <div
                   dir="rtl"
                   lang="ar"
                   style={{
                     width: "100%",
-                    backgroundColor: "rgba(10, 10, 10, 0.94)",
-                    border: `2px solid rgba(201, 154, 46, ${(0.55 + 0.25 * Math.sin(timeSec * 2.8)).toFixed(2)})`,
+                    backgroundColor: "rgba(9, 9, 8, 0.92)",
+                    border: `1.5px solid rgba(212, 175, 55, ${(0.55 + 0.25 * Math.sin(timeSec * 2.8)).toFixed(2)})`,
                     borderRight: `8px solid ${palette.crimson}`,
-                    borderRadius: 6,
-                    padding: "16px 24px",
-                    boxShadow: "0 12px 28px rgba(0,0,0,0.62)",
+                    borderRadius: 10,
+                    padding: "18px 24px",
+                    boxShadow: "0 14px 32px rgba(0,0,0,0.72)",
                     display: "flex",
                     flexDirection: "column",
                     alignItems: "center",
                     justifyContent: "center",
                     textAlign: "center",
-                    gap: 6,
+                    gap: 8,
                   }}
                 >
                   <div
                     style={{
-                      fontFamily: ARABIC_FONT_FAMILIES.body,
-                      fontSize: heroHeadline.length > 26 ? 40 : 48,
-                      fontWeight: 700,
-                      lineHeight: 1.36,
+                      fontFamily: ARABIC_FONT_FAMILIES.display,
+                      fontSize:
+                        heroHeadline.length > 26
+                          ? 62
+                          : heroHeadline.length > 15
+                            ? 72
+                            : 80,
+                      fontWeight: 800,
+                      lineHeight: 1.28,
                       color: "#FFFFFF",
-                      textShadow: "0 3px 14px rgba(0, 0, 0, 0.9)",
+                      textShadow: "0 4px 18px rgba(0, 0, 0, 0.94)",
                     }}
                   >
-                    <span>{headlineLead}</span>
                     {headlinePunch ? (
                       <>
-                        {" "}
+                        <span>{headlineLead} </span>
                         <span
                           style={{
                             position: "relative",
                             display: "inline-block",
-                            padding: "2px 14px 4px",
-                            color: "#F5C451",
-                            backgroundColor: "rgba(185, 28, 28, 0.88)",
-                            borderRadius: 4,
-                            boxShadow: "0 4px 14px rgba(185, 28, 28, 0.48)",
-                            clipPath: `inset(0 0 0 ${((1 - bannerHighlightProgress) * 100).toFixed(1)}%)`,
-                            scale: `${headlineEmphasisPulse.toFixed(4)}`,
+                            padding: "4px 20px 6px",
+                            transform: `scale(${headlineEmphasisPulse.toFixed(4)})`,
                           }}
                         >
-                          {headlinePunch}
+                          <BrushStrokeHighlight
+                            triggerFrame={brushTrigger}
+                            color={palette.crimson}
+                          />
+                          <span
+                            style={{
+                              position: "relative",
+                              zIndex: 2,
+                              color: "#FDE68A",
+                              textShadow: "0 3px 16px rgba(0, 0, 0, 0.96)",
+                            }}
+                          >
+                            {headlinePunch}
+                          </span>
                         </span>
                       </>
-                    ) : null}
+                    ) : (
+                      <span
+                        style={{
+                          position: "relative",
+                          display: "inline-block",
+                          padding: "4px 20px 6px",
+                        }}
+                      >
+                        <BrushStrokeHighlight
+                          triggerFrame={brushTrigger}
+                          color={palette.crimson}
+                        />
+                        <span style={{ position: "relative", zIndex: 2 }}>
+                          {headlineLead}
+                        </span>
+                      </span>
+                    )}
                   </div>
                 </div>
               ) : null}
@@ -1876,7 +1930,7 @@ export const HookCardScene: React.FC<SceneTemplateProps> = ({
                 dir="ltr"
                 style={{
                   width: "100%",
-                  height: 395,
+                  height: 300,
                   display: "flex",
                   alignItems: "center",
                   justifyContent: "center",
@@ -1889,18 +1943,17 @@ export const HookCardScene: React.FC<SceneTemplateProps> = ({
                     style={{
                       marginRight: -14,
                       zIndex: 5,
-                      translate: `0px ${secondaryFloatY.toFixed(1)}px`,
-                      rotate: `${secondaryTilt.toFixed(2)}deg`,
+                      transform: `translate3d(0px, ${secondaryFloatY.toFixed(1)}px, 0px) rotate(${secondaryTilt.toFixed(2)}deg)`,
                     }}
                   >
                     <PaperCutout
                       src={resolvedAssets.secondaryCutout}
                       motif="book"
                       sceneDurationFrames={sceneDurationFrames}
-                      delayFrames={2}
+                      delayFrames={Math.round(0.066 * fps)}
                       rotation={-4.5}
-                      maxWidth={345}
-                      maxHeight={375}
+                      maxWidth={270}
+                      maxHeight={290}
                       shadowDepth="high"
                     />
                   </div>
@@ -1909,9 +1962,7 @@ export const HookCardScene: React.FC<SceneTemplateProps> = ({
                 <div
                   style={{
                     zIndex: 10,
-                    translate: `0px ${heroFloatY.toFixed(1)}px`,
-                    rotate: `${heroTilt.toFixed(2)}deg`,
-                    scale: `${heroBreath.toFixed(4)}`,
+                    transform: `translate3d(0px, ${heroFloatY.toFixed(1)}px, 0px) rotate(${heroTilt.toFixed(2)}deg) scale(${heroBreath.toFixed(4)})`,
                   }}
                 >
                   <PaperCutout
@@ -1920,8 +1971,8 @@ export const HookCardScene: React.FC<SceneTemplateProps> = ({
                     sceneDurationFrames={sceneDurationFrames}
                     delayFrames={0}
                     rotation={2.8}
-                    maxWidth={430}
-                    maxHeight={420}
+                    maxWidth={340}
+                    maxHeight={310}
                     annotation={{
                       type: "circle",
                       color: "crimson",
@@ -1936,7 +1987,7 @@ export const HookCardScene: React.FC<SceneTemplateProps> = ({
                 </div>
               </div>
 
-              {/* Fast Crimson Strikethrough Pill OR Dynamic Hook Keyword Pill (omitted cleanly if not provided) */}
+              {/* Fast Crimson Strikethrough Pill OR Dynamic Hook Keyword Pill (Obsidian pill) */}
               {strikeWord ? (
                 <div
                   dir="rtl"
@@ -1947,11 +1998,11 @@ export const HookCardScene: React.FC<SceneTemplateProps> = ({
                     alignItems: "center",
                     justifyContent: "center",
                     padding: "12px 36px",
-                    backgroundColor: "rgba(243, 239, 230, 0.97)",
+                    backgroundColor: "rgba(15, 14, 13, 0.94)",
                     borderRadius: 8,
-                    border: `2.5px solid ${palette.ink}`,
-                    boxShadow: "0 12px 26px rgba(0,0,0,0.58)",
-                    scale: `${badgePulse.toFixed(4)}`,
+                    border: `2px solid ${palette.crimson}`,
+                    boxShadow: "0 14px 30px rgba(0,0,0,0.75)",
+                    transform: `scale(${badgePulse.toFixed(4)})`,
                   }}
                 >
                   <span
@@ -1961,52 +2012,17 @@ export const HookCardScene: React.FC<SceneTemplateProps> = ({
                       fontFamily: ARABIC_FONT_FAMILIES.display,
                       fontSize: 40,
                       fontWeight: 700,
-                      color: slashProgress > 0.35 ? "rgba(20, 20, 20, 0.45)" : palette.ink,
+                      color: slashProgress > 0.35 ? "rgba(243, 239, 230, 0.5)" : palette.parchment,
                       lineHeight: 1.25,
                       paddingInline: 8,
                     }}
                   >
                     {strikeWord}
-                    {slashProgress > 0.02 ? (
-                      <svg
-                        viewBox="0 0 220 64"
-                        preserveAspectRatio="none"
-                        style={{
-                          position: "absolute",
-                          inset: "-10% -8%",
-                          width: "116%",
-                          height: "120%",
-                          pointerEvents: "none",
-                          overflow: "visible",
-                        }}
-                      >
-                        <path
-                          d="M214 27 Q110 38 6 25"
-                          fill="none"
-                          stroke={palette.crimson}
-                          strokeWidth={9}
-                          strokeLinecap="round"
-                          pathLength={1}
-                          strokeDasharray={slashProgress >= 0.995 ? undefined : "1 1"}
-                          strokeDashoffset={slashProgress >= 0.995 ? undefined : 1 - slashProgress}
-                        />
-                        <path
-                          d="M206 41 Q110 24 14 40"
-                          fill="none"
-                          stroke={palette.crimson}
-                          strokeWidth={6}
-                          strokeLinecap="round"
-                          opacity={0.82}
-                          pathLength={1}
-                          strokeDasharray={slashProgress >= 0.995 ? undefined : "1 1"}
-                          strokeDashoffset={
-                            slashProgress >= 0.995
-                              ? undefined
-                              : 1 - Math.max(0, (slashProgress - 0.22) / 0.78)
-                          }
-                        />
-                      </svg>
-                    ) : null}
+                    <InkStrike
+                      progress={slashProgress}
+                      color={palette.crimson}
+                      strokeWidth={7.5}
+                    />
                   </span>
                 </div>
               ) : hookPillLabel ? (
@@ -2019,11 +2035,11 @@ export const HookCardScene: React.FC<SceneTemplateProps> = ({
                     alignItems: "center",
                     justifyContent: "center",
                     padding: "12px 34px",
-                    backgroundColor: "rgba(243, 239, 230, 0.95)",
+                    backgroundColor: "rgba(15, 14, 13, 0.94)",
                     borderRadius: 8,
-                    border: `2.5px solid ${palette.ink}`,
-                    boxShadow: "0 12px 26px rgba(0,0,0,0.55)",
-                    scale: `${badgePulse.toFixed(4)}`,
+                    border: `2px solid ${palette.gold}`,
+                    boxShadow: "0 14px 28px rgba(0,0,0,0.72)",
+                    transform: `scale(${badgePulse.toFixed(4)})`,
                   }}
                 >
                   <span
@@ -2033,7 +2049,7 @@ export const HookCardScene: React.FC<SceneTemplateProps> = ({
                         : ARABIC_FONT_FAMILIES.body,
                       fontSize: isHookPillArabic ? 38 : 40,
                       fontWeight: 700,
-                      color: palette.ink,
+                      color: palette.parchment,
                       letterSpacing: isHookPillArabic ? undefined : "0.08em",
                       fontVariantNumeric: isHookPillArabic ? undefined : "tabular-nums",
                       lineHeight: isHookPillArabic ? 1.38 : 1.1,
@@ -2107,6 +2123,7 @@ export const TwistCardScene: React.FC<SceneTemplateProps> = ({
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const palette = useTheme();
+  const microPulse = useMicroPulse(sceneDurationFrames, 5);
 
   const cardEnter = spring({
     frame,
@@ -2126,11 +2143,12 @@ export const TwistCardScene: React.FC<SceneTemplateProps> = ({
         sceneStartFrame,
         sceneDurationFrames,
         0.32,
-        14,
+        undefined,
+        fps,
       ),
-    [strikeWord, sceneWords, sceneStartFrame, sceneDurationFrames],
+    [strikeWord, sceneWords, sceneStartFrame, sceneDurationFrames, fps],
   );
-  const localStrikeStart = Math.max(8, strikeSpan.startFrame - sceneStartFrame);
+  const localStrikeStart = Math.max(Math.round(0.26 * fps), strikeSpan.startFrame - sceneStartFrame);
   const slashProgress = interpolate(
     frame,
     [localStrikeStart, localStrikeStart + Math.max(8, Math.round(0.32 * fps))],
@@ -2141,15 +2159,24 @@ export const TwistCardScene: React.FC<SceneTemplateProps> = ({
       easing: Easing.out(Easing.cubic),
     },
   );
+  const shakeWin = Math.max(3, Math.round(0.16 * fps));
   const strikeShake =
-    frame >= localStrikeStart && frame <= localStrikeStart + 5
-      ? Math.sin((frame - localStrikeStart) * 2.5) * 3.5
+    frame >= localStrikeStart && frame <= localStrikeStart + shakeWin
+      ? Math.sin(((frame - localStrikeStart) / shakeWin) * Math.PI * 3.8) * 3.5
       : 0;
 
-  const revealSubline = sanitizeArabicCardLabel(
-    scene.secondaryText,
-    normalizeArabicCardTypos(scene.displayText || ""),
-  );
+  const { suppressInSceneCaptions } = useCaptionLayer();
+  const rawRevealSubline = sanitizeArabicCardLabel(scene.secondaryText, "");
+  const revealSubline = suppressInSceneCaptions
+    ? toConciseCardHeadline(
+        rawRevealSubline || scene.displayText,
+        scene.displayText,
+        5,
+      )
+    : sanitizeArabicCardLabel(
+        scene.secondaryText,
+        normalizeArabicCardTypos(scene.displayText || ""),
+      );
   const revealSpan = useMemo(
     () =>
       findPhraseFrameSpan(
@@ -2158,11 +2185,15 @@ export const TwistCardScene: React.FC<SceneTemplateProps> = ({
         sceneStartFrame,
         sceneDurationFrames,
         0.54,
-        18,
+        undefined,
+        fps,
       ),
-    [revealSubline, sceneWords, sceneStartFrame, sceneDurationFrames],
+    [revealSubline, sceneWords, sceneStartFrame, sceneDurationFrames, fps],
   );
-  const localRevealStart = Math.max(localStrikeStart + 6, revealSpan.startFrame - sceneStartFrame - 2);
+  const localRevealStart = Math.max(
+    localStrikeStart + Math.round(0.2 * fps),
+    revealSpan.startFrame - sceneStartFrame - Math.round(0.066 * fps),
+  );
   const revealEnter = spring({
     frame: Math.max(0, frame - localRevealStart),
     fps,
@@ -2220,16 +2251,17 @@ export const TwistCardScene: React.FC<SceneTemplateProps> = ({
                 width: "100%",
                 maxWidth: 868,
                 padding: "32px 36px 30px",
-                backgroundColor: palette.parchment,
-                backgroundImage:
-                  "repeating-linear-gradient(0deg, rgba(20,20,20,0.055) 0px, rgba(20,20,20,0.055) 1px, transparent 1px, transparent 42px)",
+                backgroundColor: "rgba(15, 14, 13, 0.95)",
+                backgroundImage: [
+                  "radial-gradient(circle at 20% 24%, rgba(220, 38, 38, 0.16) 0%, rgba(15, 14, 13, 0) 62%)",
+                  "repeating-linear-gradient(0deg, rgba(243,239,230,0.035) 0px, rgba(243,239,230,0.035) 1px, transparent 1px, transparent 42px)",
+                ].join(", "),
                 clipPath:
                   "polygon(1% 2%, 21% 0%, 46% 2%, 74% 0%, 98% 2%, 100% 97%, 81% 100%, 54% 97%, 26% 100%, 2% 98%, 0% 95%)",
+                borderTop: `2.5px solid ${palette.crimson}`,
                 boxShadow:
-                  "0 30px 64px rgba(0,0,0,0.82), 10px 10px 0px rgba(185, 28, 28, 0.65)",
-                rotate: `${(0.8 + (1 - cardEnter) * -3).toFixed(2)}deg`,
-                translate: `${strikeShake.toFixed(1)}px ${((1 - cardEnter) * 44).toFixed(1)}px`,
-                scale: `${(0.92 + cardEnter * 0.08).toFixed(4)}`,
+                  "0 34px 72px rgba(0,0,0,0.88), 0 0 36px rgba(220, 38, 38, 0.18)",
+                transform: `rotate(${(0.8 + (1 - cardEnter) * -3).toFixed(2)}deg) translate3d(${strikeShake.toFixed(1)}px, ${((1 - cardEnter) * 44).toFixed(1)}px, 0px) scale(${((0.92 + cardEnter * 0.08) * microPulse.scale).toFixed(4)})`,
                 opacity: Math.min(1, cardEnter * 1.4),
                 display: "flex",
                 flexDirection: "column",
@@ -2241,7 +2273,7 @@ export const TwistCardScene: React.FC<SceneTemplateProps> = ({
                 width={148}
                 height={36}
                 rotate={-5}
-                delayFrames={2}
+                delayFrames={Math.round(0.066 * fps)}
                 style={{ top: -16, left: "39%" }}
               />
 
@@ -2253,7 +2285,7 @@ export const TwistCardScene: React.FC<SceneTemplateProps> = ({
                   display: "flex",
                   justifyContent: "space-between",
                   alignItems: "center",
-                  borderBottom: "2px solid rgba(20,20,20,0.14)",
+                  borderBottom: "1.5px solid rgba(212, 175, 55, 0.25)",
                   paddingBottom: 12,
                 }}
               >
@@ -2261,7 +2293,7 @@ export const TwistCardScene: React.FC<SceneTemplateProps> = ({
                   style={{
                     padding: "6px 18px",
                     backgroundColor: palette.crimson,
-                    color: palette.parchment,
+                    color: "#FFFFFF",
                     fontFamily: ARABIC_FONT_FAMILIES.body,
                     fontSize: 26,
                     fontWeight: 700,
@@ -2277,7 +2309,7 @@ export const TwistCardScene: React.FC<SceneTemplateProps> = ({
                     fontFamily: ARABIC_FONT_FAMILIES.body,
                     fontSize: 25,
                     fontWeight: 700,
-                    color: "rgba(20, 20, 20, 0.68)",
+                    color: palette.gold,
                   }}
                 >
                   {twistHeaderTag}
@@ -2292,14 +2324,14 @@ export const TwistCardScene: React.FC<SceneTemplateProps> = ({
                   display: "flex",
                   justifyContent: "center",
                   alignItems: "center",
-                  rotate: `${scaleRock.toFixed(2)}deg`,
+                  transform: `rotate(${scaleRock.toFixed(2)}deg)`,
                 }}
               >
                 <PaperCutout
                   src={resolvedAssets.heroCutout}
                   motif={resolvedAssets.heroMotif || "scale"}
                   sceneDurationFrames={sceneDurationFrames}
-                  delayFrames={2}
+                  delayFrames={Math.round(0.066 * fps)}
                   maxWidth={435}
                   maxHeight={355}
                   shadowDepth="medium"
@@ -2312,9 +2344,9 @@ export const TwistCardScene: React.FC<SceneTemplateProps> = ({
                 lang="ar"
                 style={{
                   width: "100%",
-                  backgroundColor: "rgba(20, 19, 17, 0.06)",
+                  backgroundColor: "rgba(255, 255, 255, 0.045)",
                   borderRight: `6px solid ${palette.crimson}`,
-                  borderRadius: 4,
+                  borderRadius: 6,
                   padding: "18px 24px",
                   display: "flex",
                   flexDirection: "column",
@@ -2328,7 +2360,7 @@ export const TwistCardScene: React.FC<SceneTemplateProps> = ({
                     fontFamily: ARABIC_FONT_FAMILIES.display,
                     fontSize: 44,
                     fontWeight: 700,
-                    color: palette.ink,
+                    color: palette.parchment,
                     lineHeight: 1.5,
                     wordSpacing: "0.05em",
                   }}
@@ -2339,50 +2371,15 @@ export const TwistCardScene: React.FC<SceneTemplateProps> = ({
                       position: "relative",
                       display: "inline-block",
                       paddingInline: 12,
-                      color: slashProgress > 0.3 ? "rgba(20, 20, 20, 0.45)" : palette.ink,
+                      color: slashProgress > 0.3 ? "rgba(243, 239, 230, 0.45)" : palette.parchment,
                     }}
                   >
                     {strikeWord}
-                    {slashProgress > 0.02 ? (
-                      <svg
-                        viewBox="0 0 180 60"
-                        preserveAspectRatio="none"
-                        style={{
-                          position: "absolute",
-                          inset: "-8% -10%",
-                          width: "120%",
-                          height: "116%",
-                          pointerEvents: "none",
-                          overflow: "visible",
-                        }}
-                      >
-                        <path
-                          d="M174 26 Q90 36 6 24"
-                          fill="none"
-                          stroke={palette.crimson}
-                          strokeWidth={8.5}
-                          strokeLinecap="round"
-                          pathLength={1}
-                          strokeDasharray={slashProgress >= 0.995 ? undefined : "1 1"}
-                          strokeDashoffset={slashProgress >= 0.995 ? undefined : 1 - slashProgress}
-                        />
-                        <path
-                          d="M168 38 Q92 24 12 37"
-                          fill="none"
-                          stroke={palette.crimson}
-                          strokeWidth={5.5}
-                          strokeLinecap="round"
-                          opacity={0.78}
-                          pathLength={1}
-                          strokeDasharray={slashProgress >= 0.995 ? undefined : "1 1"}
-                          strokeDashoffset={
-                            slashProgress >= 0.995
-                              ? undefined
-                              : 1 - Math.max(0, (slashProgress - 0.25) / 0.75)
-                          }
-                        />
-                      </svg>
-                    ) : null}
+                    <InkStrike
+                      progress={slashProgress}
+                      color={palette.crimson}
+                      strokeWidth={7.5}
+                    />
                   </span>
                 </div>
 
@@ -2391,10 +2388,10 @@ export const TwistCardScene: React.FC<SceneTemplateProps> = ({
                     fontFamily: ARABIC_FONT_FAMILIES.body,
                     fontSize: 33,
                     fontWeight: 700,
-                    color: "#7F1D1D",
+                    color: "#FDE68A",
                     lineHeight: 1.48,
                     opacity: frame >= localRevealStart - 1 ? Math.min(1, revealEnter * 1.4) : 0,
-                    translate: `0px ${frame >= localRevealStart - 1 ? ((1 - revealEnter) * 14).toFixed(1) : "14.0"}px`,
+                    transform: `translate3d(0px, ${frame >= localRevealStart - 1 ? ((1 - revealEnter) * 14).toFixed(1) : "14.0"}px, 0px)`,
                   }}
                 >
                   {revealSubline}
@@ -2438,7 +2435,8 @@ export const SignatureOutroScene: React.FC<SceneTemplateProps> = ({
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const palette = useTheme();
-  const { channelName, channelHandle } = BRAND_CONFIG;
+  const { channelName } = BRAND_CONFIG;
+  const channelHandle = useChannelHandle();
 
   const statementEnter = spring({
     frame,
@@ -2461,19 +2459,20 @@ export const SignatureOutroScene: React.FC<SceneTemplateProps> = ({
         sceneStartFrame,
         sceneDurationFrames,
         0.45,
-        Math.round(0.65 * fps),
+        undefined,
+        fps,
       ),
     [highlightPhrase, sceneWords, sceneStartFrame, sceneDurationFrames, fps],
   );
-  const brushStart = Math.max(6, brushSpan.startFrame - sceneStartFrame);
-  const brushEnd = Math.max(brushStart + 10, brushSpan.endFrame - sceneStartFrame);
+  const brushStart = Math.max(Math.round(0.2 * fps), brushSpan.startFrame - sceneStartFrame);
+  const brushEnd = Math.max(brushStart + Math.round(0.32 * fps), brushSpan.endFrame - sceneStartFrame);
   const brushProgress = interpolate(frame, [brushStart, brushEnd], [0, 1], {
     extrapolateLeft: "clamp",
     extrapolateRight: "clamp",
     easing: Easing.out(Easing.cubic),
   });
 
-  const stampSettleStart = Math.max(6, Math.round(sceneDurationFrames * 0.18));
+  const stampSettleStart = Math.max(Math.round(0.2 * fps), Math.round(sceneDurationFrames * 0.18));
   const stampEnter = spring({
     frame: Math.max(0, frame - stampSettleStart),
     fps,
@@ -2583,8 +2582,8 @@ export const SignatureOutroScene: React.FC<SceneTemplateProps> = ({
           <div
             style={{
               position: "absolute",
-              top: 230,
-              height: 590,
+              top: 76,
+              height: 470,
               left: 0,
               right: 0,
               display: "flex",
@@ -2657,12 +2656,12 @@ export const SignatureOutroScene: React.FC<SceneTemplateProps> = ({
             </div>
           </div>
 
-          {/* Refined Bottom Editorial Brand Stamp (`أَثَر` + `@athar.doc`) */}
+          {/* Refined Bottom Editorial Brand Stamp (`أَثَر` + dynamic channel handle) */}
           <div
             style={{
               position: "absolute",
-              top: 865,
-              bottom: 85,
+              top: 565,
+              bottom: 16,
               left: 0,
               right: 0,
               display: "flex",
@@ -2712,7 +2711,7 @@ export const SignatureOutroScene: React.FC<SceneTemplateProps> = ({
                   color: palette.gold,
                 }}
               >
-                {channelHandle || "@athar.doc"}
+                {channelHandle || "@.athar953"}
               </span>
             </div>
           </div>

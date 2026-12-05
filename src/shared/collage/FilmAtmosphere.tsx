@@ -1,6 +1,6 @@
 import React from "react";
 import { AbsoluteFill, useCurrentFrame, useVideoConfig } from "remotion";
-import { BRAND_CONFIG } from "../../config/brand";
+import { BRAND_CONFIG, getStopMotionStep } from "../../config/brand";
 import { ARABIC_FONT_FAMILIES } from "./ArabicKineticText";
 import { PAPER_GRAIN_PNG_DATA_URI } from "./paperGrain";
 import { SafeImg } from "./SafeImg";
@@ -23,10 +23,10 @@ export const FilmAtmosphere: React.FC<FilmAtmosphereProps> = ({
   grainStrength = 1,
 }) => {
   const frame = useCurrentFrame();
-  const { width, height } = useVideoConfig();
+  const { width, height, fps } = useVideoConfig();
   const isLandscape = width > height;
 
-  const step = BRAND_CONFIG.canvas.stopMotionStep;
+  const step = getStopMotionStep(fps);
   const steppedTick = Math.floor(frame / step);
 
   // Deterministic pseudo-random offsets at 12fps
@@ -103,7 +103,7 @@ export const FilmAtmosphere: React.FC<FilmAtmosphereProps> = ({
           backgroundImage: PAPER_GRAIN_PNG_DATA_URI,
           backgroundRepeat: "repeat",
           backgroundSize: "128px 128px",
-          translate: `${grainOffsetX}px ${grainOffsetY}px`,
+          transform: `translate3d(${grainOffsetX}px, ${grainOffsetY}px, 0px)`,
           opacity: grainOpacity,
         }}
       />

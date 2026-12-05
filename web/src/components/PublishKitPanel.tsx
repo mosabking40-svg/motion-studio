@@ -1,15 +1,17 @@
 import React, { useState } from "react";
 import { Check, Copy, Sparkles } from "lucide-react";
-import { formatDossierBadge, resolveFileNumber } from "../lib/factory";
+import { DEFAULT_CHANNEL_HANDLE, formatDossierBadge, normalizeChannelHandle, resolveFileNumber } from "../lib/factory";
 import type { Episode, PublishKit } from "../types";
 
 interface PublishKitPanelProps {
   episode: Episode;
+  channelHandle?: string;
 }
 
-export function resolvePublishKit(episode: Episode): PublishKit {
+export function resolvePublishKit(episode: Episode, channelHandle = DEFAULT_CHANNEL_HANDLE): PublishKit {
   const sj = episode.script_json;
   const rawKit = episode.publish_kit || sj?.publish_kit;
+  const handle = normalizeChannelHandle(channelHandle || sj?.channel_handle);
   const title = rawKit?.title || episode.title || sj?.title || "حلقة أثر";
   const coverA =
     rawKit?.cover_text_a ||
@@ -22,11 +24,14 @@ export function resolvePublishKit(episode: Episode): PublishKit {
     sj?.cover_b_headline ||
     sj?.subtitle ||
     coverA;
-  const caption =
+  const rawCaption =
     rawKit?.caption ||
     episode.caption ||
     sj?.postKit?.caption ||
     "";
+  const caption = rawCaption && !rawCaption.includes(handle)
+    ? `${rawCaption}\n\n${handle}`
+    : rawCaption;
   const pinnedComment =
     rawKit?.pinned_comment ||
     episode.pinned_comment ||
@@ -42,10 +47,10 @@ export function resolvePublishKit(episode: Episode): PublishKit {
   };
 }
 
-export const PublishKitPanel: React.FC<PublishKitPanelProps> = ({ episode }) => {
+export const PublishKitPanel: React.FC<PublishKitPanelProps> = ({ episode, channelHandle }) => {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [includeDossierInTitle, setIncludeDossierInTitle] = useState(true);
-  const kit = resolvePublishKit(episode);
+  const kit = resolvePublishKit(episode, channelHandle);
   const fileNum = resolveFileNumber(episode);
   const dossierTag = formatDossierBadge(fileNum);
   const formattedTitle =

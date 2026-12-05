@@ -7,9 +7,8 @@ import ffprobeStatic from "ffprobe-static";
 import { MsEdgeTTS, OUTPUT_FORMAT } from "msedge-tts";
 import { Communicate } from "edge-tts-universal";
 
-const FPS = 30;
-const OUTRO_SETTLE_FRAMES = Math.round(0.20 * FPS); // 6 frames (200ms crisp settle)
-const OUTRO_FADE_FRAMES = Math.max(3, Math.round(0.15 * FPS)); // 5 frames crisp fade inside settle tail
+const DEFAULT_SHORT_FPS = 60;
+const DEFAULT_YOUTUBE_FPS = 30;
 const LOOP_TAIL_FRAMES = 0; // voice.mp3 embeds explicit 200ms tail padding at the very end
 const FINAL_AUDIO_TAIL_PAD_MS = 200;
 const DEFAULT_VOICE = "ar-JO-TaimNeural";
@@ -17,6 +16,16 @@ const DEFAULT_RATE = "+15%";
 const DEFAULT_PITCH = "-2Hz";
 const MIN_SENTENCE_TAIL_PAD_MS = 120;
 const MAX_INTERNAL_SILENCE_MS = 135;
+
+function resolveTargetFps(script, explicitFpsFlag) {
+  const explicit = Number(explicitFpsFlag || script?.fps || 0);
+  if (explicit === 60 || explicit === 30) {
+    return explicit;
+  }
+  return String(script?.platform || "").trim().toLowerCase() === "youtube"
+    ? DEFAULT_YOUTUBE_FPS
+    : DEFAULT_SHORT_FPS;
+}
 
 function getFfprobePath() {
   const p = typeof ffprobeStatic === "string" ? ffprobeStatic : ffprobeStatic?.path;
@@ -799,12 +808,16 @@ function runPythonVoiceEngine(py, args, ffmpeg, ffprobe) {
 function alignHumanVoiceRecording({
   slug,
   script,
+  fps,
   humanVoicePath,
   finalVoicePath,
   timingsPath,
   ffmpeg,
   ffprobe,
 }) {
+  const outroSettleFrames = Math.round(0.20 * fps);
+  const outroFadeFrames = Math.max(3, Math.round(0.15 * fps));
+  const minWordFrames = Math.max(2, Math.round(0.06 * fps));
   console.log(`[generate-voice] Mastering human-voice.mp3 override (${humanVoicePath})...`);
   execFileSync(
     ffmpeg,
@@ -828,7 +841,7 @@ function alignHumanVoiceRecording({
   );
 
   const audioDurationMs = probeDurationMs(ffprobe, finalVoicePath);
-  const audioFrames = Math.ceil((audioDurationMs / 1000) * FPS);
+  const audioFrames = Math.ceil((audioDurationMs / 1000) * fps);
   const totalFrames = audioFrames + LOOP_TAIL_FRAMES;
 
   const sceneCharWeights = script.scenes.map((scene) => {
@@ -869,8 +882,8 @@ function alignHumanVoiceRecording({
     const words = distributeProportionalWords(text, durMs, startMs);
 
     for (const w of words) {
-      const startFrame = Math.round((w.startMs / 1000) * FPS);
-      const endFrame = Math.max(startFrame + 2, Math.round((w.endMs / 1000) * FPS));
+      const startFrame = Math.round((w.startMs / 1000) * fps);
+      const endFrame = Math.max(startFrame + minWordFrames, Math.round((w.endMs / 1000) * fps));
       allWordTimings.push({
         word: w.word,
         sceneId: scene.id,
@@ -881,12 +894,12 @@ function alignHumanVoiceRecording({
       });
     }
 
-    const startFrame = Math.round((startMs / 1000) * FPS);
-    const endFrame = i === script.scenes.length - 1 ? totalFrames : Math.round((endMs / 1000) * FPS);
+    const startFrame = Math.round((startMs / 1000) * fps);
+    const endFrame = i === script.scenes.length - 1 ? totalFrames : Math.round((endMs / 1000) * fps);
     sceneTimings.push({
       sceneId: scene.id,
       startMs,
-      endMs: i === script.scenes.length - 1 ? Math.round((totalFrames / FPS) * 1000) : endMs,
+      endMs: i === script.scenes.length - 1 ? Math.round((totalFrames / fps) * 1000) : endMs,
       startFrame,
       endFrame,
       durationFrames: Math.max(1, endFrame - startFrame),
@@ -902,12 +915,12 @@ function alignHumanVoiceRecording({
   const timings = {
     slug,
     voice: "human-voice-override",
-    fps: FPS,
-    totalMs: Math.round((totalFrames / FPS) * 1000),
+    fps,
+    totalMs: Math.round((totalFrames / fps) * 1000),
     audioDurationMs,
     loopTailFrames: LOOP_TAIL_FRAMES,
-    outroSettleFrames: OUTRO_SETTLE_FRAMES,
-    outroFadeFrames: OUTRO_FADE_FRAMES,
+    outroSettleFrames,
+    outroFadeFrames,
     totalFrames,
     usedFallbackTimings: true,
     scenes: sceneTimings,
@@ -916,7 +929,7 @@ function alignHumanVoiceRecording({
 
   fs.writeFileSync(timingsPath, JSON.stringify(timings, null, 2), "utf8");
   console.log(
-    `[generate-voice] Human voice mastered & aligned: ${finalVoicePath} (${audioDurationMs}ms, pausesMatched=${detectedPauses.length})`,
+    `[generate-voice] Human voice mastered & aligned: ${finalVoicePath} (${audioDurationMs}ms, fps=${fps}, pausesMatched=${detectedPauses.length})`,
   );
 }
 
@@ -940,6 +953,7 @@ async function main() {
   const voiceFlag = args.find((a) => a.startsWith("--voice="))?.split("=")[1];
   const rateFlag = args.find((a) => a.startsWith("--rate="))?.split("=")[1];
   const pitchFlag = args.find((a) => a.startsWith("--pitch="))?.split("=")[1];
+  const fpsFlag = args.find((a) => a.startsWith("--fps="))?.split("=")[1];
 
   const scriptPath = path.resolve(process.cwd(), "src", "videos", slug, "script.json");
   if (!fs.existsSync(scriptPath)) {
@@ -947,6 +961,10 @@ async function main() {
   }
 
   const script = JSON.parse(fs.readFileSync(scriptPath, "utf8"));
+  const FPS = resolveTargetFps(script, fpsFlag);
+  const OUTRO_SETTLE_FRAMES = Math.round(0.20 * FPS);
+  const OUTRO_FADE_FRAMES = Math.max(3, Math.round(0.15 * FPS));
+  const MIN_WORD_FRAMES = Math.max(2, Math.round(0.06 * FPS));
   const voice = voiceFlag || script.voice || DEFAULT_VOICE;
   const baseRate = rateFlag || script.voiceRate || DEFAULT_RATE;
   const basePitch = pitchFlag || script.voicePitch || DEFAULT_PITCH;
@@ -1014,6 +1032,7 @@ async function main() {
     alignHumanVoiceRecording({
       slug,
       script,
+      fps: FPS,
       humanVoicePath,
       finalVoicePath,
       timingsPath,
@@ -1169,7 +1188,7 @@ async function main() {
           endMs: globalEndMs,
           startFrame: Math.round((globalStartMs / 1000) * FPS),
           endFrame: Math.max(
-            Math.round((globalStartMs / 1000) * FPS) + 2,
+            Math.round((globalStartMs / 1000) * FPS) + MIN_WORD_FRAMES,
             Math.round((globalEndMs / 1000) * FPS),
           ),
         });

@@ -14,10 +14,12 @@ import {
   formatDossierBadge,
   getPerformanceBadge,
   resolveFileNumber,
+  resolveJuryDecision,
   resolveProductionMode,
 } from "../lib/factory";
 import { CompletedOutputCard } from "./CompletedOutputCard";
 import { ForensicAnalyticsTab } from "./ForensicAnalyticsTab";
+import { JuryDecisionBadge } from "./JuryDecisionBadge";
 import { MediaSwapStudio } from "./MediaSwapStudio";
 import { ProgressTracker } from "./ProgressTracker";
 import { PublishKitPanel } from "./PublishKitPanel";
@@ -41,6 +43,7 @@ interface EpisodeFolderWorkspaceProps {
   episode: Episode;
   allEpisodes: Episode[];
   playbook: ChannelPlaybook | null;
+  channelHandle?: string;
   actionsUrl: string;
   busy: boolean;
   extractingShorts: boolean;
@@ -90,6 +93,7 @@ export const EpisodeFolderWorkspace: React.FC<EpisodeFolderWorkspaceProps> = ({
   episode,
   allEpisodes,
   playbook,
+  channelHandle,
   actionsUrl,
   busy,
   extractingShorts,
@@ -138,6 +142,7 @@ export const EpisodeFolderWorkspace: React.FC<EpisodeFolderWorkspaceProps> = ({
     prodMode === "loop_shock_15s" || episode.seamless_loop || episode.script_json?.seamless_loop,
   );
   const cliffRef = episode.cliffhanger_ref_file ?? episode.script_json?.cliffhanger_ref_file ?? null;
+  const jury = resolveJuryDecision(episode);
 
   return (
     <div className="space-y-5">
@@ -212,6 +217,13 @@ export const EpisodeFolderWorkspace: React.FC<EpisodeFolderWorkspaceProps> = ({
             );
           })}
         </div>
+
+        {jury ? (
+          <JuryDecisionBadge
+            jury={jury}
+            onManualOverride={() => setActiveTab("dna_script")}
+          />
+        ) : null}
       </div>
 
       {/* Tab 1: Script & Episode DNA */}
@@ -327,7 +339,7 @@ export const EpisodeFolderWorkspace: React.FC<EpisodeFolderWorkspaceProps> = ({
       {/* Tab 4: Publish Kit */}
       {activeTab === "publish_kit" ? (
         <div className="bg-[#141311] border border-[#C99A2E]/35 rounded-2xl p-4 sm:p-6">
-          <PublishKitPanel episode={episode} />
+          <PublishKitPanel episode={episode} channelHandle={channelHandle} />
         </div>
       ) : null}
 

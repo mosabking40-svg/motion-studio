@@ -15,6 +15,19 @@ const REQUIRED_SFX = [
   "chime-gold.mp3",
   "whoosh-soft.mp3",
   "ambient-drone.mp3",
+  "athar_stamp.wav",
+  "bass_impact.wav",
+  "brush_slash.wav",
+  "whip_whoosh.wav",
+  "light_flare.wav",
+  "paper_rip.wav",
+  "punch_thud.wav",
+  "ink_scratch.wav",
+  "highlighter_sweep.wav",
+  "stat_tick.wav",
+  "dossier_flip.wav",
+  "chime_revelation.wav",
+  "riser_tension.wav",
 ];
 
 function runNodeScript(scriptRelPath, args = []) {
@@ -78,7 +91,16 @@ function main() {
 
   console.log(`\n=== [3/4] Rendering Final MP4 + Cover Poster (${slug}) ===`);
   fs.mkdirSync(path.resolve(process.cwd(), "out"), { recursive: true });
-  runNpx(["remotion", "render", slug, `out/${slug}.mp4`, "--overwrite"]);
+  runNpx([
+    "remotion",
+    "render",
+    slug,
+    `out/${slug}.mp4`,
+    "--codec=h264",
+    "--crf=16",
+    "--pixel-format=yuv420p",
+    "--overwrite",
+  ]);
   runNpx([
     "remotion",
     "still",

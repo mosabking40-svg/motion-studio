@@ -24,13 +24,15 @@ import { InkStampBadge, KraftPaperTape } from "./BookDocumentaryScenes";
 import { KineticAccent } from "./KineticAccent";
 import { BookCoverFrame, PaperCutout } from "./PaperCutout";
 import { ParallaxStage } from "./ParallaxStage";
+import { BrushStrokeHighlight, InkUnderline } from "./RedInkMarks";
 import { SafeZoneBox } from "./SafeZoneBox";
 import {
   EditorialBackdrop,
   TornParchmentLayer,
   resolveHeroCutoutAnnotation,
 } from "./SceneArchetypes";
-import { useTheme } from "./ThemeContext";
+import { useMicroPulse } from "./timingUtils";
+import { useChannelHandle, useTheme } from "./ThemeContext";
 import type { SceneTemplateProps } from "./SceneArchetypes";
 
 export interface YoutubeWidescreenSceneProps extends SceneTemplateProps {
@@ -106,9 +108,9 @@ const renderQuoteWithHighlight = (
           padding: "2px 8px",
           marginInline: 2,
           borderBottom: `3px solid ${crimsonColor}`,
-          background: `linear-gradient(95deg, rgba(185,28,28,${(0.24 * sweepProgress).toFixed(2)}) 0%, rgba(201,154,46,${(0.28 * sweepProgress).toFixed(2)}) 100%)`,
+          background: `linear-gradient(95deg, rgba(220,38,38,${(0.36 * sweepProgress).toFixed(2)}) 0%, rgba(212,175,55,${(0.32 * sweepProgress).toFixed(2)}) 100%)`,
           borderRadius: 4,
-          color: sweepProgress > 0.35 ? "#7F1D1D" : inkColor,
+          color: sweepProgress > 0.35 ? "#FDE68A" : inkColor,
         }}
       >
         {matched}
@@ -144,6 +146,7 @@ export const YoutubeWidescreenScene: React.FC<YoutubeWidescreenSceneProps> = (pr
 
 const YoutubeStandardWidescreenScene: React.FC<YoutubeWidescreenSceneProps> = ({
   scene,
+  sceneIndex,
   sceneStartFrame,
   sceneDurationFrames,
   sceneWords,
@@ -157,12 +160,23 @@ const YoutubeStandardWidescreenScene: React.FC<YoutubeWidescreenSceneProps> = ({
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const palette = useTheme();
-  const { channelName, channelHandle } = BRAND_CONFIG;
+  const dynamicChannelHandle = useChannelHandle();
+  const microPulse = useMicroPulse(sceneDurationFrames, sceneIndex + 1);
+  const { channelName } = BRAND_CONFIG;
   const archetype = scene.archetype ?? scene.type ?? "HookImpactScene";
 
   const isOutro =
     archetype === "signature-outro" ||
     archetype === "SignatureOutroScene";
+  const isHook =
+    sceneIndex === 0 ||
+    archetype === "hook-card" ||
+    archetype === "HookCardScene" ||
+    archetype === "HookImpactScene";
+  const impactSpring = isHook
+    ? spring({ frame, fps, config: { damping: 14, stiffness: 280, mass: 0.55 } })
+    : 1;
+  const impactScale = isHook ? 1.16 - impactSpring * 0.16 : 1;
 
   const enter = spring({
     frame,
@@ -181,12 +195,15 @@ const YoutubeStandardWidescreenScene: React.FC<YoutubeWidescreenSceneProps> = ({
     },
   );
 
-  const heroPush = interpolate(
-    frame,
-    [0, Math.max(30, sceneDurationFrames)],
-    [1.0, 1.055],
-    { extrapolateLeft: "clamp", extrapolateRight: "clamp" },
-  );
+  const heroPush =
+    interpolate(
+      frame,
+      [0, Math.max(Math.round(fps), sceneDurationFrames)],
+      [1.0, 1.055],
+      { extrapolateLeft: "clamp", extrapolateRight: "clamp" },
+    ) *
+    impactScale *
+    microPulse.scale;
 
   const heroAnnotation = resolveHeroCutoutAnnotation(
     scene,
@@ -220,11 +237,12 @@ const YoutubeStandardWidescreenScene: React.FC<YoutubeWidescreenSceneProps> = ({
         sceneStartFrame,
         sceneDurationFrames,
         0.52,
-        Math.round(0.6 * fps),
+        undefined,
+        fps,
       ),
     [scene.highlightPhrase, scene.strikeWord, sceneWords, sceneStartFrame, sceneDurationFrames, fps],
   );
-  const sweepLocalStart = Math.max(8, highlightSpan.startFrame - sceneStartFrame);
+  const sweepLocalStart = Math.max(Math.round(0.26 * fps), highlightSpan.startFrame - sceneStartFrame);
   const sweepProgress = interpolate(
     frame,
     [sweepLocalStart, sweepLocalStart + Math.max(10, Math.round(0.45 * fps))],
@@ -238,7 +256,7 @@ const YoutubeStandardWidescreenScene: React.FC<YoutubeWidescreenSceneProps> = ({
 
   // Special widescreen cinema outro
   if (isOutro) {
-    const stampSettleStart = Math.max(6, Math.round(sceneDurationFrames * 0.18));
+    const stampSettleStart = Math.max(Math.round(0.2 * fps), Math.round(sceneDurationFrames * 0.18));
     const stampEnter = spring({
       frame: Math.max(0, frame - stampSettleStart),
       fps,
@@ -370,7 +388,7 @@ const YoutubeStandardWidescreenScene: React.FC<YoutubeWidescreenSceneProps> = ({
                   color: palette.gold,
                 }}
               >
-                {channelHandle || "@athar.doc"}
+                {dynamicChannelHandle || BRAND_CONFIG.channelHandle}
               </span>
             </div>
           </SafeZoneBox>
@@ -547,14 +565,25 @@ const YoutubeStandardWidescreenScene: React.FC<YoutubeWidescreenSceneProps> = ({
                 >
                   <div
                     style={{
+                      position: "relative",
+                      display: "inline-block",
+                      padding: "4px 14px",
                       fontFamily: ARABIC_FONT_FAMILIES.display,
-                      fontSize: 40,
+                      fontSize: isHook ? 46 : 40,
                       fontWeight: 700,
-                      color: palette.gold,
+                      color: isHook ? "#FFFFFF" : palette.gold,
                       lineHeight: 1.4,
                     }}
                   >
-                    {stripDiacritics(scene.hookHeadline)}
+                    {isHook ? (
+                      <BrushStrokeHighlight
+                        triggerFrame={Math.max(2, Math.round(0.065 * fps))}
+                        color={palette.crimson}
+                      />
+                    ) : null}
+                    <span style={{ position: "relative", zIndex: 2 }}>
+                      {stripDiacritics(scene.hookHeadline)}
+                    </span>
                   </div>
                 </div>
               ) : null}
@@ -563,14 +592,17 @@ const YoutubeStandardWidescreenScene: React.FC<YoutubeWidescreenSceneProps> = ({
                 <div
                   style={{
                     padding: "22px 26px",
-                    backgroundColor: palette.parchment,
-                    backgroundImage:
-                      "repeating-linear-gradient(0deg, rgba(20,20,20,0.05) 0px, rgba(20,20,20,0.05) 1px, transparent 1px, transparent 36px)",
-                    borderRadius: 6,
-                    border: `2.5px solid ${palette.ink}`,
-                    boxShadow: `0 18px 38px rgba(0,0,0,0.62), 8px 8px 0px ${palette.crimson}`,
+                    backgroundColor: "rgba(15, 14, 13, 0.95)",
+                    backgroundImage: [
+                      "radial-gradient(circle at 20% 18%, rgba(212, 175, 55, 0.14) 0%, rgba(15, 14, 13, 0) 62%)",
+                      "repeating-linear-gradient(0deg, rgba(243,239,230,0.035) 0px, rgba(243,239,230,0.035) 1px, transparent 1px, transparent 36px)",
+                    ].join(", "),
+                    borderRadius: 10,
+                    border: `1.5px solid rgba(212, 175, 55, 0.44)`,
+                    borderRight: `6px solid ${palette.crimson}`,
+                    boxShadow: `0 22px 46px rgba(0,0,0,0.78), 0 0 28px rgba(220, 38, 38, 0.14)`,
                     opacity: enter,
-                    translate: `0px ${((1 - enter) * 16).toFixed(1)}px`,
+                    transform: `translate3d(0px, ${((1 - enter) * 16).toFixed(1)}px, 0px) scale(${microPulse.scale.toFixed(4)})`,
                     display: "flex",
                     flexDirection: "column",
                     gap: 10,
@@ -579,20 +611,26 @@ const YoutubeStandardWidescreenScene: React.FC<YoutubeWidescreenSceneProps> = ({
                   {ensureArabicDisplayText(scene.bookTitle) ? (
                     <div
                       style={{
+                        position: "relative",
                         display: "inline-block",
                         alignSelf: "flex-start",
-                        padding: "4px 16px",
+                        padding: "4px 16px 8px",
                         borderRadius: 4,
                         background:
-                          "linear-gradient(95deg, rgba(234,179,8,0.42) 0%, rgba(245,196,81,0.75) 55%, rgba(201,154,46,0.44) 100%)",
-                        borderBottom: `3px solid ${palette.gold}`,
+                          "linear-gradient(95deg, rgba(220,38,38,0.28) 0%, rgba(212,175,55,0.34) 55%, rgba(220,38,38,0.22) 100%)",
                         fontFamily: ARABIC_FONT_FAMILIES.display,
                         fontSize: 34,
                         fontWeight: 700,
-                        color: palette.ink,
+                        color: "#FFFFFF",
                       }}
                     >
                       {ensureArabicDisplayText(scene.bookTitle)}
+                      <InkUnderline
+                        triggerSeconds={0.35}
+                        color={palette.gold}
+                        variant="single"
+                        style={{ position: "absolute", left: 0, bottom: -4, height: 10 }}
+                      />
                     </div>
                   ) : null}
 
@@ -602,7 +640,7 @@ const YoutubeStandardWidescreenScene: React.FC<YoutubeWidescreenSceneProps> = ({
                         fontFamily: ARABIC_FONT_FAMILIES.display,
                         fontSize: 34,
                         fontWeight: 700,
-                        color: palette.ink,
+                        color: palette.parchment,
                         lineHeight: 1.62,
                       }}
                     >
@@ -611,7 +649,7 @@ const YoutubeStandardWidescreenScene: React.FC<YoutubeWidescreenSceneProps> = ({
                         scene.highlightPhrase || scene.strikeWord,
                         sweepProgress,
                         palette.crimson,
-                        palette.ink,
+                        palette.parchment,
                       )}
                     </div>
                   ) : null}
@@ -622,7 +660,7 @@ const YoutubeStandardWidescreenScene: React.FC<YoutubeWidescreenSceneProps> = ({
                         fontFamily: ARABIC_FONT_FAMILIES.body,
                         fontSize: 24,
                         fontWeight: 700,
-                        color: "rgba(20,20,20,0.72)",
+                        color: palette.gold,
                       }}
                     >
                       {ensureArabicDisplayText(scene.bookSubtitle || scene.secondaryText)}
@@ -675,12 +713,13 @@ const YoutubeStandardWidescreenScene: React.FC<YoutubeWidescreenSceneProps> = ({
                           alignItems: "center",
                           gap: 14,
                           padding: "10px 18px",
-                          backgroundColor: "rgba(243, 239, 230, 0.94)",
-                          color: palette.ink,
-                          borderRadius: 6,
+                          backgroundColor: "rgba(16, 15, 13, 0.94)",
+                          color: palette.parchment,
+                          border: `1px solid rgba(212, 175, 55, 0.25)`,
+                          borderRadius: 8,
                           borderRight: `6px solid ${sIdx === 2 ? palette.crimson : palette.gold}`,
                           opacity: stepEnter,
-                          translate: `${((1 - stepEnter) * 32).toFixed(1)}px 0px`,
+                          transform: `translate3d(${((1 - stepEnter) * 32).toFixed(1)}px, 0px, 0px)`,
                         }}
                       >
                         <span
@@ -688,8 +727,9 @@ const YoutubeStandardWidescreenScene: React.FC<YoutubeWidescreenSceneProps> = ({
                             minWidth: 34,
                             height: 34,
                             borderRadius: "50%",
-                            backgroundColor: palette.ink,
-                            color: palette.gold,
+                            backgroundColor: sIdx === 2 ? palette.crimson : "rgba(212, 175, 55, 0.22)",
+                            border: `1px solid ${palette.gold}`,
+                            color: palette.parchment,
                             display: "flex",
                             alignItems: "center",
                             justifyContent: "center",
@@ -811,24 +851,16 @@ const YoutubeStandardWidescreenScene: React.FC<YoutubeWidescreenSceneProps> = ({
                   maxWidth: 660,
                   minHeight: 540,
                   padding: "30px 32px",
-                  backgroundColor:
-                    archetype === "book-card" ||
-                    archetype === "BookCardScene" ||
-                    archetype === "author-quote" ||
-                    archetype === "AuthorQuoteScene" ||
-                    archetype === "real-world-card" ||
-                    archetype === "RealWorldCardScene"
-                      ? "rgba(243, 239, 230, 0.95)"
-                      : "rgba(20, 19, 17, 0.88)",
-                  borderRadius: 8,
-                  border: `2.5px solid rgba(201, 154, 46, 0.62)`,
-                  boxShadow: "0 28px 64px rgba(0,0,0,0.82), 10px 10px 0px rgba(185, 28, 28, 0.45)",
+                  backgroundColor: "rgba(15, 14, 13, 0.94)",
+                  borderRadius: 12,
+                  border: `2px solid rgba(212, 175, 55, 0.52)`,
+                  boxShadow: "0 30px 68px rgba(0,0,0,0.86), 0 0 32px rgba(220, 38, 38, 0.16)",
                   display: "flex",
                   flexDirection: "column",
                   alignItems: "center",
                   justifyContent: "center",
                   gap: 16,
-                  rotate: `${(-1.2 + (1 - enter) * -2).toFixed(2)}deg`,
+                  transform: `perspective(1200px) rotateY(${(-2.0 + Math.cos((frame / Math.max(1, fps)) * 0.5) * 1.4).toFixed(2)}deg) rotate(${(-1.2 + (1 - enter) * -2).toFixed(2)}deg)`,
                   opacity: Math.min(1, enter * 1.35),
                 }}
               >
@@ -836,28 +868,28 @@ const YoutubeStandardWidescreenScene: React.FC<YoutubeWidescreenSceneProps> = ({
                   width={136}
                   height={34}
                   rotate={-14}
-                  delayFrames={1}
+                  delayFrames={Math.round(0.04 * fps)}
                   style={{ top: -17, left: -18 }}
                 />
                 <KraftPaperTape
                   width={128}
                   height={34}
                   rotate={15}
-                  delayFrames={3}
+                  delayFrames={Math.round(0.1 * fps)}
                   style={{ top: -16, right: -16 }}
                 />
 
                 {scene.stampText ? (
                   <InkStampBadge
                     text={stripDiacritics(scene.stampText)}
-                    triggerFrame={Math.min(10, Math.round(sceneDurationFrames * 0.16))}
+                    triggerFrame={Math.min(Math.round(0.32 * fps), Math.round(sceneDurationFrames * 0.16))}
                     rotate={-6}
                     fontSize={28}
                     style={{ position: "absolute", top: 24, right: -18, zIndex: 30 }}
                   />
                 ) : null}
 
-                <div style={{ scale: `${heroPush.toFixed(4)}`, position: "relative" }}>
+                <div style={{ transform: `scale(${heroPush.toFixed(4)})`, position: "relative" }}>
                   {archetype === "book-card" || archetype === "BookCardScene" ? (
                     <BookCoverFrame
                       bookCoverSrc={resolvedAssets.bookCoverPath}
@@ -896,7 +928,7 @@ const YoutubeStandardWidescreenScene: React.FC<YoutubeWidescreenSceneProps> = ({
                     <PaperCutout
                       src={resolvedAssets.secondaryCutout}
                       sceneDurationFrames={sceneDurationFrames}
-                      delayFrames={4}
+                      delayFrames={Math.round(0.13 * fps)}
                       rotation={3}
                       maxWidth={190}
                       maxHeight={190}

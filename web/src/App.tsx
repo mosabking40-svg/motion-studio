@@ -2,25 +2,27 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import type { Session } from "@supabase/supabase-js";
 import {
   AlertTriangle,
-  Brain,
+  BarChart3,
   FolderOpen,
   Loader2,
-  PlusCircle,
   Settings,
+  Zap,
 } from "lucide-react";
-import { ChannelPlaybookView } from "./components/ChannelPlaybookView";
-import { CreateEpisodeForm } from "./components/CreateEpisodeForm";
+import { AnalyticsAndPlaybookView } from "./components/AnalyticsAndPlaybookView";
+import { CommandCenterHome } from "./components/CommandCenterHome";
 import { EpisodeFolderWorkspace } from "./components/EpisodeFolderWorkspace";
 import { FactoryLibraryView } from "./components/FactoryLibraryView";
 import { LoginScreen } from "./components/LoginScreen";
-import { SettingsDrawer } from "./components/SettingsDrawer";
+import { SettingsView } from "./components/SettingsView";
 import { buildEpisodeSlug, formatNetworkErrorAr } from "./lib/arabic";
 import {
   computeNextFileNumber,
   deriveBookFolderInfo,
   formatDossierBadge,
+  getDefaultStudioSettings,
   insertEpisodeWithGrowthFallback,
   loadChannelPlaybookSafe,
+  loadStudioSettingsSafe,
   resolveFileNumber,
 } from "./lib/factory";
 import {
@@ -37,16 +39,18 @@ import type {
   EpisodeStatus,
   ExploitMode,
   GitHubSettings,
+  JuryDecision,
   Platform,
   ProductionMode,
   PublishKit,
   ScriptJson,
+  StudioSettings,
   ThemeSelection,
   ToneIntensity,
   WorkflowMode,
 } from "./types";
 
-type TopView = "library" | "create" | "playbook" | "workspace";
+type TopView = "home" | "archive" | "analytics" | "settings" | "workspace";
 
 export const App: React.FC = () => {
   const [session, setSession] = useState<Session | null>(null);
@@ -55,18 +59,21 @@ export const App: React.FC = () => {
   const [githubSettings, setGithubSettings] = useState<GitHubSettings>(() =>
     loadGitHubSettings(),
   );
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [studioSettings, setStudioSettings] = useState<StudioSettings>(() =>
+    getDefaultStudioSettings(),
+  );
 
   const [episodes, setEpisodes] = useState<Episode[]>([]);
   const [playbook, setPlaybook] = useState<ChannelPlaybook | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [topView, setTopView] = useState<TopView>("library");
+  const [topView, setTopView] = useState<TopView>("home");
 
   const [busy, setBusy] = useState(false);
+  const [autopilotBusy, setAutopilotBusy] = useState(false);
+  const [autopilotStageText, setAutopilotStageText] = useState<string | null>(null);
   const [extractingShorts, setExtractingShorts] = useState(false);
   const [cloningWinner, setCloningWinner] = useState(false);
   const [exploitingMode, setExploitingMode] = useState<ExploitMode | null>(null);
-  const [createInitialMode, setCreateInitialMode] = useState<ProductionMode>("standard_30s");
   const [bannerNotice, setBannerNotice] = useState<string | null>(null);
   const [bannerError, setBannerError] = useState<string | null>(null);
 
@@ -91,12 +98,12 @@ export const App: React.FC = () => {
   const fetchEpisodes = useCallback(async () => {
     if (!supabase || !session) return;
     try {
-      const { data, error } = await supabase
-        .from("episodes")
-        .select("*")
-        .order("created_at", { ascending: false })
-        .limit(25);
+      const [{ data, error }, loadedStudio] = await Promise.all([
+        supabase.from("episodes").select("*").order("created_at", { ascending: false }).limit(50),
+        loadStudioSettingsSafe(supabase),
+      ]);
 
+      setStudioSettings(loadedStudio);
       if (error) {
         setBannerError(formatNetworkErrorAr(error, "تعذر جلب الحلقات."));
         return;
@@ -128,7 +135,6 @@ export const App: React.FC = () => {
     );
   }, [episodes, activeEpisode]);
 
-  // Auto-poll Supabase every 4 seconds while any drafting/rendering episode is active
   const hasInProgress = useMemo(() => {
     if (activeEpisode && (activeEpisode.status === "drafting" || activeEpisode.status === "rendering")) {
       return true;
@@ -181,6 +187,184 @@ export const App: React.FC = () => {
   const githubReady = isGitHubConfigured(githubSettings);
   const actionsUrl = getActionsUrl(githubSettings);
 
+  const handleRunAutopilot = async () => {
+    if (!supabase) return;
+    setBannerError(null);
+    setBannerNotice(null);
+    setAutopilotBusy(true);
+    setAutopilotStageText("جاري قراءة الدستور واختيار القانون الأنسب...");
+
+    try {
+      const coveredTitles = episodes.map((item) => item.title || item.user_prompt).filter(Boolean);
+      const res = await fetch("/api/autopilot/produce", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          studioSettings,
+          episodes: episodes.slice(0, 30),
+          playbook,
+          coveredTitles,
+        }),
+      });
+
+      const json = (await res.json()) as {
+        ok?: boolean;
+        fallbackToActions?: boolean;
+        plan?: {
+          platform: Platform;
+          production_mode: ProductionMode;
+          target_duration_sec: number;
+          seamless_loop: boolean;
+          tone_intensity: ToneIntensity;
+          theme: ThemeSelection;
+          source_episode_id?: string;
+          book_title_ar?: string;
+          prompt: string;
+          strategy_reason_ar?: string;
+        };
+        draft?: {
+          slug: string;
+          platform: Platform;
+          theme: ThemeSelection;
+          target_duration_sec: number;
+          production_mode: ProductionMode;
+          seamless_loop: boolean;
+          tone_intensity: ToneIntensity;
+          file_number?: number | null;
+          source_episode_id?: string | null;
+          book_slug: string;
+          user_prompt: string;
+          status: EpisodeStatus;
+          title: string;
+          cover_headline: string;
+          caption: string;
+          pinned_comment: string;
+          publish_kit: PublishKit;
+          episode_dna: Episode["episode_dna"];
+          jury_decision: JuryDecision;
+          auto_generated: boolean;
+          script_json: ScriptJson;
+        };
+        jury_decision?: JuryDecision;
+        error?: string;
+      };
+
+      if (res.ok && json.ok && json.draft) {
+        const d = json.draft;
+        const shouldAutoRender = Boolean(studioSettings.autopilot_auto_render && githubReady);
+        setAutopilotStageText(
+          shouldAutoRender
+            ? "اجتمعت لجنة المحللين — جاري الإرسال للرندر السحابي..."
+            : "اجتمعت لجنة المحللين — جاري حفظ المسودة...",
+        );
+
+        const inserted = await insertEpisodeWithGrowthFallback(
+          supabase,
+          {
+            slug: d.slug,
+            platform: d.platform,
+            target_duration_sec: d.target_duration_sec,
+            user_prompt: d.user_prompt,
+            status: shouldAutoRender ? "rendering" : "script_ready",
+            title: d.title,
+            cover_headline: d.cover_headline,
+            caption: d.caption,
+            pinned_comment: d.pinned_comment,
+            script_json: d.script_json,
+          },
+          {
+            theme: d.theme === "auto" ? null : d.theme,
+            book_slug: d.book_slug,
+            publish_kit: d.publish_kit,
+            episode_dna: d.episode_dna,
+            file_number: d.file_number ?? computeNextFileNumber(episodes),
+            production_mode: d.production_mode,
+            seamless_loop: d.seamless_loop,
+            tone_intensity: d.tone_intensity,
+            source_episode_id: d.source_episode_id || null,
+            jury_decision: d.jury_decision,
+            auto_generated: true,
+          },
+        );
+
+        setEpisodes((prev) => [inserted, ...prev]);
+
+        if (shouldAutoRender) {
+          await triggerAtharWorkflow(githubSettings, inserted.id, "render_existing_script");
+          setBannerNotice(
+            `⚡ أطلق الطيار الآلي الحلقة «${d.title}» (اختارت لجنة المحللين غلاف ${d.jury_decision.winning_cover_variant} بثقة ${d.jury_decision.confidence_score}%) وبدأ الرندر السحابي!`,
+          );
+        } else {
+          setSelectedId(inserted.id);
+          setTopView("workspace");
+          setBannerNotice(
+            `تم تجهيز المسودة «${d.title}» وقرار لجنة المحللين (ثقة ${d.jury_decision.confidence_score}%) ✓`,
+          );
+        }
+        return;
+      }
+
+      // Clean Cloud Actions fallback if GEMINI_API_KEY is not configured in Cloudflare Pages
+      if (!githubReady) {
+        setTopView("settings");
+        throw new Error("أضف رمز GITHUB_PAT في الإعدادات لتشغيل الطيار الآلي عبر المحرك السحابي.");
+      }
+
+      const p = json.plan;
+      const targetPlatform: Platform = p?.platform || "tiktok";
+      const targetPm: ProductionMode = p?.production_mode || "standard_30s";
+      const targetDur = Number(p?.target_duration_sec || 28);
+      const targetSlug = buildEpisodeSlug(targetPlatform);
+      const nextNum = computeNextFileNumber(episodes);
+      const wfMode: WorkflowMode = studioSettings.autopilot_auto_render
+        ? "full_auto"
+        : "generate_script_only";
+
+      setAutopilotStageText("جاري إرسال الطيار الآلي ولجنة المحللين إلى GitHub Actions...");
+      const placeholder = await insertEpisodeWithGrowthFallback(
+        supabase,
+        {
+          slug: targetSlug,
+          platform: targetPlatform,
+          target_duration_sec: targetDur,
+          user_prompt: p?.prompt || "autopilot",
+          status: studioSettings.autopilot_auto_render ? "rendering" : "drafting",
+          script_json: {
+            slug: targetSlug,
+            platform: targetPlatform,
+            channel_handle: studioSettings.channel_handle,
+            auto_generated: true,
+            production_mode: targetPm,
+            seamless_loop: Boolean(p?.seamless_loop),
+            tone_intensity: p?.tone_intensity || "sharp",
+            file_number: nextNum,
+            ...(p?.source_episode_id ? { source_episode_id: p.source_episode_id } : {}),
+            scenes: [],
+          },
+        },
+        {
+          file_number: nextNum,
+          production_mode: targetPm,
+          seamless_loop: Boolean(p?.seamless_loop),
+          tone_intensity: p?.tone_intensity || "sharp",
+          source_episode_id: p?.source_episode_id || null,
+          auto_generated: true,
+        },
+      );
+
+      setEpisodes((prev) => [placeholder, ...prev]);
+      await triggerAtharWorkflow(githubSettings, placeholder.id, wfMode);
+      setBannerNotice(
+        "⚡ تم إطلاق الطيار الآلي في السحابة — يقوم الآن بكتابة السكربت وتشغيل لجنة المحللين والرندر تلقائياً.",
+      );
+    } catch (err) {
+      setBannerError(formatNetworkErrorAr(err, "تعذر تشغيل الطيار الآلي."));
+    } finally {
+      setAutopilotBusy(false);
+      setAutopilotStageText(null);
+    }
+  };
+
   const handleCreateEpisode = async (payload: {
     platform: Platform;
     theme: ThemeSelection;
@@ -197,7 +381,7 @@ export const App: React.FC = () => {
     setBannerError(null);
     setBannerNotice(null);
     if (!githubReady) {
-      setSettingsOpen(true);
+      setTopView("settings");
       setBannerError("يرجى حفظ رمز GITHUB_PAT في الإعدادات أولاً قبل التشغيل.");
       return;
     }
@@ -219,10 +403,13 @@ export const App: React.FC = () => {
         payload.platform !== "youtube" &&
         (resolvedPm === "loop_shock_15s" || Boolean(payload.seamlessLoop));
       const resolvedTone: ToneIntensity =
-        payload.toneIntensity || (payload.platform === "tiktok" ? "sharp" : "balanced");
+        payload.toneIntensity ||
+        studioSettings.analytics_config?.preferred_tone ||
+        (payload.platform === "tiktok" ? "sharp" : "balanced");
 
       const scriptSkeleton: ScriptJson = {
         slug,
+        channel_handle: studioSettings.channel_handle,
         themeMode: payload.theme === "auto" ? "auto" : "manual",
         ...(payload.theme !== "auto" ? { theme: payload.theme } : {}),
         production_mode: resolvedPm,
@@ -250,6 +437,7 @@ export const App: React.FC = () => {
           seamless_loop: resolvedLoop,
           tone_intensity: resolvedTone,
           ...(payload.cliffhangerRefFile ? { cliffhanger_ref_file: payload.cliffhangerRefFile } : {}),
+          auto_generated: false,
         },
       );
       setEpisodes((prev) => [newEp, ...prev]);
@@ -318,7 +506,7 @@ export const App: React.FC = () => {
     if (!supabase) return;
     setBannerError(null);
     if (!githubReady) {
-      setSettingsOpen(true);
+      setTopView("settings");
       setBannerError("يرجى حفظ رمز GITHUB_PAT في الإعدادات أولاً.");
       return;
     }
@@ -359,7 +547,7 @@ export const App: React.FC = () => {
     setBannerError(null);
     setBannerNotice(null);
     if (!githubReady) {
-      setSettingsOpen(true);
+      setTopView("settings");
       return;
     }
     setBusy(true);
@@ -404,14 +592,15 @@ export const App: React.FC = () => {
         script_json: ScriptJson;
       };
 
-      // Try direct Cloudflare Pages Function first if GEMINI_API_KEY is configured on edge runtime
       let edgeShorts: ExtractedShortPayload[] | null = null;
-
       try {
         const edgeRes = await fetch("/api/extract-shorts", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ episode: youtubeEp }),
+          body: JSON.stringify({
+            episode: youtubeEp,
+            channelHandle: studioSettings.channel_handle,
+          }),
         });
         if (edgeRes.ok) {
           const edgeJson = (await edgeRes.json()) as {
@@ -423,7 +612,7 @@ export const App: React.FC = () => {
           }
         }
       } catch {
-        // Ignore network/404 in dev preview and route cleanly to GitHub Actions workflow
+        // fallback cleanly
       }
 
       if (edgeShorts && edgeShorts.length > 0) {
@@ -451,14 +640,13 @@ export const App: React.FC = () => {
           setSelectedId((created[0] as Episode).id);
           setTopView("workspace");
         }
-        setBannerNotice("تم استخراج 3 مقاطع تيك توك/شورتس جاهزة للمراجعة والاعتماد ✓");
+        setBannerNotice("تم استخراج 3 مقاطع تيك توك/شورتس جاهزة للمراجعة ✓");
         return;
       }
 
-      // Standard GitHub Actions backend workflow using repository GEMINI_API_KEY secret
       if (!githubReady) {
-        setSettingsOpen(true);
-        setBannerError("يرجى حفظ رمز GITHUB_PAT في الإعدادات أولاً لاستخراج المقاطع سحابياً.");
+        setTopView("settings");
+        setBannerError("يرجى حفظ رمز GITHUB_PAT في الإعدادات أولاً.");
         return;
       }
 
@@ -475,6 +663,7 @@ export const App: React.FC = () => {
           title: `مقطع #${idx} — جاري الاستخراج...`,
           script_json: {
             slug: shortSlug,
+            channel_handle: studioSettings.channel_handle,
             theme: inheritedTheme,
             parentEpisodeId: youtubeEp.id,
             extractIndex: idx,
@@ -489,27 +678,15 @@ export const App: React.FC = () => {
         .select("*");
 
       if (draftErr || !insertedDrafts || insertedDrafts.length === 0) {
-        throw draftErr || new Error("تعذر إنشاء مسودات المقاطع القصيرة في Supabase");
+        throw draftErr || new Error("تعذر إنشاء مسودات المقاطع القصيرة");
       }
 
       const createdRows = insertedDrafts as Episode[];
       const childIds = createdRows.map((row) => row.id);
       setEpisodes((prev) => [...createdRows, ...prev]);
 
-      try {
-        await triggerAtharWorkflow(githubSettings, youtubeEp.id, "extract_shorts", childIds);
-        setBannerNotice(
-          "تم بدء استخراج 3 مقاطع قصيرة عبر المخرج السحابي — ستظهر في شريط الحلقات خلال ثوانٍ للمراجعة والرندر ✓",
-        );
-      } catch (ghErr) {
-        const msg = formatNetworkErrorAr(ghErr, "فشل تشغيل مهمة استخراج المقاطع");
-        await supabase
-          .from("episodes")
-          .update({ status: "failed", error_log: msg })
-          .in("id", childIds);
-        await fetchEpisodes();
-        throw new Error(msg);
-      }
+      await triggerAtharWorkflow(githubSettings, youtubeEp.id, "extract_shorts", childIds);
+      setBannerNotice("تم بدء استخراج 3 مقاطع قصيرة عبر المخرج السحابي ✓");
     } catch (err) {
       setBannerError(formatNetworkErrorAr(err, "تعذر استخراج المقاطع القصيرة."));
     } finally {
@@ -529,7 +706,7 @@ export const App: React.FC = () => {
       setEpisodes((prev) => prev.filter((item) => item.id !== id));
       if (selectedId === id) {
         setSelectedId(null);
-        setTopView("library");
+        setTopView("archive");
       }
     } catch (err) {
       setBannerError(formatNetworkErrorAr(err, "تعذر حذف الحلقة."));
@@ -557,7 +734,7 @@ export const App: React.FC = () => {
   const handleRenderWithMedia = async (episodeId: string, nextScript: ScriptJson) => {
     if (!supabase) return;
     if (!githubReady) {
-      setSettingsOpen(true);
+      setTopView("settings");
       setBannerError("يرجى حفظ رمز GITHUB_PAT في الإعدادات أولاً.");
       return;
     }
@@ -587,7 +764,7 @@ export const App: React.FC = () => {
     extraParam?: string,
   ) => {
     if (!githubReady) {
-      setSettingsOpen(true);
+      setTopView("settings");
       throw new Error("يرجى حفظ رمز GITHUB_PAT في الإعدادات أولاً.");
     }
     await triggerAtharWorkflow(
@@ -610,6 +787,7 @@ export const App: React.FC = () => {
           episode: ep,
           playbook,
           coveredTitles,
+          channelHandle: studioSettings.channel_handle,
         }),
       });
       if (res.ok) {
@@ -629,9 +807,7 @@ export const App: React.FC = () => {
       }
 
       await handleTriggerForensicWorkflow("clone_winner", ep);
-      setBannerNotice(
-        "تم إرسال طلب استنساخ وصفة النجاح عبر المحرك السحابي — أعد التحديث خلال ثوانٍ لعرض الأفكار.",
-      );
+      setBannerNotice("تم إرسال طلب استنساخ وصفة النجاح عبر المحرك السحابي ✓");
       return null;
     } catch (err) {
       setBannerError(formatNetworkErrorAr(err, "تعذر توليد أفكار مستنسخة."));
@@ -672,6 +848,7 @@ export const App: React.FC = () => {
           nextFileNumber,
           playbook,
           coveredTitles,
+          channelHandle: studioSettings.channel_handle,
         }),
       });
 
@@ -710,7 +887,7 @@ export const App: React.FC = () => {
               platform: d.platform,
               target_duration_sec: d.target_duration_sec,
               user_prompt: d.user_prompt,
-              status: "script_ready",
+              status: d.status,
               title: d.title,
               cover_headline: d.cover_headline,
               caption: d.caption,
@@ -733,20 +910,14 @@ export const App: React.FC = () => {
           setEpisodes((prev) => [insertedEp, ...prev]);
           setSelectedId(insertedEp.id);
           setTopView("workspace");
-          const label =
-            mode === "promote_youtube"
-              ? "ترقية إلى حلقة يوتيوب 5 دقائق ✓"
-              : mode === "part2"
-                ? "الجزء الثاني المرتبط تسلسلياً ✓"
-                : "نسخة إعادة التدوير بزاوية أشرس ✓";
-          setBannerNotice(`تم توليد مسودة: ${label}`);
+          setBannerNotice("تم توليد مسودة استثمار الفائز ✓");
           return;
         }
       }
 
       if (!githubReady) {
-        setSettingsOpen(true);
-        throw new Error("يرجى حفظ رمز GITHUB_PAT في الإعدادات أولاً لتوليد مسودة الاستنزاف.");
+        setTopView("settings");
+        throw new Error("يرجى حفظ رمز GITHUB_PAT في الإعدادات أولاً.");
       }
 
       const isPromote = mode === "promote_youtube";
@@ -783,6 +954,7 @@ export const App: React.FC = () => {
           status: "drafting",
           script_json: {
             slug: placeholderSlug,
+            channel_handle: studioSettings.channel_handle,
             platform: targetPlatform,
             production_mode: targetPm,
             seamless_loop: targetLoop,
@@ -809,9 +981,9 @@ export const App: React.FC = () => {
       await triggerAtharWorkflow(githubSettings, winnerEp.id, "exploit_winner", [
         `${mode}:${placeholderEp.id}`,
       ]);
-      setBannerNotice("تم إرسال سلاح استنزاف الفائز للمحرك السحابي — جاري تجهيز المسودة تلقائياً.");
+      setBannerNotice("تم إرسال استثمار الفائز للمحرك السحابي ✓");
     } catch (err) {
-      setBannerError(formatNetworkErrorAr(err, "تعذّر تشغيل سلاح استنزاف الفائز."));
+      setBannerError(formatNetworkErrorAr(err, "تعذّر تشغيل استثمار الفائز."));
     } finally {
       setExploitingMode(null);
     }
@@ -820,18 +992,24 @@ export const App: React.FC = () => {
   const handleSignOut = async () => {
     if (!supabase) return;
     await supabase.auth.signOut();
-    setSettingsOpen(false);
   };
+
+  const navItems: Array<{ id: Exclude<TopView, "workspace">; label: string; icon: React.ReactNode; alert?: boolean }> = [
+    { id: "home", label: "غرفة القيادة", icon: <Zap className="w-4 h-4" /> },
+    { id: "archive", label: `المجلدات والأرشيف (${episodes.length})`, icon: <FolderOpen className="w-4 h-4" /> },
+    { id: "analytics", label: "التحليلات ودستور القناة", icon: <BarChart3 className="w-4 h-4" /> },
+    { id: "settings", label: githubReady ? "الإعدادات" : "أضف PAT", icon: <Settings className="w-4 h-4" />, alert: !githubReady },
+  ];
 
   return (
     <div className="min-h-screen bg-[#0A0A0A] text-[#F3EFE6] pb-16">
-      {/* Top Studio Header */}
+      {/* Clean 4-View Studio OS Top Navigation */}
       <header className="sticky top-0 z-30 bg-[#0A0A0A]/90 backdrop-blur-md border-b border-[#C99A2E]/25">
         <div className="max-w-6xl mx-auto px-4 h-16 flex items-center justify-between gap-2 sm:gap-3">
           <button
             type="button"
             onClick={() => {
-              setTopView("library");
+              setTopView("home");
               setSelectedId(null);
             }}
             className="flex items-center gap-3 cursor-pointer"
@@ -841,71 +1019,37 @@ export const App: React.FC = () => {
             </span>
             <span className="hidden md:inline-block h-5 w-px bg-[#C99A2E]/35" />
             <span className="hidden md:inline-block text-xs text-[#C99A2E] font-semibold">
-              مصنع المحتوى الذكي
+              Autonomous Studio OS
             </span>
           </button>
 
           <div className="flex items-center gap-1.5 sm:gap-2 overflow-x-auto">
-            <button
-              type="button"
-              onClick={() => {
-                setTopView("library");
-                setSelectedId(null);
-              }}
-              className={`h-9 sm:h-10 px-3 rounded-xl border text-xs font-bold flex items-center gap-1.5 shrink-0 cursor-pointer ${
-                topView === "library" || topView === "workspace"
-                  ? "bg-[#C99A2E]/20 border-[#C99A2E] text-[#C99A2E]"
-                  : "bg-[#141311] border-white/10 text-[#F3EFE6]/85"
-              }`}
-            >
-              <FolderOpen className="w-4 h-4" />
-              <span className="hidden sm:inline">المجلدات ({episodes.length})</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setTopView("playbook");
-                setSelectedId(null);
-              }}
-              className={`h-9 sm:h-10 px-3 rounded-xl border text-xs font-bold flex items-center gap-1.5 shrink-0 cursor-pointer ${
-                topView === "playbook"
-                  ? "bg-[#C99A2E]/20 border-[#C99A2E] text-[#C99A2E]"
-                  : "bg-[#141311] border-white/10 text-[#F3EFE6]/85"
-              }`}
-            >
-              <Brain className="w-4 h-4 text-[#C99A2E]" />
-              <span className="hidden sm:inline">ذاكرة التعلّم</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setCreateInitialMode("standard_30s");
-                setTopView("create");
-                setSelectedId(null);
-              }}
-              className="h-9 sm:h-10 px-3.5 rounded-xl bg-[#C99A2E] text-[#0A0A0A] font-extrabold text-xs sm:text-sm flex items-center gap-1.5 shrink-0 cursor-pointer"
-            >
-              <PlusCircle className="w-4 h-4" />
-              <span>حلقة جديدة</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setSettingsOpen(true)}
-              className={`h-9 sm:h-10 px-3 rounded-xl border text-xs font-semibold flex items-center gap-1.5 shrink-0 cursor-pointer ${
-                githubReady
-                  ? "bg-[#141311] border-[#C99A2E]/35 text-[#F3EFE6]"
-                  : "bg-[#B91C1C]/20 border-[#B91C1C] text-red-200 animate-pulse"
-              }`}
-              aria-label="إعدادات GitHub"
-            >
-              <Settings className="w-4 h-4 text-[#C99A2E]" />
-              <span className="hidden lg:inline">
-                {githubReady ? "الإعدادات" : "أضف PAT"}
-              </span>
-            </button>
+            {navItems.map((nav) => {
+              const isActive =
+                topView === nav.id || (nav.id === "archive" && topView === "workspace");
+              return (
+                <button
+                  key={nav.id}
+                  type="button"
+                  onClick={() => {
+                    setTopView(nav.id);
+                    setSelectedId(null);
+                  }}
+                  className={`h-9 sm:h-10 px-3 rounded-xl border text-xs font-bold flex items-center gap-1.5 shrink-0 cursor-pointer transition ${
+                    nav.alert && !isActive
+                      ? "bg-[#B91C1C]/20 border-[#B91C1C] text-red-200 animate-pulse"
+                      : isActive
+                        ? "bg-[#C99A2E]/20 border-[#C99A2E] text-[#C99A2E]"
+                        : "bg-[#141311] border-white/10 text-[#F3EFE6]/85 hover:border-[#C99A2E]/45"
+                  }`}
+                >
+                  {nav.icon}
+                  <span className={nav.id === "home" ? "inline" : "hidden sm:inline"}>
+                    {nav.label}
+                  </span>
+                </button>
+              );
+            })}
           </div>
         </div>
       </header>
@@ -937,28 +1081,44 @@ export const App: React.FC = () => {
           </div>
         ) : null}
 
-        {topView === "create" ? (
-          <CreateEpisodeForm
-            submitting={busy}
-            githubReady={githubReady}
-            initialProductionMode={createInitialMode}
-            priorEpisodes={episodes}
-            onOpenSettings={() => setSettingsOpen(true)}
-            onSubmit={handleCreateEpisode}
+        {topView === "archive" ? (
+          <FactoryLibraryView
+            episodes={episodes}
+            onSelectEpisode={(ep) => {
+              deriveBookFolderInfo(ep);
+              setSelectedId(ep.id);
+              setTopView("workspace");
+            }}
+            onDeleteEpisode={(id, e) => void handleDeleteEpisode(id, e)}
+            onCreateNew={() => setTopView("home")}
+            onCreateLoopShock={() => setTopView("home")}
           />
-        ) : topView === "playbook" ? (
-          <ChannelPlaybookView
+        ) : topView === "analytics" ? (
+          <AnalyticsAndPlaybookView
+            episodes={episodes}
             playbook={playbook}
+            studioSettings={studioSettings}
+            onRefreshEpisodes={fetchEpisodes}
             onSelectEpisode={(id) => {
               setSelectedId(id);
               setTopView("workspace");
             }}
+          />
+        ) : topView === "settings" ? (
+          <SettingsView
+            githubSettings={githubSettings}
+            studioSettings={studioSettings}
+            userEmail={session.user.email}
+            onSaveGitHub={setGithubSettings}
+            onSaveStudio={setStudioSettings}
+            onSignOut={() => void handleSignOut()}
           />
         ) : topView === "workspace" && activeEpisode ? (
           <EpisodeFolderWorkspace
             episode={activeEpisode}
             allEpisodes={episodes}
             playbook={playbook}
+            channelHandle={studioSettings.channel_handle}
             actionsUrl={actionsUrl}
             busy={busy}
             extractingShorts={extractingShorts}
@@ -966,7 +1126,7 @@ export const App: React.FC = () => {
             exploitingMode={exploitingMode}
             childShorts={activeEpisodeChildShorts}
             onBackToLibrary={() => {
-              setTopView("library");
+              setTopView("archive");
               setSelectedId(null);
             }}
             onRefresh={fetchEpisodes}
@@ -990,34 +1150,25 @@ export const App: React.FC = () => {
             onExploitWinner={handleExploitWinner}
           />
         ) : (
-          <FactoryLibraryView
+          <CommandCenterHome
             episodes={episodes}
+            playbook={playbook}
+            studioSettings={studioSettings}
+            githubReady={githubReady}
+            autopilotBusy={autopilotBusy}
+            autopilotStageText={autopilotStageText}
+            customSubmitting={busy}
+            onRunAutopilot={handleRunAutopilot}
+            onSubmitCustomEpisode={handleCreateEpisode}
             onSelectEpisode={(ep) => {
-              deriveBookFolderInfo(ep);
               setSelectedId(ep.id);
               setTopView("workspace");
             }}
-            onDeleteEpisode={(id, e) => void handleDeleteEpisode(id, e)}
-            onCreateNew={() => {
-              setCreateInitialMode("standard_30s");
-              setTopView("create");
-            }}
-            onCreateLoopShock={() => {
-              setCreateInitialMode("loop_shock_15s");
-              setTopView("create");
-            }}
+            onOpenArchive={() => setTopView("archive")}
+            onOpenSettings={() => setTopView("settings")}
           />
         )}
       </main>
-
-      <SettingsDrawer
-        open={settingsOpen}
-        settings={githubSettings}
-        userEmail={session.user.email}
-        onClose={() => setSettingsOpen(false)}
-        onSave={setGithubSettings}
-        onSignOut={() => void handleSignOut()}
-      />
     </div>
   );
 };

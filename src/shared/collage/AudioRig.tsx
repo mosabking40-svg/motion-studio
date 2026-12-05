@@ -4,7 +4,8 @@ import { useAudioData, visualizeAudio } from "@remotion/media-utils";
 import type { MediaUtilsAudioData } from "@remotion/media-utils";
 import { Sequence, getStaticFiles, interpolate, staticFile, useCurrentFrame, useVideoConfig } from "remotion";
 import { findPhraseFrameSpan } from "./ArabicKineticText";
-import type { SfxCueName, VideoSceneSpec, VideoTimings } from "./types";
+import { resolveSceneTransitionKind } from "./SceneTransitions";
+import type { SfxCueName, TransitionKind, VideoSceneSpec, VideoTimings } from "./types";
 
 const resolveMediaSrc = (src: string): string => {
   if (
@@ -51,9 +52,10 @@ const buildSmoothedRmsTable = (
   audioData: MediaUtilsAudioData | null,
   totalFrames: number,
   fps: number,
-  windowSize = 18,
+  windowSize?: number,
 ): Float32Array | null => {
   if (!audioData || totalFrames <= 0) return null;
+  const resolvedWindow = windowSize ?? Math.max(6, Math.round(0.6 * fps));
   const stride = Math.max(2, Math.round(fps / 15));
   const raw = new Float32Array(totalFrames);
 
@@ -68,10 +70,10 @@ const buildSmoothedRmsTable = (
     raw[f] = raw[lo] + (raw[hi] - raw[lo]) * t;
   }
 
-  if (windowSize <= 1) return raw;
+  if (resolvedWindow <= 1) return raw;
 
-  const backRadius = Math.floor((windowSize - 1) / 2);
-  const fwdRadius = windowSize - 1 - backRadius;
+  const backRadius = Math.floor((resolvedWindow - 1) / 2);
+  const fwdRadius = resolvedWindow - 1 - backRadius;
   const smoothed = new Float32Array(totalFrames);
   const prefix = new Float32Array(totalFrames + 1);
   for (let f = 0; f < totalFrames; f++) {
@@ -121,26 +123,59 @@ const MUSIC_BED_IDLE_MAX = 0.20;
 const MUSIC_BED_DUCKED_MIN = 0.085;
 
 const SAFE_SFX_FALLBACK: Partial<Record<SfxCueName, SfxCueName>> = {
-  "paper-slide": "page-flip",
-  "marker-swipe": "pen-scratch",
-  "stat-tick": "clock-tick",
+  "paper-slide": "dossier_flip",
+  "marker-swipe": "brush_slash",
+  "stat-tick": "stat_tick",
+  "pen-scratch": "ink_scratch",
+  "paper-tear": "paper_rip",
+  "page-flip": "dossier_flip",
+  "whoosh-soft": "whip_whoosh",
+  "chime-gold": "chime_revelation",
+  "bass-boom": "bass_impact",
+  "riser": "riser_tension",
+};
+
+const TRANSITION_SFX_MAP: Record<TransitionKind, SfxCueName> = {
+  whip_pan: "whip_whoosh",
+  light_leak: "light_flare",
+  paper_rip: "paper_rip",
+  punch_zoom: "punch_thud",
+};
+
+const findAvailableAudioFile = (
+  files: ReturnType<typeof getStaticFiles>,
+  cue: SfxCueName,
+): string | null => {
+  const wavTarget = `sfx/${cue}.wav`;
+  if (files.some((f) => f.name.replace(/^\/+/, "") === wavTarget && f.sizeInBytes > 256)) {
+    return wavTarget;
+  }
+  const mp3Target = `sfx/${cue}.mp3`;
+  if (files.some((f) => f.name.replace(/^\/+/, "") === mp3Target && f.sizeInBytes > 256)) {
+    return mp3Target;
+  }
+  return null;
 };
 
 const resolveSfxCueSrc = (cue: SfxCueName): string => {
   if (typeof document !== "undefined") {
     const files = getStaticFiles();
     if (files.length > 0) {
-      const target = `sfx/${cue}.mp3`;
-      if (files.some((f) => f.name.replace(/^\/+/, "") === target && f.sizeInBytes > 256)) {
-        return staticFile(target);
+      const direct = findAvailableAudioFile(files, cue);
+      if (direct) {
+        return staticFile(direct);
       }
       const fb = SAFE_SFX_FALLBACK[cue];
       if (fb) {
-        return staticFile(`sfx/${fb}.mp3`);
+        const fallbackHit = findAvailableAudioFile(files, fb);
+        if (fallbackHit) {
+          return staticFile(fallbackHit);
+        }
+        return staticFile(`sfx/${fb}.wav`);
       }
     }
   }
-  return staticFile(`sfx/${cue}.mp3`);
+  return staticFile(cue.includes("_") ? `sfx/${cue}.wav` : `sfx/${cue}.mp3`);
 };
 
 const resolveMusicBedSrc = (): string => {
@@ -169,11 +204,13 @@ const SfxTrigger: React.FC<{
   from: number;
   durationFrames?: number;
   volume?: number;
-}> = ({ cue, from, durationFrames = 54, volume = MICRO_SFX_MID_VOL }) => {
+}> = ({ cue, from, durationFrames, volume = MICRO_SFX_MID_VOL }) => {
+  const { fps } = useVideoConfig();
   const clampedVol = Math.min(SFX_VOLUME_CAP, Math.max(0, volume));
   const cueSrc = useMemo(() => resolveSfxCueSrc(cue), [cue]);
+  const resolvedDuration = durationFrames ?? Math.max(18, Math.round(1.6 * fps));
   return (
-    <Sequence from={Math.max(0, from)} durationInFrames={durationFrames} name={`SFX-${cue}`}>
+    <Sequence from={Math.max(0, from)} durationInFrames={resolvedDuration} name={`SFX-${cue}`}>
       <Audio src={cueSrc} volume={clampedVol} />
     </Sequence>
   );
@@ -200,11 +237,20 @@ export const AudioRig: React.FC<AudioRigProps> = ({
   const musicBedSrc = useMemo(() => resolveMusicBedSrc(), []);
   const audioData = useAudioData(resolvedVoice);
 
-  // Smooth RMS speech loudness over an 18-frame centered moving average
+  // Smooth RMS speech loudness over a ~0.6s centered moving average
   const smoothedRmsTable = useMemo(
-    () => buildSmoothedRmsTable(audioData, durationInFrames, fps, 18),
+    () => buildSmoothedRmsTable(audioData, durationInFrames, fps, Math.max(6, Math.round(0.6 * fps))),
     [audioData, durationInFrames, fps],
   );
+
+  const sceneTransitions = useMemo(() => {
+    const list: TransitionKind[] = [];
+    for (let i = 0; i < scenes.length; i++) {
+      const prev = i > 0 ? list[i - 1] : null;
+      list.push(resolveSceneTransitionKind(scenes[i], i, prev));
+    }
+    return list;
+  }, [scenes]);
   const speechActivity =
     smoothedRmsTable && frame >= 0 && frame < smoothedRmsTable.length
       ? smoothedRmsTable[frame]
@@ -231,11 +277,11 @@ export const AudioRig: React.FC<AudioRigProps> = ({
   const outroAudioFade =
     outroFadeFrames > 0
       ? interpolate(
-          frame,
-          [Math.max(0, durationInFrames - outroFadeFrames), durationInFrames],
-          [1, 0],
-          { extrapolateLeft: "clamp", extrapolateRight: "clamp" },
-        )
+        frame,
+        [Math.max(0, durationInFrames - outroFadeFrames), durationInFrames],
+        [1, 0],
+        { extrapolateLeft: "clamp", extrapolateRight: "clamp" },
+      )
       : 1;
   const musicBedVolume =
     (MUSIC_BED_IDLE_MAX - isSpeakingFactor * (MUSIC_BED_IDLE_MAX - MUSIC_BED_DUCKED_MIN)) *
@@ -262,14 +308,14 @@ export const AudioRig: React.FC<AudioRigProps> = ({
       ) : null}
 
       {/* Pavlovian 0.40s Signature Stamp at frame 0 + subtle opening sub-bass impact */}
-      <Sequence durationInFrames={Math.max(13, Math.round(0.45 * fps))} name="Pavlovian-Athar-Stamp">
+      <Sequence from={0} durationInFrames={Math.max(13, Math.round(0.45 * fps))} name="Pavlovian-Athar-Stamp">
         <Audio src={staticFile("sfx/athar_stamp.wav")} volume={ATHAR_STAMP_VOLUME} />
       </Sequence>
 
       <SfxTrigger
-        cue="bass-boom"
+        cue="bass_impact"
         from={0}
-        durationFrames={Math.max(30, Math.round(1.6 * fps))}
+        durationFrames={Math.max(24, Math.round(1.6 * fps))}
         volume={BASS_BOOM_VOLUME}
       />
 
@@ -279,6 +325,8 @@ export const AudioRig: React.FC<AudioRigProps> = ({
         const sceneDuration = timing ? timing.durationFrames : Math.round(8 * fps);
         const isFirst = idx === 0;
         const isFinal = idx === scenes.length - 1;
+        const transitionKind = sceneTransitions[idx] ?? "whip_pan";
+        const transitionSfx = TRANSITION_SFX_MAP[transitionKind];
         const hasChapterBumper =
           isLandscape &&
           idx > 0 &&
@@ -292,17 +340,20 @@ export const AudioRig: React.FC<AudioRigProps> = ({
         const archetype = scene.archetype ?? scene.type;
         const sceneWords = timings.words.filter((w) => w.sceneId === scene.id);
 
-        // Enforce psychoacoustic discipline: bass-boom ONLY at 0.0s hook & final revelation
+        // Enforce psychoacoustic discipline: bass impact ONLY at 0.0s hook & final revelation
         let resolvedSceneCue = scene.sfxCue;
-        if (isFirst && resolvedSceneCue === "bass-boom") {
+        if (isFirst && (resolvedSceneCue === "bass-boom" || resolvedSceneCue === "bass_impact")) {
           resolvedSceneCue = undefined; // Already triggered at exact frame 0
-        } else if (!isFinal && resolvedSceneCue === "bass-boom") {
-          resolvedSceneCue = "chime-gold";
+        } else if (!isFinal && (resolvedSceneCue === "bass-boom" || resolvedSceneCue === "bass_impact")) {
+          resolvedSceneCue = "chime_revelation";
         }
-        const sceneCueVol = resolvedSceneCue === "bass-boom" ? BASS_BOOM_VOLUME : MICRO_SFX_MAX_VOL;
+        const sceneCueVol =
+          resolvedSceneCue === "bass-boom" || resolvedSceneCue === "bass_impact"
+            ? BASS_BOOM_VOLUME
+            : MICRO_SFX_MAX_VOL;
         const tpl = (scene.template || "").trim().toLowerCase();
 
-        // Synchronized low-volume micro-SFX (-18dB to -22dB: 0.08..0.125)
+        // Synchronized low-volume micro-SFX (-18dB to -22dB: 0.08..0.125) scaled by actual fps
         const microBeatCues: Array<{ key: string; cue: SfxCueName; from: number; vol: number; dur?: number }> = [];
         if (scene.microBeats && scene.microBeats.length > 0) {
           scene.microBeats.forEach((beat, bIdx) => {
@@ -319,17 +370,10 @@ export const AudioRig: React.FC<AudioRigProps> = ({
               dur: Math.max(10, Math.round(0.45 * fps)),
             });
           });
-        } else if (archetype === "hook-card" || archetype === "HookCardScene") {
+        } else if (isFirst || archetype === "hook-card" || archetype === "HookCardScene" || tpl === "hook_impact") {
           microBeatCues.push(
-            { key: "hook-whoosh", cue: "whoosh-soft", from: startFrame + 1, vol: MICRO_SFX_MID_VOL, dur: 15 },
-            { key: "hook-snap", cue: "paper-tear", from: startFrame + 2, vol: MICRO_SFX_MAX_VOL, dur: 14 },
-            {
-              key: "hook-slash",
-              cue: "marker-swipe",
-              from: startFrame + 4,
-              vol: MICRO_SFX_MID_VOL,
-              dur: 12,
-            },
+            { key: "hook-whoosh", cue: "whip_whoosh", from: startFrame + 1, vol: MICRO_SFX_MID_VOL, dur: Math.max(8, Math.round(0.42 * fps)) },
+            { key: "hook-brush-slash", cue: "brush_slash", from: startFrame + Math.max(2, Math.round(0.08 * fps)), vol: MICRO_SFX_MAX_VOL, dur: Math.max(10, Math.round(0.48 * fps)) },
           );
         } else if (archetype === "twist-card" || archetype === "TwistCardScene") {
           const strikeSpan = findPhraseFrameSpan(
@@ -338,44 +382,46 @@ export const AudioRig: React.FC<AudioRigProps> = ({
             startFrame,
             sceneDuration,
             0.32,
-            14,
+            undefined,
+            fps,
           );
           microBeatCues.push(
-            { key: "twist-slide", cue: "paper-slide", from: startFrame + 2, vol: MICRO_SFX_MID_VOL, dur: 14 },
+            { key: "twist-slide", cue: "dossier_flip", from: startFrame + Math.max(1, Math.round(0.07 * fps)), vol: MICRO_SFX_MID_VOL, dur: Math.max(8, Math.round(0.45 * fps)) },
             {
               key: "twist-slash",
-              cue: "marker-swipe",
-              from: Math.max(startFrame + 8, strikeSpan.startFrame),
+              cue: "brush_slash",
+              from: Math.max(startFrame + Math.round(0.24 * fps), strikeSpan.startFrame),
               vol: MICRO_SFX_MID_VOL,
-              dur: 12,
+              dur: Math.max(8, Math.round(0.42 * fps)),
             },
           );
-        } else if (archetype === "book-card" || archetype === "BookCardScene") {
+        } else if (archetype === "book-card" || archetype === "BookCardScene" || tpl === "book_reveal") {
           const titleSpan = findPhraseFrameSpan(
             scene.bookTitle || scene.displayText,
             sceneWords,
             startFrame,
             sceneDuration,
             0.45,
-            Math.round(0.45 * fps),
+            undefined,
+            fps,
           );
           microBeatCues.push(
-            { key: "book-slide", cue: "page-flip", from: startFrame + 2, vol: MICRO_SFX_MID_VOL, dur: 16 },
+            { key: "book-slide", cue: "dossier_flip", from: startFrame + Math.max(1, Math.round(0.07 * fps)), vol: MICRO_SFX_MID_VOL, dur: Math.max(10, Math.round(0.5 * fps)) },
             {
               key: "book-stamp",
               cue: "camera-click",
-              from: startFrame + Math.min(10, Math.round(sceneDuration * 0.16)),
+              from: startFrame + Math.min(Math.round(0.32 * fps), Math.round(sceneDuration * 0.16)),
               vol: MICRO_SFX_MAX_VOL,
-              dur: 12,
+              dur: Math.max(8, Math.round(0.35 * fps)),
             },
           );
           if (!hasAnnotations) {
             microBeatCues.push({
               key: "book-ink",
-              cue: "marker-swipe",
-              from: Math.max(startFrame + 10, titleSpan.startFrame),
+              cue: "highlighter_sweep",
+              from: Math.max(startFrame + Math.round(0.3 * fps), titleSpan.startFrame),
               vol: MICRO_SFX_LOW_VOL,
-              dur: 10,
+              dur: Math.max(8, Math.round(0.42 * fps)),
             });
           }
         } else if (archetype === "author-quote" || archetype === "AuthorQuoteScene") {
@@ -385,22 +431,23 @@ export const AudioRig: React.FC<AudioRigProps> = ({
             startFrame,
             sceneDuration,
             0.66,
-            Math.round(0.65 * fps),
+            undefined,
+            fps,
           );
           microBeatCues.push(
             {
               key: "author-ink",
-              cue: "pen-scratch",
-              from: startFrame + 8,
+              cue: "ink_scratch",
+              from: startFrame + Math.round(0.26 * fps),
               vol: MICRO_SFX_LOW_VOL,
-              dur: 10,
+              dur: Math.max(8, Math.round(0.36 * fps)),
             },
             {
               key: "quote-highlight",
-              cue: "marker-swipe",
-              from: Math.max(startFrame + 16, phraseSpan.startFrame),
+              cue: "highlighter_sweep",
+              from: Math.max(startFrame + Math.round(0.5 * fps), phraseSpan.startFrame),
               vol: MICRO_SFX_MID_VOL,
-              dur: 12,
+              dur: Math.max(8, Math.round(0.44 * fps)),
             },
           );
         } else if (archetype === "real-world-card" || archetype === "RealWorldCardScene") {
@@ -410,7 +457,8 @@ export const AudioRig: React.FC<AudioRigProps> = ({
             startFrame,
             sceneDuration,
             0.05,
-            12,
+            undefined,
+            fps,
           );
           const finalClauseWords = scene.displayText
             .split(/[،؛]/)
@@ -427,23 +475,24 @@ export const AudioRig: React.FC<AudioRigProps> = ({
             startFrame,
             sceneDuration,
             0.58,
-            Math.round(0.5 * fps),
+            undefined,
+            fps,
           );
           microBeatCues.push(
-            { key: "field-flip", cue: "paper-slide", from: startFrame + 1, vol: MICRO_SFX_MID_VOL, dur: 14 },
+            { key: "field-flip", cue: "dossier_flip", from: startFrame + 1, vol: MICRO_SFX_MID_VOL, dur: Math.max(8, Math.round(0.45 * fps)) },
             {
               key: "field-stamp",
               cue: "camera-click",
-              from: startFrame + Math.max(2, Math.min(10, stampSpan.startFrame - startFrame)),
+              from: startFrame + Math.max(2, Math.min(Math.round(0.34 * fps), stampSpan.startFrame - startFrame)),
               vol: MICRO_SFX_MAX_VOL,
-              dur: 12,
+              dur: Math.max(8, Math.round(0.36 * fps)),
             },
             {
               key: "field-pin",
-              cue: "marker-swipe",
-              from: Math.max(startFrame + 14, pinSpan.startFrame),
+              cue: "ink_scratch",
+              from: Math.max(startFrame + Math.round(0.45 * fps), pinSpan.startFrame),
               vol: MICRO_SFX_LOW_VOL,
-              dur: 10,
+              dur: Math.max(8, Math.round(0.36 * fps)),
             },
           );
         } else if (archetype === "signature-outro" || archetype === "SignatureOutroScene") {
@@ -453,24 +502,25 @@ export const AudioRig: React.FC<AudioRigProps> = ({
             startFrame,
             sceneDuration,
             0.45,
-            Math.round(0.65 * fps),
+            undefined,
+            fps,
           );
-          const brushStart = Math.max(startFrame + 6, brushSpan.startFrame);
-          const stampSettle = startFrame + Math.max(6, Math.round(sceneDuration * 0.18));
+          const brushStart = Math.max(startFrame + Math.round(0.2 * fps), brushSpan.startFrame);
+          const stampSettle = startFrame + Math.max(Math.round(0.2 * fps), Math.round(sceneDuration * 0.18));
           microBeatCues.push(
             {
               key: "outro-brush",
-              cue: "marker-swipe",
+              cue: "brush_slash",
               from: brushStart,
               vol: MICRO_SFX_MID_VOL,
-              dur: 14,
+              dur: Math.max(10, Math.round(0.48 * fps)),
             },
             {
               key: "outro-stamp",
-              cue: "camera-click",
+              cue: "chime_revelation",
               from: stampSettle,
               vol: MICRO_SFX_MAX_VOL,
-              dur: 12,
+              dur: Math.max(12, Math.round(0.75 * fps)),
             },
           );
         }
@@ -482,22 +532,22 @@ export const AudioRig: React.FC<AudioRigProps> = ({
           scene.kineticAccent?.type === "counter"
         ) {
           const rollStart = startFrame + Math.round(sceneDuration * 0.14);
-          [0, 6, 13].forEach((tickOff, tIdx) => {
+          [0, 0.2, 0.43].forEach((tickSec, tIdx) => {
             microBeatCues.push({
               key: `stat-tick-${tIdx}`,
-              cue: "stat-tick",
-              from: rollStart + tickOff,
+              cue: "stat_tick",
+              from: rollStart + Math.round(tickSec * fps),
               vol: tIdx === 2 ? MICRO_SFX_MID_VOL : MICRO_SFX_LOW_VOL,
-              dur: 8,
+              dur: Math.max(6, Math.round(0.25 * fps)),
             });
           });
         }
 
-        // Subtle highlighter swipe synced to red-highlighted key phrase when not already queued
+        // Highlighter swipe synced to red-highlighted key phrase when not already queued
         const redPhrase = scene.highlightPhrase || scene.highlightWords?.[0];
         if (
-          (tpl === "peak_quote" || redPhrase) &&
-          !microBeatCues.some((mb) => mb.cue === "marker-swipe")
+          (tpl === "peak_quote" || tpl === "pause_dossier" || redPhrase) &&
+          !microBeatCues.some((mb) => mb.cue === "highlighter_sweep" || mb.cue === "brush_slash" || mb.cue === "marker-swipe")
         ) {
           const hlSpan = findPhraseFrameSpan(
             redPhrase || scene.displayText.split(/\s+/).slice(0, 3).join(" "),
@@ -505,24 +555,43 @@ export const AudioRig: React.FC<AudioRigProps> = ({
             startFrame,
             sceneDuration,
             0.4,
-            12,
+            undefined,
+            fps,
           );
           microBeatCues.push({
             key: "red-hl-swipe",
-            cue: "marker-swipe",
-            from: Math.max(startFrame + 4, hlSpan.startFrame),
+            cue: tpl === "pause_dossier" ? "highlighter_sweep" : "brush_slash",
+            from: Math.max(startFrame + Math.round(0.14 * fps), hlSpan.startFrame),
             vol: MICRO_SFX_LOW_VOL,
-            dur: 11,
+            dur: Math.max(8, Math.round(0.42 * fps)),
           });
+        }
+
+        // 1.8s visual micro-pulse audio accent on longer scenes (> 2.2s)
+        const pulseFrameOffset = Math.round(1.8 * fps);
+        if (sceneDuration > Math.round(2.2 * fps)) {
+          const pulseAbs = startFrame + pulseFrameOffset;
+          const nearbyExists = microBeatCues.some(
+            (mb) => Math.abs(mb.from - pulseAbs) < Math.round(0.45 * fps),
+          );
+          if (!nearbyExists) {
+            microBeatCues.push({
+              key: "micro-pulse-beat",
+              cue: idx % 2 === 0 ? "ink_scratch" : "punch_thud",
+              from: pulseAbs,
+              vol: 0.068,
+              dur: Math.max(8, Math.round(0.32 * fps)),
+            });
+          }
         }
 
         return (
           <React.Fragment key={scene.id}>
             {idx > 0 ? (
               <SfxTrigger
-                cue="paper-slide"
-                from={Math.max(0, startFrame - Math.round(0.12 * fps))}
-                durationFrames={Math.max(10, Math.round(0.34 * fps))}
+                cue={transitionSfx}
+                from={Math.max(0, startFrame - Math.round(0.06 * fps))}
+                durationFrames={Math.max(10, Math.round(0.38 * fps))}
                 volume={MICRO_SFX_MID_VOL}
               />
             ) : null}
@@ -530,14 +599,14 @@ export const AudioRig: React.FC<AudioRigProps> = ({
             {hasChapterBumper ? (
               <>
                 <SfxTrigger
-                  cue="whoosh-soft"
+                  cue="whip_whoosh"
                   from={startFrame}
                   durationFrames={Math.max(12, Math.round(0.55 * fps))}
                   volume={MICRO_SFX_LOW_VOL}
                 />
                 <SfxTrigger
-                  cue="chime-gold"
-                  from={startFrame + 2}
+                  cue="chime_revelation"
+                  from={startFrame + Math.max(1, Math.round(0.07 * fps))}
                   durationFrames={Math.max(18, Math.round(0.9 * fps))}
                   volume={MICRO_SFX_MID_VOL}
                 />
@@ -555,9 +624,9 @@ export const AudioRig: React.FC<AudioRigProps> = ({
 
             {hasAnnotations ? (
               <SfxTrigger
-                cue="pen-scratch"
+                cue="ink_scratch"
                 from={startFrame + firstAnnotationOffset}
-                durationFrames={Math.max(8, Math.round(0.25 * fps))}
+                durationFrames={Math.max(8, Math.round(0.28 * fps))}
                 volume={MICRO_SFX_LOW_VOL}
               />
             ) : null}

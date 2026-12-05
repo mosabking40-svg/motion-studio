@@ -21,7 +21,7 @@ export interface ProgressWhisperBarProps {
 export const ProgressWhisperBar: React.FC<ProgressWhisperBarProps> = ({
   sceneTimings,
   totalScenes,
-  outroTailFrames = 27,
+  outroTailFrames,
   scenes,
 }) => {
   const frame = useCurrentFrame();
@@ -29,8 +29,9 @@ export const ProgressWhisperBar: React.FC<ProgressWhisperBarProps> = ({
   const isLandscape = width > height;
   const { tiktokSafeZone } = BRAND_CONFIG;
   const theme = useTheme();
+  const resolvedOutroTail = outroTailFrames ?? Math.round(0.9 * fps);
 
-  const activeEndFrame = Math.max(1, durationInFrames - Math.max(0, outroTailFrames));
+  const activeEndFrame = Math.max(1, durationInFrames - Math.max(0, resolvedOutroTail));
   const progressPct = interpolate(frame, [0, activeEndFrame], [0, 100], {
     extrapolateLeft: "clamp",
     extrapolateRight: "clamp",

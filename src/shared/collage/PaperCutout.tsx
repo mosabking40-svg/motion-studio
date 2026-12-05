@@ -1,6 +1,6 @@
 import React, { useId, useState } from "react";
 import { interpolate, spring, useCurrentFrame, useVideoConfig } from "remotion";
-import { BRAND_CONFIG } from "../../config/brand";
+import { getStopMotionStep } from "../../config/brand";
 import { ARABIC_FONT_FAMILIES } from "./ArabicKineticText";
 import { RoughAnnotation } from "./RoughAnnotation";
 import { SafeImg, resolvePublicStaticFile } from "./SafeImg";
@@ -120,83 +120,167 @@ export const resolveAssetSrc = (src: string): string => {
   return resolvePublicStaticFile(src) ?? "";
 };
 
-export const FallbackMotifSvg: React.FC<{ motif?: string }> = ({ motif = "bust" }) => {
+export const FallbackMotifSvg: React.FC<{ motif?: string; accentLabel?: string }> = ({
+  motif = "bust",
+  accentLabel,
+}) => {
+  const frame = useCurrentFrame();
+  const { fps } = useVideoConfig();
   const palette = useTheme();
   const key = motif.toLowerCase();
+  const t = frame / Math.max(1, fps);
+  const pulseR = 166 + Math.sin(t * 2.2) * 8;
+  const inkSweep = Math.min(1, frame / Math.max(6, Math.round(0.55 * fps)));
 
-  if (key.includes("compass")) {
+  const renderGlyph = () => {
+    if (key.includes("compass")) {
+      return (
+        <svg viewBox="0 0 400 400" width="76%" height="76%">
+          <circle cx="200" cy="200" r="168" fill={palette.ink} stroke={palette.gold} strokeWidth="9" />
+          <circle cx="200" cy="200" r="138" fill="none" stroke={palette.parchment} strokeWidth="2.5" strokeDasharray="10 6" />
+          <polygon points="200,48 222,200 200,352 178,200" fill={palette.crimson} />
+          <polygon points="48,200 200,222 352,200 200,178" fill={palette.gold} />
+          <circle cx="200" cy="200" r="22" fill={palette.parchment} stroke={palette.ink} strokeWidth="5" />
+        </svg>
+      );
+    }
+
+    if (key.includes("watch") || key.includes("clock") || key.includes("time")) {
+      return (
+        <svg viewBox="0 0 400 440" width="76%" height="76%">
+          <circle cx="200" cy="78" r="26" fill="none" stroke={palette.gold} strokeWidth="10" />
+          <rect x="184" y="96" width="32" height="30" fill={palette.gold} />
+          <circle cx="200" cy="260" r="144" fill={palette.ink} stroke={palette.gold} strokeWidth="11" />
+          <circle cx="200" cy="260" r="122" fill="rgba(243,239,230,0.08)" stroke={palette.parchment} strokeWidth="3.5" />
+          <line x1="200" y1="260" x2="200" y2="164" stroke={palette.parchment} strokeWidth="8" strokeLinecap="round" />
+          <line x1="200" y1="260" x2="274" y2="294" stroke={palette.crimson} strokeWidth="7" strokeLinecap="round" />
+          <circle cx="200" cy="260" r="11" fill={palette.crimson} />
+        </svg>
+      );
+    }
+
+    if (key.includes("scale") || key.includes("balance")) {
+      return (
+        <svg viewBox="0 0 400 400" width="76%" height="76%">
+          <line x1="200" y1="64" x2="200" y2="338" stroke={palette.gold} strokeWidth="10" />
+          <rect x="130" y="335" width="140" height="20" rx="4" fill={palette.gold} />
+          <line x1="72" y1="122" x2="328" y2="102" stroke={palette.parchment} strokeWidth="8" />
+          <path d="M72 122 L42 220 L102 220 Z" fill="none" stroke={palette.parchment} strokeWidth="4" />
+          <path d="M42 220 Q72 250 102 220 Z" fill={palette.crimson} />
+          <path d="M328 102 L298 200 L358 200 Z" fill="none" stroke={palette.parchment} strokeWidth="4" />
+          <path d="M298 200 Q328 230 358 200 Z" fill={palette.gold} />
+        </svg>
+      );
+    }
+
+    if (key.includes("book")) {
+      return (
+        <svg viewBox="0 0 360 480" width="74%" height="74%">
+          <rect x="44" y="34" width="272" height="412" rx="10" fill="#1C1A17" stroke={palette.gold} strokeWidth="8" />
+          <rect x="64" y="54" width="232" height="372" rx="4" fill="none" stroke={palette.gold} strokeWidth="2.5" opacity="0.7" />
+          <line x1="76" y1="36" x2="76" y2="444" stroke={palette.gold} strokeWidth="4" opacity="0.55" />
+          <circle cx="192" cy="210" r="64" fill="none" stroke={palette.gold} strokeWidth="4" />
+          <ellipse cx="192" cy="210" rx="88" ry="28" fill="none" stroke={palette.parchment} strokeWidth="2.5" transform="rotate(-32 192 210)" />
+          <ellipse cx="192" cy="210" rx="88" ry="28" fill="none" stroke={palette.parchment} strokeWidth="2.5" transform="rotate(32 192 210)" />
+          <circle cx="192" cy="210" r="10" fill={palette.crimson} />
+        </svg>
+      );
+    }
+
+    if (key.includes("mirror") || key.includes("eye") || key.includes("brain") || key.includes("mind")) {
+      return (
+        <svg viewBox="0 0 400 400" width="76%" height="76%">
+          <ellipse cx="200" cy="200" rx="145" ry="96" fill="none" stroke={palette.parchment} strokeWidth="7" opacity="0.92" />
+          <circle cx="200" cy="200" r="58" fill="rgba(185,28,28,0.22)" stroke={palette.crimson} strokeWidth="7" />
+          <circle cx="200" cy="200" r="22" fill={palette.gold} />
+          <path d="M55 200 Q200 74 345 200" fill="none" stroke={palette.crimson} strokeWidth="5" strokeDasharray="10 7" />
+        </svg>
+      );
+    }
+
     return (
-      <svg viewBox="0 0 400 400" width="100%" height="100%">
-        <circle cx="200" cy="200" r="172" fill={palette.ink} stroke={palette.gold} strokeWidth="10" />
-        <circle cx="200" cy="200" r="144" fill="none" stroke={palette.parchment} strokeWidth="3" strokeDasharray="10 6" />
-        <polygon points="200,45 222,200 200,355 178,200" fill={palette.crimson} />
-        <polygon points="45,200 200,222 355,200 200,178" fill={palette.gold} />
-        <circle cx="200" cy="200" r="24" fill={palette.parchment} stroke={palette.ink} strokeWidth="5" />
+      <svg viewBox="0 0 400 400" width="74%" height="74%">
+        <circle cx="200" cy="146" r="56" fill="rgba(243,239,230,0.08)" stroke={palette.parchment} strokeWidth="6" />
+        <path d="M108 328 C116 246 154 218 200 218 C246 218 284 246 292 328" fill="rgba(243,239,230,0.06)" stroke={palette.gold} strokeWidth="6" strokeLinecap="round" />
+        <path d="M134 114 Q200 72 266 114" fill="none" stroke={palette.crimson} strokeWidth="5" strokeLinecap="round" />
       </svg>
     );
-  }
-
-  if (key.includes("watch") || key.includes("clock") || key.includes("time")) {
-    return (
-      <svg viewBox="0 0 400 440" width="100%" height="100%">
-        <circle cx="200" cy="78" r="26" fill="none" stroke={palette.gold} strokeWidth="10" />
-        <rect x="184" y="96" width="32" height="30" fill={palette.gold} />
-        <circle cx="200" cy="260" r="148" fill={palette.ink} stroke={palette.gold} strokeWidth="12" />
-        <circle cx="200" cy="260" r="126" fill={palette.parchment} stroke={palette.ink} strokeWidth="4" />
-        <line x1="200" y1="260" x2="200" y2="164" stroke={palette.ink} strokeWidth="8" strokeLinecap="round" />
-        <line x1="200" y1="260" x2="274" y2="294" stroke={palette.crimson} strokeWidth="6" strokeLinecap="round" />
-        <circle cx="200" cy="260" r="10" fill={palette.crimson} />
-      </svg>
-    );
-  }
-
-  if (key.includes("scale") || key.includes("balance")) {
-    return (
-      <svg viewBox="0 0 400 400" width="100%" height="100%">
-        <line x1="200" y1="60" x2="200" y2="340" stroke={palette.gold} strokeWidth="10" />
-        <rect x="130" y="335" width="140" height="22" rx="4" fill={palette.gold} />
-        <line x1="70" y1="120" x2="330" y2="100" stroke={palette.parchment} strokeWidth="8" />
-        <path d="M70 120 L40 220 L100 220 Z" fill="none" stroke={palette.parchment} strokeWidth="4" />
-        <path d="M40 220 Q70 250 100 220 Z" fill={palette.crimson} />
-        <path d="M330 100 L300 200 L360 200 Z" fill="none" stroke={palette.parchment} strokeWidth="4" />
-        <path d="M300 200 Q330 230 360 200 Z" fill={palette.gold} />
-      </svg>
-    );
-  }
-
-  if (key.includes("book")) {
-    return (
-      <svg viewBox="0 0 360 480" width="100%" height="100%">
-        <rect x="44" y="34" width="272" height="412" rx="10" fill="#1C1A17" stroke={palette.gold} strokeWidth="8" />
-        <rect x="64" y="54" width="232" height="372" rx="4" fill="none" stroke={palette.gold} strokeWidth="2.5" opacity="0.7" />
-        <line x1="76" y1="36" x2="76" y2="444" stroke={palette.gold} strokeWidth="4" opacity="0.55" />
-        <circle cx="192" cy="210" r="64" fill="none" stroke={palette.gold} strokeWidth="4" />
-        <ellipse cx="192" cy="210" rx="88" ry="28" fill="none" stroke={palette.parchment} strokeWidth="2.5" transform="rotate(-32 192 210)" />
-        <ellipse cx="192" cy="210" rx="88" ry="28" fill="none" stroke={palette.parchment} strokeWidth="2.5" transform="rotate(32 192 210)" />
-        <circle cx="192" cy="210" r="10" fill={palette.crimson} />
-      </svg>
-    );
-  }
+  };
 
   return (
-    <svg viewBox="0 0 400 480" width="100%" height="100%">
-      <defs>
-        <linearGradient id="engravingShade" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0%" stopColor={palette.parchment} />
-          <stop offset="55%" stopColor="#9E988D" />
-          <stop offset="100%" stopColor="#262421" />
-        </linearGradient>
-      </defs>
-      {/* Classical Dorian Fluted Column & Pedestal Silhouette (editorial archival non-cartoon fallback) */}
-      <rect x="82" y="54" width="236" height="32" rx="4" fill="url(#engravingShade)" stroke={palette.gold} strokeWidth="5" />
-      <rect x="104" y="86" width="192" height="22" rx="2" fill={palette.ink} stroke={palette.gold} strokeWidth="3" />
-      <rect x="122" y="108" width="156" height="284" fill="url(#engravingShade)" stroke={palette.ink} strokeWidth="6" />
-      <line x1="154" y1="116" x2="154" y2="384" stroke={palette.ink} strokeWidth="4" opacity="0.55" />
-      <line x1="200" y1="116" x2="200" y2="384" stroke={palette.ink} strokeWidth="4" opacity="0.55" />
-      <line x1="246" y1="116" x2="246" y2="384" stroke={palette.ink} strokeWidth="4" opacity="0.55" />
-      <rect x="96" y="392" width="208" height="26" rx="3" fill={palette.ink} stroke={palette.gold} strokeWidth="3.5" />
-      <rect x="68" y="418" width="264" height="30" rx="4" fill="url(#engravingShade)" stroke={palette.gold} strokeWidth="5" />
-    </svg>
+    <div
+      style={{
+        position: "relative",
+        width: "100%",
+        height: "100%",
+        minHeight: 240,
+        borderRadius: 16,
+        backgroundColor: "rgba(15, 14, 13, 0.92)",
+        backgroundImage: [
+          `radial-gradient(circle at 50% 44%, ${palette.spotlightPrimary} 0%, rgba(15,14,13,0) 68%)`,
+          "repeating-linear-gradient(0deg, rgba(243,239,230,0.03) 0px, rgba(243,239,230,0.03) 1px, transparent 1px, transparent 34px)",
+        ].join(", "),
+        border: `1.5px solid rgba(201, 154, 46, 0.36)`,
+        boxShadow: "0 20px 44px rgba(0,0,0,0.75)",
+        display: "flex",
+        flexDirection: "column",
+        alignItems: "center",
+        justifyContent: "center",
+        overflow: "hidden",
+      }}
+    >
+      {/* Animated Crimson Ink Framing Ring & Slash */}
+      <svg
+        viewBox="0 0 400 400"
+        style={{ position: "absolute", inset: 0, width: "100%", height: "100%", pointerEvents: "none" }}
+      >
+        <circle
+          cx="200"
+          cy="200"
+          r={pulseR}
+          fill="none"
+          stroke={palette.crimson}
+          strokeWidth="3.5"
+          strokeDasharray="1 1"
+          pathLength={1}
+          strokeDashoffset={1 - inkSweep}
+          opacity={0.72}
+        />
+        <path
+          d="M 48 342 Q 200 326 352 340"
+          fill="none"
+          stroke={palette.crimson}
+          strokeWidth="7"
+          strokeLinecap="round"
+          pathLength={1}
+          strokeDasharray="1 1"
+          strokeDashoffset={1 - inkSweep}
+          opacity={0.85}
+        />
+      </svg>
+
+      {renderGlyph()}
+
+      {accentLabel ? (
+        <div
+          dir="rtl"
+          lang="ar"
+          style={{
+            position: "relative",
+            zIndex: 2,
+            marginTop: 4,
+            padding: "4px 16px",
+            fontFamily: ARABIC_FONT_FAMILIES.display,
+            fontSize: 28,
+            fontWeight: 700,
+            color: palette.gold,
+            textAlign: "center",
+          }}
+        >
+          {accentLabel}
+        </div>
+      ) : null}
+    </div>
   );
 };
 
@@ -502,7 +586,7 @@ export const PaperCutout: React.FC<PaperCutoutProps> = ({
   const isDocumentaryPhoto =
     resolvedVariant === "documentary" && Boolean(src && resolvePublicStaticFile(src));
 
-  const step = BRAND_CONFIG.canvas.stopMotionStep;
+  const step = getStopMotionStep(fps);
   const steppedFrame = Math.floor(frame / step) * step;
 
   const entrance = spring({
@@ -524,8 +608,8 @@ export const PaperCutout: React.FC<PaperCutoutProps> = ({
   const animatedRotate = rotation + (1 - entrance) * (rotation >= 0 ? -6 : 6) + breathRot;
   const animatedY = (1 - entrance) * 42 + breathY;
 
-  // Continuous smooth Ken Burns motion (1.0 -> 1.12 + pan drift) inside documentary cutouts so screens stay dynamically alive
-  const kbSpan = Math.max(45, sceneDurationFrames);
+  // Continuous smooth Ken Burns motion (1.0 -> 1.11 + pan drift) inside documentary cutouts so screens stay dynamically alive
+  const kbSpan = Math.max(Math.round(1.5 * fps), sceneDurationFrames);
   const kenBurnsScale = interpolate(frame, [0, kbSpan], [1.0, 1.12], {
     extrapolateLeft: "clamp",
     extrapolateRight: "clamp",
@@ -605,14 +689,16 @@ export const PaperCutout: React.FC<PaperCutoutProps> = ({
           />
         ) : null}
 
-        {/* Torn parchment backing mat peeking slightly behind the photo */}
+        {/* Dark obsidian collector frame with subtle gold hairline & theme rim glow */}
         <div
           style={{
             position: "relative",
-            padding: 10,
-            backgroundColor: theme.parchment,
+            padding: 8,
+            backgroundColor: "rgba(17, 16, 14, 0.94)",
+            backgroundImage:
+              "linear-gradient(145deg, rgba(212, 175, 55, 0.16) 0%, rgba(17, 16, 14, 0.96) 52%, rgba(220, 38, 38, 0.14) 100%)",
             clipPath: TORN_CLIP_PATHS.deckle,
-            boxShadow: "0 18px 40px rgba(0,0,0,0.72)",
+            boxShadow: `0 22px 46px rgba(0,0,0,0.82), 0 0 26px ${theme.spotlightPrimary}`,
           }}
         >
           {/* Inner torn-edge photo viewport with Ken Burns + archival color grade */}
@@ -643,7 +729,7 @@ export const PaperCutout: React.FC<PaperCutoutProps> = ({
                 display: "block",
                 scale: `${kenBurnsScale.toFixed(4)}`,
                 translate: `${kenBurnsPanX.toFixed(1)}px ${kenBurnsPanY.toFixed(1)}px`,
-                filter: "contrast(1.18) saturate(0.32) brightness(0.92)",
+                filter: "contrast(1.12) saturate(0.55) brightness(0.95)",
                 ...imgStyle,
               }}
             />
@@ -687,8 +773,8 @@ export const PaperCutout: React.FC<PaperCutoutProps> = ({
               height={innerSpan * 4}
               color={annotation.color ?? theme.crimson}
               strokeWidth={annotation.strokeWidth ?? 7}
-              startFrame={annotation.startFrame ?? 12}
-              durationFrames={annotation.durationFrames ?? 14}
+              startFrame={annotation.startFrame ?? Math.round(0.38 * fps)}
+              durationFrames={annotation.durationFrames ?? Math.round(0.45 * fps)}
               seed={annotation.seed ?? 71}
               nonScalingStroke
             />
@@ -748,7 +834,7 @@ export const PaperCutout: React.FC<PaperCutoutProps> = ({
           height: isCoverFill ? "100%" : undefined,
           clipPath,
           filter: roughEdge ? `url(#torn-${filterId})` : undefined,
-          backgroundColor: paperBacking ? theme.parchment : "transparent",
+          backgroundColor: paperBacking ? "rgba(22, 20, 18, 0.92)" : "transparent",
           padding: paperBacking ? 14 : 0,
           boxSizing: "border-box",
           overflow: isCoverFill ? "hidden" : undefined,
@@ -818,8 +904,8 @@ export const PaperCutout: React.FC<PaperCutoutProps> = ({
               height={innerSpan * 4}
               color={annotation.color ?? theme.crimson}
               strokeWidth={annotation.strokeWidth ?? 7}
-              startFrame={annotation.startFrame ?? 12}
-              durationFrames={annotation.durationFrames ?? 14}
+              startFrame={annotation.startFrame ?? Math.round(0.38 * fps)}
+              durationFrames={annotation.durationFrames ?? Math.round(0.45 * fps)}
               seed={annotation.seed ?? 71}
               nonScalingStroke
             />

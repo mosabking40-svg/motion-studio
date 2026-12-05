@@ -34,6 +34,8 @@ create table if not exists public.episodes (
   tone_intensity text default 'sharp',
   cliffhanger_ref_file integer,
   source_episode_id uuid,
+  jury_decision jsonb,
+  auto_generated boolean default false,
   actual_duration_sec numeric,
   error_log text,
   created_at timestamptz not null default now()
@@ -56,6 +58,8 @@ alter table public.episodes add column if not exists seamless_loop boolean defau
 alter table public.episodes add column if not exists tone_intensity text default 'sharp';
 alter table public.episodes add column if not exists cliffhanger_ref_file integer;
 alter table public.episodes add column if not exists source_episode_id uuid;
+alter table public.episodes add column if not exists jury_decision jsonb;
+alter table public.episodes add column if not exists auto_generated boolean default false;
 
 create index if not exists idx_episodes_created_at
   on public.episodes (created_at desc);
@@ -123,3 +127,33 @@ create policy "Service role delete athar-outputs"
   for delete
   to service_role
   using (bucket_id = 'athar-outputs');
+
+-- 4. Studio Settings table (dynamic handle, autopilot preferences)
+create table if not exists public.studio_settings (
+  id text primary key default 'default',
+  channel_handle text not null default '@.athar953',
+  autopilot_auto_render boolean not null default true,
+  analytics_config jsonb not null default '{}'::jsonb,
+  updated_at timestamptz not null default now()
+);
+
+insert into public.studio_settings (id, channel_handle, autopilot_auto_render, analytics_config)
+values ('default', '@.athar953', true, '{"tone_intensity":"sharp","tone_rules":""}'::jsonb)
+on conflict (id) do nothing;
+
+alter table public.studio_settings enable row level security;
+
+drop policy if exists "Public read studio_settings" on public.studio_settings;
+create policy "Public read studio_settings"
+  on public.studio_settings
+  for select
+  to anon, authenticated
+  using (true);
+
+drop policy if exists "Authenticated full CRUD studio_settings" on public.studio_settings;
+create policy "Authenticated full CRUD studio_settings"
+  on public.studio_settings
+  for all
+  to authenticated
+  using (true)
+  with check (true);

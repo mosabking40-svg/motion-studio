@@ -1,9 +1,9 @@
 import React, { useMemo } from "react";
-import { CameraMotionBlur } from "@remotion/motion-blur";
 import { AbsoluteFill, Sequence, interpolate, spring, useCurrentFrame, useVideoConfig } from "remotion";
 import { createNoise2D } from "simplex-noise";
-import { BRAND_CONFIG } from "../../config/brand";
+import { getStopMotionStep } from "../../config/brand";
 import { RedThreadConnector } from "./RedThreadConnector";
+import { SceneTransitionOverlay, SceneTransitionWrapper, resolveSceneTransitionKind } from "./SceneTransitions";
 import { SceneRenderer, resolveSceneAssetPaths } from "./SceneArchetypes";
 import { useTheme } from "./ThemeContext";
 import { YoutubeWidescreenScene } from "./YoutubeWidescreenScene";
@@ -153,7 +153,7 @@ const computeCameraPose = (
   }
 
   // Smooth continuous documentary Dolly-In + handheld drift (fading to zero during outro settle)
-  const step = BRAND_CONFIG.canvas.stopMotionStep;
+  const step = getStopMotionStep(fps);
   const steppedFrame = Math.floor(frame / step) * step;
   const steppedSec = steppedFrame / Math.max(1, fps);
   const outroStart = Math.max(0, durationInFrames - Math.max(12, outroTailFrames));
@@ -215,7 +215,7 @@ export const InfiniteDeskCamera: React.FC<InfiniteDeskCameraProps> = ({
   const { fps, width, height, durationInFrames } = useVideoConfig();
   const isLandscape = width > height;
   const theme = useTheme();
-  const deskBg = theme.surface;
+  const deskBg = theme.obsidian;
 
   const nodes = useMemo(
     () => getSceneDeskPositions(scenes, isLandscape),
@@ -237,7 +237,7 @@ export const InfiniteDeskCamera: React.FC<InfiniteDeskCameraProps> = ({
       const endFrame =
         idx === scenes.length - 1
           ? durationInFrames
-          : Math.min(durationInFrames, Math.max(startFrame + 30, Math.round(startFrame + weight * durationInFrames)));
+          : Math.min(durationInFrames, Math.max(startFrame + Math.max(15, Math.round(fps)), Math.round(startFrame + weight * durationInFrames)));
       cursorFrame = endFrame;
       return {
         sceneId: sc.id,
@@ -284,6 +284,15 @@ export const InfiniteDeskCamera: React.FC<InfiniteDeskCameraProps> = ({
     (timings.outroSettleFrames ?? 0) + (timings.outroFadeFrames ?? 0),
   );
 
+  const sceneTransitions = useMemo(() => {
+    const list: ReturnType<typeof resolveSceneTransitionKind>[] = [];
+    for (let i = 0; i < scenes.length; i++) {
+      const prev = i > 0 ? list[i - 1] : null;
+      list.push(resolveSceneTransitionKind(scenes[i], i, prev));
+    }
+    return list;
+  }, [scenes]);
+
   const pose = computeCameraPose(
     frame,
     fps,
@@ -292,20 +301,13 @@ export const InfiniteDeskCamera: React.FC<InfiniteDeskCameraProps> = ({
     sceneStarts,
     visualOutroTailFrames,
   );
-  const prevPose = computeCameraPose(
-    Math.max(0, frame - 1),
-    fps,
-    durationInFrames,
-    nodes,
-    sceneStarts,
-    visualOutroTailFrames,
-  );
-
-  const velocity = Math.hypot(pose.x - prevPose.x, pose.y - prevPose.y);
-  const isWhipPanning = velocity > Math.max(18, (60 / Math.max(1, fps)) * 22);
 
   const viewportCenterX = width / 2;
   const viewportCenterY = height / 2;
+  const panWindow = Math.round(0.75 * fps);
+  const isInterSceneTravel = sceneStarts.some(
+    (s, i) => i > 0 && Math.abs(frame - s) <= panWindow,
+  );
 
   const deskContent = (
     <AbsoluteFill
@@ -314,16 +316,16 @@ export const InfiniteDeskCamera: React.FC<InfiniteDeskCameraProps> = ({
         overflow: "hidden",
       }}
     >
-      {/* Tactile warm charcoal desk surface + aged archival notebook grid (rendered while panning between scene cards) */}
-      {velocity > 1.5 ? (
+      {/* Tactile dark obsidian desk surface + subtle drafting grid (rendered while panning between scene cards) */}
+      {isInterSceneTravel ? (
         <AbsoluteFill
           style={{
             backgroundColor: deskBg,
             backgroundImage: [
-              "radial-gradient(circle at 50% 45%, rgba(234,179,8,0.10) 0%, rgba(243,239,230,0.04) 42%, transparent 74%)",
-              "linear-gradient(rgba(243,239,230,0.07) 1px, transparent 1px)",
-              "linear-gradient(90deg, rgba(243,239,230,0.07) 1px, transparent 1px)",
-              "repeating-linear-gradient(0deg, rgba(201,154,46,0.03) 0px, rgba(201,154,46,0.03) 1px, transparent 1px, transparent 40px)",
+              "radial-gradient(circle at 50% 45%, rgba(212,175,55,0.12) 0%, rgba(220,38,38,0.06) 42%, transparent 74%)",
+              "linear-gradient(rgba(243,239,230,0.05) 1px, transparent 1px)",
+              "linear-gradient(90deg, rgba(243,239,230,0.05) 1px, transparent 1px)",
+              "repeating-linear-gradient(0deg, rgba(212,175,55,0.03) 0px, rgba(212,175,55,0.03) 1px, transparent 1px, transparent 40px)",
             ].join(", "),
             backgroundSize: "100% 100%, 160px 160px, 160px 160px, 100% 100%",
             backgroundPosition: `0px 0px, ${viewportCenterX - pose.x}px ${viewportCenterY - pose.y}px, ${viewportCenterX - pose.x}px ${viewportCenterY - pose.y}px, 0px ${viewportCenterY - pose.y}px`,
@@ -371,8 +373,9 @@ export const InfiniteDeskCamera: React.FC<InfiniteDeskCameraProps> = ({
           }
 
           const sequenceFrom = timing.startFrame;
+          const tailPad = Math.max(4, Math.round(0.16 * fps));
           const sequenceDuration = isLastScene
-            ? Math.max(1, durationInFrames - sequenceFrom + 5)
+            ? Math.max(1, durationInFrames - sequenceFrom + tailPad)
             : Math.max(1, timing.durationFrames + windowPad);
 
           const relLeft = pos.x - pose.x;
@@ -382,6 +385,8 @@ export const InfiniteDeskCamera: React.FC<InfiniteDeskCameraProps> = ({
             ? Math.max(timing.durationFrames, durationInFrames - sequenceFrom)
             : timing.durationFrames;
           const chapterInfo = chapterMeta[idx];
+          const transitionKind = sceneTransitions[idx] ?? "whip_pan";
+          const localSceneFrame = frame - sequenceFrom;
 
           return (
             <div
@@ -395,7 +400,7 @@ export const InfiniteDeskCamera: React.FC<InfiniteDeskCameraProps> = ({
                 rotate: `${pos.rotation ?? 0}deg`,
                 scale: `${1 / (pos.scale ?? 1)}`,
                 overflow: "hidden",
-                border: "1.5px solid rgba(201,154,46,0.22)",
+                border: "1px solid rgba(212, 175, 55, 0.22)",
                 backgroundColor: deskBg,
               }}
             >
@@ -405,34 +410,45 @@ export const InfiniteDeskCamera: React.FC<InfiniteDeskCameraProps> = ({
                 layout="none"
                 name={scene.id}
               >
-                {isLandscape ? (
-                  <YoutubeWidescreenScene
-                    slug={slug}
-                    scene={effectiveScene}
-                    sceneIndex={idx}
-                    sceneStartFrame={sequenceFrom}
-                    sceneDurationFrames={sceneDuration}
-                    sceneWords={sceneWords}
-                    resolvedAssets={resolvedAssets}
-                    driftX={pose.driftX}
-                    driftY={pose.driftY}
-                    chapterNumber={chapterInfo?.chapterNumber}
-                    chapterTitle={chapterInfo?.chapterTitle}
-                    isChapterStart={chapterInfo?.isChapterStart}
-                  />
-                ) : (
-                  <SceneRenderer
-                    slug={slug}
-                    scene={effectiveScene}
-                    sceneIndex={idx}
-                    sceneStartFrame={sequenceFrom}
-                    sceneDurationFrames={sceneDuration}
-                    sceneWords={sceneWords}
-                    resolvedAssets={resolvedAssets}
-                    driftX={pose.driftX}
-                    driftY={pose.driftY}
-                  />
-                )}
+                <SceneTransitionWrapper
+                  sceneIndex={idx}
+                  transitionKind={transitionKind}
+                  localFrame={localSceneFrame}
+                >
+                  {isLandscape ? (
+                    <YoutubeWidescreenScene
+                      slug={slug}
+                      scene={effectiveScene}
+                      sceneIndex={idx}
+                      sceneStartFrame={sequenceFrom}
+                      sceneDurationFrames={sceneDuration}
+                      sceneWords={sceneWords}
+                      resolvedAssets={resolvedAssets}
+                      driftX={pose.driftX}
+                      driftY={pose.driftY}
+                      chapterNumber={chapterInfo?.chapterNumber}
+                      chapterTitle={chapterInfo?.chapterTitle}
+                      isChapterStart={chapterInfo?.isChapterStart}
+                    />
+                  ) : (
+                    <SceneRenderer
+                      slug={slug}
+                      scene={effectiveScene}
+                      sceneIndex={idx}
+                      sceneStartFrame={sequenceFrom}
+                      sceneDurationFrames={sceneDuration}
+                      sceneWords={sceneWords}
+                      resolvedAssets={resolvedAssets}
+                      driftX={pose.driftX}
+                      driftY={pose.driftY}
+                    />
+                  )}
+                </SceneTransitionWrapper>
+                <SceneTransitionOverlay
+                  sceneIndex={idx}
+                  transitionKind={transitionKind}
+                  localFrame={localSceneFrame}
+                />
               </Sequence>
             </div>
           );
@@ -440,14 +456,6 @@ export const InfiniteDeskCamera: React.FC<InfiniteDeskCameraProps> = ({
       </AbsoluteFill>
     </AbsoluteFill>
   );
-
-  if (isWhipPanning) {
-    return (
-      <CameraMotionBlur shutterAngle={150} samples={3}>
-        {deskContent}
-      </CameraMotionBlur>
-    );
-  }
 
   return deskContent;
 };

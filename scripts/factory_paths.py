@@ -248,10 +248,17 @@ def build_episode_dna(
     if not hook_pattern:
         hook_pattern = "خطاف مفارقة وخسارة غير مرئية" if len(hook_text) > 0 else "مفارقة نفسية"
 
+    resolved_fps = int(
+        script.get("fps")
+        or (timings.get("fps") if isinstance(timings, dict) and timings.get("fps") else 0)
+        or (30 if str(script.get("platform") or "").strip().lower() == "youtube" else 60)
+    )
+
     return {
         "book_slug": resolved_book_slug,
         "book_title_ar": clean_ar(raw_dna.get("book_title_ar") or script.get("book_title_ar") or "أفكار ومفاهيم مستقلة"),
         "platform": str(script.get("platform") or raw_dna.get("platform") or "tiktok"),
+        "fps": resolved_fps,
         "theme": str(script.get("theme") or raw_dna.get("theme") or "power"),
         "hook_pattern": hook_pattern,
         "psychological_angle": clean_ar(raw_dna.get("psychological_angle") or script.get("subtitle") or script.get("title") or ""),
@@ -306,6 +313,7 @@ def write_episode_workspace(
         "book_slug": book_slug,
         "folder_path": f"episodes/{book_slug}/{paths['root'].name}",
         "platform": str(script.get("platform") or "tiktok"),
+        "fps": dna.get("fps"),
         "theme": str(script.get("theme") or "power"),
         "title": str(script.get("title") or ""),
         **({"file_number": int(script["file_number"])} if script.get("file_number") else {}),

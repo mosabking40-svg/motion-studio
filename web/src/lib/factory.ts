@@ -2,15 +2,26 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import type {
   AnalyticsMetrics,
   ChannelPlaybook,
+  CsvMatchedRow,
   Episode,
   EpisodeAnalyticsSnapshot,
   ForensicDiagnosis,
+  JuryDecision,
   MediaCandidate,
   PerformanceTier,
   ProductionMode,
   ScriptJson,
+  StudioSettings,
   ToneIntensity,
 } from "../types";
+
+export const DEFAULT_CHANNEL_HANDLE = "@.athar953";
+
+export function normalizeChannelHandle(raw?: string | null): string {
+  const s = String(raw || "").trim();
+  if (!s) return DEFAULT_CHANNEL_HANDLE;
+  return s.startsWith("@") ? s : `@${s}`;
+}
 
 const KNOWN_BOOK_SLUGS: Record<string, { slug: string; titleAr: string }> = {
   "الأمير": { slug: "the-prince", titleAr: "كتاب الأمير" },
@@ -571,6 +582,8 @@ export interface EpisodeInsertGrowthExtras {
   tone_intensity?: ToneIntensity;
   cliffhanger_ref_file?: number | null;
   source_episode_id?: string | null;
+  jury_decision?: JuryDecision | null;
+  auto_generated?: boolean | null;
 }
 
 export async function insertEpisodeWithGrowthFallback(
@@ -584,10 +597,362 @@ export async function insertEpisodeWithGrowthFallback(
     return first.data as Episode;
   }
 
-  // Graceful fallback if optional Upgrade 003/004 columns haven't been migrated on live Supabase
+  // Graceful fallback if optional Upgrade 003/004/005 columns haven't been migrated on live Supabase
   const fallback = await supabase.from("episodes").insert(core).select("*").single();
   if (fallback.error || !fallback.data) {
     throw fallback.error || first.error || new Error("تعذر حفظ الحلقة في Supabase");
   }
   return fallback.data as Episode;
+}
+
+export function resolveJuryDecision(ep: Episode): JuryDecision | null {
+  const raw = ep.jury_decision || ep.script_json?.jury_decision || null;
+  if (!raw || typeof raw !== "object" || !raw.winning_title) return null;
+  return raw;
+}
+
+const STUDIO_SETTINGS_LS_KEY = "athar_studio_settings_v1";
+
+export function getDefaultStudioSettings(): StudioSettings {
+  return {
+    channel_handle: DEFAULT_CHANNEL_HANDLE,
+    autopilot_auto_render: true,
+    analytics_config: {
+      youtube_channel_id: "",
+      preferred_tone: "sharp",
+      custom_tone_notes: "",
+    },
+  };
+}
+
+export async function loadStudioSettingsSafe(
+  supabase: SupabaseClient | null,
+): Promise<StudioSettings> {
+  const fallback = getDefaultStudioSettings();
+  let local: Partial<StudioSettings> = {};
+  try {
+    const raw = window.localStorage.getItem(STUDIO_SETTINGS_LS_KEY);
+    if (raw) local = JSON.parse(raw) as Partial<StudioSettings>;
+  } catch {
+    // ignore storage failures
+  }
+
+  if (supabase) {
+    try {
+      const { data, error } = await supabase
+        .from("studio_settings")
+        .select("channel_handle,autopilot_auto_render,analytics_config,updated_at")
+        .eq("id", "default")
+        .maybeSingle();
+      if (!error && data) {
+        const merged: StudioSettings = {
+          channel_handle: normalizeChannelHandle(data.channel_handle || local.channel_handle),
+          autopilot_auto_render:
+            typeof data.autopilot_auto_render === "boolean"
+              ? data.autopilot_auto_render
+              : (local.autopilot_auto_render ?? true),
+          analytics_config: {
+            ...fallback.analytics_config,
+            ...(local.analytics_config || {}),
+            ...((data.analytics_config as StudioSettings["analytics_config"]) || {}),
+          },
+          updated_at: data.updated_at || undefined,
+        };
+        try {
+          window.localStorage.setItem(STUDIO_SETTINGS_LS_KEY, JSON.stringify(merged));
+        } catch {
+          // ignore
+        }
+        return merged;
+      }
+    } catch {
+      // Fallback gracefully before migration 005 runs
+    }
+  }
+
+  return {
+    channel_handle: normalizeChannelHandle(local.channel_handle),
+    autopilot_auto_render: local.autopilot_auto_render ?? true,
+    analytics_config: {
+      ...fallback.analytics_config,
+      ...(local.analytics_config || {}),
+    },
+  };
+}
+
+export async function saveStudioSettingsSafe(
+  supabase: SupabaseClient | null,
+  next: StudioSettings,
+): Promise<StudioSettings> {
+  const cleaned: StudioSettings = {
+    channel_handle: normalizeChannelHandle(next.channel_handle),
+    autopilot_auto_render: Boolean(next.autopilot_auto_render),
+    analytics_config: {
+      youtube_channel_id: String(next.analytics_config?.youtube_channel_id || "").trim(),
+      preferred_tone: next.analytics_config?.preferred_tone || "sharp",
+      custom_tone_notes: String(next.analytics_config?.custom_tone_notes || "").trim(),
+    },
+    updated_at: new Date().toISOString(),
+  };
+
+  try {
+    window.localStorage.setItem(STUDIO_SETTINGS_LS_KEY, JSON.stringify(cleaned));
+  } catch {
+    // ignore
+  }
+
+  if (supabase) {
+    try {
+      await supabase.from("studio_settings").upsert({
+        id: "default",
+        channel_handle: cleaned.channel_handle,
+        autopilot_auto_render: cleaned.autopilot_auto_render,
+        analytics_config: cleaned.analytics_config,
+        updated_at: cleaned.updated_at,
+      });
+    } catch {
+      // ignore if table not migrated yet; localStorage cache keeps working
+    }
+  }
+
+  return cleaned;
+}
+
+function normalizeTitleForCsvMatch(s: string): string {
+  return String(s || "")
+    .replace(/[\u064B-\u065F\u0670\u06D6-\u06ED\u0640]/g, "")
+    .replace(/[أإآ]/g, "ا")
+    .replace(/ة/g, "ه")
+    .replace(/ى/g, "ي")
+    .replace(/[^\p{L}\p{N}\s#]/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+}
+
+function parseCsvRows(rawText: string): string[][] {
+  const text = rawText.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  const firstLine = text.split("\n")[0] || "";
+  const delimiter =
+    (firstLine.match(/;/g)?.length || 0) > (firstLine.match(/,/g)?.length || 0)
+      ? ";"
+      : (firstLine.match(/\t/g)?.length || 0) > (firstLine.match(/,/g)?.length || 0)
+        ? "\t"
+        : ",";
+
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let cur = "";
+  let inQuotes = false;
+
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (inQuotes) {
+      if (ch === '"' && text[i + 1] === '"') {
+        cur += '"';
+        i += 1;
+      } else if (ch === '"') {
+        inQuotes = false;
+      } else {
+        cur += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === delimiter) {
+      row.push(cur.trim());
+      cur = "";
+    } else if (ch === "\n") {
+      row.push(cur.trim());
+      if (row.some((c) => c.length > 0)) rows.push(row);
+      row = [];
+      cur = "";
+    } else {
+      cur += ch;
+    }
+  }
+  if (cur.length > 0 || row.length > 0) {
+    row.push(cur.trim());
+    if (row.some((c) => c.length > 0)) rows.push(row);
+  }
+  return rows;
+}
+
+function parseCsvNum(val: string | undefined): number | null {
+  if (!val) return null;
+  const cleaned = val.replace(/[%,\s\u066C]/g, "").replace(/[٠-٩]/g, (d) =>
+    String("٠١٢٣٤٥٦٧٨٩".indexOf(d)),
+  );
+  if (!cleaned) return null;
+  // Support mm:ss duration format (e.g. YouTube Average view duration "0:24")
+  const colonMatch = /^(\d+):(\d{1,2})$/.exec(cleaned);
+  if (colonMatch) {
+    return Number(colonMatch[1]) * 60 + Number(colonMatch[2]);
+  }
+  const n = Number(cleaned);
+  return Number.isFinite(n) ? n : null;
+}
+
+export function parseAndMatchAnalyticsCsv(
+  csvText: string,
+  episodes: Episode[],
+): CsvMatchedRow[] {
+  const rows = parseCsvRows(csvText);
+  if (rows.length < 2) return [];
+
+  const headers = rows[0].map((h) => h.toLowerCase().trim());
+  const findCol = (patterns: RegExp[]): number =>
+    headers.findIndex((h) => patterns.some((re) => re.test(h)));
+
+  const titleCol = findCol([/video\s*title/i, /^title$/i, /عنوان/i, /الفيديو/i, /caption/i, /description/i]);
+  const viewsCol = findCol([/total\s*views/i, /^views$/i, /video\s*views/i, /المشاهدات/i]);
+  const likesCol = findCol([/likes/i, /إعجاب/i, /اعجاب/i]);
+  const commentsCol = findCol([/comments/i, /تعليق/i]);
+  const sharesCol = findCol([/shares/i, /مشارك/i]);
+  const savesCol = findCol([/saves/i, /favorites/i, /favourites/i, /حفظ/i, /مفضلة/i]);
+  const avgWatchCol = findCol([/average\s*(watch|view)\s*(time|duration)/i, /متوسط\s*(المشاهدة|الوقت)/i]);
+  const completionCol = findCol([/watched\s*full/i, /completion/i, /اكتمال/i, /نسبة\s*المشاهدة\s*الكاملة/i]);
+  const retentionCol = findCol([/average\s*percentage\s*viewed/i, /retention/i, /الاحتفاظ/i]);
+  const ctrCol = findCol([/click-through/i, /\bctr\b/i, /نسبة\s*النقر/i]);
+
+  if (titleCol === -1) return [];
+
+  const matched: CsvMatchedRow[] = [];
+  const usedEpisodeIds = new Set<string>();
+
+  for (let i = 1; i < rows.length; i += 1) {
+    const r = rows[i];
+    const videoTitle = (r[titleCol] || "").trim();
+    if (!videoTitle || /^total$/i.test(videoTitle) || videoTitle === "الإجمالي") continue;
+
+    let hitEp: Episode | null = null;
+    let confidence = 0;
+
+    // 1. Exact dossier #NN number match
+    const numMatch = /(?:#|ملف\s*#?)(\d{1,3})/.exec(videoTitle);
+    if (numMatch) {
+      const nVal = Number(numMatch[1]);
+      const byNum = episodes.find((e) => resolveFileNumber(e) === nVal && !usedEpisodeIds.has(e.id));
+      if (byNum) {
+        hitEp = byNum;
+        confidence = 0.99;
+      }
+    }
+
+    // 2. Fuzzy Arabic title similarity
+    if (!hitEp) {
+      const vNorm = normalizeTitleForCsvMatch(videoTitle);
+      const vTokens = new Set(vNorm.split(" ").filter((t) => t.length >= 2));
+      for (const ep of episodes) {
+        if (usedEpisodeIds.has(ep.id)) continue;
+        const epTitle = normalizeTitleForCsvMatch(
+          ep.title || ep.script_json?.title || ep.user_prompt || "",
+        );
+        if (!epTitle) continue;
+        if (vNorm.includes(epTitle) || epTitle.includes(vNorm)) {
+          hitEp = ep;
+          confidence = 0.95;
+          break;
+        }
+        const eTokens = epTitle.split(" ").filter((t) => t.length >= 2);
+        if (!eTokens.length) continue;
+        const overlap = eTokens.filter((t) => vTokens.has(t)).length / Math.max(1, eTokens.length);
+        if (overlap > confidence) {
+          confidence = overlap;
+          hitEp = ep;
+        }
+      }
+      if (confidence < 0.4) {
+        hitEp = null;
+      }
+    }
+
+    if (!hitEp) continue;
+    usedEpisodeIds.add(hitEp.id);
+
+    const views = Number(parseCsvNum(viewsCol >= 0 ? r[viewsCol] : undefined) || 0);
+    const likes = Number(parseCsvNum(likesCol >= 0 ? r[likesCol] : undefined) || 0);
+    const comments = Number(parseCsvNum(commentsCol >= 0 ? r[commentsCol] : undefined) || 0);
+    const shares = Number(parseCsvNum(sharesCol >= 0 ? r[sharesCol] : undefined) || 0);
+    const saves = Number(parseCsvNum(savesCol >= 0 ? r[savesCol] : undefined) || 0);
+    const avgWatch = avgWatchCol >= 0 ? parseCsvNum(r[avgWatchCol]) : null;
+    const compPct = completionCol >= 0 ? parseCsvNum(r[completionCol]) : null;
+    const retPct = retentionCol >= 0 ? parseCsvNum(r[retentionCol]) : compPct;
+    const ctrPct = ctrCol >= 0 ? parseCsvNum(r[ctrCol]) : null;
+
+    matched.push({
+      rowIndex: i,
+      videoTitle,
+      episode: hitEp,
+      confidence: Number(confidence.toFixed(2)),
+      metrics: {
+        platform: hitEp.platform,
+        snapshot_hours: 72,
+        views,
+        avg_watch_sec: avgWatch,
+        retention_pct: retPct,
+        completion_pct: compPct,
+        drop_off_sec: null,
+        likes,
+        saves,
+        shares,
+        comments,
+        new_followers: 0,
+        ctr_pct: ctrPct,
+        retention_curve_notes: `مستورد من ملف CSV (${videoTitle.slice(0, 60)})`,
+      },
+    });
+  }
+
+  return matched;
+}
+
+export async function saveSyncedSnapshotSafe(
+  supabase: SupabaseClient | null,
+  ep: Episode,
+  metrics: AnalyticsMetrics,
+): Promise<void> {
+  if (!supabase) return;
+  try {
+    await supabase.from("episode_analytics").insert({
+      episode_id: ep.id,
+      platform: metrics.platform || ep.platform,
+      snapshot_hours: Number(metrics.snapshot_hours || 72),
+      screenshot_urls: [],
+      raw_metrics: metrics,
+      views: Number(metrics.views || 0),
+      avg_watch_sec: metrics.avg_watch_sec,
+      retention_pct: metrics.retention_pct,
+      completion_pct: metrics.completion_pct,
+      drop_off_sec: metrics.drop_off_sec,
+      likes: Number(metrics.likes || 0),
+      saves: Number(metrics.saves || 0),
+      shares: Number(metrics.shares || 0),
+      comments: Number(metrics.comments || 0),
+      new_followers: Number(metrics.new_followers || 0),
+      ctr_pct: metrics.ctr_pct,
+      retention_curve_notes: metrics.retention_curve_notes || null,
+      diagnosis_status: "pending",
+    });
+  } catch {
+    // Graceful fallback if table missing
+  }
+
+  const existing = Array.isArray(ep.script_json?.analytics_snapshots)
+    ? ep.script_json.analytics_snapshots
+    : [];
+  const snap: EpisodeAnalyticsSnapshot = {
+    ...metrics,
+    episode_id: ep.id,
+    screenshot_urls: [],
+    created_at: new Date().toISOString(),
+  };
+  await supabase
+    .from("episodes")
+    .update({
+      script_json: {
+        ...(ep.script_json || { slug: ep.slug, scenes: [] }),
+        analytics_snapshots: [snap, ...existing].slice(0, 12),
+      },
+    })
+    .eq("id", ep.id);
 }
