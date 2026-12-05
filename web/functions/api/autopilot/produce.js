@@ -68,14 +68,32 @@ function condenseCardLabel(rawVal, displayText, maxWords = 5) {
 }
 
 function enforceWordParity(displayText, spokenText) {
-  const spokenRaw = String(spokenText || displayText || "").replace(/\s+/g, " ").trim();
-  const sukoonTokens = spokenRaw.split(/\s+/).filter(Boolean).map((tok, i, arr) => {
-    if (/[،,.:؛!؟]+$/.test(tok)) return tok.replace(TRAILING_HARAKA_BEFORE_PUNCT_RE, "$1$2");
-    if (i === arr.length - 1) return tok.replace(TRAILING_HARAKA_AT_END_RE, "$1");
-    return tok;
-  });
-  const displayTokens = sukoonTokens.map((t) => stripDiacritics(t));
-  return { displayText: displayTokens.join(" "), spokenText: sukoonTokens.join(" ") };
+  const tashkeelRaw = String(spokenText || displayText || "")
+    .replace(/\.{3,}|…+/g, "…")
+    .replace(/\s*[—–]{1,2}\s*/g, " — ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const tashkeelTokens = tashkeelRaw.split(/\s+/).filter(Boolean);
+  const wordTokens = tashkeelTokens.filter((t) => normalizeArToken(t).length > 0);
+  const cleanTokens = String(displayText || "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .split(/\s+/)
+    .filter((t) => normalizeArToken(t).length > 0);
+
+  const finalClean =
+    cleanTokens.length === wordTokens.length && cleanTokens.length > 0
+      ? cleanTokens.map((t) => stripDiacritics(t).replace(/[…—–]/g, "")).filter(Boolean)
+      : wordTokens.map((t) => stripDiacritics(t).replace(/[…—–]/g, "")).filter(Boolean);
+
+  const cleanStr = finalClean.join(" ");
+  const tashkeelStr = tashkeelTokens.join(" ");
+  return {
+    narration: cleanStr,
+    narration_tashkeel: tashkeelStr,
+    displayText: cleanStr,
+    spokenText: tashkeelStr,
+  };
 }
 
 function law(id, book_ar, book_en, author_ar, author_en, theme, angle, prompt) {
@@ -408,7 +426,7 @@ CONSTITUTION RULES:
 3. OVERLAP PREVENTION: Keep "hookHeadline", "secondaryText", and "fieldNoteAction" ultra-concise 2-4 keyword punchlines summarizing the frame — NEVER copy the full displayText spoken sentence.
 4. SCENE01 MEDIA RULE: Scene01 "visual_search_query_en" MUST depict a close/medium dramatic human face, statue bust, or human silhouette ("dramatic dark portrait man shadow", "classical marble bust dark", "office window silhouette"). NEVER empty buildings, mountains, cannons, or cells. Every scene needs a unique concrete 2-5 word query.
 5. ${plan.seamless_loop ? "SEAMLESS LOOP: Final scene archetype LoopTakeawayScene ending in an incomplete clause flowing straight back to Scene01 first words (put debate question in pinned_comment)." : "ENDING: Final scene (archetype signature-outro) and pinned_comment end with a binary either/or debate question (... أم ...؟)."}
-6. EXACT 1:1 Arabic word parity between diacritic-free displayText and lightly vocalized spokenText; spell numbers in words in narration, digits only on card visuals.
+6. DUAL-TRACK NARRATION WITH FULL TASHKEEL: Every scene MUST output BOTH "narration" (clean diacritic-free Arabic for captions) AND "narration_tashkeel" (the exact same words in the exact same order with COMPLETE accurate Arabic diacritics التشكيل الكامل on every word — passive/active verbs like يَسْهُلُ, case endings before pauses, proper nouns like نِيكُولُو مِكْيَافِيلِّي — plus natural Arabic punctuation ، — … for breathing cadence). Spell numbers in words in narration, digits only on card visuals.
 
 OUTPUT STRICT JSON:
 {
@@ -467,7 +485,10 @@ OUTPUT STRICT JSON:
     const sid = `Scene${String(idx + 1).padStart(2, "0")}`;
     const tplRaw = String(sc.template || "cutout_story").toLowerCase();
     const template = idx === 0 ? "hook" : VALID_TEMPLATES.has(tplRaw) ? tplRaw : "cutout_story";
-    const { displayText, spokenText } = enforceWordParity(sc.displayText, sc.spokenText);
+    const parity = enforceWordParity(
+      sc.narration || sc.displayText,
+      sc.narration_tashkeel || sc.spokenText,
+    );
     let qEn = String(sc.visual_search_query_en || "").replace(/[^a-zA-Z0-9\s-]/g, " ").replace(/\s+/g, " ").trim();
     if (!qEn || usedQueries.has(qEn.toLowerCase())) {
       qEn = idx === 0 ? "dramatic dark portrait man shadow" : `wooden chess piece shadow ${idx + 1}`;
@@ -478,12 +499,14 @@ OUTPUT STRICT JSON:
       id: sid,
       template,
       archetype: sc.archetype || (idx === 0 ? "hook-card" : template === "book_reveal" ? "book-card" : idx === rawScript.scenes.length - 1 ? (plan.seamless_loop ? "LoopTakeawayScene" : "signature-outro") : "cutout_story"),
-      displayText,
-      spokenText,
+      narration: parity.narration,
+      narration_tashkeel: parity.narration_tashkeel,
+      displayText: parity.displayText,
+      spokenText: parity.spokenText,
       visual_search_query_en: qEn,
-      ...(sc.hookHeadline ? { hookHeadline: condenseCardLabel(sc.hookHeadline, displayText, 5) } : {}),
-      ...(sc.secondaryText ? { secondaryText: condenseCardLabel(sc.secondaryText, displayText, 5) } : {}),
-      ...(sc.fieldNoteAction ? { fieldNoteAction: condenseCardLabel(sc.fieldNoteAction, displayText, 5) } : {}),
+      ...(sc.hookHeadline ? { hookHeadline: condenseCardLabel(sc.hookHeadline, parity.displayText, 5) } : {}),
+      ...(sc.secondaryText ? { secondaryText: condenseCardLabel(sc.secondaryText, parity.displayText, 5) } : {}),
+      ...(sc.fieldNoteAction ? { fieldNoteAction: condenseCardLabel(sc.fieldNoteAction, parity.displayText, 5) } : {}),
     };
     return outSc;
   });
@@ -598,7 +621,13 @@ Output STRICT JSON:
     cover_a_headline: coverA,
     cover_b_headline: coverB,
     subtitle: cleanLabel(rawScript.subtitle) || scenes[0]?.displayText || finalTitle,
-    voice: "ar-JO-TaimNeural",
+    voice: studioSettings?.analytics_config?.edge_tts_voice || "ar-SA-HamedNeural",
+    voice_config: {
+      voice_engine: studioSettings?.analytics_config?.voice_engine || "auto",
+      elevenlabs_voice_id: studioSettings?.analytics_config?.elevenlabs_voice_id || "",
+      gemini_tts_voice: studioSettings?.analytics_config?.gemini_tts_voice || "Charon",
+      edge_tts_voice: studioSettings?.analytics_config?.edge_tts_voice || "ar-SA-HamedNeural",
+    },
     book_title_ar: cleanLabel(rawScript.book_title_ar || plan.book_title_ar || ""),
     book_title_en: String(rawScript.book_title_en || plan.book_title_en || "").trim(),
     author_ar: cleanLabel(rawScript.author_ar || plan.author_ar || ""),

@@ -138,7 +138,7 @@ create table if not exists public.studio_settings (
 );
 
 insert into public.studio_settings (id, channel_handle, autopilot_auto_render, analytics_config)
-values ('default', '@.athar953', true, '{"preferred_tone":"sharp","custom_tone_notes":"","youtube_channel_id":""}'::jsonb)
+values ('default', '@.athar953', true, '{"preferred_tone":"sharp","custom_tone_notes":"","youtube_channel_id":"","voice_engine":"auto","elevenlabs_voice_id":"","gemini_tts_voice":"Charon","edge_tts_voice":"ar-SA-HamedNeural"}'::jsonb)
 on conflict (id) do nothing;
 
 alter table public.studio_settings enable row level security;

@@ -80,13 +80,24 @@ export const ScriptEditor: React.FC<ScriptEditorProps> = ({
   ]);
 
   const updateSceneField = (idx: number, patch: Partial<SceneSpec>) => {
-    setScenes((prev) => prev.map((sc, i) => (i === idx ? { ...sc, ...patch } : sc)));
+    setScenes((prev) =>
+      prev.map((sc, i) => {
+        if (i !== idx) return sc;
+        const next = { ...sc, ...patch };
+        if (patch.displayText !== undefined) next.narration = patch.displayText;
+        if (patch.narration !== undefined) next.displayText = patch.narration;
+        if (patch.spokenText !== undefined) next.narration_tashkeel = patch.spokenText;
+        if (patch.narration_tashkeel !== undefined) next.spokenText = patch.narration_tashkeel;
+        return next;
+      }),
+    );
   };
 
   const syncDisplayFromSpoken = (idx: number) => {
     const sc = scenes[idx];
     if (!sc) return;
-    updateSceneField(idx, { displayText: stripHeavyDiacritics(sc.spokenText) });
+    const clean = stripHeavyDiacritics(sc.narration_tashkeel || sc.spokenText);
+    updateSceneField(idx, { displayText: clean, narration: clean });
   };
 
   const buildPatch = () => {
@@ -142,7 +153,7 @@ export const ScriptEditor: React.FC<ScriptEditorProps> = ({
               مراجعة وتعديل السكربت
             </h2>
             <p className="text-xs text-[#A3A3A3]">
-              {scenes.length} مشاهد • عدّل النصوص ثم اعتمد لبدء المونتاج بالصوت المستنسخ
+              {scenes.length} مشاهد • عدّل النصوص ثم اعتمد لبدء المونتاج بالصوت الوثائقي الاحترافي
             </p>
           </div>
         </div>
@@ -387,23 +398,28 @@ export const ScriptEditor: React.FC<ScriptEditorProps> = ({
 
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
                   <div className="space-y-1">
-                    <label className="text-xs text-[#A3A3A3]">النص المعروض على الشاشة</label>
+                    <label className="text-xs text-[#A3A3A3]">النص المعروض على الشاشة (narration)</label>
                     <textarea
                       rows={2}
-                      value={scene.displayText}
-                      onChange={(e) => updateSceneField(idx, { displayText: e.target.value })}
+                      value={scene.narration || scene.displayText}
+                      onChange={(e) => updateSceneField(idx, { displayText: e.target.value, narration: e.target.value })}
                       className="w-full p-2.5 rounded-lg bg-[#141311] border border-white/10 text-sm text-[#F3EFE6] leading-relaxed focus:outline-none focus:border-[#C99A2E]"
                     />
                   </div>
 
                   <div className="space-y-1">
                     <label className="text-xs text-[#A3A3A3]">
-                      النص المنطوق (بالتشكيل والوقف على السكون)
+                      النص المنطوق بالتشكيل الكامل (narration_tashkeel)
                     </label>
                     <textarea
                       rows={2}
-                      value={scene.spokenText}
-                      onChange={(e) => updateSceneField(idx, { spokenText: e.target.value })}
+                      value={scene.narration_tashkeel || scene.spokenText}
+                      onChange={(e) =>
+                        updateSceneField(idx, {
+                          spokenText: e.target.value,
+                          narration_tashkeel: e.target.value,
+                        })
+                      }
                       className="w-full p-2.5 rounded-lg bg-[#141311] border border-white/10 text-sm text-[#F3EFE6]/90 leading-relaxed focus:outline-none focus:border-[#C99A2E]"
                     />
                   </div>

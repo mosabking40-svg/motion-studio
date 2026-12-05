@@ -28,6 +28,7 @@ const REQUIRED_SFX = [
   "dossier_flip.wav",
   "chime_revelation.wav",
   "riser_tension.wav",
+  "dark_ambient_bed.wav",
 ];
 
 function runNodeScript(scriptRelPath, args = []) {

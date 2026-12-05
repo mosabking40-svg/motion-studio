@@ -1,39 +1,38 @@
 #!/usr/bin/env python3
 """
-100% Free CPU Arabic Voice Cloning (XTTS-v2) + Word-Level Alignment (faster-whisper).
-
-CLI:
-  python scripts/xtts_voice_engine.py \
-    --script src/videos/<slug>/script.json \
-    --ref public/voice/voice-ref.mp3 \
-    --out-audio public/assets/<slug>/voice.mp3 \
-    --out-timings src/videos/<slug>/timings.json \
-    --fps 30
-
-Optional alignment-only mode (used when mastering human-voice.mp3 override):
-  python scripts/xtts_voice_engine.py \
-    --script src/videos/<slug>/script.json \
-    --align-only public/assets/<slug>/voice.mp3 \
-    --out-audio public/assets/<slug>/voice.mp3 \
-    --out-timings src/videos/<slug>/timings.json \
-    --fps 30
+Athar Studio Human Documentary Voice Engine:
+- Reads dual-track Arabic script (`narration_tashkeel` / `spokenText` for TTS, `narration` / `displayText` for captions)
+- Tiered Human-Grade TTS with automatic best-available fallback:
+    Tier 1: ElevenLabs (`ELEVENLABS_API_KEY`, `eleven_multilingual_v2`, deep documentary voice settings)
+    Tier 2: Gemini Native Audio TTS (`GEMINI_API_KEY`, `gemini-2.5-flash-preview-tts`, voice `Charon`, Arabic documentary prompt)
+    Tier 3: Tuned Documentary Edge TTS (`ar-SA-HamedNeural`, `rate="-7%"`, `pitch="-4Hz"`, natural micro-pauses)
+- Broadcast FFmpeg Studio Mastering Chain per scene (before duration measurement) with safe raw fallback
+- Conservative `-52dB` silence edge detection preserving 180-220ms natural tail buffer on every scene
+  + 120ms smooth fade-out at end of final scene (unless seamless_loop) + `+180ms` Remotion duration buffer
+- Word-level alignment via faster-whisper (with Edge WordBoundary / bare-Arabic proportional fallback)
 """
 
 import os
 
-# Must be set before importing torch or TTS
-os.environ["COQUI_TOS_AGREED"] = "1"
-os.environ["TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD"] = "1"
+os.environ.setdefault("COQUI_TOS_AGREED", "1")
+os.environ.setdefault("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")
 
 import argparse
+import asyncio
+import base64
 import difflib
 import json
 import math
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
 import wave
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -44,6 +43,41 @@ import numpy as np
 TASHKEEL_RE = re.compile(r"[\u064B-\u065F\u0670\u06D6-\u06ED\u0640]")
 PUNCT_STRIP_RE = re.compile(r"""[.,،؛:!؟"'«»()\-—–…]""")
 SSML_TAG_RE = re.compile(r"<[^>]+>")
+
+DEFAULT_ELEVENLABS_VOICE_ID = "pNInz6obpgDQGcFmaJgB"  # Adam — deep documentary male
+FALLBACK_ELEVENLABS_VOICE_ID = "onwK4e9ZLuTAKqWW03F9"  # Daniel — deep calm male
+DEFAULT_GEMINI_TTS_VOICE = "Charon"
+DEFAULT_EDGE_VOICE = "ar-SA-HamedNeural"
+DEFAULT_EDGE_RATE = "-7%"
+DEFAULT_EDGE_PITCH = "-4Hz"
+
+GEMINI_DOC_PERFORMANCE_PROMPT = (
+    "اقرأ بصوت وثائقي رجالي عميق، هادئ، واثق، بإيقاع متزن غير مستعجل، "
+    "مع نبرة جادة ووقفات نفس طبيعية خفيفة بدون مبالغة تمثيلية"
+)
+
+INTERMEDIATE_TAIL_BUFFER_MS = 200  # 180-220ms natural tail buffer after detected speech end
+FINAL_TAIL_BUFFER_MS = 200
+FINAL_FADE_OUT_MS = 120
+COMPOSITION_TAIL_BUFFER_MS = 180
+CHAPTER_BUMPER_MS = 1050
+
+STUDIO_MASTERING_CHAIN = ",".join(
+    [
+        "highpass=f=75",
+        "equalizer=f=145:t=q:w=1.2:g=3.2",
+        "equalizer=f=3200:t=q:w=1.6:g=-2.8",
+        "equalizer=f=7500:t=q:w=1.2:g=1.5",
+        "acompressor=threshold=-18dB:ratio=2.8:attack=12:release=140:makeup=2",
+        "aecho=0.8:0.88:18:0.06",
+        "loudnorm=I=-15:TP=-1.5:LRA=9",
+    ]
+)
+
+DUPLICATE_PARTICLE_SET = {
+    "و", "ف", "ب", "ك", "ل", "ال", "في", "من", "على", "الى", "عن", "ان",
+    "ما", "لا", "قد", "لم", "لن", "او", "ثم", "بل", "هذا", "هذه", "التي", "الذي",
+}
 
 
 def find_binary(name: str, env_key: str) -> str:
@@ -95,14 +129,9 @@ def probe_duration_ms(ffprobe_bin: str, audio_path: str) -> int:
     )
     sec = float(proc.stdout.strip())
     if not math.isfinite(sec) or sec <= 0:
-        raise ValueError(f"Invalid audio duration for {audio_path}: {proc.stdout!r}")
+        throw_msg = f"Invalid audio duration for {audio_path}: {proc.stdout!r}"
+        raise ValueError(throw_msg)
     return int(round(sec * 1000))
-
-
-DUPLICATE_PARTICLE_SET = {
-    "و", "ف", "ب", "ك", "ل", "ال", "في", "من", "على", "الى", "عن", "ان",
-    "ما", "لا", "قد", "لم", "لن", "او", "ثم", "بل", "هذا", "هذه", "التي", "الذي",
-}
 
 
 def strip_ssml(text: str) -> str:
@@ -117,14 +146,18 @@ def normalize_arabic_token(token: str) -> str:
     return t.strip()
 
 
-def sanitize_arabic_for_tts(text: str) -> str:
+def is_word_token(token: str) -> bool:
+    return bool(normalize_arabic_token(token))
+
+
+def sanitize_arabic_for_tts(text: str, preserve_ssml_breaks: bool = False) -> str:
     """
-    Sanitizes Arabic script text prior to XTTS synthesis:
-    - Removes stray tatweel/detached article stubs causing stutters (e.g. 'الـ اللطف' -> 'اللطف')
-    - Collapses consecutive duplicate particles (e.g. 'في في', 'من من')
-    - Normalizes messy punctuation & common editorial typos
+    Sanitizes Arabic text for TTS while preserving complete diacritics (`التشكيل الكامل`)
+    and natural breathing punctuation (`،` `—` `…`).
     """
-    s = strip_ssml(text)
+    s = (text or "").strip()
+    if not preserve_ssml_breaks:
+        s = strip_ssml(s)
     if not s:
         return ""
 
@@ -151,14 +184,15 @@ def sanitize_arabic_for_tts(text: str) -> str:
     )
     s = re.sub(r"(^|\s)تطبيق\s+العملي(?=\s|$)", r"\1التطبيق العملي", s)
 
-    s = re.sub(r"\.{3,}|…+", "، ", s)
+    s = re.sub(r"\.{3,}|…+", "…", s)
+    s = re.sub(r"\s*[—–]{1,2}\s*", " — ", s)
     s = re.sub(r"[،,]{2,}", "،", s)
-    s = re.sub(r"\.{2,}", ".", s)
+    s = re.sub(r"(?<!\.)\.\.(?!\.)", ".", s)
     s = re.sub(r"[؟?]{2,}", "؟", s)
     s = re.sub(r"!{2,}", "!", s)
     s = re.sub(r"""[«»"'()]""", "", s)
-    s = re.sub(r"\s+([،.؛!؟:])", r"\1", s)
-    s = re.sub(r"([،؛:])([^\s\d،.؛!؟:])", r"\1 \2", s)
+    s = re.sub(r"\s+([،.؛!؟:…])", r"\1", s)
+    s = re.sub(r"([،؛:])([^\s\d،.؛!؟:…])", r"\1 \2", s)
 
     tokens = s.split()
     deduped: List[str] = []
@@ -167,7 +201,7 @@ def sanitize_arabic_for_tts(text: str) -> str:
         if deduped:
             prev_norm = normalize_arabic_token(deduped[-1])
             if norm and norm == prev_norm and norm in DUPLICATE_PARTICLE_SET:
-                if re.search(r"[،.؛!؟:]$", tok) and not re.search(r"[،.؛!؟:]$", deduped[-1]):
+                if re.search(r"[،.؛!؟:…]$", tok) and not re.search(r"[،.؛!؟:…]$", deduped[-1]):
                     deduped[-1] = tok
                 continue
         deduped.append(tok)
@@ -179,153 +213,6 @@ def bare_char_weight(token: str) -> int:
     bare = TASHKEEL_RE.sub("", token or "")
     bare = PUNCT_STRIP_RE.sub("", bare).strip()
     return max(2, len(bare))
-
-
-def split_arabic_clauses(
-    spoken_text: str,
-    min_words: int = 6,
-    max_words: int = 24,
-    max_chars: int = 160,
-) -> List[str]:
-    """
-    Keeps complete scenes intact (<= 24 words and <= 160 chars) so XTTS-v2
-    maintains smooth natural Arabic cadence without choppy fragments or unnecessary commas.
-    Only splits at natural sentence boundaries when a scene exceeds XTTS-v2's Arabic limit.
-    """
-    clean = strip_ssml(spoken_text)
-    if not clean:
-        return []
-
-    total_words = clean.split()
-    if len(total_words) <= max_words and len(clean) <= max_chars:
-        return [clean]
-
-    raw_parts = [p.strip() for p in re.findall(r"[^،.;:؛!؟,?]+[،.;:؛!؟,?]*", clean) if p.strip()]
-    if not raw_parts:
-        raw_parts = [clean]
-
-    # Greedily merge consecutive parts into cohesive clauses up to max_words
-    merged: List[str] = []
-    for part in raw_parts:
-        words = part.split()
-        if not words:
-            continue
-        if merged:
-            prev_words = merged[-1].split()
-            comb_words = len(prev_words) + len(words)
-            comb_chars = len(merged[-1]) + 1 + len(part)
-            ends_sentence = bool(re.search(r"[.؟!]$", merged[-1]))
-            can_merge = (
-                comb_words <= max_words
-                and comb_chars <= max_chars
-                and (not ends_sentence or len(prev_words) < min_words or len(words) < min_words)
-            )
-            if can_merge:
-                merged[-1] = f"{merged[-1]} {part}"
-                continue
-        merged.append(part)
-
-    # Rebalance or absorb any remaining tiny trailing/leading fragment (< min_words)
-    rebalanced: List[str] = []
-    for clause in merged:
-        words = clause.split()
-        if (
-            rebalanced
-            and len(words) < min_words
-            and len(rebalanced[-1].split()) + len(words) <= max_words + 1
-            and len(rebalanced[-1]) + 1 + len(clause) <= max_chars + 10
-        ):
-            rebalanced[-1] = f"{rebalanced[-1]} {clause}"
-        else:
-            rebalanced.append(clause)
-
-    # Enforce hard caps without ever splitting inside a word or leaving tiny tail shards
-    final_clauses: List[str] = []
-    for clause in rebalanced:
-        words = clause.split()
-        if len(words) <= max_words and len(clause) <= max_chars:
-            final_clauses.append(clause)
-            continue
-        target_chunks = max(2, math.ceil(max(len(words) / max_words, len(clause) / max_chars)))
-        chunk_target_words = max(min_words, math.ceil(len(words) / target_chunks))
-        curr_words: List[str] = []
-        for w in words:
-            candidate = " ".join(curr_words + [w])
-            if curr_words and (len(curr_words) >= chunk_target_words or len(candidate) > max_chars):
-                final_clauses.append(" ".join(curr_words))
-                curr_words = [w]
-            else:
-                curr_words.append(w)
-        if curr_words:
-            if (
-                len(curr_words) < min_words
-                and final_clauses
-                and len(final_clauses[-1].split()) + len(curr_words) <= max_words + 1
-                and len(final_clauses[-1]) + 1 + len(" ".join(curr_words)) <= max_chars + 10
-            ):
-                final_clauses[-1] = f"{final_clauses[-1]} {' '.join(curr_words)}"
-            else:
-                final_clauses.append(" ".join(curr_words))
-
-    return final_clauses
-
-
-def prepare_reference_wav(ffmpeg_bin: str, ffprobe_bin: str, ref_mp3: str, out_wav: str) -> str:
-    """
-    Step A: Preprocess reference audio cleanly to 24000Hz mono WAV with ONLY
-    mild 65Hz highpass and gentle edge-silence trimming (no loudnorm/compression
-    so XTTS-v2 speaker embedding fidelity remains completely intact).
-    """
-    trim_filter = (
-        "highpass=f=65,"
-        "silenceremove=start_periods=1:start_duration=0.05:start_threshold=-48dB,"
-        "areverse,"
-        "silenceremove=start_periods=1:start_duration=0.05:start_threshold=-48dB,"
-        "areverse"
-    )
-    run_cmd(
-        [
-            ffmpeg_bin,
-            "-y",
-            "-i",
-            ref_mp3,
-            "-t",
-            "30",
-            "-af",
-            trim_filter,
-            "-ac",
-            "1",
-            "-ar",
-            "24000",
-            "-c:a",
-            "pcm_s16le",
-            out_wav,
-        ]
-    )
-
-    dur_ms = probe_duration_ms(ffprobe_bin, out_wav)
-    if dur_ms < 1500:
-        # Fallback without silence trim if reference audio is very quiet
-        run_cmd(
-            [
-                ffmpeg_bin,
-                "-y",
-                "-i",
-                ref_mp3,
-                "-t",
-                "30",
-                "-af",
-                "highpass=f=65",
-                "-ac",
-                "1",
-                "-ar",
-                "24000",
-                "-c:a",
-                "pcm_s16le",
-                out_wav,
-            ]
-        )
-    return out_wav
 
 
 def read_wav_float32(wav_path: str) -> Tuple[np.ndarray, int]:
@@ -347,7 +234,7 @@ def read_wav_float32(wav_path: str) -> Tuple[np.ndarray, int]:
     return audio, sr
 
 
-def write_wav_float32(wav_path: str, audio: np.ndarray, sr: int) -> None:
+def write_wav_float32(wav_path: str, audio: np.ndarray, sr: int = 44100) -> None:
     clipped = np.clip(audio, -0.99, 0.99)
     pcm = (clipped * 32767.0).astype(np.int16)
     with wave.open(wav_path, "wb") as wf:
@@ -357,95 +244,26 @@ def write_wav_float32(wav_path: str, audio: np.ndarray, sr: int) -> None:
         wf.writeframes(pcm.tobytes())
 
 
-def trim_and_pad_clause(audio: np.ndarray, sr: int, min_tail_ms: int = 140) -> np.ndarray:
-    """
-    Trims dead leading silence (keeping 35ms pre-roll) and guarantees at least 140ms
-    trailing tail padding after detected speech end so final Arabic consonants never clip.
-    """
-    if len(audio) == 0:
-        return np.zeros(int(sr * 0.2), dtype=np.float32)
-
-    peak = float(np.max(np.abs(audio)))
-    if peak < 1e-5:
-        return audio
-
-    win = max(1, int(sr * 0.01))
-    thresh = max(peak * 0.012, 0.004)
-    hop = max(1, win // 2)
-
-    active_indices: List[int] = []
-    for start in range(0, len(audio), hop):
-        end = min(len(audio), start + win)
-        rms = float(np.sqrt(np.mean(audio[start:end] ** 2)))
-        if rms >= thresh:
-            active_indices.append(start)
-
-    if not active_indices:
-        return audio
-
-    pre_roll = int(sr * 0.035)
-    tail_pad = int(sr * (min_tail_ms / 1000.0))
-
-    speech_start = active_indices[0]
-    speech_end = min(len(audio), active_indices[-1] + win)
-
-    trim_start = max(0, speech_start - pre_roll)
-    desired_end = speech_end + tail_pad
-
-    if desired_end <= len(audio):
-        out = audio[trim_start:desired_end].copy()
-    else:
-        pad_len = desired_end - len(audio)
-        out = np.concatenate([audio[trim_start:], np.zeros(pad_len, dtype=np.float32)])
-
-    # Gentle 10ms fade-in & 20ms tail fade-out to avoid click artifacts
-    fade_in = min(len(out), int(sr * 0.010))
-    if fade_in > 1:
-        out[:fade_in] *= np.linspace(0.0, 1.0, fade_in, dtype=np.float32)
-    fade_out = min(len(out), int(sr * 0.020))
-    if fade_out > 1:
-        out[-fade_out:] *= np.linspace(1.0, 0.0, fade_out, dtype=np.float32)
-
-    return out
+def write_silence_wav(wav_path: str, duration_ms: int, sr: int = 44100) -> None:
+    n_samples = max(1, int(round((duration_ms / 1000.0) * sr)))
+    write_wav_float32(wav_path, np.zeros(n_samples, dtype=np.float32), sr)
 
 
-def clean_segment_with_ffmpeg(
-    ffmpeg_bin: str,
-    ffprobe_bin: str,
-    in_wav: str,
-    out_wav: str,
-    sample_rate: int,
-    lead_silence_sec: float = 0.030,
-    tail_pad_sec: float = 0.110,
-) -> None:
-    """
-    Compresses internal XTTS dead gaps (0.3s-0.7s -> <=0.13s) and trims leading/trailing
-    silence cleanly, then applies smooth post-synthesis atempo=1.18 pacing with 12ms
-    edge fades and configurable edge padding (preserving ~90-120ms natural decay at
-    intermediate scene boundaries so trailing words are never clipped).
-    """
-    clean_filter = ",".join(
-        [
-            f"silenceremove=start_periods=1:start_threshold=-40dB:start_silence={lead_silence_sec:.3f}:stop_periods=-1:stop_duration=0.14:stop_threshold=-38dB",
-            "areverse",
-            f"silenceremove=start_periods=1:start_duration=0.025:start_threshold=-44dB:start_silence={tail_pad_sec:.3f}",
-            "areverse",
-            "atempo=1.18",
-            f"apad=pad_dur={tail_pad_sec:.3f}",
-            "afade=t=in:st=0:d=0.012",
-            "areverse",
-            "afade=t=in:st=0:d=0.012",
-            "areverse",
-        ]
-    )
+def wrap_pcm16_to_wav(pcm_bytes: bytes, wav_path: str, sample_rate: int = 24000, channels: int = 1) -> None:
+    with wave.open(wav_path, "wb") as wf:
+        wf.setnchannels(channels)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+        wf.writeframes(pcm_bytes)
+
+
+def convert_audio_to_pcm_wav(ffmpeg_bin: str, src_path: str, out_wav: str, sample_rate: int = 44100) -> None:
     run_cmd(
         [
             ffmpeg_bin,
             "-y",
             "-i",
-            in_wav,
-            "-af",
-            clean_filter,
+            src_path,
             "-ac",
             "1",
             "-ar",
@@ -456,276 +274,816 @@ def clean_segment_with_ffmpeg(
         ]
     )
 
-    raw_dur_ms = probe_duration_ms(ffprobe_bin, in_wav)
-    clean_dur_ms = probe_duration_ms(ffprobe_bin, out_wav)
-    if raw_dur_ms > 500 and clean_dur_ms < 220:
-        fallback_filter = ",".join(
-            [
-                "silenceremove=start_periods=1:start_threshold=-46dB:start_silence=0.025:stop_periods=-1:stop_duration=0.13:stop_threshold=-45dB",
-                "areverse",
-                "silenceremove=start_periods=1:start_duration=0.02:start_threshold=-48dB:start_silence=0.035",
-                "areverse",
-                "atempo=1.18",
-                "apad=pad_dur=0.035",
-                "afade=t=in:st=0:d=0.012",
-                "areverse",
-                "afade=t=in:st=0:d=0.012",
-                "areverse",
-            ]
-        )
+
+def trim_and_pad_scene_audio(
+    audio: np.ndarray,
+    sr: int,
+    lead_keep_ms: int = 35,
+    tail_buffer_ms: int = INTERMEDIATE_TAIL_BUFFER_MS,
+) -> np.ndarray:
+    """
+    Audited conservative edge trimming:
+    - Uses `-52dB` threshold (`max(peak * 0.006, 0.0020)`) so soft trailing Arabic consonants
+      (like final 'ك', 'ت', 'س', 'ه') and natural exhale breaths are NEVER clipped.
+    - Guarantees `tail_buffer_ms` (180-220ms) natural room/decay buffer after speech end.
+    - Never compresses internal human breath pauses.
+    """
+    if len(audio) == 0:
+        return np.zeros(max(1, int(sr * (tail_buffer_ms / 1000.0))), dtype=np.float32)
+
+    peak = float(np.max(np.abs(audio)))
+    if peak < 1e-5:
+        return audio
+
+    win = max(1, int(sr * 0.010))
+    hop = max(1, win // 2)
+    thresh = max(peak * 0.006, 0.0020)
+
+    active_starts: List[int] = []
+    for start in range(0, len(audio), hop):
+        end = min(len(audio), start + win)
+        rms = float(np.sqrt(np.mean(audio[start:end] ** 2)))
+        if rms >= thresh:
+            active_starts.append(start)
+
+    if not active_starts:
+        return audio
+
+    pre_roll = int(round(sr * (max(6, lead_keep_ms) / 1000.0)))
+    tail_pad = int(round(sr * (max(80, tail_buffer_ms) / 1000.0)))
+
+    speech_start = active_starts[0]
+    speech_end = min(len(audio), active_starts[-1] + win)
+
+    trim_start = max(0, speech_start - pre_roll)
+    desired_end = speech_end + tail_pad
+
+    if desired_end <= len(audio):
+        out = audio[trim_start:desired_end].copy()
+    else:
+        pad_len = desired_end - len(audio)
+        out = np.concatenate([audio[trim_start:], np.zeros(pad_len, dtype=np.float32)])
+
+    # Ultra-gentle 6ms fade-in & 12ms splice safety fade-out at edge of trailing buffer
+    fade_in = min(len(out), int(sr * 0.006))
+    if fade_in > 1:
+        out[:fade_in] *= np.linspace(0.0, 1.0, fade_in, dtype=np.float32)
+    fade_out = min(len(out), int(sr * 0.012))
+    if fade_out > 1:
+        out[-fade_out:] *= np.linspace(1.0, 0.0, fade_out, dtype=np.float32)
+
+    return out
+
+
+def master_scene_with_ffmpeg(
+    ffmpeg_bin: str,
+    ffprobe_bin: str,
+    raw_scene_wav: str,
+    mastered_scene_wav: str,
+    is_first: bool,
+    is_last: bool,
+    is_seamless_loop: bool,
+) -> int:
+    """
+    1. Preserves conservative speech edges + 200ms natural tail buffer before mastering.
+    2. Applies Broadcast Documentary Studio Mastering Chain (`STUDIO_MASTERING_CHAIN`),
+       plus smooth 120ms fade-out at the end of the final scene (unless seamless_loop).
+    3. Safely falls back to un-mastered trimmed WAV if FFmpeg mastering ever errors.
+    4. Returns actual mastered duration in milliseconds.
+    """
+    audio, sr = read_wav_float32(raw_scene_wav)
+    if sr != 44100:
+        resampled_tmp = raw_scene_wav + ".44k.wav"
+        convert_audio_to_pcm_wav(ffmpeg_bin, raw_scene_wav, resampled_tmp, sample_rate=44100)
+        audio, sr = read_wav_float32(resampled_tmp)
+
+    lead_keep = 6 if (is_seamless_loop and is_first) else 35
+    tail_buf = 85 if (is_seamless_loop and is_last) else (
+        FINAL_TAIL_BUFFER_MS if is_last else INTERMEDIATE_TAIL_BUFFER_MS
+    )
+    prepared = trim_and_pad_scene_audio(audio, sr, lead_keep_ms=lead_keep, tail_buffer_ms=tail_buf)
+    prepared_wav = raw_scene_wav + ".prep.wav"
+    write_wav_float32(prepared_wav, prepared, sr)
+    prep_dur_sec = max(0.15, len(prepared) / float(sr))
+
+    af_chain = STUDIO_MASTERING_CHAIN
+    if is_last and not is_seamless_loop:
+        fade_sec = FINAL_FADE_OUT_MS / 1000.0
+        fade_start = max(0.05, prep_dur_sec - fade_sec)
+        af_chain = f"{af_chain},afade=t=out:st={fade_start:.3f}:d={fade_sec:.3f}"
+
+    try:
         run_cmd(
             [
                 ffmpeg_bin,
                 "-y",
                 "-i",
-                in_wav,
+                prepared_wav,
                 "-af",
-                fallback_filter,
+                af_chain,
                 "-ac",
                 "1",
                 "-ar",
-                str(sample_rate),
+                "44100",
                 "-c:a",
                 "pcm_s16le",
+                mastered_scene_wav,
+            ]
+        )
+    except Exception as exc:
+        print(
+            f"[voice-master] Warning: FFmpeg mastering failed ({exc}); falling back safely to raw audio.",
+            flush=True,
+        )
+        shutil.copyfile(prepared_wav, mastered_scene_wav)
+
+    return probe_duration_ms(ffprobe_bin, mastered_scene_wav)
+
+
+def fetch_studio_voice_settings_from_supabase() -> Dict[str, Any]:
+    supa_url = os.environ.get("SUPABASE_URL", "").strip().rstrip("/")
+    supa_key = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+    if not supa_url or not supa_key:
+        return {}
+    try:
+        headers = {
+            "apikey": supa_key,
+            "Authorization": f"Bearer {supa_key}",
+            "Accept": "application/json",
+        }
+        req = urllib.request.Request(
+            f"{supa_url}/rest/v1/studio_settings?id=eq.default&select=analytics_config",
+            headers=headers,
+            method="GET",
+        )
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            rows = json.loads(resp.read().decode("utf-8"))
+        if isinstance(rows, list) and rows and isinstance(rows[0], dict):
+            cfg = rows[0].get("analytics_config")
+            if isinstance(cfg, dict):
+                return cfg
+    except Exception:
+        pass
+    return {}
+
+
+def resolve_voice_runtime_config(script: Dict[str, Any], args: argparse.Namespace) -> Dict[str, Any]:
+    script_cfg = script.get("voice_config") if isinstance(script.get("voice_config"), dict) else {}
+    supa_cfg = fetch_studio_voice_settings_from_supabase()
+    merged = {**script_cfg, **supa_cfg}
+
+    pref = str(args.engine or merged.get("voice_engine") or "auto").strip().lower()
+    if pref not in ("auto", "elevenlabs", "gemini", "edge"):
+        pref = "auto"
+
+    el_voice = (
+        str(args.elevenlabs_voice_id or "").strip()
+        or str(merged.get("elevenlabs_voice_id") or "").strip()
+        or os.environ.get("ELEVENLABS_VOICE_ID", "").strip()
+        or DEFAULT_ELEVENLABS_VOICE_ID
+    )
+    gem_voice = (
+        str(args.gemini_voice or "").strip()
+        or str(merged.get("gemini_tts_voice") or "").strip()
+        or os.environ.get("GEMINI_TTS_VOICE", "").strip()
+        or DEFAULT_GEMINI_TTS_VOICE
+    )
+    raw_script_voice = str(script.get("voice") or "").strip()
+    if raw_script_voice == "ar-JO-TaimNeural" and not merged.get("edge_tts_voice") and not args.voice:
+        raw_script_voice = ""
+    edge_voice = (
+        str(args.voice or "").strip()
+        or str(merged.get("edge_tts_voice") or "").strip()
+        or raw_script_voice
+        or os.environ.get("EDGE_TTS_VOICE", "").strip()
+        or DEFAULT_EDGE_VOICE
+    )
+    return {
+        "preferred_engine": pref,
+        "elevenlabs_api_key": os.environ.get("ELEVENLABS_API_KEY", "").strip(),
+        "elevenlabs_voice_id": el_voice,
+        "gemini_api_key": os.environ.get("GEMINI_API_KEY", "").strip(),
+        "gemini_tts_voice": gem_voice,
+        "edge_tts_voice": edge_voice,
+        "edge_rate": str(args.rate or script.get("voiceRate") or DEFAULT_EDGE_RATE).strip(),
+        "edge_pitch": str(args.pitch or script.get("voicePitch") or DEFAULT_EDGE_PITCH).strip(),
+    }
+
+
+def _resolve_elevenlabs_fallback_voice(api_key: str) -> Optional[str]:
+    try:
+        req = urllib.request.Request(
+            "https://api.elevenlabs.io/v1/voices",
+            headers={"xi-api-key": api_key, "Accept": "application/json"},
+            method="GET",
+        )
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        voices = data.get("voices") or []
+        for v in voices:
+            labels = v.get("labels") or {}
+            if str(labels.get("gender") or "").lower() == "male" and v.get("voice_id"):
+                return str(v["voice_id"])
+        if voices and voices[0].get("voice_id"):
+            return str(voices[0]["voice_id"])
+    except Exception:
+        pass
+    return None
+
+
+def synthesize_elevenlabs_scene(
+    text: str,
+    out_wav: str,
+    ffmpeg_bin: str,
+    api_key: str,
+    voice_id: str,
+    prev_text: str = "",
+    next_text: str = "",
+) -> Tuple[str, List[Dict[str, Any]]]:
+    """
+    Tier 1: ElevenLabs (`eleven_multilingual_v2`) with deep documentary voice settings.
+    """
+    if not api_key:
+        raise RuntimeError("Missing ELEVENLABS_API_KEY")
+
+    candidate_voices = [voice_id]
+    if voice_id != FALLBACK_ELEVENLABS_VOICE_ID:
+        candidate_voices.append(FALLBACK_ELEVENLABS_VOICE_ID)
+
+    last_err: Optional[Exception] = None
+    mp3_path = out_wav + ".el.mp3"
+
+    for idx_v, vid in enumerate(candidate_voices):
+        url = f"https://api.elevenlabs.io/v1/text-to-speech/{urllib.parse.quote(vid)}?output_format=mp3_44100_128"
+        body: Dict[str, Any] = {
+            "text": text,
+            "model_id": "eleven_multilingual_v2",
+            "voice_settings": {
+                "stability": 0.45,
+                "similarity_boost": 0.78,
+                "style": 0.35,
+                "use_speaker_boost": True,
+            },
+        }
+        if prev_text:
+            body["previous_text"] = prev_text[:450]
+        if next_text:
+            body["next_text"] = next_text[:450]
+
+        for attempt in range(1, 3):
+            payload = json.dumps(body, ensure_ascii=False).encode("utf-8")
+            req = urllib.request.Request(
+                url,
+                data=payload,
+                headers={
+                    "xi-api-key": api_key,
+                    "Content-Type": "application/json; charset=utf-8",
+                    "Accept": "audio/mpeg",
+                },
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=45) as resp:
+                    audio_bytes = resp.read()
+                if len(audio_bytes) < 512:
+                    raise RuntimeError("ElevenLabs returned empty audio bytes")
+                Path(mp3_path).write_bytes(audio_bytes)
+                convert_audio_to_pcm_wav(ffmpeg_bin, mp3_path, out_wav, sample_rate=44100)
+                return f"elevenlabs:{vid}", []
+            except urllib.error.HTTPError as exc:
+                err_txt = exc.read().decode("utf-8", errors="replace")[:350]
+                last_err = RuntimeError(f"ElevenLabs HTTP {exc.code} (voice={vid}): {err_txt}")
+                # Retry without previous_text/next_text if rejected or switch voice on 404
+                if exc.code == 400 and ("previous_text" in body or "next_text" in body):
+                    body.pop("previous_text", None)
+                    body.pop("next_text", None)
+                    continue
+                if exc.code in (404, 422) and idx_v == len(candidate_voices) - 1:
+                    alt_vid = _resolve_elevenlabs_fallback_voice(api_key)
+                    if alt_vid and alt_vid not in candidate_voices:
+                        candidate_voices.append(alt_vid)
+                    break
+                if exc.code in (500, 502, 503, 504) and attempt == 1:
+                    time.sleep(1.2)
+                    continue
+                if exc.code in (401, 402, 429):
+                    raise last_err
+                break
+            except Exception as exc:
+                last_err = exc
+                if attempt == 1:
+                    time.sleep(1.0)
+                    continue
+                break
+
+    raise last_err or RuntimeError("ElevenLabs synthesis failed")
+
+
+def _discover_gemini_tts_models(api_key: str) -> List[str]:
+    defaults = ["gemini-2.5-flash-preview-tts", "gemini-2.5-pro-preview-tts"]
+    try:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models?key={urllib.parse.quote(api_key)}&pageSize=100"
+        req = urllib.request.Request(url, method="GET")
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        discovered = [
+            re.sub(r"^models/", "", str(m.get("name") or "")).strip()
+            for m in (data.get("models") or [])
+            if "generateContent" in (m.get("supportedGenerationMethods") or [])
+            and "tts" in str(m.get("name") or "").lower()
+        ]
+        ordered = [m for m in defaults if m in discovered] + [m for m in discovered if m not in defaults]
+        if ordered:
+            return ordered
+    except Exception:
+        pass
+    return defaults
+
+
+def synthesize_gemini_scene(
+    text: str,
+    out_wav: str,
+    ffmpeg_bin: str,
+    api_key: str,
+    voice_name: str = DEFAULT_GEMINI_TTS_VOICE,
+) -> Tuple[str, List[Dict[str, Any]]]:
+    """
+    Tier 2: Gemini Native Audio TTS (`gemini-2.5-flash-preview-tts`) guided by
+    Arabic documentary performance instructions. Raises cleanly on quota/model errors
+    so caller falls back seamlessly to Tier 3.
+    """
+    if not api_key:
+        raise RuntimeError("Missing GEMINI_API_KEY")
+
+    models = _discover_gemini_tts_models(api_key)
+    prompt_text = f"{GEMINI_DOC_PERFORMANCE_PROMPT}:\n\n{text}"
+    last_err: Optional[Exception] = None
+
+    for model_name in models:
+        url = (
+            f"https://generativelanguage.googleapis.com/v1beta/models/"
+            f"{model_name}:generateContent?key={urllib.parse.quote(api_key)}"
+        )
+        body = {
+            "contents": [{"parts": [{"text": prompt_text}]}],
+            "generationConfig": {
+                "responseModalities": ["AUDIO"],
+                "speechConfig": {
+                    "voiceConfig": {
+                        "prebuiltVoiceConfig": {
+                            "voiceName": voice_name,
+                        }
+                    }
+                },
+            },
+        }
+        payload = json.dumps(body, ensure_ascii=False).encode("utf-8")
+        for attempt in range(1, 3):
+            req = urllib.request.Request(
+                url,
+                data=payload,
+                headers={"Content-Type": "application/json; charset=utf-8"},
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=60) as resp:
+                    parsed = json.loads(resp.read().decode("utf-8"))
+                candidates = parsed.get("candidates") or []
+                parts = (candidates[0].get("content") or {}).get("parts") or [] if candidates else []
+                inline = next((p.get("inlineData") for p in parts if isinstance(p, dict) and p.get("inlineData")), None)
+                if not inline or not inline.get("data"):
+                    raise RuntimeError(f"Gemini TTS ({model_name}) returned no audio inlineData")
+
+                raw_bytes = base64.b64decode(inline["data"])
+                if len(raw_bytes) < 512:
+                    raise RuntimeError(f"Gemini TTS ({model_name}) returned tiny audio ({len(raw_bytes)}B)")
+
+                mime = str(inline.get("mimeType") or "audio/L16;rate=24000").lower()
+                raw_tmp = out_wav + ".gem.raw"
+                if raw_bytes[:4] == b"RIFF" or "wav" in mime:
+                    Path(raw_tmp).write_bytes(raw_bytes)
+                elif raw_bytes[:3] == b"ID3" or raw_bytes[:2] == b"\xff\xfb" or "mpeg" in mime or "mp3" in mime:
+                    raw_tmp = out_wav + ".gem.mp3"
+                    Path(raw_tmp).write_bytes(raw_bytes)
+                elif raw_bytes[:4] == b"OggS" or "ogg" in mime:
+                    raw_tmp = out_wav + ".gem.ogg"
+                    Path(raw_tmp).write_bytes(raw_bytes)
+                else:
+                    rate_m = re.search(r"rate=(\d+)", mime)
+                    pcm_rate = int(rate_m.group(1)) if rate_m else 24000
+                    raw_tmp = out_wav + ".gem24.wav"
+                    wrap_pcm16_to_wav(raw_bytes, raw_tmp, sample_rate=pcm_rate, channels=1)
+
+                convert_audio_to_pcm_wav(ffmpeg_bin, raw_tmp, out_wav, sample_rate=44100)
+                return f"gemini-tts:{model_name}:{voice_name}", []
+            except urllib.error.HTTPError as exc:
+                err_txt = exc.read().decode("utf-8", errors="replace")[:350]
+                last_err = RuntimeError(f"Gemini TTS {model_name} HTTP {exc.code}: {err_txt}")
+                if exc.code in (500, 502, 503, 504) and attempt == 1:
+                    time.sleep(1.2)
+                    continue
+                if exc.code == 429:
+                    # Quota exhausted — jump immediately to next model or Tier 3
+                    break
+                break
+            except Exception as exc:
+                last_err = exc
+                if attempt == 1:
+                    time.sleep(0.9)
+                    continue
+                break
+
+    raise last_err or RuntimeError("Gemini Native Audio TTS synthesis failed")
+
+
+def _prepare_edge_clauses(tashkeel_text: str, is_seamless_tail_clause: bool = False) -> List[Dict[str, Any]]:
+    """
+    Splits `narration_tashkeel` at natural breathing markers (`—`, `…`, `<break/>`) into calm
+    Edge-TTS clauses with 115ms micro-pauses, ensuring declarative clauses end in a period `.`
+    so `ar-SA-HamedNeural` never pitches statements upward like questions.
+    """
+    raw = sanitize_arabic_for_tts(tashkeel_text, preserve_ssml_breaks=True)
+    raw = re.sub(r"<break\s+[^>]*\/?>", " — ", raw, flags=re.IGNORECASE)
+    parts = [p.strip() for p in re.split(r"\s*[—–]+\s*|(?<=…)\s+", raw) if p.strip()]
+    if not parts:
+        parts = [strip_ssml(raw)]
+
+    clauses: List[Dict[str, Any]] = []
+    for idx, part in enumerate(parts):
+        clean_part = strip_ssml(part).replace("—", "").replace("–", "").strip()
+        if not clean_part:
+            continue
+        is_last_part = idx == len(parts) - 1
+        has_ellipsis = clean_part.endswith("…")
+        clean_part = clean_part.rstrip("…").strip()
+        if not clean_part:
+            continue
+        # Ground declarative pitch downward unless it's a question or seamless-loop bridge
+        if not re.search(r"[.؟!؛:]$", clean_part):
+            if is_last_part and is_seamless_tail_clause:
+                pass
+            else:
+                clean_part = clean_part.rstrip("،,") + "."
+        pause_after_ms = 0 if is_last_part else (140 if has_ellipsis else 115)
+        clauses.append({"text": clean_part, "pause_after_ms": pause_after_ms})
+
+    return clauses
+
+
+async def _edge_stream_clause(text: str, voice: str, rate: str, pitch: str) -> Tuple[bytes, List[Dict[str, Any]]]:
+    import edge_tts
+
+    try:
+        comm = edge_tts.Communicate(
+            text=text,
+            voice=voice,
+            rate=rate,
+            pitch=pitch,
+            boundary="WordBoundary",
+        )
+    except TypeError:
+        comm = edge_tts.Communicate(text=text, voice=voice, rate=rate, pitch=pitch)
+
+    audio_chunks = bytearray()
+    words: List[Dict[str, Any]] = []
+    async for chunk in comm.stream():
+        ctype = chunk.get("type")
+        if ctype == "audio" and chunk.get("data"):
+            audio_chunks.extend(chunk["data"])
+        elif ctype == "WordBoundary" and chunk.get("text"):
+            start_ms = int(round(float(chunk.get("offset") or 0) / 10000.0))
+            dur_ms = int(round(float(chunk.get("duration") or 0) / 10000.0))
+            words.append(
+                {
+                    "word": str(chunk["text"]).strip(),
+                    "startMs": start_ms,
+                    "endMs": max(start_ms + 70, start_ms + dur_ms),
+                }
+            )
+    if len(audio_chunks) < 256:
+        raise RuntimeError("edge-tts returned empty audio stream")
+    return bytes(audio_chunks), words
+
+
+def synthesize_edge_scene(
+    text: str,
+    out_wav: str,
+    ffmpeg_bin: str,
+    ffprobe_bin: str,
+    voice: str = DEFAULT_EDGE_VOICE,
+    rate: str = DEFAULT_EDGE_RATE,
+    pitch: str = DEFAULT_EDGE_PITCH,
+    is_seamless_tail: bool = False,
+) -> Tuple[str, List[Dict[str, Any]]]:
+    """
+    Tier 3: Tuned Documentary Edge TTS (`ar-SA-HamedNeural`, `rate="-7%"`, `pitch="-4Hz"`)
+    fed with fully vocalized `narration_tashkeel` and calm breathing micro-pauses.
+    """
+    clauses = _prepare_edge_clauses(text, is_seamless_tail_clause=is_seamless_tail)
+    if not clauses:
+        raise ValueError("No speakable Arabic text for Edge TTS")
+
+    seg_wavs: List[str] = []
+    word_events: List[Dict[str, Any]] = []
+    cursor_ms = 0
+
+    for c_idx, clause in enumerate(clauses):
+        audio_bytes: Optional[bytes] = None
+        c_words: List[Dict[str, Any]] = []
+        last_exc: Optional[Exception] = None
+
+        for attempt in range(1, 4):
+            try:
+                audio_bytes, c_words = asyncio.run(
+                    _edge_stream_clause(clause["text"], voice, rate, pitch)
+                )
+                break
+            except Exception as exc:
+                last_exc = exc
+                if attempt < 3:
+                    time.sleep(0.5 * attempt)
+
+        if audio_bytes is None:
+            raise last_exc or RuntimeError(f"Edge TTS failed on clause {c_idx}")
+
+        seg_mp3 = f"{out_wav}.c{c_idx}.mp3"
+        seg_wav = f"{out_wav}.c{c_idx}.wav"
+        Path(seg_mp3).write_bytes(audio_bytes)
+        convert_audio_to_pcm_wav(ffmpeg_bin, seg_mp3, seg_wav, sample_rate=44100)
+
+        seg_audio, seg_sr = read_wav_float32(seg_wav)
+        trimmed = trim_and_pad_scene_audio(
+            seg_audio,
+            seg_sr,
+            lead_keep_ms=30,
+            tail_buffer_ms=90 if clause["pause_after_ms"] > 0 else 160,
+        )
+        write_wav_float32(seg_wav, trimmed, seg_sr)
+        seg_dur_ms = probe_duration_ms(ffprobe_bin, seg_wav)
+
+        for w in c_words:
+            ws = cursor_ms + max(0, min(seg_dur_ms - 50, w["startMs"]))
+            we = cursor_ms + max(ws - cursor_ms + 50, min(seg_dur_ms, w["endMs"]))
+            word_events.append({"word": w["word"], "startMs": ws, "endMs": we})
+
+        seg_wavs.append(seg_wav)
+        cursor_ms += seg_dur_ms
+
+        if clause["pause_after_ms"] > 0:
+            gap_wav = f"{out_wav}.gap{c_idx}.wav"
+            write_silence_wav(gap_wav, clause["pause_after_ms"], sr=44100)
+            seg_wavs.append(gap_wav)
+            cursor_ms += clause["pause_after_ms"]
+
+    if len(seg_wavs) == 1:
+        shutil.copyfile(seg_wavs[0], out_wav)
+    else:
+        concat_txt = out_wav + ".list.txt"
+        Path(concat_txt).write_text(
+            "\n".join(f"file '{Path(p).as_posix()}'" for p in seg_wavs),
+            encoding="utf-8",
+        )
+        run_cmd(
+            [
+                ffmpeg_bin,
+                "-y",
+                "-f",
+                "concat",
+                "-safe",
+                "0",
+                "-i",
+                concat_txt,
+                "-c",
+                "copy",
                 out_wav,
             ]
         )
 
-
-def get_scene_gap_ms(emotion: str, is_last: bool) -> int:
-    if is_last:
-        return 0
-    emo = (emotion or "").lower().strip()
-    if emo in ("philosophy", "revelation", "calm"):
-        return 105
-    if emo in ("hook", "tension"):
-        return 85
-    return 95
+    return f"edge-tts:{voice}", word_events
 
 
-def stitch_wavs_with_acrossfade(
-    ffmpeg_bin: str,
-    ffprobe_bin: str,
-    wav_paths: List[str],
-    out_wav: str,
-    fade_ms: int = 30,
-) -> int:
-    """
-    Stitches multiple WAV clips smoothly using FFmpeg acrossfade (25ms-35ms) so clause
-    and scene boundaries have zero harsh splice clicks or unnatural dead gaps.
-    Returns total resulting duration in milliseconds.
-    """
-    if not wav_paths:
-        raise ValueError("No WAV inputs supplied to stitch_wavs_with_acrossfade")
-    if len(wav_paths) == 1:
-        shutil.copyfile(wav_paths[0], out_wav)
-        return probe_duration_ms(ffprobe_bin, out_wav)
-
-    durations_ms = [probe_duration_ms(ffprobe_bin, p) for p in wav_paths]
-    clamped_fade_ms = max(25, min(35, fade_ms))
-    safe_fade_ms = min(clamped_fade_ms, max(10, min(durations_ms) // 3))
-    fade_sec = safe_fade_ms / 1000.0
-
-    cmd: List[str] = [ffmpeg_bin, "-y"]
-    for p in wav_paths:
-        cmd.extend(["-i", p])
-
-    filter_parts: List[str] = []
-    prev_label = "[0:a]"
-    for idx in range(1, len(wav_paths)):
-        out_label = "[aout]" if idx == len(wav_paths) - 1 else f"[a{idx}]"
-        filter_parts.append(
-            f"{prev_label}[{idx}:a]acrossfade=d={fade_sec:.3f}:c1=tri:c2=tri{out_label}"
-        )
-        prev_label = out_label
-
-    cmd.extend(
-        [
-            "-filter_complex",
-            ";".join(filter_parts),
-            "-map",
-            "[aout]",
-            "-ac",
-            "1",
-            "-c:a",
-            "pcm_s16le",
-            out_wav,
-        ]
-    )
-    run_cmd(cmd)
-    return probe_duration_ms(ffprobe_bin, out_wav)
-
-
-def synthesize_xtts_scenes(
+def synthesize_tiered_scenes(
     script: Dict[str, Any],
-    ref_wav_path: str,
+    runtime_cfg: Dict[str, Any],
     tmp_dir: Path,
     ffmpeg_bin: str,
     ffprobe_bin: str,
-) -> Tuple[str, List[Dict[str, Any]]]:
+) -> Tuple[str, List[Dict[str, Any]], str, str, List[Dict[str, Any]]]:
     """
-    Step B: Synthesize every scene's complete Arabic speech on CPU with XTTS-v2
-    (speed=1.02, temperature=0.52, repetition_penalty=2.0), compress internal dead gaps
-    + apply post-synthesis atempo=1.08 via FFmpeg, stitch with 30ms acrossfade,
-    tighten inter-scene pauses to 90-110ms, and end with a crisp 200ms tail.
+    Runs the highest-realism available TTS tier across the full episode so voice timbre
+    remains 100% consistent across all scenes, with automatic fallback if a tier fails.
+    Returns `(stitched_wav_path, scene_windows, resolved_engine, resolved_voice_label, raw_word_events)`.
     """
-    from TTS.api import TTS
-
-    print("[xtts-voice] Loading XTTS-v2 model on CPU...", flush=True)
-    tts = TTS("tts_models/multilingual/multi-dataset/xtts_v2", progress_bar=False, gpu=False)
-
-    scenes = script.get("scenes", [])
+    scenes = script.get("scenes") or []
     if not scenes:
         raise ValueError("No scenes found in script.json")
 
-    sample_rate: Optional[int] = None
-    scene_slot_wavs: List[str] = []
-    scene_windows: List[Dict[str, Any]] = []
-    cursor_ms = 0
-    crossfade_ms = 30
     is_youtube = str(script.get("platform") or "").strip().lower() == "youtube"
     is_seamless_loop = bool(
         script.get("seamless_loop") or script.get("production_mode") == "loop_shock_15s"
     )
-    prev_chapter_title = ""
 
-    for idx, scene in enumerate(scenes):
-        scene_id = scene["id"]
-        raw_spoken_text = str(scene.get("spokenText") or scene.get("displayText") or "").strip()
-        spoken_text = sanitize_arabic_for_tts(raw_spoken_text)
-        if not spoken_text:
-            raise ValueError(f"Scene {scene_id} is missing spokenText/displayText")
+    pref = runtime_cfg["preferred_engine"]
+    has_el = bool(runtime_cfg["elevenlabs_api_key"])
+    has_gem = bool(runtime_cfg["gemini_api_key"])
 
-        ch_title = str(scene.get("chapterTitle") or "").strip()
-        is_major_chapter_start = (
-            is_youtube
-            and idx > 0
-            and (bool(scene.get("isChapterStart")) or (len(ch_title) > 0 and ch_title != prev_chapter_title))
-        )
-        if ch_title:
-            prev_chapter_title = ch_title
-        bumper_ms = 1050 if is_major_chapter_start else 0
+    tier_order: List[str] = []
+    if pref == "elevenlabs" and has_el:
+        tier_order.append("elevenlabs")
+    elif pref == "gemini" and has_gem:
+        tier_order.append("gemini")
+    elif pref == "edge":
+        tier_order.append("edge")
 
-        clauses = split_arabic_clauses(spoken_text, min_words=6, max_words=24, max_chars=160)
-        if not clauses:
-            raise ValueError(f"Scene {scene_id} produced no speakable clauses")
+    for cand in (["elevenlabs"] if has_el else []) + (["gemini"] if has_gem else []) + ["edge"]:
+        if cand not in tier_order:
+            tier_order.append(cand)
 
-        print(
-            f"[xtts-voice] Synthesizing {scene_id} ({len(clauses)} clause(s), emotion={scene.get('emotion', 'default')}{f', bumper={bumper_ms}ms' if bumper_ms else ''})...",
-            flush=True,
-        )
+    # Auto-enrich missing/sparse diacritization via Gemini when available
+    if has_gem:
+        try:
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+            from cloud_director import auto_tashkeel_scenes  # type: ignore
 
-        clause_wavs: List[str] = []
-        for c_idx, clause in enumerate(clauses):
-            raw_clause_wav = str(tmp_dir / f"{scene_id}-c{c_idx}-raw.wav")
-            clean_clause_wav = str(tmp_dir / f"{scene_id}-c{c_idx}-clean.wav")
-            tts.tts_to_file(
-                text=clause,
-                speaker_wav=ref_wav_path,
-                language="ar",
-                file_path=raw_clause_wav,
-                split_sentences=False,
-                temperature=0.52,
-                repetition_penalty=2.0,
-                top_k=35,
-                top_p=0.80,
-                length_penalty=1.0,
-                speed=1.07,
+            auto_tashkeel_scenes(scenes, runtime_cfg["gemini_api_key"])
+        except Exception as exc:
+            print(f"[voice-engine] Auto-tashkeel check note: {exc}", flush=True)
+
+    scene_texts: List[str] = []
+    for sc in scenes:
+        raw_tashkeel = str(
+            sc.get("narration_tashkeel")
+            or sc.get("spokenText")
+            or sc.get("narration")
+            or sc.get("displayText")
+            or ""
+        ).strip()
+        cleaned = sanitize_arabic_for_tts(raw_tashkeel, preserve_ssml_breaks=True)
+        if not cleaned:
+            raise ValueError(f"Scene {sc.get('id')} is missing narration text")
+        scene_texts.append(cleaned)
+
+    last_tier_err: Optional[Exception] = None
+
+    for tier_name in tier_order:
+        tier_dir = tmp_dir / f"tier-{tier_name}"
+        tier_dir.mkdir(parents=True, exist_ok=True)
+        print(f"[voice-engine] Selecting TTS tier: {tier_name}...", flush=True)
+
+        try:
+            slot_wavs: List[str] = []
+            scene_windows: List[Dict[str, Any]] = []
+            all_raw_words: List[Dict[str, Any]] = []
+            cursor_ms = 0
+            prev_chapter_title = ""
+            resolved_label = tier_name
+
+            for idx, sc in enumerate(scenes):
+                scene_id = str(sc.get("id") or f"Scene{idx + 1:02d}")
+                is_first = idx == 0
+                is_last = idx == len(scenes) - 1
+                ch_title = str(sc.get("chapterTitle") or "").strip()
+                is_major_chapter_start = (
+                    is_youtube
+                    and idx > 0
+                    and (bool(sc.get("isChapterStart")) or (len(ch_title) > 0 and ch_title != prev_chapter_title))
+                )
+                if ch_title:
+                    prev_chapter_title = ch_title
+                bumper_ms = CHAPTER_BUMPER_MS if is_major_chapter_start else 0
+
+                raw_wav = str(tier_dir / f"{scene_id}-raw.wav")
+                mastered_wav = str(tier_dir / f"{scene_id}-mastered.wav")
+                tashkeel_txt = scene_texts[idx]
+
+                if tier_name == "elevenlabs":
+                    resolved_label, seg_words = synthesize_elevenlabs_scene(
+                        strip_ssml(tashkeel_txt),
+                        raw_wav,
+                        ffmpeg_bin,
+                        api_key=runtime_cfg["elevenlabs_api_key"],
+                        voice_id=runtime_cfg["elevenlabs_voice_id"],
+                        prev_text=strip_ssml(scene_texts[idx - 1]) if idx > 0 else "",
+                        next_text=strip_ssml(scene_texts[idx + 1]) if not is_last else "",
+                    )
+                elif tier_name == "gemini":
+                    resolved_label, seg_words = synthesize_gemini_scene(
+                        strip_ssml(tashkeel_txt),
+                        raw_wav,
+                        ffmpeg_bin,
+                        api_key=runtime_cfg["gemini_api_key"],
+                        voice_name=runtime_cfg["gemini_tts_voice"],
+                    )
+                else:
+                    resolved_label, seg_words = synthesize_edge_scene(
+                        tashkeel_txt,
+                        raw_wav,
+                        ffmpeg_bin,
+                        ffprobe_bin,
+                        voice=runtime_cfg["edge_tts_voice"],
+                        rate=runtime_cfg["edge_rate"],
+                        pitch=runtime_cfg["edge_pitch"],
+                        is_seamless_tail=(is_seamless_loop and is_last),
+                    )
+
+                mastered_dur_ms = master_scene_with_ffmpeg(
+                    ffmpeg_bin,
+                    ffprobe_bin,
+                    raw_wav,
+                    mastered_wav,
+                    is_first=is_first,
+                    is_last=is_last,
+                    is_seamless_loop=is_seamless_loop,
+                )
+
+                if bumper_ms > 0:
+                    bumper_wav = str(tier_dir / f"{scene_id}-bumper.wav")
+                    write_silence_wav(bumper_wav, bumper_ms, sr=44100)
+                    slot_wavs.append(bumper_wav)
+
+                slot_wavs.append(mastered_wav)
+                speech_start_ms = cursor_ms + bumper_ms
+                # Keep speechEndMs excluding trailing silence buffer for tight word-pop alignment
+                tail_used_ms = 85 if (is_seamless_loop and is_last) else FINAL_TAIL_BUFFER_MS
+                speech_end_ms = speech_start_ms + max(180, mastered_dur_ms - max(0, tail_used_ms - 40))
+                slot_end_ms = speech_start_ms + mastered_dur_ms
+
+                for w in seg_words:
+                    ws = speech_start_ms + max(0, w["startMs"])
+                    we = speech_start_ms + max(w["startMs"] + 40, min(mastered_dur_ms, w["endMs"]))
+                    all_raw_words.append(
+                        {
+                            "word": w["word"],
+                            "norm": normalize_arabic_token(w["word"]),
+                            "startMs": ws,
+                            "endMs": we,
+                        }
+                    )
+
+                scene_windows.append(
+                    {
+                        "sceneId": scene_id,
+                        "startMs": cursor_ms,
+                        "speechStartMs": speech_start_ms,
+                        "speechEndMs": speech_end_ms,
+                        "slotEndMs": slot_end_ms,
+                        "bumperMs": bumper_ms,
+                    }
+                )
+                cursor_ms = slot_end_ms
+
+                if tier_name == "edge" and not is_last:
+                    time.sleep(0.20)
+
+            stitched_wav = str(tmp_dir / "stitched_mastered.wav")
+            if len(slot_wavs) == 1:
+                shutil.copyfile(slot_wavs[0], stitched_wav)
+            else:
+                list_path = str(tmp_dir / "concat-mastered.txt")
+                Path(list_path).write_text(
+                    "\n".join(f"file '{Path(p).as_posix()}'" for p in slot_wavs),
+                    encoding="utf-8",
+                )
+                run_cmd(
+                    [
+                        ffmpeg_bin,
+                        "-y",
+                        "-f",
+                        "concat",
+                        "-safe",
+                        "0",
+                        "-i",
+                        list_path,
+                        "-c",
+                        "copy",
+                        stitched_wav,
+                    ]
+                )
+
+            print(
+                f"[voice-engine] Synthesized {len(scenes)} scenes cleanly via {resolved_label} ({cursor_ms}ms).",
+                flush=True,
             )
-            _, sr = read_wav_float32(raw_clause_wav)
-            if sample_rate is None:
-                sample_rate = sr
-            elif sr != sample_rate:
-                raise RuntimeError(f"Sample rate mismatch across clauses: {sr} vs {sample_rate}")
+            return stitched_wav, scene_windows, tier_name, resolved_label, all_raw_words
 
-            clean_segment_with_ffmpeg(
-                ffmpeg_bin,
-                ffprobe_bin,
-                raw_clause_wav,
-                clean_clause_wav,
-                sample_rate,
-                # Tight zero-gap trim ONLY on Scene 1 opening start and Final Scene closing end; preserve ~110ms trailing decay buffer on intermediate boundaries
-                lead_silence_sec=0.006 if (is_seamless_loop and idx == 0 and c_idx == 0) else 0.030,
-                tail_pad_sec=0.015 if (is_seamless_loop and idx == len(scenes) - 1 and c_idx == len(clauses) - 1) else 0.110,
+        except Exception as exc:
+            last_tier_err = exc
+            print(
+                f"[voice-engine] Tier '{tier_name}' failed ({exc}); falling back to next tier...",
+                flush=True,
             )
-            clause_wavs.append(clean_clause_wav)
 
-        assert sample_rate is not None
-        scene_speech_wav = str(tmp_dir / f"{scene_id}-speech.wav")
-        speech_dur_ms = stitch_wavs_with_acrossfade(
-            ffmpeg_bin, ffprobe_bin, clause_wavs, scene_speech_wav, fade_ms=crossfade_ms
-        )
-
-        is_last = idx == len(scenes) - 1
-        gap_ms = get_scene_gap_ms(str(scene.get("emotion") or ""), is_last)
-        scene_slot_wav = str(tmp_dir / f"{scene_id}-slot.wav")
-        speech_audio, sr = read_wav_float32(scene_speech_wav)
-
-        lead_bumper = np.zeros(int(round((bumper_ms / 1000.0) * sr)), dtype=np.float32) if bumper_ms > 0 else None
-        if not is_last:
-            # Pad crisp 85-105ms inter-scene pause plus crossfade overlap compensation
-            pad_samples = int(round(((gap_ms + crossfade_ms) / 1000.0) * sr))
-            parts = [lead_bumper, speech_audio, np.zeros(pad_samples, dtype=np.float32)] if lead_bumper is not None else [speech_audio, np.zeros(pad_samples, dtype=np.float32)]
-            slot_audio = np.concatenate(parts)
-        else:
-            # Trim dead tail on seamless loop vs ~215ms broadcast settle tail
-            settle_samples = int(round((0.018 if is_seamless_loop else 0.180) * sr))
-            parts = [lead_bumper, speech_audio, np.zeros(settle_samples, dtype=np.float32)] if lead_bumper is not None else [speech_audio, np.zeros(settle_samples, dtype=np.float32)]
-            slot_audio = np.concatenate(parts)
-
-        write_wav_float32(scene_slot_wav, slot_audio, sr)
-        slot_dur_ms = probe_duration_ms(ffprobe_bin, scene_slot_wav)
-        scene_slot_wavs.append(scene_slot_wav)
-
-        actual_lead_ms = int(round((len(lead_bumper) / float(sr)) * 1000)) if lead_bumper is not None else 0
-        effective_slot_end_ms = (
-            cursor_ms + slot_dur_ms - (crossfade_ms if not is_last else 0)
-        )
-        scene_windows.append(
-            {
-                "sceneId": scene_id,
-                "startMs": cursor_ms,
-                "speechStartMs": cursor_ms + actual_lead_ms,
-                "speechEndMs": cursor_ms + actual_lead_ms + speech_dur_ms,
-                "slotEndMs": effective_slot_end_ms,
-                "bumperMs": actual_lead_ms,
-            }
-        )
-        cursor_ms = effective_slot_end_ms
-
-    stitched_wav = str(tmp_dir / "stitched_raw.wav")
-    stitch_wavs_with_acrossfade(
-        ffmpeg_bin, ffprobe_bin, scene_slot_wavs, stitched_wav, fade_ms=crossfade_ms
-    )
-    return stitched_wav, scene_windows
+    raise last_tier_err or RuntimeError("All TTS tiers failed")
 
 
-def master_broadcast_mp3(ffmpeg_bin: str, in_wav: str, out_mp3: str) -> None:
-    """
-    Step C: Warm documentary broadcast mastering chain tuned to smooth XTTS-v2
-    vocoder harshness -> public/assets/<slug>/voice.mp3.
-    """
+def encode_final_mp3(ffmpeg_bin: str, in_wav: str, out_mp3: str) -> None:
     os.makedirs(os.path.dirname(os.path.abspath(out_mp3)), exist_ok=True)
-    master_filter = ",".join(
-        [
-            "highpass=f=75",
-            "equalizer=f=135:t=q:w=1.2:g=3.0",
-            "equalizer=f=2800:t=q:w=1.5:g=-2.8",
-            "equalizer=f=5200:t=q:w=2.0:g=-2.0",
-            "equalizer=f=8500:t=q:w=1.0:g=1.5",
-            "acompressor=threshold=-18dB:ratio=2.4:attack=15:release=130",
-            "loudnorm=I=-14:TP=-1.5:LRA=8",
-        ]
-    )
-    print(f"[xtts-voice] Mastering broadcast audio -> {out_mp3}...", flush=True)
     run_cmd(
         [
             ffmpeg_bin,
             "-y",
             "-i",
             in_wav,
-            "-af",
-            master_filter,
             "-ac",
             "1",
             "-ar",
@@ -739,13 +1097,43 @@ def master_broadcast_mp3(ffmpeg_bin: str, in_wav: str, out_mp3: str) -> None:
     )
 
 
-def transcribe_whisper_words(audio_path: str, initial_prompt: str) -> List[Dict[str, Any]]:
-    """
-    Step D: Word-level Arabic timestamps via faster-whisper (small, CPU int8).
-    """
-    from faster_whisper import WhisperModel
+def master_external_voice_to_mp3(ffmpeg_bin: str, in_audio: str, out_mp3: str) -> None:
+    os.makedirs(os.path.dirname(os.path.abspath(out_mp3)), exist_ok=True)
+    try:
+        run_cmd(
+            [
+                ffmpeg_bin,
+                "-y",
+                "-i",
+                in_audio,
+                "-af",
+                STUDIO_MASTERING_CHAIN,
+                "-ac",
+                "1",
+                "-ar",
+                "44100",
+                "-c:a",
+                "libmp3lame",
+                "-b:a",
+                "192k",
+                out_mp3,
+            ]
+        )
+    except Exception as exc:
+        print(
+            f"[voice-master] Warning: FFmpeg mastering failed on {in_audio} ({exc}); copying raw audio safely.",
+            flush=True,
+        )
+        encode_final_mp3(ffmpeg_bin, in_audio, out_mp3)
 
-    print("[xtts-voice] Running faster-whisper (small, int8, ar) word alignment...", flush=True)
+
+def transcribe_whisper_words(audio_path: str, initial_prompt: str) -> Optional[List[Dict[str, Any]]]:
+    try:
+        from faster_whisper import WhisperModel
+    except Exception:
+        return None
+
+    print("[voice-align] Running faster-whisper (small, int8, ar) word alignment...", flush=True)
     model = WhisperModel("small", device="cpu", compute_type="int8")
     segments, _ = model.transcribe(
         audio_path,
@@ -783,7 +1171,6 @@ def token_similarity(a: str, b: str) -> float:
         return 1.0
     min_len = min(len(a), len(b))
     max_len = max(len(a), len(b))
-    # Only grant substring bonus for content words (>= 3 chars) with comparable length
     if min_len >= 3 and (min_len / max_len) >= 0.55 and (a in b or b in a):
         return 0.85
     return difflib.SequenceMatcher(None, a, b).ratio()
@@ -791,13 +1178,13 @@ def token_similarity(a: str, b: str) -> float:
 
 def align_words_dp(
     target_tokens: List[str],
-    whisper_words: List[Dict[str, Any]],
+    aligned_source_words: List[Dict[str, Any]],
     window_start_ms: int,
     window_end_ms: int,
 ) -> Tuple[List[Tuple[int, int]], int]:
     """
-    Monotonic Needleman-Wunsch alignment mapping target display words onto Whisper timestamps,
-    filling any unmatched spans via bare-character proportional duration interpolation.
+    Monotonic Needleman-Wunsch alignment mapping clean display words onto Whisper or Edge
+    WordBoundary timestamps, interpolating unmatched spans proportionally by bare Arabic chars.
     """
     m = len(target_tokens)
     if m == 0:
@@ -806,26 +1193,19 @@ def align_words_dp(
     window_end_ms = max(window_start_ms + m * 60, window_end_ms)
     target_norms = [normalize_arabic_token(t) for t in target_tokens]
 
-    k = len(whisper_words)
+    k = len(aligned_source_words)
     matched: List[Optional[Tuple[int, int]]] = [None] * m
     matched_count = 0
 
     if k > 0:
-        # DP table maximizing token similarity with gentle positional prior
         dp = np.zeros((m + 1, k + 1), dtype=np.float64)
-        back = np.zeros((m + 1, k + 1), dtype=np.int8)  # 1: match, 2: skip target, 3: skip whisper
+        back = np.zeros((m + 1, k + 1), dtype=np.int8)
 
         for i in range(1, m + 1):
             for j in range(1, k + 1):
-                sim = token_similarity(target_norms[i - 1], whisper_words[j - 1]["norm"])
-                pos_penalty = (
-                    0.18 * abs((i / m) - (j / k))
-                    if (m > 3 and k > 3)
-                    else 0.0
-                )
-                score_match = dp[i - 1, j - 1] + (
-                    (sim - pos_penalty) if sim >= 0.46 else -0.55
-                )
+                sim = token_similarity(target_norms[i - 1], aligned_source_words[j - 1]["norm"])
+                pos_penalty = 0.18 * abs((i / m) - (j / k)) if (m > 3 and k > 3) else 0.0
+                score_match = dp[i - 1, j - 1] + ((sim - pos_penalty) if sim >= 0.46 else -0.55)
                 score_skip_t = dp[i - 1, j] - 0.05
                 score_skip_w = dp[i, j - 1] - 0.05
 
@@ -843,10 +1223,10 @@ def align_words_dp(
         while i > 0 and j > 0:
             move = int(back[i, j])
             if move == 1:
-                sim = token_similarity(target_norms[i - 1], whisper_words[j - 1]["norm"])
+                sim = token_similarity(target_norms[i - 1], aligned_source_words[j - 1]["norm"])
                 if sim >= 0.46:
-                    ws = max(window_start_ms, min(window_end_ms - 50, whisper_words[j - 1]["startMs"]))
-                    we = max(ws + 50, min(window_end_ms, whisper_words[j - 1]["endMs"]))
+                    ws = max(window_start_ms, min(window_end_ms - 50, aligned_source_words[j - 1]["startMs"]))
+                    we = max(ws + 50, min(window_end_ms, aligned_source_words[j - 1]["endMs"]))
                     matched[i - 1] = (ws, we)
                     matched_count += 1
                 i -= 1
@@ -856,7 +1236,6 @@ def align_words_dp(
             else:
                 j -= 1
 
-    # Enforce strict monotonic order across matched anchors
     prev_end = window_start_ms
     for idx in range(m):
         if matched[idx] is not None:
@@ -866,12 +1245,10 @@ def align_words_dp(
             matched[idx] = (s, e)
             prev_end = e
 
-    # Guard against colliding leading anchors that would crush opening unmatched words
     first_matched = next((idx for idx in range(m) if matched[idx] is not None), m)
     if 0 < first_matched < m:
         anchor_start = matched[first_matched][0]  # type: ignore[index]
         if anchor_start - window_start_ms < first_matched * 75:
-            # Drop colliding early anchor(s) until opening words have plausible speaking room
             idx = first_matched
             while idx < m:
                 if matched[idx] is not None and matched[idx][0] - window_start_ms < idx * 75:  # type: ignore[index]
@@ -881,7 +1258,6 @@ def align_words_dp(
                 else:
                     break
 
-    # Interpolate unmatched gaps proportionally by bare Arabic character length
     resolved: List[Tuple[int, int]] = [(0, 0)] * m
     idx = 0
     while idx < m:
@@ -912,7 +1288,6 @@ def align_words_dp(
             resolved[g] = (cursor, end_ms)
             cursor = end_ms
 
-    # Final strict monotonicity pass across all tokens in the scene
     prev_end = window_start_ms
     for idx in range(m):
         s, e = resolved[idx]
@@ -930,12 +1305,8 @@ def infer_scene_windows_from_audio(
     audio_duration_ms: int,
     scenes: List[Dict[str, Any]],
 ) -> List[Dict[str, Any]]:
-    """
-    Infers scene boundaries for external human-voice.mp3 by combining proportional
-    character weights with detected acoustic pauses via FFmpeg silencedetect.
-    """
     proc = subprocess.run(
-        [ffmpeg_bin, "-i", audio_path, "-af", "silencedetect=noise=-34dB:d=0.20", "-f", "null", "-"],
+        [ffmpeg_bin, "-i", audio_path, "-af", "silencedetect=noise=-42dB:d=0.20", "-f", "null", "-"],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
@@ -952,7 +1323,7 @@ def infer_scene_windows_from_audio(
 
     weights = []
     for sc in scenes:
-        clean = strip_ssml(str(sc.get("displayText") or sc.get("spokenText") or ""))
+        clean = strip_ssml(str(sc.get("narration") or sc.get("displayText") or sc.get("spokenText") or ""))
         bare = TASHKEEL_RE.sub("", clean).replace(" ", "")
         weights.append(max(8, len(bare)))
     total_w = max(1, sum(weights))
@@ -977,6 +1348,7 @@ def infer_scene_windows_from_audio(
             {
                 "sceneId": sc["id"],
                 "startMs": boundaries[i],
+                "speechStartMs": boundaries[i],
                 "speechEndMs": boundaries[i + 1],
                 "slotEndMs": boundaries[i + 1],
             }
@@ -987,21 +1359,21 @@ def infer_scene_windows_from_audio(
 def build_timings_json(
     slug: str,
     voice_label: str,
+    voice_engine: str,
     fps: int,
     audio_duration_ms: int,
-    has_embedded_settle_tail: bool,
     scenes: List[Dict[str, Any]],
     scene_windows: List[Dict[str, Any]],
-    whisper_words: List[Dict[str, Any]],
+    aligned_source_words: List[Dict[str, Any]],
     is_seamless_loop: bool = False,
 ) -> Dict[str, Any]:
-    outro_settle_frames = 0 if is_seamless_loop else int(round(0.20 * fps))  # 6 frames (200ms)
-    outro_fade_frames = 0 if is_seamless_loop else max(3, int(round(0.15 * fps)))  # 4-5 frames crisp fade inside tail
-    # XTTS voice.mp3 already includes its end tail, so loopTailFrames adds 0 extra frames
-    loop_tail_frames = 0 if (has_embedded_settle_tail or is_seamless_loop) else outro_settle_frames
+    outro_settle_frames = 0 if is_seamless_loop else int(round(0.18 * fps))
+    outro_fade_frames = 0 if is_seamless_loop else max(3, int(round((FINAL_FADE_OUT_MS / 1000.0) * fps)))
 
-    audio_frames = int(math.ceil((audio_duration_ms / 1000.0) * fps))
-    total_frames = audio_frames + loop_tail_frames
+    # Strict formula: durationInFrames = Math.ceil((actualMasteredAudioMs + 180) / 1000 * fps)
+    total_frames = int(math.ceil(((audio_duration_ms + COMPOSITION_TAIL_BUFFER_MS) / 1000.0) * fps))
+    base_audio_frames = int(math.ceil((audio_duration_ms / 1000.0) * fps))
+    loop_tail_frames = max(1, total_frames - base_audio_frames)
     total_ms = int(round((total_frames / fps) * 1000))
 
     scene_timings: List[Dict[str, Any]] = []
@@ -1017,13 +1389,13 @@ def build_timings_json(
         s_slot_end_ms = int(win["slotEndMs"])
         s_bumper_ms = int(win.get("bumperMs", 0))
 
-        display_text = strip_ssml(str(sc.get("displayText") or sc.get("spokenText") or ""))
-        spoken_text = strip_ssml(str(sc.get("spokenText") or sc.get("displayText") or ""))
-        display_tokens = [w for w in display_text.split() if w]
-        spoken_tokens = [w for w in spoken_text.split() if w]
-        if spoken_tokens and len(display_tokens) != len(spoken_tokens):
+        display_text = strip_ssml(str(sc.get("narration") or sc.get("displayText") or sc.get("spokenText") or ""))
+        tashkeel_text = strip_ssml(str(sc.get("narration_tashkeel") or sc.get("spokenText") or display_text))
+        display_tokens = [w for w in display_text.split() if is_word_token(w)]
+        tashkeel_tokens = [w for w in tashkeel_text.split() if is_word_token(w)]
+        if tashkeel_tokens and len(display_tokens) != len(tashkeel_tokens):
             print(
-                f"[xtts-voice] WARNING {sc['id']}: displayText ({len(display_tokens)}w) != spokenText ({len(spoken_tokens)}w); 1:1 parity is required for exact subtitle sync.",
+                f"[voice-align] WARNING {sc['id']}: narration ({len(display_tokens)}w) != narration_tashkeel ({len(tashkeel_tokens)}w).",
                 file=sys.stderr,
                 flush=True,
             )
@@ -1031,9 +1403,9 @@ def build_timings_json(
 
         slice_words = [
             w
-            for w in whisper_words
-            if ((w["startMs"] + w["endMs"]) * 0.5) >= (s_speech_start_ms - 75)
-            and ((w["startMs"] + w["endMs"]) * 0.5) <= (s_speech_end_ms + 75)
+            for w in aligned_source_words
+            if ((w["startMs"] + w["endMs"]) * 0.5) >= (s_speech_start_ms - 80)
+            and ((w["startMs"] + w["endMs"]) * 0.5) <= (s_speech_end_ms + 80)
         ]
 
         aligned_spans, matched_count = align_words_dp(
@@ -1044,12 +1416,11 @@ def build_timings_json(
         is_last = idx == len(scenes) - 1
         sc_start_frame = 0 if idx == 0 else scene_timings[-1]["endFrame"]
         sc_end_ms = total_ms if is_last else s_slot_end_ms
-        # Compute durationFrames with ceil((actualDuration + trailingBuffer) / 1000 * fps) so trailing words never clip mid-syllable
-        inter_buf_ms = 0 if is_last else 20
+        # Each intermediate scene slot already carries 200ms natural tail buffer; ceil keeps final syllable intact
         sc_end_frame = (
             total_frames
             if is_last
-            else max(sc_start_frame + 2, int(math.ceil(((s_slot_end_ms + inter_buf_ms) / 1000.0) * fps)))
+            else max(sc_start_frame + 2, int(math.ceil((s_slot_end_ms / 1000.0) * fps)))
         )
         sc_bumper_frames = int(round((s_bumper_ms / 1000.0) * fps)) if s_bumper_ms > 0 else 0
 
@@ -1096,16 +1467,18 @@ def build_timings_json(
     match_ratio = total_matched / max(1, total_words)
     used_fallback = match_ratio < 0.35
     print(
-        f"[xtts-voice] Aligned {total_matched}/{total_words} display words via faster-whisper ({match_ratio:.0%}).",
+        f"[voice-align] Aligned {total_matched}/{total_words} display words ({match_ratio:.0%}).",
         flush=True,
     )
 
     return {
         "slug": slug,
         "voice": voice_label,
+        "voiceEngine": voice_engine,
         "fps": fps,
         "totalMs": total_ms,
         "audioDurationMs": audio_duration_ms,
+        "tailBufferMs": COMPOSITION_TAIL_BUFFER_MS,
         "loopTailFrames": loop_tail_frames,
         "outroSettleFrames": outro_settle_frames,
         "outroFadeFrames": outro_fade_frames,
@@ -1118,13 +1491,19 @@ def build_timings_json(
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="XTTS-v2 Arabic Voice Cloning + faster-whisper Alignment")
+    parser = argparse.ArgumentParser(description="Athar Studio Tiered Human Documentary TTS + Mastering Engine")
     parser.add_argument("--script", required=True, help="Path to src/videos/<slug>/script.json")
-    parser.add_argument("--ref", default="", help="Path to public/voice/voice-ref.mp3")
+    parser.add_argument("--ref", default="", help="Legacy optional voice-ref path (unused by Tier 1-3)")
     parser.add_argument("--out-audio", required=True, help="Output mastered MP3 path")
     parser.add_argument("--out-timings", required=True, help="Output timings.json path")
     parser.add_argument("--fps", type=int, default=0, help="Composition FPS (0 = auto: 60 for 9:16 vertical, 30 for 16:9 youtube)")
-    parser.add_argument("--align-only", default="", help="Existing audio file to align without XTTS synthesis")
+    parser.add_argument("--align-only", default="", help="Existing audio file to master & align without TTS synthesis")
+    parser.add_argument("--engine", default="", help="Optional engine override: auto|elevenlabs|gemini|edge")
+    parser.add_argument("--voice", default="", help="Optional Edge TTS voice override")
+    parser.add_argument("--rate", default="", help="Optional Edge TTS rate override")
+    parser.add_argument("--pitch", default="", help="Optional Edge TTS pitch override")
+    parser.add_argument("--elevenlabs-voice-id", default="", help="Optional ElevenLabs Voice ID override")
+    parser.add_argument("--gemini-voice", default="", help="Optional Gemini TTS Voice name override")
     return parser.parse_args()
 
 
@@ -1153,38 +1532,37 @@ def main() -> None:
 
     ffmpeg_bin = find_binary("ffmpeg", "FFMPEG_BIN")
     ffprobe_bin = find_binary("ffprobe", "FFPROBE_BIN")
+    runtime_cfg = resolve_voice_runtime_config(script, args)
 
-    with tempfile.TemporaryDirectory(prefix=f"xtts-{slug}-") as tmp:
+    with tempfile.TemporaryDirectory(prefix=f"athar-voice-{slug}-") as tmp:
         tmp_dir = Path(tmp)
+        raw_word_events: List[Dict[str, Any]] = []
+
         if args.align_only:
             align_audio = os.path.abspath(args.align_only)
             if not os.path.isfile(align_audio):
                 raise FileNotFoundError(f"Audio file for --align-only not found: {align_audio}")
             if os.path.abspath(args.out_audio) != align_audio:
-                master_broadcast_mp3(ffmpeg_bin, align_audio, args.out_audio)
+                master_external_voice_to_mp3(ffmpeg_bin, align_audio, args.out_audio)
             audio_duration_ms = probe_duration_ms(ffprobe_bin, args.out_audio)
             scene_windows = infer_scene_windows_from_audio(
                 ffmpeg_bin, args.out_audio, audio_duration_ms, scenes
             )
-            has_embedded_settle_tail = False
+            voice_engine = "human-voice-override"
             voice_label = "human-voice-override"
         else:
-            if not args.ref or not os.path.isfile(args.ref):
-                raise FileNotFoundError(f"Reference audio not found: {args.ref}")
-            ref_wav = str(tmp_dir / "ref_norm.wav")
-            prepare_reference_wav(ffmpeg_bin, ffprobe_bin, args.ref, ref_wav)
-            stitched_wav, scene_windows = synthesize_xtts_scenes(
-                script, ref_wav, tmp_dir, ffmpeg_bin, ffprobe_bin
+            stitched_wav, scene_windows, voice_engine, voice_label, raw_word_events = synthesize_tiered_scenes(
+                script, runtime_cfg, tmp_dir, ffmpeg_bin, ffprobe_bin
             )
-            master_broadcast_mp3(ffmpeg_bin, stitched_wav, args.out_audio)
+            encode_final_mp3(ffmpeg_bin, stitched_wav, args.out_audio)
             audio_duration_ms = probe_duration_ms(ffprobe_bin, args.out_audio)
-            has_embedded_settle_tail = True
-            voice_label = "xtts-v2-haytham"
 
         full_display_prompt = " ".join(
-            strip_ssml(str(s.get("displayText") or s.get("spokenText") or "")) for s in scenes
+            strip_ssml(str(s.get("narration") or s.get("displayText") or s.get("spokenText") or ""))
+            for s in scenes
         ).strip()
         whisper_words = transcribe_whisper_words(args.out_audio, full_display_prompt)
+        aligned_source_words = whisper_words if whisper_words is not None else raw_word_events
 
         is_seamless_loop = bool(
             script.get("seamless_loop") or script.get("production_mode") == "loop_shock_15s"
@@ -1192,12 +1570,12 @@ def main() -> None:
         timings = build_timings_json(
             slug=slug,
             voice_label=voice_label,
+            voice_engine=voice_engine,
             fps=resolved_fps,
             audio_duration_ms=audio_duration_ms,
-            has_embedded_settle_tail=has_embedded_settle_tail,
             scenes=scenes,
             scene_windows=scene_windows,
-            whisper_words=whisper_words,
+            aligned_source_words=aligned_source_words,
             is_seamless_loop=is_seamless_loop,
         )
 
@@ -1205,7 +1583,7 @@ def main() -> None:
     out_timings_path.parent.mkdir(parents=True, exist_ok=True)
     out_timings_path.write_text(json.dumps(timings, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(
-        f"[xtts-voice] Done: {args.out_audio} ({audio_duration_ms}ms) & {args.out_timings} ({timings['totalFrames']} frames @ {resolved_fps}fps)",
+        f"[voice-engine] Done ({voice_label}): {args.out_audio} ({audio_duration_ms}ms) & {args.out_timings} ({timings['totalFrames']} frames @ {resolved_fps}fps)",
         flush=True,
     )
 
@@ -1214,5 +1592,5 @@ if __name__ == "__main__":
     try:
         main()
     except Exception as exc:
-        print(f"[xtts-voice] Fatal error: {exc}", file=sys.stderr, flush=True)
+        print(f"[voice-engine] Fatal error: {exc}", file=sys.stderr, flush=True)
         sys.exit(1)

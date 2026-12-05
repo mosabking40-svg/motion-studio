@@ -94,7 +94,7 @@ export const useVoiceEnergy = (voiceSrc?: string): number => {
   const frame = useCurrentFrame();
   const { fps, durationInFrames } = useVideoConfig();
   const resolved = voiceSrc ? resolveMediaSrc(voiceSrc) : "";
-  const audioData = useAudioData(resolved || staticFile("sfx/ambient-drone.mp3"));
+  const audioData = useAudioData(resolved || staticFile("sfx/dark_ambient_bed.wav"));
 
   const rmsTable = useMemo(
     () => (voiceSrc ? buildSmoothedRmsTable(audioData, durationInFrames, fps, 1) : null),
@@ -119,8 +119,8 @@ const BASS_BOOM_VOLUME = 0.16;
 const MICRO_SFX_LOW_VOL = 0.095; // ~-20.4dB
 const MICRO_SFX_MID_VOL = 0.115; // ~-18.8dB
 const MICRO_SFX_MAX_VOL = 0.125; // ~-18.0dB
-const MUSIC_BED_IDLE_MAX = 0.20;
-const MUSIC_BED_DUCKED_MIN = 0.085;
+const MUSIC_BED_IDLE_MAX = 0.063; // ~-24dB subtle ambient room bed in pauses
+const MUSIC_BED_DUCKED_MIN = 0.050; // ~-26dB non-intrusive level under speech
 
 const SAFE_SFX_FALLBACK: Partial<Record<SfxCueName, SfxCueName>> = {
   "paper-slide": "dossier_flip",
@@ -182,6 +182,12 @@ const resolveMusicBedSrc = (): string => {
   if (typeof document !== "undefined") {
     const files = getStaticFiles();
     if (files.length > 0) {
+      const hasDarkAmbientBed = files.some(
+        (f) => f.name.replace(/^\/+/, "") === "sfx/dark_ambient_bed.wav" && f.sizeInBytes > 1024,
+      );
+      if (hasDarkAmbientBed) {
+        return staticFile("sfx/dark_ambient_bed.wav");
+      }
       const hasMusicBed = files.some(
         (f) => f.name.replace(/^\/+/, "") === "sfx/music-bed.mp3" && f.sizeInBytes > 1024,
       );
@@ -196,7 +202,7 @@ const resolveMusicBedSrc = (): string => {
       }
     }
   }
-  return staticFile("sfx/music-bed.mp3");
+  return staticFile("sfx/dark_ambient_bed.wav");
 };
 
 const SfxTrigger: React.FC<{
@@ -270,10 +276,10 @@ export const AudioRig: React.FC<AudioRigProps> = ({
     return peak;
   }, [timings.scenes, frame, transitionHalfWindow]);
 
-  // Automatic voiceover ducking: ~0.085 under speech, rising subtly up to ~0.20 in transitions & pauses
+  // Smooth documentary ambient bed ducking: ~-26dB (0.050) under speech, rising to ~-24dB (0.063) in pauses
   const isSeamlessLoop = Boolean(seamlessLoop || timings.seamlessLoop);
   const isSpeakingFactor = Math.min(1, Math.max(0, (speechActivity - 0.025) / 0.18)) * (1 - 0.55 * transitionLift);
-  const outroFadeFrames = isSeamlessLoop ? 0 : (timings.outroFadeFrames ?? Math.round(0.5 * fps));
+  const outroFadeFrames = isSeamlessLoop ? 0 : (timings.outroFadeFrames ?? Math.max(3, Math.round(0.12 * fps)));
   const outroAudioFade =
     outroFadeFrames > 0
       ? interpolate(

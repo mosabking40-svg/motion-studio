@@ -4,6 +4,7 @@ export type ThemeSelection = ThemeId | "auto";
 export type ProductionMode = "standard_30s" | "loop_shock_15s" | "youtube_long";
 export type ToneIntensity = "sharp" | "balanced";
 export type ExploitMode = "remix" | "part2" | "promote_youtube";
+export type VoiceEnginePreference = "auto" | "elevenlabs" | "gemini" | "edge";
 
 export interface PublishKit {
   title: string;
@@ -197,6 +198,8 @@ export interface SceneSpec {
   bookCoverPath?: string;
   book_title_en?: string;
   author_en?: string;
+  narration?: string;
+  narration_tashkeel?: string;
   displayText: string;
   spokenText: string;
   emotion?: string;
@@ -250,6 +253,10 @@ export interface StudioSettings {
     youtube_channel_id?: string;
     preferred_tone?: ToneIntensity;
     custom_tone_notes?: string;
+    voice_engine?: VoiceEnginePreference;
+    elevenlabs_voice_id?: string;
+    gemini_tts_voice?: string;
+    edge_tts_voice?: string;
   };
   updated_at?: string;
 }
@@ -286,6 +293,12 @@ export interface ScriptJson {
   cover_b_headline?: string;
   subtitle?: string;
   voice?: string;
+  voice_config?: {
+    voice_engine?: VoiceEnginePreference;
+    elevenlabs_voice_id?: string;
+    gemini_tts_voice?: string;
+    edge_tts_voice?: string;
+  };
   coverPrompt?: string;
   coverAsset?: string;
   bookCoverPath?: string;

@@ -280,6 +280,8 @@ export async function onRequest(context) {
 
   if (request.method === "GET") {
     const capabilities = {
+      elevenlabs: Boolean(env && String(env.ELEVENLABS_API_KEY || "").trim()),
+      elevenlabsVoiceId: Boolean(env && String(env.ELEVENLABS_VOICE_ID || "").trim()),
       gemini: Boolean(env && String(env.GEMINI_API_KEY || "").trim()),
       unsplash: Boolean(env && String(env.UNSPLASH_ACCESS_KEY || "").trim()),
       pixabay: Boolean(env && String(env.PIXABAY_API_KEY || "").trim()),

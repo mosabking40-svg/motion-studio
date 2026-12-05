@@ -409,6 +409,75 @@ function tryRunPythonSfxSuite(force) {
   return false;
 }
 
+function buildDarkAmbientBedWavBuffer() {
+  const durationSec = 24.0;
+  const nSamples = Math.round(durationSec * SAMPLE_RATE);
+  const rng = createRng(20261205);
+  const white = new Float64Array(nSamples);
+  for (let i = 0; i < nSamples; i++) {
+    white[i] = rng() * 2 - 1;
+  }
+  const airBuf = new Float64Array(nSamples);
+  let lp1 = 0;
+  let lp2 = 0;
+  const alpha = 0.022;
+  for (let pass = 0; pass < 2; pass++) {
+    for (let i = 0; i < nSamples; i++) {
+      lp1 += alpha * (white[i] - lp1);
+      lp2 += alpha * (lp1 - lp2);
+      airBuf[i] = lp2;
+    }
+  }
+
+  const voices = [
+    [1570, 0.38, 1, 0.2],
+    [1571, 0.16, 2, 1.1],
+    [2352, 0.28, 3, 0.7],
+    [2353, 0.12, 2, 2.3],
+    [3140, 0.19, 4, 1.4],
+    [3139, 0.09, 3, 2.9],
+    [4704, 0.04, 5, 0.5],
+  ];
+  const rawSamples = new Float64Array(nSamples);
+  let peak = 0;
+  const twoPi = 2 * Math.PI;
+  for (let i = 0; i < nSamples; i++) {
+    const prog = i / nSamples;
+    const macro = 0.88 + 0.12 * Math.sin(twoPi * 2 * prog + 0.3);
+    let val = airBuf[i] * 0.24;
+    for (const [cycles, gain, lfoCycles, ph] of voices) {
+      const lfo = 0.78 + 0.22 * Math.sin(twoPi * lfoCycles * prog + ph);
+      val += Math.sin(twoPi * cycles * prog + ph) * gain * lfo;
+    }
+    val *= macro;
+    rawSamples[i] = val;
+    const aval = Math.abs(val);
+    if (aval > peak) peak = aval;
+  }
+
+  const gain = peak > 1e-6 ? Math.min(2.0, 0.42 / peak) : 1.0;
+  const dataBytes = nSamples * 2;
+  const buf = Buffer.alloc(44 + dataBytes);
+  buf.write("RIFF", 0);
+  buf.writeUInt32LE(36 + dataBytes, 4);
+  buf.write("WAVE", 8);
+  buf.write("fmt ", 12);
+  buf.writeUInt32LE(16, 16);
+  buf.writeUInt16LE(1, 20);
+  buf.writeUInt16LE(1, 22);
+  buf.writeUInt32LE(SAMPLE_RATE, 24);
+  buf.writeUInt32LE(SAMPLE_RATE * 2, 28);
+  buf.writeUInt16LE(2, 32);
+  buf.writeUInt16LE(16, 34);
+  buf.write("data", 36);
+  buf.writeUInt32LE(dataBytes, 40);
+  for (let i = 0; i < nSamples; i++) {
+    const clamped = Math.max(-0.96, Math.min(0.96, rawSamples[i] * gain));
+    buf.writeInt16LE(Math.round(clamped * 32767), 44 + i * 2);
+  }
+  return buf;
+}
+
 function ensureWavSuiteInNode(force = false) {
   const mkBandpass = (seed, lpAlpha, hpAlpha) => {
     const rng = createRng(seed);
@@ -634,6 +703,13 @@ function ensureWavSuiteInNode(force = false) {
     const wavBuf = renderNormalizedWavBuffer(spec.dur, spec.makeFn(), spec.peak);
     fs.writeFileSync(outPath, wavBuf);
     console.log(`[setup-sfx] Ready ${spec.name} (${wavBuf.length} bytes, studio-wav)`);
+  }
+
+  const darkBedPath = path.join(SFX_DIR, "dark_ambient_bed.wav");
+  if (force || !fs.existsSync(darkBedPath) || fs.statSync(darkBedPath).size <= 512) {
+    const bedBuf = buildDarkAmbientBedWavBuffer();
+    fs.writeFileSync(darkBedPath, bedBuf);
+    console.log(`[setup-sfx] Ready dark_ambient_bed.wav (${bedBuf.length} bytes, 24.0s seamless dark ambient drone)`);
   }
 }
 

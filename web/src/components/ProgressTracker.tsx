@@ -102,12 +102,12 @@ export const ProgressTracker: React.FC<ProgressTrackerProps> = ({
   const steps = isDrafting
     ? [
         { label: "إرسال الفكرة للمخرج الذكي (Gemini AI)", active: true, done: false },
-        { label: "ضبط التطابق الصوتي 1:1 والوقف على السكون", active: false, done: false },
+        { label: "ضبط التشكيل الكامل والتطابق 1:1", active: false, done: false },
         { label: "حفظ السكربت للمراجعة", active: false, done: false },
       ]
     : [
         { label: "تحضير السكربت والملف الإخراجي", active: !hasScript, done: hasScript },
-        { label: "توليد الرسوم الأرشيفية وصوت هيثم (XTTS-v2)", active: hasScript, done: false },
+        { label: "توليد الرسوم الأرشيفية وهندسة الصوت الوثائقي", active: hasScript, done: false },
         { label: "رندر الفيديو + الغلاف والرفع إلى السحابة", active: false, done: false },
       ];
 

@@ -4,8 +4,9 @@ Athar Studio Cloud Director:
 Uses Gemini (`GEMINI_API_KEY`) with dynamic `ListModels` auto-discovery and automatic
 fallback across active Flash/Pro models to generate complete Arabic documentary scripts
 for TikTok (9:16, 5-7 punchy scenes) or YouTube (16:9, 16-22 multi-chapter scenes),
-strictly enforcing 1-to-1 word parity between clean `displayText` and lightly vocalized
-`spokenText` (with natural Sukoon pauses / الوقف على السكون), plus viral metadata.
+strictly enforcing dual-track 1-to-1 word parity between clean `narration` (`displayText`)
+and fully vocalized `narration_tashkeel` (`spokenText`) with complete Arabic diacritics
+(التشكيل الكامل) and natural breathing punctuation (`،` `—` `…`), plus viral metadata.
 """
 
 import argparse
@@ -23,6 +24,15 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 from factory_paths import build_episode_dna, build_timeline_map, derive_book_slug, write_episode_workspace
 
 DEFAULT_CHANNEL_HANDLE = "@.athar953"
+DEFAULT_EDGE_VOICE = "ar-SA-HamedNeural"
+VALID_EDGE_VOICES = {
+    "ar-SA-HamedNeural",
+    "ar-EG-ShakirNeural",
+    "ar-JO-TaimNeural",
+    "ar-AE-HamdanNeural",
+    "ar-KW-FahedNeural",
+    "ar-QA-MoazNeural",
+}
 
 
 def normalize_channel_handle(raw_handle: Any) -> str:
@@ -425,7 +435,8 @@ def sanitize_arabic_text(text: str, strip_tashkeel: bool = False) -> str:
     Cleans Arabic narration & card copy before TTS/rendering:
     - Removes tatweel/detached article stubs causing stutters (e.g. 'الـ اللطف' -> 'اللطف')
     - Collapses consecutive duplicate particles (e.g. 'في في', 'من من')
-    - Fixes common typos ('تطبيق العملي' -> 'التطبيق العملي') and messy punctuation
+    - Preserves full diacritics and natural breathing punctuation (`،` `—` `…`) when `strip_tashkeel=False`
+    - Strips diacritics and standalone dash/ellipsis breaks when `strip_tashkeel=True` for crisp captions
     """
     s = strip_ssml(text)
     if not s:
@@ -460,15 +471,21 @@ def sanitize_arabic_text(text: str, strip_tashkeel: bool = False) -> str:
     s = re.sub(r"(^|\s)تطبيق\s+العملي(?=\s|$)", r"\1التطبيق العملي", s)
 
     # Normalize punctuation & spacing
-    s = re.sub(r"\.{3,}|…+", "، ", s)
+    if strip_tashkeel:
+        s = re.sub(r"\.{3,}|…+", "، ", s)
+        s = re.sub(r"\s*[—–]+\s*", " ", s)
+    else:
+        s = re.sub(r"\.{3,}|…+", "…", s)
+        s = re.sub(r"\s*[—–]{1,2}\s*", " — ", s)
     s = re.sub(r"[،,]{2,}", "،", s)
-    s = re.sub(r"\.{2,}", ".", s)
+    s = re.sub(r"(?<!\.)\.\.(?!\.)", ".", s)
     s = re.sub(r"[؟?]{2,}", "؟", s)
     s = re.sub(r"!{2,}", "!", s)
-    s = re.sub(r"\s+([،.؛!؟:])", r"\1", s)
-    s = re.sub(r"([،؛:])([^\s\d،.؛!؟:])", r"\1 \2", s)
+    s = re.sub(r"\s+([،.؛!؟:…])", r"\1", s)
+    s = re.sub(r"([،؛:])([^\s\d،.؛!؟:…])", r"\1 \2", s)
+    s = re.sub(r"(…)(?=[^\s،.؛!؟:])", r"\1 ", s)
 
-    # Collapse accidental consecutive duplicate particles
+    # Collapse immediate consecutive duplicate particles
     tokens = s.split()
     deduped: List[str] = []
     for tok in tokens:
@@ -477,7 +494,7 @@ def sanitize_arabic_text(text: str, strip_tashkeel: bool = False) -> str:
             prev_norm = normalize_arabic(deduped[-1])
             if norm and norm == prev_norm and norm in DUPLICATE_PARTICLE_SET:
                 # Prefer the token that carries punctuation if the previous lacked it
-                if re.search(r"[،.؛!؟:]$", tok) and not re.search(r"[،.؛!؟:]$", deduped[-1]):
+                if re.search(r"[،.؛!؟:…]$", tok) and not re.search(r"[،.؛!؟:…]$", deduped[-1]):
                     deduped[-1] = tok
                 continue
         deduped.append(tok)
@@ -485,6 +502,7 @@ def sanitize_arabic_text(text: str, strip_tashkeel: bool = False) -> str:
     result = re.sub(r"\s+", " ", " ".join(deduped)).strip()
     if strip_tashkeel:
         result = strip_diacritics(result)
+        result = " ".join(t for t in result.split() if normalize_arabic(t) or ARABIC_CHAR_RE.search(t) or re.search(r"[A-Za-z0-9]", t))
     return result
 
 
@@ -511,55 +529,69 @@ def normalize_arabic(token: str) -> str:
     return t.strip()
 
 
-def apply_sukoon_pause_rule(spoken_text: str) -> str:
-    """
-    Enforces الوقف على السكون: removes trailing short vowel haraka before punctuation or
-    at the end of an utterance (while keeping tanween fath on alif like معروفاً / شيئاً intact).
-    """
-    tokens = sanitize_arabic_text(spoken_text, strip_tashkeel=False).split()
-    out: List[str] = []
-    for idx, tok in enumerate(tokens):
-        is_last = idx == len(tokens) - 1
-        if re.search(r"[،,.:؛!؟]+$", tok):
-            tok = TRAILING_SHORT_VOWEL_BEFORE_PUNCT_RE.sub(r"\1\2", tok)
-        elif is_last:
-            tok = TRAILING_SHORT_VOWEL_AT_END_RE.sub(r"\1", tok)
-        out.append(tok)
-    return " ".join(out)
+def _is_word_token(token: str) -> bool:
+    return bool(normalize_arabic(token))
+
+
+def compute_tashkeel_ratio(text: str) -> float:
+    """Returns ratio of Arabic diacritic marks to base Arabic letters (0.0 .. ~1.2)."""
+    if not text:
+        return 0.0
+    letters = re.findall(r"[\u0621-\u064A]", text)
+    if not letters:
+        return 0.0
+    marks = re.findall(r"[\u064B-\u0652\u0670]", text)
+    return len(marks) / len(letters)
+
+
+def _clean_caption_token(token: str) -> str:
+    t = strip_diacritics(token)
+    t = t.replace("…", "").replace("—", "").replace("–", "")
+    return t.strip()
 
 
 def enforce_word_parity(display_text: str, spoken_text: str) -> Tuple[str, str]:
     """
-    Guarantees exact 1-to-1 word count and word order parity between clean displayText
-    and lightly vocalized spokenText so faster-whisper & LiveWordHighlighter align 1:1.
+    Guarantees exact 1-to-1 word count and word order parity between clean `narration` (`displayText`)
+    and fully diacritized `narration_tashkeel` (`spokenText`) while preserving full diacritics and
+    natural breathing punctuation (`،` `—` `…`) inside `narration_tashkeel`.
     Also expands stray numeric digits inside narration into spoken Arabic words while leaving
     digits intact inside visual card fields (`statData`, `hookHeadline`, `kineticAccent`).
     """
-    normalized_spoken = normalize_digits_for_tts(spoken_text) if re.search(r"[\d\u0660-\u0669]", spoken_text or "") else spoken_text
-    clean_spoken = apply_sukoon_pause_rule(normalized_spoken)
-    clean_display = sanitize_arabic_text(display_text, strip_tashkeel=True)
+    normalized_spoken = (
+        normalize_digits_for_tts(spoken_text)
+        if re.search(r"[\d\u0660-\u0669]", spoken_text or "")
+        else (spoken_text or "")
+    )
+    clean_tashkeel = sanitize_arabic_text(normalized_spoken, strip_tashkeel=False)
 
-    if not clean_spoken and clean_display:
-        clean_spoken = normalize_digits_for_tts(clean_display) if re.search(r"[\d\u0660-\u0669]", clean_display) else clean_display
-    if not clean_display and clean_spoken:
-        clean_display = strip_diacritics(clean_spoken)
+    normalized_display = (
+        normalize_digits_for_tts(display_text)
+        if re.search(r"[\d\u0660-\u0669]", display_text or "")
+        else (display_text or "")
+    )
+    clean_display = sanitize_arabic_text(normalized_display, strip_tashkeel=True)
 
-    spoken_tokens = clean_spoken.split()
-    display_tokens = clean_display.split()
+    if not clean_tashkeel and clean_display:
+        clean_tashkeel = clean_display
+    if not clean_display and clean_tashkeel:
+        clean_display = sanitize_arabic_text(clean_tashkeel, strip_tashkeel=True)
 
-    if len(spoken_tokens) == len(display_tokens) and len(spoken_tokens) > 0:
-        # Ensure normalized tokens match 1:1; if any token diverged, sync from spoken token cleanly
+    tashkeel_all_tokens = clean_tashkeel.split()
+    spoken_word_tokens = [tok for tok in tashkeel_all_tokens if _is_word_token(tok)]
+    display_word_tokens = [tok for tok in clean_display.split() if _is_word_token(tok)]
+
+    if len(spoken_word_tokens) == len(display_word_tokens) and len(spoken_word_tokens) > 0:
         reconciled_display: List[str] = []
-        for d_tok, s_tok in zip(display_tokens, spoken_tokens):
+        for d_tok, s_tok in zip(display_word_tokens, spoken_word_tokens):
             if normalize_arabic(d_tok) == normalize_arabic(s_tok):
-                reconciled_display.append(strip_diacritics(d_tok))
+                reconciled_display.append(_clean_caption_token(d_tok) or _clean_caption_token(s_tok))
             else:
-                reconciled_display.append(strip_diacritics(s_tok))
-        return " ".join(reconciled_display), " ".join(spoken_tokens)
+                reconciled_display.append(_clean_caption_token(s_tok) or d_tok)
+        return " ".join(t for t in reconciled_display if t), " ".join(tashkeel_all_tokens)
 
-    # Reconstruct displayText directly from spoken_tokens preserving natural display punctuation
-    reconciled = [strip_diacritics(tok) for tok in spoken_tokens]
-    return " ".join(reconciled), " ".join(spoken_tokens)
+    reconciled = [_clean_caption_token(tok) for tok in spoken_word_tokens]
+    return " ".join(t for t in reconciled if t), " ".join(tashkeel_all_tokens)
 
 
 def compute_scene_plan(
@@ -638,10 +670,30 @@ ATHAR BEHAVIORAL SCIENCE DIRECTOR CONSTITUTION (8 NON-NEGOTIABLE PRINCIPLES):
    - For 9:16 TikTok/Shorts, the final 3 seconds (last scene narration + `pinned_comment`) MUST end with a sharp, polarizing either/or binary question (`... أم ...؟`) that compels viewers to pick a side in the comments — NEVER a closed cliché proverb.
 7. PEAK-END RULE:
    - Assign `"template": "peak_quote"` to at least one unforgettable pivotal sentence spotlight scene, and deliver a razor-sharp memorable close.
-8. CLEAN ARABIC TTS & FAITHFUL WORD COUNTS:
-   - Always spell out ALL numbers in Arabic words inside `spokenText` AND matched `displayText` (e.g., `"ثمانيةٍ وأربعين"` / `"خمسةٍ وسبعين بالمئة"`), while keeping crisp digits (`48`, `1513`, `75%`) on visual card fields (`statData`, `hookHeadline`, `kineticAccent`, `steps`, `comparisonData`).
+8. CLEAN ARABIC TTS, FULL AUTO-TASHKEEL & FAITHFUL WORD COUNTS:
+   - Always spell out ALL numbers in Arabic words inside `narration` (`displayText`) AND `narration_tashkeel` (`spokenText`) (e.g., `"ثمانيةٍ وأربعين"` / `"خمسةٍ وسبعين بالمئة"`), while keeping crisp digits (`48`, `1513`, `75%`) on visual card fields (`statData`, `hookHeadline`, `kineticAccent`, `steps`, `comparisonData`).
    - Do NOT summarize or silently drop sections if the user supplied a full script/text — honor the full word target cleanly.
 """
+
+
+def resolve_voice_config_from_settings(studio_settings: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    cfg = (studio_settings or {}).get("analytics_config")
+    if not isinstance(cfg, dict):
+        cfg = {}
+    engine_pref = str(cfg.get("voice_engine") or "auto").strip().lower()
+    if engine_pref not in ("auto", "elevenlabs", "gemini", "edge"):
+        engine_pref = "auto"
+    edge_voice = str(cfg.get("edge_tts_voice") or DEFAULT_EDGE_VOICE).strip()
+    if not edge_voice or edge_voice not in VALID_EDGE_VOICES:
+        edge_voice = DEFAULT_EDGE_VOICE
+    gemini_voice = str(cfg.get("gemini_tts_voice") or "Charon").strip() or "Charon"
+    elevenlabs_voice_id = str(cfg.get("elevenlabs_voice_id") or "").strip()
+    return {
+        "voice_engine": engine_pref,
+        "elevenlabs_voice_id": elevenlabs_voice_id,
+        "gemini_tts_voice": gemini_voice,
+        "edge_tts_voice": edge_voice,
+    }
 
 
 def fetch_studio_settings_from_supabase() -> Dict[str, Any]:
@@ -928,7 +980,7 @@ INTENTIONAL VISUAL FRICTION (`pause_dossier` PAUSE-BAIT CARD):
   * `"dossierTag"` / `"stampText"`: `"ملف سري • مصنّف"`
   * `"dossier_items"`: array of 4 concise Arabic bullet clues (3-5 words each, ZERO diacritics) printed visually on the classified dossier sheet
   * `"margin_note"`: sharp 3-6 word red margin note written beside the list (ZERO diacritics)
-- While the visual sheet shows 4 numbered clues, the narrator's `displayText`/`spokenText` for that scene reads ONLY 1-2 clues (~6-8 words, ~2.5s), triggering natural curiosity pauses without literal instructions.""" + dangling_guard_note
+- While the visual sheet shows 4 numbered clues, the narrator's `narration`/`narration_tashkeel` for that scene reads ONLY 1-2 clues (~6-8 words, ~2.5s), triggering natural curiosity pauses without literal instructions.""" + dangling_guard_note
 
     dossier_block = ""
     if file_number:
@@ -951,7 +1003,7 @@ INTENTIONAL VISUAL FRICTION (`pause_dossier` PAUSE-BAIT CARD):
 """
             if is_seamless
             else f"""
-- End the final scene with a sharp polarizing either/or question in both narration (`displayText`/`spokenText`) and `pinned_comment` to ignite debate.
+- End the final scene with a sharp polarizing either/or question in both narration (`narration`/`narration_tashkeel`) and `pinned_comment` to ignite debate.
 - Include 1-2 `"kineticAccent"` moments (`counter`, `timeline`, or `badge`) where numbers or progression add impact.{dossier_block}
 """
         )
@@ -975,10 +1027,13 @@ TARGET FORMAT:
 
 {BEHAVIORAL_CONSTITUTION_TEXT}{pause_bait_block}{loop_bridge_block}{tone_block}{format_learning_prompt_block(playbook_context, content_memory or [])}
 
-NON-NEGOTIABLE ARABIC & TECHNICAL PARITY RULES:
-1. EXACT 1:1 WORD PARITY: In EVERY scene, `displayText` and `spokenText` MUST contain the EXACT SAME Arabic words in the EXACT SAME order! They must differ ONLY by light vocalization (Tashkeel) on `spokenText`. NEVER put `<break/>` tags, never omit words, never summarize, never reorder words between `displayText` and `spokenText`.
-2. CLEAN DISPLAY TEXT: `displayText`, `title`, `cover_headline`, `cover_a_headline`, `cover_b_headline`, `publish_kit.*`, `caption`, `pinned_comment`, and all card labels (`bookTitle`, `authorName`, `hookHeadline`, `quoteText`, `stampText`, `secondaryText`, `steps`, `chapterTitle`) MUST have ZERO cluttered diacritics/Tashkeel so Arabic typography renders razor-sharp.
-3. LIGHT VOCALIZATION & SUKOON STOPS IN `spokenText`: Give `spokenText` light, accurate vocalization on ambiguous verbs/nouns and strictly follow `الوقف على السكون` (no short vowel haraka before punctuation/end; preserve natural tanween fath on alif like `معروفاً`).
+NON-NEGOTIABLE DUAL-TRACK ARABIC & FULL TASHKEEL RULES:
+1. DUAL-TRACK NARRATION (`narration` + `narration_tashkeel`) WITH EXACT 1:1 WORD PARITY:
+   - Every scene MUST output BOTH `"narration"` AND `"narration_tashkeel"` containing the EXACT SAME Arabic words in the EXACT SAME order! NEVER insert `<break/>` tags, never omit words, never summarize, never reorder words between `"narration"` and `"narration_tashkeel"`.
+2. CLEAN ON-SCREEN CAPTIONS (`narration` & Visual Copy):
+   - `"narration"`, `"title"`, `"cover_headline"`, `"cover_a_headline"`, `"cover_b_headline"`, `"publish_kit.*"`, `"caption"`, `"pinned_comment"`, and all card labels (`bookTitle`, `authorName`, `hookHeadline`, `quoteText`, `stampText`, `secondaryText`, `steps`, `chapterTitle`) MUST have ZERO diacritics/Tashkeel so on-screen Word-Pop captions and Arabic typography render razor-sharp.
+3. COMPLETE ARABIC DIACRITIZATION (`narration_tashkeel` — التشكيل الكامل):
+   - `"narration_tashkeel"` MUST carry **complete, accurate Arabic diacritics (التشكيل الكامل: فتحة، ضمة، كسرة، شدّة، سكون، تنوين)** on EVERY word — especially passive/active verbs (e.g., `يَسْهُلُ` not `يسهل`, `يُبْنَى` not `يبنى`), accurate case endings before pauses, and proper nouns (e.g., `نِيكُولُو مِكْيَافِيلِّي`, `بِنْجَامِين فْرَانْكْلِين`, `رُوبِرْت غْرِين`) — plus natural Arabic breathing punctuation (`،` `—` `…`) to guide human documentary delivery and cadence.
 4. SCENE ARCHITECTURE & REQUIRED FIELDS:
    - {archetype_guide}
    - Top-level book metadata (required when discussing any book or thinker):
@@ -1047,8 +1102,8 @@ OUTPUT STRICTLY VALID JSON MATCHING THIS SCHEMA (NO markdown fences, NO commenta
       "chapterNumber": 1,
       "chapterTitle": "...",
       "isChapterStart": true,
-      "displayText": "...",
-      "spokenText": "...",
+      "narration": "clean Arabic narration for Word-Pop captions without diacritics",
+      "narration_tashkeel": "التَّشْكِيلُ الكَامِلُ لِنَفْسِ النَّصِّ بِدِقَّةٍ — مَعَ وَقَفَاتِ النَّفَسِ الطَّبِيعِيَّةِ…",
       "hookHeadline": "...",
       "stampText": "...",
       "secondaryText": "...",
@@ -1134,7 +1189,7 @@ CAMPAIGN REQUIREMENTS FOR ALL 3 EXTRACTED SHORTS:
    - Scene02 (`template: "book_reveal"`, `archetype: "book-card"`): inherits authentic `book_title_ar`, `book_title_en`, `author_ar`, `author_en`.
    - Scene03..04: rapid visual orienting response using varied non-consecutive templates (`cutout_story`, `comparison`, `stat_timeline`, `peak_quote`, `practical`), including a concrete second-person Self-Reference micro-scenario and unique 2-5 word `visual_search_query_en` across ALL 15 scenes of the 3 Shorts!
    - Scene05 (`archetype: "signature-outro"`, `template: "practical"` or `"peak_quote"` non-repeating): ends in a sharp polarizing either/or debate question (`... أم ...؟`).
-5. Preserve EXACT 1:1 word parity between `displayText` (ZERO diacritics) and `spokenText` (light Tashkeel + Sukoon pause), spell all narration numbers in Arabic words, and generate a tailored `publish_kit` per Short.
+5. DUAL-TRACK NARRATION: Output BOTH `"narration"` (ZERO diacritics, clean Word-Pop captions) and `"narration_tashkeel"` (EXACT same words in same order with complete, accurate Arabic diacritics التشكيل الكامل on every word — passive/active verbs like `يَسْهُلُ`, case endings before pauses, proper nouns like `نِيكُولُو مِكْيَافِيلِّي` — plus natural Arabic punctuation `،` `—` `…` for breathing cadence). Spell all narration numbers in Arabic words and generate a tailored `publish_kit` per Short.
 
 OUTPUT STRICTLY VALID JSON `{{"shorts": [...]}}` WITH NO MARKDOWN FENCES OR COMMENTARY."""
 
@@ -1548,8 +1603,8 @@ def postprocess_director_output(
         if not isinstance(sc, dict):
             continue
         scene_id = f"Scene{idx + 1:02d}"
-        display_raw = str(sc.get("displayText") or sc.get("spokenText") or "").strip()
-        spoken_raw = str(sc.get("spokenText") or sc.get("displayText") or "").strip()
+        display_raw = str(sc.get("narration") or sc.get("displayText") or sc.get("spokenText") or sc.get("narration_tashkeel") or "").strip()
+        spoken_raw = str(sc.get("narration_tashkeel") or sc.get("spokenText") or sc.get("narration") or sc.get("displayText") or "").strip()
         display_text, spoken_text = enforce_word_parity(display_raw, spoken_raw)
         if not display_text:
             continue
@@ -1559,7 +1614,7 @@ def postprocess_director_output(
 
         if is_seamless and is_last:
             ban_re = re.compile(
-                r"^(?:و?\s*في\s+النهاية|و?\s*الخلاصة|خلاصة\s+القول|تذك[ّ\u0651]?ر\s+أن|تذكر\s+أن|أخيراً|ختاماً)[،,:؛\s\-]*"
+                r"^(?:و?\s*في\s+النهاية|و?\s*الخلاصة|خلاصة\s+القول|تذك[ّ\u0651]?ر\s+أن|تذكر\s+أن|أخيراً|ختاماً)[،,:؛\s\-—]*"
             )
             d_stripped = ban_re.sub("", display_text).strip()
             s_stripped = ban_re.sub("", spoken_text).strip()
@@ -1653,12 +1708,14 @@ def postprocess_director_output(
                 )
                 total_annotations += 1
 
-        word_count = max(1, len(display_text.split()))
+        word_count = max(1, len([t for t in display_text.split() if _is_word_token(t)]))
         raw_words_total += word_count
 
         scene_obj: Dict[str, Any] = {
             "id": scene_id,
             "archetype": archetype,
+            "narration": display_text,
+            "narration_tashkeel": spoken_text,
             "displayText": display_text,
             "spokenText": spoken_text,
             "emotion": emotion,
@@ -1954,24 +2011,27 @@ def postprocess_director_output(
     for i in range(len(prelim_scenes) - 1):
         cur_sc = prelim_scenes[i]
         nxt_sc = prelim_scenes[i + 1]
-        d_toks = cur_sc["displayText"].split()
-        s_toks = cur_sc["spokenText"].split()
+        d_toks = [t for t in cur_sc["displayText"].split() if _is_word_token(t)]
+        s_toks = [t for t in cur_sc["spokenText"].split() if _is_word_token(t)]
         if len(d_toks) >= 4 and len(d_toks) == len(s_toks):
-            last_norm = normalize_arabic(d_toks[-1].strip("،؛.!؟:-\"'()«»"))
+            last_norm = normalize_arabic(d_toks[-1].strip("،؛.!؟:-\"'()«»—…"))
             if last_norm in dangling_ends:
                 moved_d = d_toks.pop()
                 moved_s = s_toks.pop()
-                # Strip trailing comma/punct artifact on previous token cleanly
                 d_toks[-1] = d_toks[-1].rstrip("،,") + ("،" if not d_toks[-1].endswith((".", "!", "؟")) else "")
-                s_toks[-1] = s_toks[-1].rstrip("،,")
+                s_toks[-1] = s_toks[-1].rstrip("،,—…") + ("،" if not s_toks[-1].endswith((".", "!", "؟")) else "")
                 cur_d = " ".join(d_toks)
                 cur_s = " ".join(s_toks)
                 nxt_d = f"{moved_d} {nxt_sc['displayText']}".strip()
                 nxt_s = f"{moved_s} {nxt_sc['spokenText']}".strip()
                 cur_sc["displayText"], cur_sc["spokenText"] = enforce_word_parity(cur_d, cur_s)
+                cur_sc["narration"] = cur_sc["displayText"]
+                cur_sc["narration_tashkeel"] = cur_sc["spokenText"]
                 nxt_sc["displayText"], nxt_sc["spokenText"] = enforce_word_parity(nxt_d, nxt_s)
-                cur_sc["_wordCount"] = len(cur_sc["displayText"].split())
-                nxt_sc["_wordCount"] = len(nxt_sc["displayText"].split())
+                nxt_sc["narration"] = nxt_sc["displayText"]
+                nxt_sc["narration_tashkeel"] = nxt_sc["spokenText"]
+                cur_sc["_wordCount"] = len([t for t in cur_sc["displayText"].split() if _is_word_token(t)])
+                nxt_sc["_wordCount"] = len([t for t in nxt_sc["displayText"].split() if _is_word_token(t)])
                 cur_sc["highlightWords"] = pick_highlight_words(cur_sc["displayText"], cur_sc.get("highlightWords"))
                 nxt_sc["highlightWords"] = pick_highlight_words(nxt_sc["displayText"], nxt_sc.get("highlightWords"))
     raw_words_total = sum(int(sc.get("_wordCount") or 1) for sc in prelim_scenes)
@@ -2020,7 +2080,7 @@ def postprocess_director_output(
         "cover_a_headline": cover_a_headline,
         "cover_b_headline": cover_b_headline,
         "subtitle": subtitle or clean_label(scenes[0]["displayText"]),
-        "voice": "ar-JO-TaimNeural",
+        "voice": DEFAULT_EDGE_VOICE,
         "coverPrompt": cover_prompt,
         "coverAsset": cover_asset,
         **({"book_title_ar": book_title_ar} if book_title_ar else {}),
@@ -2465,6 +2525,81 @@ OUTPUT STRICTLY VALID JSON matching this schema (NO markdown fences, NO Arabic d
     return jury
 
 
+def auto_tashkeel_scenes(
+    scenes: List[Dict[str, Any]],
+    api_key: str,
+    min_ratio: float = 0.42,
+) -> None:
+    """
+    Upgrades any scene whose `narration_tashkeel` has sparse/missing Arabic diacritics
+    into complete, accurate Arabic Tashkeel (التشكيل الكامل) via Gemini, strictly preserving
+    exact Arabic words and 1:1 word order parity with `narration` / `displayText`.
+    """
+    if not scenes:
+        return
+    needs_upgrade: List[Dict[str, str]] = []
+    for sc in scenes:
+        if not isinstance(sc, dict):
+            continue
+        clean_src = str(sc.get("narration") or sc.get("displayText") or "").strip()
+        cur_tashkeel = str(sc.get("narration_tashkeel") or sc.get("spokenText") or clean_src).strip()
+        if clean_src and compute_tashkeel_ratio(cur_tashkeel) < min_ratio:
+            needs_upgrade.append({"id": str(sc.get("id") or ""), "narration": clean_src})
+
+    if not needs_upgrade or not api_key.strip():
+        return
+
+    prompt = f"""أنت مدقّق لغوي ومشكّل نصوص عربية محترف لإذاعة وثائقية فصيحة.
+المطلوب: أعد كتابة كل جملة بالتشكيل الكامل الدقيق (التشكيل الكامل: فتحة، ضمة، كسرة، شدّة، سكون، تنوين) على جميع الكلمات:
+- اضبط الأفعال المبنية للمعلوم والمجهول بدقة (مثل: يَسْهُلُ، يُبْنَى، يُدْمَرُ، تَخْسَرُ).
+- اضبط أواخر الكلمات والإعراب قبل الوقفات بدقة فصيحة.
+- اضبط أسماء الأعلام الأجنبية والتاريخية صوتياً بدقة (مثل: نِيكُولُو مِكْيَافِيلِّي، بِنْجَامِين فْرَانْكْلِين، رُوبِرْت غْرِين).
+- أضف علامات الترقيم والتنفس الطبيعية (، — …) لتوجيه نبرة القراءة الوثائقية الهادئة.
+- ممنوع منعاً باتاً تغيير أي كلمة أو إضافتها أو حذفها أو تغيير ترتيب الكلمات!
+
+INPUT:
+{json.dumps(needs_upgrade, ensure_ascii=False)}
+
+OUTPUT STRICTLY VALID JSON (no markdown fences):
+{{
+  "scenes": [
+    {{ "id": "Scene01", "narration_tashkeel": "..." }}
+  ]
+}}"""
+
+    try:
+        res = call_gemini_json(prompt, api_key, require_script_keys=True)
+        out_list = res.get("scenes") if isinstance(res.get("scenes"), list) else []
+        by_id = {
+            str(item.get("id") or "").strip(): str(item.get("narration_tashkeel") or "").strip()
+            for item in out_list
+            if isinstance(item, dict) and item.get("id") and item.get("narration_tashkeel")
+        }
+        upgraded_count = 0
+        for sc in scenes:
+            if not isinstance(sc, dict):
+                continue
+            sid = str(sc.get("id") or "").strip()
+            cand = by_id.get(sid)
+            if not cand:
+                continue
+            orig_clean = str(sc.get("narration") or sc.get("displayText") or "").strip()
+            orig_norms = [normalize_arabic(w) for w in orig_clean.split() if _is_word_token(w)]
+            cand_sanitized = sanitize_arabic_text(cand, strip_tashkeel=False)
+            cand_norms = [normalize_arabic(w) for w in cand_sanitized.split() if _is_word_token(w)]
+            if orig_norms and orig_norms == cand_norms and compute_tashkeel_ratio(cand_sanitized) >= 0.42:
+                d_out, s_out = enforce_word_parity(orig_clean, cand_sanitized)
+                sc["narration"] = d_out
+                sc["displayText"] = d_out
+                sc["narration_tashkeel"] = s_out
+                sc["spokenText"] = s_out
+                upgraded_count += 1
+        if upgraded_count:
+            print(f"[auto-tashkeel] Enriched {upgraded_count}/{len(needs_upgrade)} scene(s) with full Arabic diacritization.", flush=True)
+    except Exception as exc:
+        print(f"[auto-tashkeel] Non-fatal enrichment skip: {exc}", flush=True)
+
+
 def extract_shorts_from_episode(parent_ep: Dict[str, Any], api_key: str) -> Dict[str, Any]:
     """
     Runs the 'One Book = Full Campaign' Gemini director pass to extract 3 standalone
@@ -2475,8 +2610,11 @@ def extract_shorts_from_episode(parent_ep: Dict[str, Any], api_key: str) -> Dict
     if inherited_theme not in VALID_THEMES:
         inherited_theme = "power"
 
+    studio_settings = fetch_studio_settings_from_supabase()
+    voice_cfg = resolve_voice_config_from_settings(studio_settings)
+    channel_handle = normalize_channel_handle(studio_settings.get("channel_handle"))
     playbook, memory = fetch_learning_context_from_supabase()
-    prompt = build_extract_shorts_prompt(parent_ep, playbook_context=playbook, content_memory=memory)
+    prompt = build_extract_shorts_prompt(parent_ep, playbook_context=playbook, content_memory=memory, channel_handle=channel_handle)
     raw = call_gemini_flash(prompt, api_key)
     raw_shorts = raw.get("shorts")
     if not isinstance(raw_shorts, list) or len(raw_shorts) == 0:
@@ -2505,7 +2643,11 @@ def extract_shorts_from_episode(parent_ep: Dict[str, Any], api_key: str) -> Dict
             user_prompt=str(short_raw.get("title") or parent_ep.get("user_prompt") or "مقطع قصير"),
             preferred_theme=inherited_theme,
             used_queries=shared_queries,
+            channel_handle=channel_handle,
         )
+        auto_tashkeel_scenes(meta["script_json"]["scenes"], api_key)
+        meta["script_json"]["voice"] = voice_cfg["edge_tts_voice"]
+        meta["script_json"]["voice_config"] = voice_cfg
         if book_cover_path:
             meta["script_json"]["bookCoverPath"] = book_cover_path
 
@@ -2651,10 +2793,18 @@ def sync_existing_episode(ep: Dict[str, Any], out_script_path: Path, out_meta_pa
     }
     script_json["publish_kit"] = publish_kit
 
+    studio_settings = fetch_studio_settings_from_supabase()
+    voice_cfg = resolve_voice_config_from_settings(studio_settings)
+    script_json["voice_config"] = voice_cfg
+    if not script_json.get("voice") or script_json.get("voice") == "ar-JO-TaimNeural":
+        script_json["voice"] = voice_cfg["edge_tts_voice"]
+
     for sc in script_json["scenes"]:
-        d_txt = str(sc.get("displayText") or sc.get("spokenText") or "")
-        s_txt = str(sc.get("spokenText") or sc.get("displayText") or "")
+        d_txt = str(sc.get("narration") or sc.get("displayText") or sc.get("spokenText") or sc.get("narration_tashkeel") or "")
+        s_txt = str(sc.get("narration_tashkeel") or sc.get("spokenText") or sc.get("narration") or sc.get("displayText") or "")
         d_clean, s_clean = enforce_word_parity(d_txt, s_txt)
+        sc["narration"] = d_clean
+        sc["narration_tashkeel"] = s_clean
         sc["displayText"] = d_clean
         sc["spokenText"] = s_clean
         sc["highlightWords"] = pick_highlight_words(d_clean, sc.get("highlightWords"))
@@ -2682,6 +2832,10 @@ def sync_existing_episode(ep: Dict[str, Any], out_script_path: Path, out_meta_pa
             cleaned_di = [clean_label(str(x)) for x in sc["dossier_items"] if clean_label(str(x))]
             if cleaned_di:
                 sc["dossier_items"] = cleaned_di[:5]
+
+    gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if gemini_key:
+        auto_tashkeel_scenes(script_json["scenes"], gemini_key)
 
     ep_folder_id = str(ep.get("id") or slug)
     ws_info = write_episode_workspace(script_json, episode_id=ep_folder_id)
@@ -2888,6 +3042,7 @@ def main() -> None:
         source_episode_id = str(ep.get("source_episode_id") or sj.get("source_episode_id") or "").strip()
 
     studio_settings = fetch_studio_settings_from_supabase()
+    voice_cfg = resolve_voice_config_from_settings(studio_settings)
     channel_handle = normalize_channel_handle(studio_settings.get("channel_handle"))
     playbook, memory = fetch_learning_context_from_supabase()
 
@@ -2969,6 +3124,9 @@ def main() -> None:
         auto_generated=is_auto_generated,
     )
     run_analyst_jury(meta, api_key, playbook_context=playbook)
+    auto_tashkeel_scenes(meta["script_json"]["scenes"], api_key)
+    meta["script_json"]["voice"] = voice_cfg["edge_tts_voice"]
+    meta["script_json"]["voice_config"] = voice_cfg
     meta["user_prompt"] = prompt_text
     meta["platform"] = platform
     meta["target_duration_sec"] = int(duration)
@@ -2990,18 +3148,23 @@ def main() -> None:
         meta_path.parent.mkdir(parents=True, exist_ok=True)
         meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
-    # Sanity check 1:1 parity summary
+    # Sanity check 1:1 parity summary (ignoring pure punctuation tokens like '—' / '…' in narration_tashkeel)
     total_scenes = len(meta["script_json"]["scenes"])
     mismatches = [
         sc["id"]
         for sc in meta["script_json"]["scenes"]
-        if len(sc["displayText"].split()) != len(sc["spokenText"].split())
+        if len([t for t in sc["displayText"].split() if _is_word_token(t)])
+        != len([t for t in sc["spokenText"].split() if _is_word_token(t)])
     ]
     if mismatches:
         raise RuntimeError(f"Word parity check failed on scenes: {mismatches}")
 
+    avg_tashkeel = sum(
+        compute_tashkeel_ratio(sc.get("narration_tashkeel") or sc.get("spokenText") or "")
+        for sc in meta["script_json"]["scenes"]
+    ) / max(1, total_scenes)
     print(
-        f"[cloud-director] Generated '{meta['title']}' ({total_scenes} scenes, 1:1 word parity verified) -> {out_script_path}",
+        f"[cloud-director] Generated '{meta['title']}' ({total_scenes} scenes, 1:1 word parity verified, tashkeel_ratio={avg_tashkeel:.2f}) -> {out_script_path}",
         flush=True,
     )
 

@@ -6,11 +6,22 @@ export function stripAnsiEscapeCodes(text: string): string {
 }
 
 export function stripHeavyDiacritics(text: string): string {
-  return (text || "").replace(HEAVY_DIACRITICS_RE, "").replace(/\s+/g, " ").trim();
+  return (text || "")
+    .replace(HEAVY_DIACRITICS_RE, "")
+    .replace(/\.{3,}|…+/g, " ")
+    .replace(/\s*[—–]+\s*/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
 }
 
 export function countWords(text: string): number {
-  return (text || "").trim().split(/\s+/).filter(Boolean).length;
+  return (text || "")
+    .trim()
+    .split(/\s+/)
+    .filter(
+      (tok) =>
+        tok.replace(/[.,،؛:!؟"'«»()\-—–…\u064B-\u065F\u0670\u06D6-\u06ED\u0640]/g, "").length > 0,
+    ).length;
 }
 
 export function checkWordParity(

@@ -9,13 +9,18 @@ import { Communicate } from "edge-tts-universal";
 
 const DEFAULT_SHORT_FPS = 60;
 const DEFAULT_YOUTUBE_FPS = 30;
-const LOOP_TAIL_FRAMES = 0; // voice.mp3 embeds explicit 200ms tail padding at the very end
-const FINAL_AUDIO_TAIL_PAD_MS = 200;
-const DEFAULT_VOICE = "ar-JO-TaimNeural";
-const DEFAULT_RATE = "+15%";
-const DEFAULT_PITCH = "-2Hz";
-const MIN_SENTENCE_TAIL_PAD_MS = 120;
-const MAX_INTERNAL_SILENCE_MS = 135;
+const COMPOSITION_TAIL_BUFFER_MS = 180;
+const INTERMEDIATE_TAIL_PAD_MS = 200;
+const FINAL_TAIL_PAD_MS = 200;
+const FINAL_FADE_OUT_MS = 120;
+const DEFAULT_VOICE = "ar-SA-HamedNeural";
+const DEFAULT_RATE = "-7%";
+const DEFAULT_PITCH = "-4Hz";
+const DEFAULT_ELEVENLABS_VOICE_ID = "pNInz6obpgDQGcFmaJgB";
+const FALLBACK_ELEVENLABS_VOICE_ID = "onwK4e9ZLuTAKqWW03F9";
+const DEFAULT_GEMINI_TTS_VOICE = "Charon";
+const GEMINI_DOC_PERFORMANCE_PROMPT =
+  "اقرأ بصوت وثائقي رجالي عميق، هادئ، واثق، بإيقاع متزن غير مستعجل، مع نبرة جادة ووقفات نفس طبيعية خفيفة بدون مبالغة تمثيلية";
 
 function resolveTargetFps(script, explicitFpsFlag) {
   const explicit = Number(explicitFpsFlag || script?.fps || 0);
@@ -102,7 +107,11 @@ function normalizeArabicWord(token) {
     .trim();
 }
 
-function sanitizeArabicForTts(text) {
+function isWordToken(token) {
+  return normalizeArabicWord(token).length > 0;
+}
+
+function sanitizeArabicForTts(text, preserveTashkeelAndBreaks = true) {
   let s = stripSsmlTags(text || "");
   if (!s) return "";
 
@@ -114,17 +123,21 @@ function sanitizeArabicForTts(text) {
   s = s.replace(/(?<!\S)([وفبك])?ال\s+(?=ال[\u0621-\u064A\u064B-\u065F])/g, (_, p) => p || "");
   s = s.replace(/(^|\s)تطبيق\s+العملي(?=\s|$)/g, "$1التطبيق العملي");
 
-  // Clean messy punctuation that causes unnatural TTS pauses or glitches
-  s = s.replace(/\.{3,}|…+/g, "، ");
+  if (preserveTashkeelAndBreaks) {
+    s = s.replace(/\.{3,}|…+/g, "…");
+    s = s.replace(/\s*[—–]{1,2}\s*/g, " — ");
+  } else {
+    s = s.replace(/\.{3,}|…+/g, "، ");
+    s = s.replace(/\s*[—–]+\s*/g, " ");
+  }
   s = s.replace(/[،,]{2,}/g, "،");
-  s = s.replace(/\.{2,}/g, ".");
+  s = s.replace(/(?<!\.)\.\.(?!\.)/g, ".");
   s = s.replace(/[؟?]{2,}/g, "؟");
   s = s.replace(/!{2,}/g, "!");
   s = s.replace(/[«»"'()]/g, "");
-  s = s.replace(/\s+([،.؛!؟:])/g, "$1");
-  s = s.replace(/([،؛:])([^\s\d،.؛!؟:])/g, "$1 $2");
+  s = s.replace(/\s+([،.؛!؟:…])/g, "$1");
+  s = s.replace(/([،؛:])([^\s\d،.؛!؟:…])/g, "$1 $2");
 
-  // Collapse immediate consecutive duplicate particles (e.g. "في في", "من من")
   const tokens = s.split(/\s+/).filter(Boolean);
   const deduped = [];
   for (const tok of tokens) {
@@ -132,7 +145,7 @@ function sanitizeArabicForTts(text) {
     if (deduped.length > 0) {
       const prevNorm = normalizeArabicWord(deduped[deduped.length - 1]);
       if (norm && norm === prevNorm && DUPLICATE_PARTICLES.has(norm)) {
-        if (/[،.؛!؟:]$/.test(tok) && !/[،.؛!؟:]$/.test(deduped[deduped.length - 1])) {
+        if (/[،.؛!؟:…]$/.test(tok) && !/[،.؛!؟:…]$/.test(deduped[deduped.length - 1])) {
           deduped[deduped.length - 1] = tok;
         }
         continue;
@@ -145,47 +158,35 @@ function sanitizeArabicForTts(text) {
 
 function parseBreakMs(tag) {
   const match = /time\s*=\s*["']\s*(\d+(?:\.\d+)?)\s*(ms|s)\s*["']/i.exec(tag);
-  if (!match) return 150;
+  if (!match) return 120;
   const val = Number.parseFloat(match[1]);
   const ms = match[2].toLowerCase() === "s" ? Math.round(val * 1000) : Math.round(val);
-  return Math.max(90, Math.min(165, ms));
+  return Math.max(85, Math.min(220, ms));
 }
 
 function buildMasteringChain() {
   return [
     "highpass=f=75",
-    "equalizer=f=150:width_type=o:width=1.4:g=3.0",
-    "equalizer=f=3000:width_type=o:width=1.2:g=-2.5",
-    "equalizer=f=7500:width_type=o:width=1.5:g=1.5",
-    "acompressor=threshold=-17dB:ratio=2.8:attack=12:release=140",
-    "loudnorm=I=-14:TP=-1.5:LRA=9",
+    "equalizer=f=145:t=q:w=1.2:g=3.2",
+    "equalizer=f=3200:t=q:w=1.6:g=-2.8",
+    "equalizer=f=7500:t=q:w=1.2:g=1.5",
+    "acompressor=threshold=-18dB:ratio=2.8:attack=12:release=140:makeup=2",
+    "aecho=0.8:0.88:18:0.06",
+    "loudnorm=I=-15:TP=-1.5:LRA=9",
   ].join(",");
 }
 
 function resolveSceneProsody(scene, baseRate, basePitch, explicitRate, explicitPitch) {
-  if (explicitRate || explicitPitch || scene.voiceRate || scene.voicePitch) {
-    return {
-      rate: explicitRate || scene.voiceRate || baseRate,
-      pitch: explicitPitch || scene.voicePitch || basePitch,
-    };
-  }
-  const emotion = String(scene.emotion || "").toLowerCase();
-  if (emotion === "hook" || emotion === "tension") {
-    return { rate: "+18%", pitch: "-1Hz" };
-  }
-  if (emotion === "revelation" || emotion === "philosophy" || emotion === "calm") {
-    return { rate: "+13%", pitch: "-2Hz" };
-  }
-  if (emotion === "action" || emotion === "takeaway" || emotion === "loop") {
-    return { rate: "+16%", pitch: "-2Hz" };
-  }
-  return { rate: baseRate, pitch: basePitch };
+  return {
+    rate: explicitRate || scene.voiceRate || baseRate,
+    pitch: explicitPitch || scene.voicePitch || basePitch,
+  };
 }
 
 function detectEdgeSilenceBoundsMs(ffmpeg, audioPath, totalDurationMs) {
   const res = spawnSync(
     ffmpeg,
-    ["-i", audioPath, "-af", "silencedetect=noise=-58dB:d=0.015", "-f", "null", "-"],
+    ["-i", audioPath, "-af", "silencedetect=noise=-52dB:d=0.025", "-f", "null", "-"],
     { encoding: "utf8" },
   );
   const stderr = res.stderr || "";
@@ -202,17 +203,16 @@ function detectEdgeSilenceBoundsMs(ffmpeg, audioPath, totalDurationMs) {
     const endMatch = /silence_end:\s*([\d.]+)/.exec(line);
     if (endMatch) {
       const endMs = Math.round(Number.parseFloat(endMatch[1]) * 1000);
-      if (currentStartMs !== null && currentStartMs <= 30) {
+      if (currentStartMs !== null && currentStartMs <= 40) {
         leadEndMs = Math.max(leadEndMs, endMs);
       }
-      if (currentStartMs !== null && endMs >= totalDurationMs - 40) {
+      if (currentStartMs !== null && endMs >= totalDurationMs - 50) {
         trailStartMs = Math.min(trailStartMs, currentStartMs);
       }
       currentStartMs = null;
     }
   }
-  // Handle case where trailing silence continues cleanly to EOF without silence_end
-  if (currentStartMs !== null && currentStartMs > 200) {
+  if (currentStartMs !== null && currentStartMs > 180) {
     trailStartMs = Math.min(trailStartMs, currentStartMs);
   }
   return { leadEndMs, trailStartMs };
@@ -328,39 +328,173 @@ async function synthesizePlainSegmentWithUniversal(cleanText, voice, rate, pitch
   }
 }
 
-function detectInternalSilencesMs(ffmpeg, audioPath, minStartMs, maxEndMs) {
-  const res = spawnSync(
-    ffmpeg,
-    ["-i", audioPath, "-af", "silencedetect=noise=-35dB:d=0.16", "-f", "null", "-"],
-    { encoding: "utf8" },
-  );
-  const stderr = res.stderr || "";
-  const silences = [];
-  let currentStartMs = null;
-  for (const line of stderr.split(/\r?\n/)) {
-    const startMatch = /silence_start:\s*([\d.]+)/.exec(line);
-    if (startMatch) {
-      currentStartMs = Math.round(Number.parseFloat(startMatch[1]) * 1000);
+function prepareEdgeSubClauses(tashkeelText, isSeamlessTailClause = false) {
+  const raw = sanitizeArabicForTts(tashkeelText, true)
+    .replace(/<break\s+[^>]*\/?>/gi, " — ");
+  const parts = raw
+    .split(/\s*[—–]+\s*|(?<=…)\s+/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  const srcParts = parts.length > 0 ? parts : [stripSsmlTags(raw)];
+  const out = [];
+  for (let i = 0; i < srcParts.length; i++) {
+    let part = stripSsmlTags(srcParts[i]).replace(/[—–]/g, "").trim();
+    if (!part) continue;
+    const isLast = i === srcParts.length - 1;
+    const hasEllipsis = part.endsWith("…");
+    part = part.replace(/…+$/g, "").trim();
+    if (!part) continue;
+    if (!/[.؟!؛:]$/.test(part) && !(isLast && isSeamlessTailClause)) {
+      part = part.replace(/[،,]+$/g, "") + ".";
     }
-    const endMatch = /silence_end:\s*([\d.]+)/.exec(line);
-    if (endMatch) {
-      const endMs = Math.round(Number.parseFloat(endMatch[1]) * 1000);
-      if (
-        currentStartMs !== null &&
-        currentStartMs > minStartMs + 40 &&
-        endMs < maxEndMs - 40 &&
-        endMs - currentStartMs > MAX_INTERNAL_SILENCE_MS + 25
-      ) {
-        silences.push({ startMs: currentStartMs, endMs });
-      }
-      currentStartMs = null;
-    }
+    out.push({
+      text: part,
+      pauseAfterMs: isLast ? 0 : hasEllipsis ? 140 : 115,
+    });
   }
-  return silences;
+  return out;
 }
 
-async function synthesizeSceneWithBreaks(
-  spokenText,
+function trimAndPadSceneWavWithFfmpeg(ffmpeg, ffprobe, rawPath, prepWavPath, leadKeepMs, tailPadMs) {
+  const rawDurMs = probeDurationMs(ffprobe, rawPath);
+  const { leadEndMs, trailStartMs } = detectEdgeSilenceBoundsMs(ffmpeg, rawPath, rawDurMs);
+  const trimStartMs = Math.max(0, leadEndMs - Math.max(6, leadKeepMs));
+  const speechEndMs = Math.max(trimStartMs + 80, trailStartMs);
+  const targetEndMs = speechEndMs + Math.max(80, tailPadMs);
+  const trimEndMs = Math.min(rawDurMs, targetEndMs);
+  const extraPadSec = Math.max(0, (targetEndMs - rawDurMs) / 1000);
+  const totalOutSec = Math.max(0.15, (trimEndMs - trimStartMs) / 1000 + extraPadSec);
+  const fadeOutSt = Math.max(0.05, totalOutSec - 0.012);
+
+  const filters = [
+    `atrim=start=${(trimStartMs / 1000).toFixed(3)}:end=${(trimEndMs / 1000).toFixed(3)}`,
+    "asetpts=PTS-STARTPTS",
+    extraPadSec > 0.005 ? `apad=pad_dur=${extraPadSec.toFixed(3)}` : null,
+    "afade=t=in:st=0:d=0.006",
+    `afade=t=out:st=${fadeOutSt.toFixed(3)}:d=0.012`,
+  ]
+    .filter(Boolean)
+    .join(",");
+
+  execFileSync(
+    ffmpeg,
+    ["-y", "-i", rawPath, "-af", filters, "-ac", "1", "-ar", "44100", "-c:a", "pcm_s16le", prepWavPath],
+    { stdio: "pipe" },
+  );
+  return { trimStartMs, rawOutDurMs: probeDurationMs(ffprobe, prepWavPath) };
+}
+
+function masterSceneWavWithFallback(ffmpeg, ffprobe, prepWavPath, masteredWavPath, isLast, isSeamlessLoop) {
+  const prepDurMs = probeDurationMs(ffprobe, prepWavPath);
+  const prepDurSec = Math.max(0.15, prepDurMs / 1000);
+  let af = buildMasteringChain();
+  if (isLast && !isSeamlessLoop) {
+    const fadeSec = FINAL_FADE_OUT_MS / 1000;
+    const fadeStart = Math.max(0.05, prepDurSec - fadeSec);
+    af = `${af},afade=t=out:st=${fadeStart.toFixed(3)}:d=${fadeSec.toFixed(3)}`;
+  }
+  try {
+    execFileSync(
+      ffmpeg,
+      ["-y", "-i", prepWavPath, "-af", af, "-ac", "1", "-ar", "44100", "-c:a", "pcm_s16le", masteredWavPath],
+      { stdio: "pipe" },
+    );
+  } catch (err) {
+    console.warn(`[generate-voice] FFmpeg mastering fallback to raw audio (${err.message})`);
+    fs.copyFileSync(prepWavPath, masteredWavPath);
+  }
+  return probeDurationMs(ffprobe, masteredWavPath);
+}
+
+async function synthesizeElevenLabsNode(text, outMp3, apiKey, voiceId, prevText = "", nextText = "") {
+  const candidates = [voiceId || DEFAULT_ELEVENLABS_VOICE_ID];
+  if (candidates[0] !== FALLBACK_ELEVENLABS_VOICE_ID) candidates.push(FALLBACK_ELEVENLABS_VOICE_ID);
+  let lastErr = null;
+  for (const vid of candidates) {
+    const body = {
+      text: stripSsmlTags(text),
+      model_id: "eleven_multilingual_v2",
+      voice_settings: { stability: 0.45, similarity_boost: 0.78, style: 0.35, use_speaker_boost: true },
+      ...(prevText ? { previous_text: stripSsmlTags(prevText).slice(0, 450) } : {}),
+      ...(nextText ? { next_text: stripSsmlTags(nextText).slice(0, 450) } : {}),
+    };
+    const res = await fetch(
+      `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(vid)}?output_format=mp3_44100_128`,
+      {
+        method: "POST",
+        headers: {
+          "xi-api-key": apiKey,
+          "Content-Type": "application/json",
+          Accept: "audio/mpeg",
+        },
+        body: JSON.stringify(body),
+      },
+    );
+    if (res.ok) {
+      const buf = Buffer.from(await res.arrayBuffer());
+      if (buf.length >= 512) {
+        fs.writeFileSync(outMp3, buf);
+        return `elevenlabs:${vid}`;
+      }
+    }
+    lastErr = new Error(`ElevenLabs HTTP ${res.status} (voice=${vid})`);
+    if (res.status === 401 || res.status === 402 || res.status === 429) throw lastErr;
+  }
+  throw lastErr || new Error("ElevenLabs failed");
+}
+
+function wrapPcm16BufferToWav(pcmBuf, sampleRate = 24000) {
+  const hdr = Buffer.alloc(44);
+  hdr.write("RIFF", 0);
+  hdr.writeUInt32LE(36 + pcmBuf.length, 4);
+  hdr.write("WAVE", 8);
+  hdr.write("fmt ", 12);
+  hdr.writeUInt32LE(16, 16);
+  hdr.writeUInt16LE(1, 20);
+  hdr.writeUInt16LE(1, 22);
+  hdr.writeUInt32LE(sampleRate, 24);
+  hdr.writeUInt32LE(sampleRate * 2, 28);
+  hdr.writeUInt16LE(2, 32);
+  hdr.writeUInt16LE(16, 34);
+  hdr.write("data", 36);
+  hdr.writeUInt32LE(pcmBuf.length, 40);
+  return Buffer.concat([hdr, pcmBuf]);
+}
+
+async function synthesizeGeminiTtsNode(text, rawAudioOut, apiKey, voiceName = DEFAULT_GEMINI_TTS_VOICE) {
+  const res = await fetch(
+    `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key=${encodeURIComponent(apiKey)}`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        contents: [{ parts: [{ text: `${GEMINI_DOC_PERFORMANCE_PROMPT}:\n\n${stripSsmlTags(text)}` }] }],
+        generationConfig: {
+          responseModalities: ["AUDIO"],
+          speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName } } },
+        },
+      }),
+    },
+  );
+  if (!res.ok) throw new Error(`Gemini TTS HTTP ${res.status}`);
+  const data = await res.json();
+  const parts = data?.candidates?.[0]?.content?.parts || [];
+  const inline = parts.find((p) => p?.inlineData?.data)?.inlineData;
+  if (!inline) throw new Error("Gemini TTS returned no inlineData");
+  const raw = Buffer.from(inline.data, "base64");
+  const mime = String(inline.mimeType || "audio/L16;rate=24000").toLowerCase();
+  if (raw.subarray(0, 4).toString("ascii") === "RIFF" || mime.includes("wav") || mime.includes("mp3") || mime.includes("mpeg") || mime.includes("ogg")) {
+    fs.writeFileSync(rawAudioOut, raw);
+  } else {
+    const rateM = /rate=(\d+)/.exec(mime);
+    const sr = rateM ? Number(rateM[1]) : 24000;
+    fs.writeFileSync(rawAudioOut, wrapPcm16BufferToWav(raw, sr));
+  }
+  return `gemini-tts:gemini-2.5-flash-preview-tts:${voiceName}`;
+}
+
+async function synthesizeEdgeSceneNode(
+  tashkeelText,
   voice,
   rate,
   pitch,
@@ -371,218 +505,81 @@ async function synthesizeSceneWithBreaks(
   opts = {},
 ) {
   const leadKeepMs = Number.isFinite(opts.leadKeepMs) ? opts.leadKeepMs : 35;
-  const finalTailPadMs = Number.isFinite(opts.finalTailPadMs)
-    ? opts.finalTailPadMs
-    : MIN_SENTENCE_TAIL_PAD_MS;
-  // Support optional SSML <break/> tags while keeping single-utterance flow when only punctuation is used
-  const tokens = spokenText.split(/(<break\s+[^>]*\/?>)/gi).filter(Boolean);
+  const finalTailPadMs = Number.isFinite(opts.finalTailPadMs) ? opts.finalTailPadMs : INTERMEDIATE_TAIL_PAD_MS;
+  const clauses = prepareEdgeSubClauses(tashkeelText, Boolean(opts.isSeamlessTail));
   const segWavFiles = [];
   const wordEvents = [];
   let cursorMs = 0;
 
-  for (let i = 0; i < tokens.length; i++) {
-    const token = tokens[i].trim();
-    if (!token) continue;
-
-    if (/^<break\s+[^>]*\/?>$/i.test(token)) {
-      const requestedGapMs = parseBreakMs(token);
-      // Account for 70ms tail already preserved on preceding segment -> tight 90-165ms total break
-      const gapMs = Math.max(50, requestedGapMs - 70);
-      const gapWav = path.join(tmpDir, `${sceneId}-break-${i}.wav`);
-      createSilenceWav(gapWav, gapMs);
-      segWavFiles.push(gapWav);
-      cursorMs += gapMs;
-      continue;
-    }
-
-    const cleanSeg = sanitizeArabicForTts(token);
-    if (!cleanSeg) continue;
-
-    const hasMoreSpokenTokens = tokens.slice(i + 1).some((t) => sanitizeArabicForTts(t.trim()).length > 0);
-    const tailPadMs = hasMoreSpokenTokens ? 70 : finalTailPadMs;
-
+  for (let i = 0; i < clauses.length; i++) {
+    const clause = clauses[i];
     let segResult = null;
     let primaryErr = null;
     for (let attempt = 1; attempt <= 3; attempt++) {
       try {
-        segResult = await synthesizePlainSegmentWithMsEdgeTts(cleanSeg, voice, rate, pitch);
+        segResult = await synthesizePlainSegmentWithMsEdgeTts(clause.text, voice, rate, pitch);
         break;
       } catch (err) {
         primaryErr = err;
-        console.warn(
-          `[generate-voice] msedge-tts attempt ${attempt}/3 failed (${sceneId} seg ${i}): ${err.message}`,
-        );
-        if (attempt < 3) {
-          await new Promise((r) => setTimeout(r, 450 * attempt));
-        }
+        if (attempt < 3) await new Promise((r) => setTimeout(r, 450 * attempt));
       }
     }
-
     if (!segResult) {
-      console.log(
-        `[generate-voice] Falling back to edge-tts-universal (${sceneId} seg ${i})...`,
-      );
       try {
-        segResult = await synthesizePlainSegmentWithUniversal(cleanSeg, voice, rate, pitch);
+        segResult = await synthesizePlainSegmentWithUniversal(clause.text, voice, rate, pitch);
       } catch (fallbackErr) {
         throw new Error(
-          `Both TTS engines failed for ${sceneId} seg ${i}: primary=${primaryErr?.message}; fallback=${fallbackErr.message}`,
+          `Edge TTS failed (${sceneId} seg ${i}): primary=${primaryErr?.message}; fallback=${fallbackErr.message}`,
         );
       }
     }
 
-    const segMp3 = path.join(tmpDir, `${sceneId}-seg-${i}.mp3`);
-    const segWav = path.join(tmpDir, `${sceneId}-seg-${i}.wav`);
+    const segMp3 = path.join(tmpDir, `${sceneId}-edge-${i}.mp3`);
+    const segWav = path.join(tmpDir, `${sceneId}-edge-${i}.wav`);
     fs.writeFileSync(segMp3, segResult.audioBuffer);
 
-    const rawDurMs = probeDurationMs(ffprobe, segMp3);
-    const { leadEndMs, trailStartMs } = detectEdgeSilenceBoundsMs(ffmpeg, segMp3, rawDurMs);
-    const firstWordStartMs = segResult.wordEvents[0]?.startMs ?? leadEndMs;
-    const lastWordEndMs = segResult.wordEvents[segResult.wordEvents.length - 1]?.endMs ?? trailStartMs;
-
-    const segLeadKeep = i === 0 ? leadKeepMs : 35;
-    const trimStartMs = Math.max(0, Math.min(leadEndMs, firstWordStartMs) - segLeadKeep);
-    const speechEndMs = Math.max(lastWordEndMs, trailStartMs);
-    const targetEndMs = speechEndMs + tailPadMs;
-    const trimEndMs = Math.min(rawDurMs, targetEndMs);
-    const extraPadSec = Math.max(0, (targetEndMs - rawDurMs) / 1000);
-
-    // Compress excessive internal Edge-TTS silences (>160ms -> 135ms max) with exact timestamp mapping
-    const internalSilences = detectInternalSilencesMs(ffmpeg, segMp3, trimStartMs, trimEndMs);
-    const keptSpans = [];
-    const removedIntervals = [];
-    let spanStart = trimStartMs;
-    for (const sil of internalSilences) {
-      const keepUntil = Math.min(sil.endMs, sil.startMs + MAX_INTERNAL_SILENCE_MS);
-      if (keepUntil > spanStart + 30 && sil.endMs > keepUntil + 20) {
-        keptSpans.push({ startMs: spanStart, endMs: keepUntil });
-        removedIntervals.push({ cutStartMs: keepUntil, cutEndMs: sil.endMs });
-        spanStart = sil.endMs;
-      }
-    }
-    keptSpans.push({ startMs: spanStart, endMs: trimEndMs });
-
-    const mapTimeMs = (tMs) => {
-      let removedBefore = 0;
-      for (const r of removedIntervals) {
-        if (tMs >= r.cutEndMs) {
-          removedBefore += r.cutEndMs - r.cutStartMs;
-        } else if (tMs > r.cutStartMs) {
-          removedBefore += tMs - r.cutStartMs;
-        }
-      }
-      return Math.max(0, tMs - trimStartMs - removedBefore);
-    };
-
-    const totalKeptMs =
-      keptSpans.reduce((acc, sp) => acc + Math.max(0, sp.endMs - sp.startMs), 0) +
-      Math.round(extraPadSec * 1000);
-    const trimmedDurationSec = Math.max(0.12, totalKeptMs / 1000);
-    const fadeStartSec = Math.max(0.05, trimmedDurationSec - 0.015);
-
-    if (keptSpans.length <= 1) {
-      const segFilters = [
-        `atrim=start=${(trimStartMs / 1000).toFixed(3)}:end=${(trimEndMs / 1000).toFixed(3)}`,
-        "asetpts=PTS-STARTPTS",
-        extraPadSec > 0.005 ? `apad=pad_dur=${extraPadSec.toFixed(3)}` : null,
-        `afade=t=out:st=${fadeStartSec.toFixed(3)}:d=0.015`,
-      ]
-        .filter(Boolean)
-        .join(",");
-
-      execFileSync(
-        ffmpeg,
-        [
-          "-y",
-          "-i",
-          segMp3,
-          "-af",
-          segFilters,
-          "-ac",
-          "1",
-          "-ar",
-          "44100",
-          segWav,
-        ],
-        { stdio: "pipe" },
-      );
-    } else {
-      const filterParts = [];
-      const labels = [];
-      keptSpans.forEach((sp, kIdx) => {
-        const lbl = `[k${kIdx}]`;
-        labels.push(lbl);
-        filterParts.push(
-          `[0:a]atrim=start=${(sp.startMs / 1000).toFixed(3)}:end=${(sp.endMs / 1000).toFixed(3)},asetpts=PTS-STARTPTS${lbl}`,
-        );
-      });
-      const tailFilters = [
-        extraPadSec > 0.005 ? `apad=pad_dur=${extraPadSec.toFixed(3)}` : null,
-        `afade=t=out:st=${fadeStartSec.toFixed(3)}:d=0.025`,
-      ]
-        .filter(Boolean)
-        .join(",");
-      filterParts.push(
-        `${labels.join("")}concat=n=${keptSpans.length}:v=0:a=1${tailFilters ? `[cat];[cat]${tailFilters}[out]` : "[out]"}`,
-      );
-      execFileSync(
-        ffmpeg,
-        [
-          "-y",
-          "-i",
-          segMp3,
-          "-filter_complex",
-          filterParts.join(";"),
-          "-map",
-          "[out]",
-          "-ac",
-          "1",
-          "-ar",
-          "44100",
-          segWav,
-        ],
-        { stdio: "pipe" },
-      );
-    }
-
+    const segTail = clause.pauseAfterMs > 0 ? 90 : finalTailPadMs;
+    const { trimStartMs } = trimAndPadSceneWavWithFfmpeg(
+      ffmpeg,
+      ffprobe,
+      segMp3,
+      segWav,
+      i === 0 ? leadKeepMs : 30,
+      segTail,
+    );
     const segDurMs = probeDurationMs(ffprobe, segWav);
     for (const w of segResult.wordEvents) {
-      const shiftedStart = mapTimeMs(w.startMs);
-      const shiftedEnd = Math.max(shiftedStart + 50, mapTimeMs(w.endMs));
-      wordEvents.push({
-        word: w.word,
-        startMs: cursorMs + shiftedStart,
-        endMs: cursorMs + shiftedEnd,
-      });
+      const shiftedStart = Math.max(0, w.startMs - trimStartMs);
+      const shiftedEnd = Math.max(shiftedStart + 50, Math.min(segDurMs, w.endMs - trimStartMs));
+      wordEvents.push({ word: w.word, startMs: cursorMs + shiftedStart, endMs: cursorMs + shiftedEnd });
     }
     segWavFiles.push(segWav);
     cursorMs += segDurMs;
+
+    if (clause.pauseAfterMs > 0) {
+      const gapWav = path.join(tmpDir, `${sceneId}-gap-${i}.wav`);
+      createSilenceWav(gapWav, clause.pauseAfterMs);
+      segWavFiles.push(gapWav);
+      cursorMs += clause.pauseAfterMs;
+    }
   }
 
-  if (segWavFiles.length === 0) {
-    throw new Error(`No spoken content in scene ${sceneId}`);
+  const outWav = path.join(tmpDir, `${sceneId}-raw.wav`);
+  if (segWavFiles.length === 1) {
+    fs.copyFileSync(segWavFiles[0], outWav);
+  } else {
+    const listFile = path.join(tmpDir, `${sceneId}-edge-concat.txt`);
+    fs.writeFileSync(listFile, segWavFiles.map((f) => `file '${f.replace(/'/g, "'\\''")}'`).join("\n"));
+    execFileSync(ffmpeg, ["-y", "-f", "concat", "-safe", "0", "-i", listFile, "-c", "copy", outWav], { stdio: "pipe" });
   }
-
-  const listFile = path.join(tmpDir, `${sceneId}-concat.txt`);
-  fs.writeFileSync(
-    listFile,
-    segWavFiles.map((f) => `file '${f.replace(/'/g, "'\\''")}'`).join("\n"),
-  );
-  const sceneWav = path.join(tmpDir, `${sceneId}-norm.wav`);
-  execFileSync(
-    ffmpeg,
-    ["-y", "-f", "concat", "-safe", "0", "-i", listFile, "-c", "copy", sceneWav],
-    { stdio: "pipe" },
-  );
-
-  return { sceneWav, wordEvents };
+  return { rawWav: outWav, wordEvents };
 }
 
 const CHAPTER_BUMPER_MS = 1050;
 
 function alignDisplayTextToWordEvents(displayText, rawWordEvents, durationMs, offsetMs = 0) {
   const clean = stripSsmlTags(displayText || "");
-  const displayTokens = clean.split(/\s+/).filter(Boolean);
+  const displayTokens = clean.split(/\s+/).filter((t) => t && isWordToken(t));
   if (displayTokens.length === 0) {
     return { aligned: [], usedFallback: false };
   }
@@ -758,34 +755,36 @@ function probePythonVoiceEngine() {
     candidates.push({ bin: "python", prefixArgs: [] });
   }
 
-  const env = {
-    ...process.env,
-    COQUI_TOS_AGREED: "1",
-    TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD: "1",
-  };
+  const env = { ...process.env };
 
   for (const cand of candidates) {
-    const fwRes = spawnSync(
+    const pyRes = spawnSync(
       cand.bin,
-      [...cand.prefixArgs, "-c", "import faster_whisper; print('FW_OK')"],
-      { encoding: "utf8", timeout: 15000, env },
+      [...cand.prefixArgs, "-c", "import numpy; print('PY_OK')"],
+      { encoding: "utf8", timeout: 10000, env },
     );
-    if (fwRes.status === 0 && (fwRes.stdout || "").includes("FW_OK")) {
-      const ttsRes = spawnSync(
+    if (pyRes.status === 0 && (pyRes.stdout || "").includes("PY_OK")) {
+      const fwRes = spawnSync(
         cand.bin,
-        [...cand.prefixArgs, "-c", "import TTS; print('TTS_OK')"],
-        { encoding: "utf8", timeout: 30000, env },
+        [...cand.prefixArgs, "-c", "import faster_whisper; print('FW_OK')"],
+        { encoding: "utf8", timeout: 15000, env },
+      );
+      const edgeRes = spawnSync(
+        cand.bin,
+        [...cand.prefixArgs, "-c", "import edge_tts; print('EDGE_OK')"],
+        { encoding: "utf8", timeout: 10000, env },
       );
       return {
         bin: cand.bin,
         prefixArgs: cand.prefixArgs,
-        hasFasterWhisper: true,
-        hasTts: ttsRes.status === 0 && (ttsRes.stdout || "").includes("TTS_OK"),
+        hasPython: true,
+        hasFasterWhisper: fwRes.status === 0 && (fwRes.stdout || "").includes("FW_OK"),
+        hasEdgeTts: edgeRes.status === 0 && (edgeRes.stdout || "").includes("EDGE_OK"),
       };
     }
   }
 
-  return { bin: null, prefixArgs: [], hasFasterWhisper: false, hasTts: false };
+  return { bin: null, prefixArgs: [], hasPython: false, hasFasterWhisper: false, hasEdgeTts: false };
 }
 
 function runPythonVoiceEngine(py, args, ffmpeg, ffprobe) {
@@ -815,37 +814,43 @@ function alignHumanVoiceRecording({
   ffmpeg,
   ffprobe,
 }) {
-  const outroSettleFrames = Math.round(0.20 * fps);
-  const outroFadeFrames = Math.max(3, Math.round(0.15 * fps));
+  const outroSettleFrames = Math.round(0.18 * fps);
+  const outroFadeFrames = Math.max(3, Math.round((FINAL_FADE_OUT_MS / 1000) * fps));
   const minWordFrames = Math.max(2, Math.round(0.06 * fps));
   console.log(`[generate-voice] Mastering human-voice.mp3 override (${humanVoicePath})...`);
-  execFileSync(
-    ffmpeg,
-    [
-      "-y",
-      "-i",
-      humanVoicePath,
-      "-af",
-      buildMasteringChain(),
-      "-ac",
-      "1",
-      "-c:a",
-      "libmp3lame",
-      "-b:a",
-      "192k",
-      "-ar",
-      "44100",
-      finalVoicePath,
-    ],
-    { stdio: "pipe" },
-  );
+  try {
+    execFileSync(
+      ffmpeg,
+      [
+        "-y",
+        "-i",
+        humanVoicePath,
+        "-af",
+        buildMasteringChain(),
+        "-ac",
+        "1",
+        "-c:a",
+        "libmp3lame",
+        "-b:a",
+        "192k",
+        "-ar",
+        "44100",
+        finalVoicePath,
+      ],
+      { stdio: "pipe" },
+    );
+  } catch (err) {
+    console.warn(`[generate-voice] Mastering failed (${err.message}); copying raw human voice.`);
+    fs.copyFileSync(humanVoicePath, finalVoicePath);
+  }
 
   const audioDurationMs = probeDurationMs(ffprobe, finalVoicePath);
-  const audioFrames = Math.ceil((audioDurationMs / 1000) * fps);
-  const totalFrames = audioFrames + LOOP_TAIL_FRAMES;
+  const totalFrames = Math.ceil(((audioDurationMs + COMPOSITION_TAIL_BUFFER_MS) / 1000) * fps);
+  const baseAudioFrames = Math.ceil((audioDurationMs / 1000) * fps);
+  const loopTailFrames = Math.max(1, totalFrames - baseAudioFrames);
 
   const sceneCharWeights = script.scenes.map((scene) => {
-    const clean = stripSsmlTags(String(scene.displayText || scene.spokenText || ""));
+    const clean = stripSsmlTags(String(scene.narration || scene.displayText || scene.spokenText || ""));
     const bare = clean.replace(/[\u064B-\u065F\u0670\u06D6-\u06ED\s]/g, "");
     return Math.max(8, bare.length);
   });
@@ -861,7 +866,6 @@ function alignHumanVoiceRecording({
   const detectedPauses = detectSpeechPausesMs(ffmpeg, finalVoicePath, audioDurationMs);
   const boundaries = [0];
   for (const targetMs of proportionalBoundaries) {
-    // Snap to a genuine human silence pause if one falls within ±1800ms of expected boundary
     const prevBound = boundaries[boundaries.length - 1];
     const candidate = detectedPauses
       .filter((p) => p.midMs > prevBound + 800 && Math.abs(p.midMs - targetMs) <= 1800)
@@ -878,7 +882,7 @@ function alignHumanVoiceRecording({
     const startMs = boundaries[i];
     const endMs = boundaries[i + 1];
     const durMs = Math.max(200, endMs - startMs);
-    const text = stripSsmlTags(String(scene.displayText || scene.spokenText || ""));
+    const text = stripSsmlTags(String(scene.narration || scene.displayText || scene.spokenText || ""));
     const words = distributeProportionalWords(text, durMs, startMs);
 
     for (const w of words) {
@@ -895,7 +899,7 @@ function alignHumanVoiceRecording({
     }
 
     const startFrame = Math.round((startMs / 1000) * fps);
-    const endFrame = i === script.scenes.length - 1 ? totalFrames : Math.round((endMs / 1000) * fps);
+    const endFrame = i === script.scenes.length - 1 ? totalFrames : Math.ceil((endMs / 1000) * fps);
     sceneTimings.push({
       sceneId: scene.id,
       startMs,
@@ -915,10 +919,12 @@ function alignHumanVoiceRecording({
   const timings = {
     slug,
     voice: "human-voice-override",
+    voiceEngine: "human-voice-override",
     fps,
     totalMs: Math.round((totalFrames / fps) * 1000),
     audioDurationMs,
-    loopTailFrames: LOOP_TAIL_FRAMES,
+    tailBufferMs: COMPOSITION_TAIL_BUFFER_MS,
+    loopTailFrames,
     outroSettleFrames,
     outroFadeFrames,
     totalFrames,
@@ -945,12 +951,12 @@ async function main() {
   const args = process.argv.slice(2);
   const slug = args.find((a) => !a.startsWith("--"));
   if (!slug) {
-    console.error("Usage: node scripts/generate-voice.mjs <slug> [--force] [--voice=...] [--rate=...] [--pitch=...]");
+    console.error("Usage: node scripts/generate-voice.mjs <slug> [--force] [--engine=auto|elevenlabs|gemini|edge] [--voice=...] [--rate=...] [--pitch=...]");
     process.exit(1);
   }
 
-  const force = args.includes("--force");
   const voiceFlag = args.find((a) => a.startsWith("--voice="))?.split("=")[1];
+  const engineFlag = args.find((a) => a.startsWith("--engine="))?.split("=")[1];
   const rateFlag = args.find((a) => a.startsWith("--rate="))?.split("=")[1];
   const pitchFlag = args.find((a) => a.startsWith("--pitch="))?.split("=")[1];
   const fpsFlag = args.find((a) => a.startsWith("--fps="))?.split("=")[1];
@@ -962,10 +968,13 @@ async function main() {
 
   const script = JSON.parse(fs.readFileSync(scriptPath, "utf8"));
   const FPS = resolveTargetFps(script, fpsFlag);
-  const OUTRO_SETTLE_FRAMES = Math.round(0.20 * FPS);
-  const OUTRO_FADE_FRAMES = Math.max(3, Math.round(0.15 * FPS));
+  const OUTRO_SETTLE_FRAMES = Math.round(0.18 * FPS);
+  const OUTRO_FADE_FRAMES = Math.max(3, Math.round((FINAL_FADE_OUT_MS / 1000) * FPS));
   const MIN_WORD_FRAMES = Math.max(2, Math.round(0.06 * FPS));
-  const voice = voiceFlag || script.voice || DEFAULT_VOICE;
+
+  const voiceCfg = script.voice_config || {};
+  const legacyScriptVoice = script.voice === "ar-JO-TaimNeural" && !voiceCfg.edge_tts_voice ? "" : script.voice;
+  const edgeVoice = voiceFlag || voiceCfg.edge_tts_voice || legacyScriptVoice || DEFAULT_VOICE;
   const baseRate = rateFlag || script.voiceRate || DEFAULT_RATE;
   const basePitch = pitchFlag || script.voicePitch || DEFAULT_PITCH;
 
@@ -980,42 +989,21 @@ async function main() {
   fs.mkdirSync(outAssetsDir, { recursive: true });
   const finalVoicePath = path.join(outAssetsDir, "voice.mp3");
   const humanVoicePath = path.join(outAssetsDir, "human-voice.mp3");
-  const voiceRefPath = path.resolve(process.cwd(), "public", "voice", "voice-ref.mp3");
   const timingsPath = path.resolve(process.cwd(), "src", "videos", slug, "timings.json");
 
   const pyEngine = probePythonVoiceEngine();
 
-  // Priority 1: Human voice override -> FFmpeg master + faster-whisper alignment (if installed)
+  // Priority 1: Human voice override -> FFmpeg studio master + alignment
   if (fs.existsSync(humanVoicePath) && fs.statSync(humanVoicePath).size > 2048) {
     if (pyEngine.hasFasterWhisper) {
       console.log(`[generate-voice] Mastering human-voice.mp3 + aligning via faster-whisper...`);
-      execFileSync(
-        ffmpeg,
-        [
-          "-y",
-          "-i",
-          humanVoicePath,
-          "-af",
-          buildMasteringChain(),
-          "-ac",
-          "1",
-          "-c:a",
-          "libmp3lame",
-          "-b:a",
-          "192k",
-          "-ar",
-          "44100",
-          finalVoicePath,
-        ],
-        { stdio: "pipe" },
-      );
       runPythonVoiceEngine(
         pyEngine,
         [
           "--script",
           scriptPath,
           "--align-only",
-          finalVoicePath,
+          humanVoicePath,
           "--out-audio",
           finalVoicePath,
           "--out-timings",
@@ -1042,276 +1030,293 @@ async function main() {
     return;
   }
 
-  // Priority 2: Zero-shot XTTS-v2 voice cloning + faster-whisper alignment when voice-ref.mp3 + Python stack exist
-  if (fs.existsSync(voiceRefPath) && fs.statSync(voiceRefPath).size > 10240) {
-    if (pyEngine.hasTts && pyEngine.hasFasterWhisper) {
-      console.log(
-        `[generate-voice] Cloning reference voice (${voiceRefPath}) via XTTS-v2 + faster-whisper${force ? " (--force)" : ""}...`,
-      );
-      runPythonVoiceEngine(
-        pyEngine,
-        [
-          "--script",
-          scriptPath,
-          "--ref",
-          voiceRefPath,
-          "--out-audio",
-          finalVoicePath,
-          "--out-timings",
-          timingsPath,
-          "--fps",
-          String(FPS),
-        ],
-        ffmpeg,
-        ffprobe,
-      );
+  // Priority 2: Python Tiered Human Documentary TTS Engine (ElevenLabs -> Gemini TTS -> Tuned Edge TTS)
+  const hasAnyRemoteKey = Boolean(
+    (process.env.ELEVENLABS_API_KEY || "").trim() || (process.env.GEMINI_API_KEY || "").trim(),
+  );
+  if (pyEngine.hasPython && (hasAnyRemoteKey || pyEngine.hasEdgeTts)) {
+    try {
+      const pyArgs = [
+        "--script",
+        scriptPath,
+        "--out-audio",
+        finalVoicePath,
+        "--out-timings",
+        timingsPath,
+        "--fps",
+        String(FPS),
+      ];
+      if (engineFlag) pyArgs.push("--engine", engineFlag);
+      if (voiceFlag) pyArgs.push("--voice", voiceFlag);
+      if (rateFlag) pyArgs.push("--rate", rateFlag);
+      if (pitchFlag) pyArgs.push("--pitch", pitchFlag);
+      console.log(`[generate-voice] Invoking Python Tiered Human Voice Engine (${pyEngine.bin})...`);
+      runPythonVoiceEngine(pyEngine, pyArgs, ffmpeg, ffprobe);
       return;
+    } catch (pyErr) {
+      console.warn(`[generate-voice] Python engine failed (${pyErr.message}); falling back to Node Tiered TTS...`);
     }
-    console.log(
-      `[generate-voice] Found ${voiceRefPath}, but Python TTS/faster_whisper not installed locally; using lightweight msedge-tts fallback locally (CI will render with XTTS-v2).`,
-    );
   }
 
+  // Priority 3: Node Tiered TTS Fallback (ElevenLabs -> Gemini Native TTS -> Tuned Documentary Edge TTS)
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), `voice-${slug}-`));
-  let usedFallbackTimings = false;
+  const isYoutube = script.platform === "youtube";
+  const isSeamlessLoop = Boolean(script.seamless_loop || script.production_mode === "loop_shock_15s");
+
+  const prefEngine = (engineFlag || voiceCfg.voice_engine || "auto").toLowerCase();
+  const elKey = (process.env.ELEVENLABS_API_KEY || "").trim();
+  const gemKey = (process.env.GEMINI_API_KEY || "").trim();
+  const elVoiceId = voiceCfg.elevenlabs_voice_id || (process.env.ELEVENLABS_VOICE_ID || "").trim() || DEFAULT_ELEVENLABS_VOICE_ID;
+  const gemVoice = voiceCfg.gemini_tts_voice || (process.env.GEMINI_TTS_VOICE || "").trim() || DEFAULT_GEMINI_TTS_VOICE;
+
+  const tierOrder = [];
+  if (prefEngine === "elevenlabs" && elKey) tierOrder.push("elevenlabs");
+  else if (prefEngine === "gemini" && gemKey) tierOrder.push("gemini");
+  else if (prefEngine === "edge") tierOrder.push("edge");
+  for (const t of [...(elKey ? ["elevenlabs"] : []), ...(gemKey ? ["gemini"] : []), "edge"]) {
+    if (!tierOrder.includes(t)) tierOrder.push(t);
+  }
 
   try {
-    const concatEntries = [];
-    const sceneTimings = [];
-    const allWordTimings = [];
-    let timelineCursorMs = 0;
-    const isYoutube = script.platform === "youtube";
-    const isSeamlessLoop = Boolean(
-      script.seamless_loop || script.production_mode === "loop_shock_15s",
-    );
-    let prevChapterTitle = "";
+    let lastTierErr = null;
+    for (const tierName of tierOrder) {
+      const tierDir = path.join(tmpDir, `tier-${tierName}`);
+      fs.mkdirSync(tierDir, { recursive: true });
+      console.log(`[generate-voice] Node Tiered TTS selecting: ${tierName}...`);
 
-    for (let i = 0; i < script.scenes.length; i++) {
-      const scene = script.scenes[i];
-      const spokenText = String(scene.spokenText || scene.displayText || "").trim();
-      if (!spokenText) {
-        throw new Error(`Scene ${scene.id} is missing spokenText/displayText`);
-      }
+      try {
+        const concatEntries = [];
+        const sceneTimings = [];
+        const allWordTimings = [];
+        let timelineCursorMs = 0;
+        let prevChapterTitle = "";
+        let usedFallbackTimings = false;
+        let resolvedVoiceLabel = tierName;
 
-      const chapterTitle = String(scene.chapterTitle || "").trim();
-      const isMajorChapterStart =
-        isYoutube &&
-        i > 0 &&
-        (Boolean(scene.isChapterStart) || (chapterTitle.length > 0 && chapterTitle !== prevChapterTitle));
-      if (chapterTitle) {
-        prevChapterTitle = chapterTitle;
-      }
+        const tashkeelList = script.scenes.map((sc) =>
+          String(sc.narration_tashkeel || sc.spokenText || sc.narration || sc.displayText || "").trim(),
+        );
 
-      const sceneStartMs = timelineCursorMs;
-      let bumperMs = 0;
-      if (isMajorChapterStart) {
-        bumperMs = CHAPTER_BUMPER_MS;
-        const bumperWav = path.join(tmpDir, `${scene.id}-chapter-bumper.wav`);
-        createSilenceWav(bumperWav, bumperMs);
-        concatEntries.push(bumperWav);
-        timelineCursorMs += bumperMs;
-      }
+        for (let i = 0; i < script.scenes.length; i++) {
+          const scene = script.scenes[i];
+          const tashkeelText = tashkeelList[i];
+          if (!tashkeelText) {
+            throw new Error(`Scene ${scene.id} is missing narration text`);
+          }
 
-      const { rate: sceneRate, pitch: scenePitch } = resolveSceneProsody(
-        scene,
-        baseRate,
-        basePitch,
-        rateFlag,
-        pitchFlag,
-      );
+          const isFirst = i === 0;
+          const isLast = i === script.scenes.length - 1;
+          const chapterTitle = String(scene.chapterTitle || "").trim();
+          const isMajorChapterStart =
+            isYoutube &&
+            i > 0 &&
+            (Boolean(scene.isChapterStart) || (chapterTitle.length > 0 && chapterTitle !== prevChapterTitle));
+          if (chapterTitle) prevChapterTitle = chapterTitle;
 
-      console.log(
-        `[generate-voice] Synthesizing ${scene.id} (${voice}, emotion=${scene.emotion || "default"}, rate=${sceneRate}, pitch=${scenePitch}${bumperMs ? `, bumper=${bumperMs}ms` : ""})...`,
-      );
+          const sceneStartMs = timelineCursorMs;
+          let bumperMs = 0;
+          if (isMajorChapterStart) {
+            bumperMs = CHAPTER_BUMPER_MS;
+            const bumperWav = path.join(tierDir, `${scene.id}-bumper.wav`);
+            createSilenceWav(bumperWav, bumperMs);
+            concatEntries.push(bumperWav);
+            timelineCursorMs += bumperMs;
+          }
 
-      const isLastScene = i === script.scenes.length - 1;
-      const { sceneWav: normWavPath, wordEvents: rawWords } =
-        await synthesizeSceneWithBreaks(
-          spokenText,
-          voice,
-          sceneRate,
-          scenePitch,
-          ffmpeg,
-          ffprobe,
-          tmpDir,
-          scene.id,
-          isSeamlessLoop
-            ? {
-                // Tight zero-gap trim ONLY on Scene 1 start and final scene end; preserve 110ms natural decay on all intermediate boundaries
-                leadKeepMs: i === 0 ? 8 : 35,
-                finalTailPadMs: isLastScene ? 22 : 110,
-              }
-            : {
-                leadKeepMs: 35,
-                finalTailPadMs: isLastScene ? 120 : 110,
+          const { rate: sceneRate, pitch: scenePitch } = resolveSceneProsody(
+            scene,
+            baseRate,
+            basePitch,
+            rateFlag,
+            pitchFlag,
+          );
+
+          const rawInputPath = path.join(tierDir, `${scene.id}-src.audio`);
+          const prepWavPath = path.join(tierDir, `${scene.id}-prep.wav`);
+          const masteredWavPath = path.join(tierDir, `${scene.id}-mastered.wav`);
+          let rawWords = [];
+
+          if (tierName === "elevenlabs") {
+            const mp3Out = `${rawInputPath}.mp3`;
+            resolvedVoiceLabel = await synthesizeElevenLabsNode(
+              tashkeelText,
+              mp3Out,
+              elKey,
+              elVoiceId,
+              i > 0 ? tashkeelList[i - 1] : "",
+              !isLast ? tashkeelList[i + 1] : "",
+            );
+            trimAndPadSceneWavWithFfmpeg(
+              ffmpeg,
+              ffprobe,
+              mp3Out,
+              prepWavPath,
+              isSeamlessLoop && isFirst ? 6 : 35,
+              isSeamlessLoop && isLast ? 85 : INTERMEDIATE_TAIL_PAD_MS,
+            );
+          } else if (tierName === "gemini") {
+            const gemOut = `${rawInputPath}.wav`;
+            resolvedVoiceLabel = await synthesizeGeminiTtsNode(tashkeelText, gemOut, gemKey, gemVoice);
+            trimAndPadSceneWavWithFfmpeg(
+              ffmpeg,
+              ffprobe,
+              gemOut,
+              prepWavPath,
+              isSeamlessLoop && isFirst ? 6 : 35,
+              isSeamlessLoop && isLast ? 85 : INTERMEDIATE_TAIL_PAD_MS,
+            );
+          } else {
+            resolvedVoiceLabel = `edge-tts:${edgeVoice}`;
+            const edgeRes = await synthesizeEdgeSceneNode(
+              tashkeelText,
+              edgeVoice,
+              sceneRate,
+              scenePitch,
+              ffmpeg,
+              ffprobe,
+              tierDir,
+              scene.id,
+              {
+                leadKeepMs: isSeamlessLoop && isFirst ? 6 : 35,
+                finalTailPadMs: isSeamlessLoop && isLast ? 85 : FINAL_TAIL_PAD_MS,
+                isSeamlessTail: isSeamlessLoop && isLast,
               },
+            );
+            fs.copyFileSync(edgeRes.rawWav, prepWavPath);
+            rawWords = edgeRes.wordEvents;
+          }
+
+          // Master per-scene BEFORE duration measurement (falls back cleanly to prepWavPath on FFmpeg error)
+          const sceneDurationMs = masterSceneWavWithFallback(
+            ffmpeg,
+            ffprobe,
+            prepWavPath,
+            masteredWavPath,
+            isLast,
+            isSeamlessLoop,
+          );
+
+          const speechStartMs = timelineCursorMs;
+          const tailUsedMs = isSeamlessLoop && isLast ? 85 : FINAL_TAIL_PAD_MS;
+          const speechSpanMs = Math.max(180, sceneDurationMs - Math.max(0, tailUsedMs - 40));
+          const sceneEndMs = speechStartMs + sceneDurationMs;
+
+          const displaySource = String(scene.narration || scene.displayText || tashkeelText).trim();
+          const { aligned: localWords, usedFallback: sceneUsedFallback } = alignDisplayTextToWordEvents(
+            displaySource,
+            rawWords,
+            speechSpanMs,
+            0,
+          );
+          if (sceneUsedFallback) usedFallbackTimings = true;
+
+          const sceneWordTimings = [];
+          for (const w of localWords) {
+            const clampedLocalStart = Math.max(0, Math.min(speechSpanMs, w.startMs));
+            const clampedLocalEnd = Math.max(clampedLocalStart + 40, Math.min(speechSpanMs, w.endMs));
+            const globalStartMs = speechStartMs + clampedLocalStart;
+            const globalEndMs = speechStartMs + clampedLocalEnd;
+
+            sceneWordTimings.push({ text: w.word, startMs: globalStartMs, endMs: globalEndMs });
+            allWordTimings.push({
+              word: w.word,
+              sceneId: scene.id,
+              startMs: globalStartMs,
+              endMs: globalEndMs,
+              startFrame: Math.round((globalStartMs / 1000) * FPS),
+              endFrame: Math.max(
+                Math.round((globalStartMs / 1000) * FPS) + MIN_WORD_FRAMES,
+                Math.round((globalEndMs / 1000) * FPS),
+              ),
+            });
+          }
+
+          concatEntries.push(masteredWavPath);
+          timelineCursorMs = sceneEndMs;
+
+          const sceneStartFrame = i === 0 ? 0 : sceneTimings[sceneTimings.length - 1].endFrame;
+          const sceneEndFrame = Math.max(
+            sceneStartFrame + 2,
+            Math.ceil((sceneEndMs / 1000) * FPS),
+          );
+          const bumperFrames = bumperMs > 0 ? Math.round((bumperMs / 1000) * FPS) : 0;
+
+          sceneTimings.push({
+            sceneId: scene.id,
+            startMs: sceneStartMs,
+            endMs: sceneEndMs,
+            startFrame: sceneStartFrame,
+            endFrame: sceneEndFrame,
+            durationFrames: Math.max(1, sceneEndFrame - sceneStartFrame),
+            wordCount: localWords.length,
+            word_timings: sceneWordTimings,
+            ...(bumperMs > 0 ? { bumperMs, bumperFrames } : {}),
+          });
+
+          if (tierName === "edge" && !isLast) {
+            await new Promise((r) => setTimeout(r, 200));
+          }
+        }
+
+        const concatListPath = path.join(tierDir, "concat-list.txt");
+        fs.writeFileSync(
+          concatListPath,
+          concatEntries.map((f) => `file '${f.replace(/'/g, "'\\''")}'`).join("\n"),
+        );
+        const stitchedWavPath = path.join(tierDir, "stitched.wav");
+        execFileSync(
+          ffmpeg,
+          ["-y", "-f", "concat", "-safe", "0", "-i", concatListPath, "-c", "copy", stitchedWavPath],
+          { stdio: "pipe" },
         );
 
-      const sceneDurationMs = probeDurationMs(ffprobe, normWavPath);
-      const speechStartMs = timelineCursorMs;
-      const sceneEndMs = speechStartMs + sceneDurationMs;
-
-      const displaySource = String(scene.displayText || spokenText).trim();
-      const { aligned: localWords, usedFallback: sceneUsedFallback } = alignDisplayTextToWordEvents(
-        displaySource,
-        rawWords,
-        sceneDurationMs,
-        0,
-      );
-      if (sceneUsedFallback) {
-        usedFallbackTimings = true;
-        console.warn(
-          `[generate-voice] Using proportional word timing fallback for ${scene.id} (${sceneDurationMs}ms).`,
+        execFileSync(
+          ffmpeg,
+          ["-y", "-i", stitchedWavPath, "-c:a", "libmp3lame", "-b:a", "192k", "-ar", "44100", "-ac", "1", finalVoicePath],
+          { stdio: "pipe" },
         );
-      }
 
-      const sceneWordTimings = [];
-      for (const w of localWords) {
-        const clampedLocalStart = Math.max(0, Math.min(sceneDurationMs, w.startMs));
-        const clampedLocalEnd = Math.max(
-          clampedLocalStart + 40,
-          Math.min(sceneDurationMs, w.endMs),
+        const audioDurationMs = probeDurationMs(ffprobe, finalVoicePath);
+        const totalFrames = Math.ceil(((audioDurationMs + COMPOSITION_TAIL_BUFFER_MS) / 1000) * FPS);
+        const baseAudioFrames = Math.ceil((audioDurationMs / 1000) * FPS);
+        const loopTailFrames = Math.max(1, totalFrames - baseAudioFrames);
+
+        if (sceneTimings.length > 0) {
+          const lastScene = sceneTimings[sceneTimings.length - 1];
+          lastScene.endMs = Math.round((totalFrames / FPS) * 1000);
+          lastScene.endFrame = totalFrames;
+          lastScene.durationFrames = Math.max(1, totalFrames - lastScene.startFrame);
+        }
+
+        const timings = {
+          slug,
+          voice: resolvedVoiceLabel,
+          voiceEngine: tierName,
+          fps: FPS,
+          totalMs: Math.round((totalFrames / FPS) * 1000),
+          audioDurationMs,
+          tailBufferMs: COMPOSITION_TAIL_BUFFER_MS,
+          loopTailFrames,
+          outroSettleFrames: isSeamlessLoop ? 0 : OUTRO_SETTLE_FRAMES,
+          outroFadeFrames: isSeamlessLoop ? 0 : OUTRO_FADE_FRAMES,
+          totalFrames,
+          usedFallbackTimings,
+          ...(isSeamlessLoop ? { seamlessLoop: true } : {}),
+          scenes: sceneTimings,
+          words: allWordTimings,
+        };
+
+        fs.writeFileSync(timingsPath, JSON.stringify(timings, null, 2), "utf8");
+        console.log(
+          `[generate-voice] Saved ${finalVoicePath} (${audioDurationMs}ms, ${resolvedVoiceLabel}) & ${timingsPath} (${totalFrames} frames @ ${FPS}fps)`,
         );
-        const globalStartMs = speechStartMs + clampedLocalStart;
-        const globalEndMs = speechStartMs + clampedLocalEnd;
-
-        sceneWordTimings.push({
-          text: w.word,
-          startMs: globalStartMs,
-          endMs: globalEndMs,
-        });
-
-        allWordTimings.push({
-          word: w.word,
-          sceneId: scene.id,
-          startMs: globalStartMs,
-          endMs: globalEndMs,
-          startFrame: Math.round((globalStartMs / 1000) * FPS),
-          endFrame: Math.max(
-            Math.round((globalStartMs / 1000) * FPS) + MIN_WORD_FRAMES,
-            Math.round((globalEndMs / 1000) * FPS),
-          ),
-        });
-      }
-
-      concatEntries.push(normWavPath);
-      timelineCursorMs = sceneEndMs;
-
-      const isLast = i === script.scenes.length - 1;
-      const gapMs = isLast
-        ? isSeamlessLoop
-          ? 0
-          : FINAL_AUDIO_TAIL_PAD_MS
-        : getSceneGapMs(scene, isLast);
-      if (gapMs > 0) {
-        const gapWavPath = path.join(tmpDir, `${scene.id}-${isLast ? "tail" : "gap"}.wav`);
-        createSilenceWav(gapWavPath, gapMs);
-        concatEntries.push(gapWavPath);
-        timelineCursorMs += gapMs;
-      }
-
-      const sceneStartFrame = i === 0 ? 0 : sceneTimings[sceneTimings.length - 1].endFrame;
-      const sceneSlotEndMs = sceneEndMs + gapMs;
-      const intermediateBufferMs = isLast ? 0 : 15;
-      const computedEndFrame = Math.ceil(((sceneSlotEndMs + intermediateBufferMs) / 1000) * FPS);
-      const minDurFrames = Math.ceil(((sceneDurationMs + (isLast ? 0 : Math.min(gapMs, 110))) / 1000) * FPS);
-      const sceneEndFrame = Math.max(sceneStartFrame + minDurFrames, computedEndFrame);
-      const bumperFrames = bumperMs > 0 ? Math.round((bumperMs / 1000) * FPS) : 0;
-
-      sceneTimings.push({
-        sceneId: scene.id,
-        startMs: sceneStartMs,
-        endMs: sceneSlotEndMs,
-        startFrame: sceneStartFrame,
-        endFrame: sceneEndFrame,
-        durationFrames: Math.max(1, sceneEndFrame - sceneStartFrame),
-        wordCount: localWords.length,
-        word_timings: sceneWordTimings,
-        ...(bumperMs > 0 ? { bumperMs, bumperFrames } : {}),
-      });
-
-      // Gentle spacing between Edge TTS requests to avoid transient WebSocket throttling
-      if (!isLast) {
-        await new Promise((r) => setTimeout(r, 250));
+        return;
+      } catch (err) {
+        lastTierErr = err;
+        console.warn(`[generate-voice] Tier '${tierName}' failed (${err.message}); falling back...`);
       }
     }
-
-    const concatListPath = path.join(tmpDir, "concat-list.txt");
-    fs.writeFileSync(
-      concatListPath,
-      concatEntries.map((f) => `file '${f.replace(/'/g, "'\\''")}'`).join("\n"),
-    );
-
-    const stitchedWavPath = path.join(tmpDir, "stitched.wav");
-    execFileSync(
-      ffmpeg,
-      [
-        "-y",
-        "-f",
-        "concat",
-        "-safe",
-        "0",
-        "-i",
-        concatListPath,
-        "-c",
-        "copy",
-        stitchedWavPath,
-      ],
-      { stdio: "pipe" },
-    );
-
-    console.log("[generate-voice] Running FFmpeg studio mastering chain (-14 LUFS)...");
-    execFileSync(
-      ffmpeg,
-      [
-        "-y",
-        "-i",
-        stitchedWavPath,
-        "-af",
-        buildMasteringChain(),
-        "-c:a",
-        "libmp3lame",
-        "-b:a",
-        "192k",
-        "-ar",
-        "44100",
-        finalVoicePath,
-      ],
-      { stdio: "pipe" },
-    );
-
-    const audioDurationMs = probeDurationMs(ffprobe, finalVoicePath);
-    const audioFrames = Math.ceil((audioDurationMs / 1000) * FPS);
-    const totalFrames = audioFrames + LOOP_TAIL_FRAMES;
-
-    if (sceneTimings.length > 0) {
-      const lastScene = sceneTimings[sceneTimings.length - 1];
-      lastScene.endMs = Math.round((totalFrames / FPS) * 1000);
-      lastScene.endFrame = totalFrames;
-      lastScene.durationFrames = Math.max(1, totalFrames - lastScene.startFrame);
-    }
-
-    const timings = {
-      slug,
-      voice,
-      fps: FPS,
-      totalMs: Math.round((totalFrames / FPS) * 1000),
-      audioDurationMs,
-      loopTailFrames: LOOP_TAIL_FRAMES,
-      outroSettleFrames: isSeamlessLoop ? 0 : OUTRO_SETTLE_FRAMES,
-      outroFadeFrames: isSeamlessLoop ? 0 : OUTRO_FADE_FRAMES,
-      totalFrames,
-      usedFallbackTimings,
-      ...(isSeamlessLoop ? { seamlessLoop: true } : {}),
-      scenes: sceneTimings,
-      words: allWordTimings,
-    };
-
-    fs.writeFileSync(timingsPath, JSON.stringify(timings, null, 2), "utf8");
-
-    console.log(
-      `[generate-voice] Saved ${finalVoicePath} (${audioDurationMs}ms) & ${timingsPath} (${totalFrames} frames @ ${FPS}fps)`,
-    );
+    throw lastTierErr || new Error("All TTS tiers failed");
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

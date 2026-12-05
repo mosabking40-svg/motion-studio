@@ -56,7 +56,7 @@ ${sourceLines || episode.user_prompt || titleAr}
 5. Self-Reference Effect: Include an everyday 2nd-person micro-scenario.
 6. Cognitive Dissonance Ending: Scene05 ends with a sharp polarizing either/or question (... أم ...؟).
 7. Peak-End Rule: Include one peak_quote scene.
-8. Arabic TTS Rules: Exact 1:1 word count parity between clean displayText (zero diacritics) and lightly vocalized spokenText; spell numbers in Arabic words inside narration while keeping digits clean on cards; ~65-72 words per Short across 5 scenes.
+8. Dual-Track Arabic TTS Rules: Output BOTH "narration" (clean zero diacritics for captions) and "narration_tashkeel" (exact same words in same order with complete accurate Arabic diacritics التشكيل الكامل on every word — e.g., يَسْهُلُ, نِيكُولُو مِكْيَافِيلِّي — plus natural punctuation ، — … for breathing cadence); spell numbers in Arabic words inside narration while keeping digits clean on cards; ~65-72 words per Short across 5 scenes.
 
 Return ONLY valid JSON:
 {
@@ -104,14 +104,21 @@ function normalizeShort(raw, parentEp, idx, usedQueries) {
   let prevTpl = "";
 
   const scenes = rawScenes.slice(0, 6).map((sc, sIdx) => {
-    const rawSpoken = String(sc.spokenText || sc.displayText || "").trim();
-    const rawDisplay = cleanLabel(sc.displayText || sc.spokenText || "");
+    const rawSpoken = String(sc.narration_tashkeel || sc.spokenText || sc.narration || sc.displayText || "")
+      .replace(/\.{3,}|…+/g, "…")
+      .replace(/\s*[—–]{1,2}\s*/g, " — ")
+      .replace(/\s+/g, " ")
+      .trim();
+    const rawDisplay = cleanLabel(sc.narration || sc.displayText || sc.narration_tashkeel || sc.spokenText || "");
     const spokenTokens = rawSpoken.split(/\s+/).filter(Boolean);
-    const displayTokens = rawDisplay.split(/\s+/).filter(Boolean);
-    const syncedDisplay =
-      displayTokens.length === spokenTokens.length && displayTokens.length > 0
-        ? rawDisplay
-        : cleanLabel(spokenTokens.join(" "));
+    const spokenWords = spokenTokens.filter((t) => cleanLabel(t).replace(/[.,،؛:!؟"'«»()\-—–…]/g, "").length > 0);
+    const displayWords = rawDisplay.split(/\s+/).filter((t) => t.replace(/[.,،؛:!؟"'«»()\-—–…]/g, "").length > 0);
+    const syncedDisplay = (
+      displayWords.length === spokenWords.length && displayWords.length > 0
+        ? displayWords
+        : spokenWords.map((t) => cleanLabel(t).replace(/[…—–]/g, "")).filter(Boolean)
+    ).join(" ");
+    const finalTashkeel = spokenTokens.join(" ");
 
     let tpl = String(sc.template || "").trim().toLowerCase();
     if (!VALID_TEMPLATES.has(tpl)) {
@@ -134,8 +141,10 @@ function normalizeShort(raw, parentEp, idx, usedQueries) {
       id: `Scene0${sIdx + 1}`,
       template: tpl,
       visual_search_query_en: query,
+      narration: syncedDisplay,
+      narration_tashkeel: finalTashkeel,
       displayText: syncedDisplay,
-      spokenText: spokenTokens.join(" "),
+      spokenText: finalTashkeel,
     };
   });
 
@@ -162,7 +171,7 @@ function normalizeShort(raw, parentEp, idx, usedQueries) {
     cover_a_headline: coverA,
     cover_b_headline: coverB,
     subtitle: cleanLabel(raw.subtitle) || scenes[0]?.displayText || title,
-    voice: "ar-JO-TaimNeural",
+    voice: "ar-SA-HamedNeural",
     book_title_ar: cleanLabel(raw.book_title_ar || sj.book_title_ar || ""),
     book_title_en: String(raw.book_title_en || sj.book_title_en || "").trim(),
     author_ar: cleanLabel(raw.author_ar || sj.author_ar || ""),

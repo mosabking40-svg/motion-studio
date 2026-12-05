@@ -213,7 +213,7 @@ export const CreateEpisodeForm: React.FC<CreateEpisodeFormProps> = ({
           <div>
             <h2 className="font-display text-xl font-bold text-[#F3EFE6]">إنشاء حلقة جديدة</h2>
             <p className="text-xs text-[#A3A3A3]">
-              أنتج حلقة كاملة بصوت هيثم ومونتاج الأرشيف مباشرة من هاتفك
+              أنتج حلقة كاملة بصوت وثائقي احترافي ومونتاج الأرشيف مباشرة من هاتفك
             </p>
           </div>
         </div>

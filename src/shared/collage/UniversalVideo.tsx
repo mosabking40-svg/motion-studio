@@ -39,19 +39,19 @@ export const calculateUniversalMetadata: CalculateMetadataFunction<
   const fps = resolvePlatformFps(platform, explicitFps);
 
   const targetSec = props.targetDurationSec ?? props.script?.targetDurationSec;
-  const isSeamlessLoop = Boolean(
-    props.seamless_loop ??
-      props.script?.seamless_loop ??
-      (props.script?.production_mode === "loop_shock_15s" || props.timings?.seamlessLoop),
-  );
 
   const sourceTimingsFps = Math.max(1, props.timings?.fps || fps);
+  const rawTailBufferMs = props.timings?.tailBufferMs;
+  const tailBufferMs =
+    typeof rawTailBufferMs === "number" && Number.isFinite(rawTailBufferMs) && rawTailBufferMs >= 180
+      ? rawTailBufferMs
+      : 180;
   const rawTailFrames = props.timings?.loopTailFrames;
   const tailSec =
     rawTailFrames !== undefined
       ? rawTailFrames / sourceTimingsFps
-      : 0.2;
-  const outroTailFrames = isSeamlessLoop ? 0 : Math.round(tailSec * fps);
+      : tailBufferMs / 1000;
+  const outroTailFrames = Math.max(Math.ceil((tailBufferMs / 1000) * fps), Math.round(tailSec * fps));
 
   const timingsScaledTotal =
     props.timings?.totalFrames && props.timings.totalFrames > 0
@@ -65,7 +65,8 @@ export const calculateUniversalMetadata: CalculateMetadataFunction<
     const audioUrl = staticFile(`assets/${props.slug}/voice.mp3`);
     const audioSeconds = await getAudioDurationInSeconds(audioUrl);
     if (Number.isFinite(audioSeconds) && audioSeconds > 0) {
-      const audioDerivedFrames = Math.ceil(audioSeconds * fps) + outroTailFrames;
+      const actualMasteredAudioMs = audioSeconds * 1000;
+      const audioDerivedFrames = Math.ceil(((actualMasteredAudioMs + tailBufferMs) / 1000) * fps);
       durationInFrames = Math.max(durationInFrames, audioDerivedFrames);
       hasRealAudio = true;
     }
@@ -121,19 +122,20 @@ const buildScaledFallbackTimings = (
       startFrame,
       endFrame,
       durationFrames: Math.max(1, endFrame - startFrame),
-      wordCount: sc.displayText.trim().split(/\s+/).filter(Boolean).length,
+      wordCount: (sc.displayText || sc.narration || "").trim().split(/\s+/).filter(Boolean).length,
     };
   });
 
   return {
     slug: props.slug,
-    voice: props.script?.voice || "ar-JO-TaimNeural",
+    voice: props.script?.voice || "ar-SA-HamedNeural",
     fps,
     totalMs: Math.round((durationInFrames / fps) * 1000),
     audioDurationMs: Math.round((durationInFrames / fps) * 1000),
-    loopTailFrames: Math.round(0.2 * fps),
-    outroSettleFrames: Math.round(0.2 * fps),
-    outroFadeFrames: Math.max(3, Math.round(0.15 * fps)),
+    tailBufferMs: 180,
+    loopTailFrames: Math.ceil(0.18 * fps),
+    outroSettleFrames: Math.round(0.18 * fps),
+    outroFadeFrames: Math.max(3, Math.round(0.12 * fps)),
     totalFrames: durationInFrames,
     usedFallbackTimings: true,
     scenes: sceneTimings,
@@ -188,7 +190,7 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
 
   const outroFadeFrames = isSeamlessLoop
     ? 0
-    : (effectiveTimings.outroFadeFrames ?? Math.round(0.5 * fps));
+    : (effectiveTimings.outroFadeFrames ?? Math.max(3, Math.round(0.12 * fps)));
   const visualOutroTailFrames = isSeamlessLoop
     ? 0
     : Math.max(

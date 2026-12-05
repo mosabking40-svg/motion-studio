@@ -260,6 +260,74 @@ def gen_riser_tension(out_path: Path) -> int:
     return _write_normalized_wav(out_path, 1.20, sample, target_peak=0.75)
 
 
+def gen_dark_ambient_bed(out_path: Path) -> int:
+    """
+    Seamless 24.0s ultra-dark hypnotic documentary ambient drone (`public/sfx/dark_ambient_bed.wav`):
+    Warm filtered low fifth/sub-pad around 65Hz / 98Hz / 130Hz with exact integer-cycle
+    slow breathing modulation and circularly wrapped warm room air — zero melody, zero loop click.
+    """
+    duration_sec = 24.0
+    n_samples = int(round(duration_sec * SAMPLE_RATE))
+
+    # Circularly wrapped ultra-warm lowpassed room air (< 170Hz)
+    rng = random.Random(20261205)
+    white = [rng.uniform(-1.0, 1.0) for _ in range(n_samples)]
+    lp1 = 0.0
+    lp2 = 0.0
+    alpha = 0.022
+    air_buf = [0.0] * n_samples
+    for _pass in range(2):
+        for i in range(n_samples):
+            lp1 += alpha * (white[i] - lp1)
+            lp2 += alpha * (lp1 - lp2)
+            air_buf[i] = lp2
+
+    # Exact integer cycles over 24.0s -> phase-continuous loop at t=0 and t=24.0s
+    # 1570/24=65.42Hz (C2), 2352/24=98.00Hz (G2 fifth), 3140/24=130.83Hz (C3 octave)
+    voices = [
+        (1570, 0.38, 1, 0.2),   # ~65.4 Hz sub foundation
+        (1571, 0.16, 2, 1.1),   # ~65.5 Hz slow beating warmth
+        (2352, 0.28, 3, 0.7),   # 98.0 Hz dark fifth
+        (2353, 0.12, 2, 2.3),   # ~98.04 Hz slow beating fifth
+        (3140, 0.19, 4, 1.4),   # ~130.8 Hz low octave pad
+        (3139, 0.09, 3, 2.9),   # ~130.79 Hz gentle halo
+        (4704, 0.04, 5, 0.5),   # ~196.0 Hz faint warm upper-fifth breath
+    ]
+
+    raw_samples = [0.0] * n_samples
+    peak = 0.0
+    two_pi = 2.0 * math.pi
+    for i in range(n_samples):
+        prog = i / float(n_samples)
+        macro = 0.88 + 0.12 * math.sin(two_pi * 2.0 * prog + 0.3)
+        val = air_buf[i] * 0.24
+        for cycles, gain, lfo_cycles, ph in voices:
+            lfo = 0.78 + 0.22 * math.sin(two_pi * lfo_cycles * prog + ph)
+            osc = math.sin(two_pi * cycles * prog + ph)
+            val += osc * gain * lfo
+        val *= macro
+        raw_samples[i] = val
+        aval = abs(val)
+        if aval > peak:
+            peak = aval
+
+    target_peak = 0.42
+    gain = min(2.0, target_peak / peak) if peak > 1e-6 else 1.0
+    pcm = bytearray()
+    for val in raw_samples:
+        clamped = max(-0.96, min(0.96, val * gain))
+        pcm.extend(struct.pack("<h", int(round(clamped * 32767.0))))
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    with wave.open(str(out_path), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(SAMPLE_RATE)
+        wf.writeframes(bytes(pcm))
+
+    return out_path.stat().st_size
+
+
 SFX_GENERATORS: Dict[str, Callable[[Path], int]] = {
     "athar_stamp.wav": gen_athar_stamp,
     "bass_impact.wav": gen_bass_impact,
@@ -274,6 +342,7 @@ SFX_GENERATORS: Dict[str, Callable[[Path], int]] = {
     "dossier_flip.wav": gen_dossier_flip,
     "chime_revelation.wav": gen_chime_revelation,
     "riser_tension.wav": gen_riser_tension,
+    "dark_ambient_bed.wav": gen_dark_ambient_bed,
 }
 
 

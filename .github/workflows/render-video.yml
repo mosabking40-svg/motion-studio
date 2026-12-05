@@ -41,6 +41,7 @@ on:
       - "scripts/**"
       - "public/voice/**"
       - "public/sfx/music-bed.mp3"
+      - "public/sfx/dark_ambient_bed.wav"
       - ".github/workflows/render-video.yml"
       - ".npmrc"
 
@@ -197,11 +198,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
-      COQUI_TOS_AGREED: "1"
-      TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD: "1"
       SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
       SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      ELEVENLABS_API_KEY: ${{ secrets.ELEVENLABS_API_KEY }}
+      ELEVENLABS_VOICE_ID: ${{ secrets.ELEVENLABS_VOICE_ID }}
       PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
       UNSPLASH_ACCESS_KEY: ${{ secrets.UNSPLASH_ACCESS_KEY }}
       PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
@@ -323,16 +324,15 @@ jobs:
           npm_config_onnxruntime_node_install_cuda: skip
         run: npm ci --onnxruntime-node-install-cuda=skip 2>&1 | tee -a /tmp/pipeline-error.log
 
-      - name: Cache XTTS-v2, Whisper, and pip packages
+      - name: Cache Whisper, Edge-TTS, and pip packages
         uses: actions/cache@v4
         with:
           path: |
-            ~/.local/share/tts
             ~/.cache/huggingface
             ~/.cache/pip
-          key: xtts-whisper-${{ runner.os }}-py311-v1
+          key: athar-voice-whisper-${{ runner.os }}-py311-v2
           restore-keys: |
-            xtts-whisper-${{ runner.os }}-py311-
+            athar-voice-whisper-${{ runner.os }}-py311-
 
       - name: Cache deduplicated media hash history across episodes
         uses: actions/cache@v4
@@ -342,19 +342,19 @@ jobs:
           restore-keys: |
             athar-media-history-
 
-      - name: Install Python XTTS-v2, faster-whisper & Pillow (CPU)
+      - name: Install Python Voice (Edge-TTS), faster-whisper & Pillow stack
         run: |
           set -o pipefail
           {
             python -m pip install --upgrade pip
-            pip install --extra-index-url https://download.pytorch.org/whl/cpu "torch<2.6" "torchaudio<2.6" && pip install click soundfile coqui-tts "transformers==4.46.3" faster-whisper pillow
-            python -c "import click, spacy, faster_whisper, PIL; from TTS.api import TTS; print('Python XTTS + PIL stack OK')"
+            pip install numpy edge-tts faster-whisper pillow
+            python -c "import numpy, edge_tts, faster_whisper, PIL; print('Python Human Voice + Whisper + PIL stack OK')"
           } 2>&1 | tee -a /tmp/pipeline-error.log
 
       - name: Ensure Remotion headless browser
         run: npx remotion browser ensure 2>&1 | tee -a /tmp/pipeline-error.log
 
-      - name: Ensure 12-sound SFX library, studio WAV suite & documentary music bed exist
+      - name: Ensure 12-sound SFX library, dark ambient bed & documentary music bed exist
         run: |
           set -o pipefail
           {
@@ -365,15 +365,13 @@ jobs:
             fi
           } 2>&1 | tee -a /tmp/pipeline-error.log
 
-      - name: Generate voiceover and timings (XTTS-v2 Haytham + faster-whisper)
+      - name: Generate voiceover and timings (Tiered Human Voice Engine + faster-whisper)
         run: |
           set -o pipefail
           {
             SLUG="${{ steps.detect.outputs.slug }}"
-            if [ -f "public/voice/voice-ref.mp3" ]; then
+            if [ "${{ steps.detect.outputs.is_cloud }}" = "true" ] || [ "${{ steps.detect.outputs.script_updated }}" = "true" ] || [ ! -f "public/assets/${SLUG}/voice.mp3" ] || [ ! -f "src/videos/${SLUG}/timings.json" ]; then
               node scripts/generate-voice.mjs "${SLUG}" --force
-            elif [ "${{ steps.detect.outputs.script_updated }}" = "true" ] || [ ! -f "public/assets/${SLUG}/voice.mp3" ] || [ ! -f "src/videos/${SLUG}/timings.json" ]; then
-              node scripts/generate-voice.mjs "${SLUG}"
             else
               echo "Voiceover and timings up to date for ${SLUG}, skipping."
             fi

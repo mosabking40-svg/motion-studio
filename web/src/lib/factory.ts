@@ -622,6 +622,10 @@ export function getDefaultStudioSettings(): StudioSettings {
       youtube_channel_id: "",
       preferred_tone: "sharp",
       custom_tone_notes: "",
+      voice_engine: "auto",
+      elevenlabs_voice_id: "",
+      gemini_tts_voice: "Charon",
+      edge_tts_voice: "ar-SA-HamedNeural",
     },
   };
 }
@@ -692,6 +696,12 @@ export async function saveStudioSettingsSafe(
       youtube_channel_id: String(next.analytics_config?.youtube_channel_id || "").trim(),
       preferred_tone: next.analytics_config?.preferred_tone || "sharp",
       custom_tone_notes: String(next.analytics_config?.custom_tone_notes || "").trim(),
+      voice_engine: next.analytics_config?.voice_engine || "auto",
+      elevenlabs_voice_id: String(next.analytics_config?.elevenlabs_voice_id || "").trim(),
+      gemini_tts_voice: String(next.analytics_config?.gemini_tts_voice || "Charon").trim() || "Charon",
+      edge_tts_voice:
+        String(next.analytics_config?.edge_tts_voice || "ar-SA-HamedNeural").trim() ||
+        "ar-SA-HamedNeural",
     },
     updated_at: new Date().toISOString(),
   };

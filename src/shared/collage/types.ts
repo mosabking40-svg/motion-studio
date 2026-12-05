@@ -53,7 +53,8 @@ export type SfxCueName =
   | "stat_tick"
   | "dossier_flip"
   | "chime_revelation"
-  | "riser_tension";
+  | "riser_tension"
+  | "dark_ambient_bed";
 
 export type TransitionKind = "whip_pan" | "light_leak" | "paper_rip" | "punch_zoom";
 
@@ -182,6 +183,8 @@ export interface VideoSceneSpec {
   id: string;
   archetype?: SceneArchetypeName;
   type?: SceneArchetypeName;
+  narration?: string;
+  narration_tashkeel?: string;
   displayText: string;
   spokenText: string;
   emotion: SceneEmotion;
@@ -319,6 +322,12 @@ export interface VideoScriptSpec {
   voice?: string;
   voiceRate?: string;
   voicePitch?: string;
+  voice_config?: {
+    voice_engine?: "auto" | "elevenlabs" | "gemini" | "edge";
+    elevenlabs_voice_id?: string;
+    gemini_tts_voice?: string;
+    edge_tts_voice?: string;
+  };
   coverPrompt?: string;
   coverAsset?: string | null;
   coverAHeroPath?: string | null;
@@ -376,9 +385,11 @@ export interface SceneTiming {
 export interface VideoTimings {
   slug: string;
   voice: string;
+  voiceEngine?: string;
   fps: number;
   totalMs: number;
   audioDurationMs: number;
+  tailBufferMs?: number;
   loopTailFrames: number;
   outroSettleFrames?: number;
   outroFadeFrames?: number;
