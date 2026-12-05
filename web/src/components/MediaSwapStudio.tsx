@@ -104,6 +104,7 @@ export const MediaSwapStudio: React.FC<MediaSwapStudioProps> = ({
         const cands = await fetchMediaCandidatesClient({
           mode: "scene",
           query: q,
+          platform: episode.platform,
           excludeUrls: Array.from(usedUrls),
         });
         if (cancelled) break;
@@ -171,6 +172,7 @@ export const MediaSwapStudio: React.FC<MediaSwapStudioProps> = ({
         pool = await fetchMediaCandidatesClient({
           mode: "scene",
           query,
+          platform: episode.platform,
           excludeUrls: allSelectedUrls().filter((u) => u !== sc.selectedMediaUrl),
         });
       }

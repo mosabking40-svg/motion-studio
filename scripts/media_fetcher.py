@@ -817,27 +817,31 @@ def search_pexels_candidates(
 def search_unsplash_candidates(
     query: str,
     access_key: str,
-    limit: int = 10,
-    min_width: int = HD_MIN_WIDTH_PX,
+    limit: int = 8,
+    min_width: int = 1080,
+    orientation: str = "portrait",
     require_human_or_subject: bool = False,
     meta_out: Optional[Dict[str, str]] = None,
 ) -> List[str]:
     if not query.strip() or not access_key.strip():
         return []
+    orient_q = f"&orientation={urllib.parse.quote(orientation)}" if orientation in ("portrait", "landscape", "squarish") else ""
     api_url = (
         "https://api.unsplash.com/search/photos?"
-        f"query={urllib.parse.quote(query)}&per_page={limit}&client_id={urllib.parse.quote(access_key.strip())}"
+        f"query={urllib.parse.quote(query)}&per_page={limit}&content_filter=high{orient_q}"
+        f"&client_id={urllib.parse.quote(access_key.strip())}"
     )
     data = http_get_json(api_url, timeout=12.0)
     if not isinstance(data, dict):
         return []
+    eff_min_w = max(1080, min_width) if min_width >= HD_MIN_WIDTH_PX else min_width
     scored: List[Tuple[float, int, str]] = []
     seen: Set[str] = set()
     for item in data.get("results") or []:
         if not isinstance(item, dict):
             continue
         pw = int(item.get("width") or 0)
-        if pw and pw < min_width:
+        if pw and pw < eff_min_w:
             continue
         desc = f"{item.get('alt_description') or ''} {item.get('description') or ''}".strip()
         rel_score = score_candidate_relevance(desc or query, query, is_hook_scene=require_human_or_subject)
@@ -849,7 +853,52 @@ def search_unsplash_candidates(
             seen.add(cand)
             if meta_out is not None:
                 meta_out[cand] = desc or query
-            hd_bonus = 1 if pw >= HD_MIN_WIDTH_PX else 0
+            hd_bonus = 1 if pw >= 1080 else 0
+            scored.append((-rel_score, -hd_bonus, cand))
+    scored.sort(key=lambda item: (item[0], item[1]))
+    return [item[2] for item in scored]
+
+
+def search_pixabay_candidates(
+    query: str,
+    api_key: str,
+    limit: int = 8,
+    min_width: int = HD_MIN_WIDTH_PX,
+    orientation: str = "vertical",
+    require_human_or_subject: bool = False,
+    meta_out: Optional[Dict[str, str]] = None,
+) -> List[str]:
+    if not query.strip() or not api_key.strip():
+        return []
+    eff_min_w = max(HD_MIN_WIDTH_PX, min_width)
+    orient_q = f"&orientation={urllib.parse.quote(orientation)}" if orientation in ("vertical", "horizontal") else ""
+    api_url = (
+        "https://pixabay.com/api/?"
+        f"key={urllib.parse.quote(api_key.strip())}&q={urllib.parse.quote(query)}"
+        f"&image_type=photo&safesearch=true&min_width={eff_min_w}{orient_q}&per_page={limit}"
+    )
+    data = http_get_json(api_url, timeout=12.0)
+    if not isinstance(data, dict):
+        return []
+    scored: List[Tuple[float, int, str]] = []
+    seen: Set[str] = set()
+    for hit in data.get("hits") or []:
+        if not isinstance(hit, dict):
+            continue
+        pw = int(hit.get("imageWidth") or 0)
+        if pw and pw < eff_min_w:
+            continue
+        tags_txt = str(hit.get("tags") or "")
+        meta_txt = f"{tags_txt} {hit.get('pageURL') or ''}".strip()
+        rel_score = score_candidate_relevance(meta_txt or query, query, is_hook_scene=require_human_or_subject)
+        if tags_txt and rel_score < 0.32:
+            continue
+        cand = str(hit.get("largeImageURL") or hit.get("fullHDURL") or "").strip()
+        if cand and cand not in seen:
+            seen.add(cand)
+            if meta_out is not None:
+                meta_out[cand] = meta_txt or query
+            hd_bonus = 1 if pw >= 1080 else 0
             scored.append((-rel_score, -hd_bonus, cand))
     scored.sort(key=lambda item: (item[0], item[1]))
     return [item[2] for item in scored]
@@ -1052,6 +1101,8 @@ def fetch_contextual_image(
     guarantee_documentary_photo: bool = False,
     is_hook_scene: bool = False,
     unsplash_access_key: str = "",
+    pixabay_api_key: str = "",
+    platform: str = "tiktok",
     gemini_api_key: str = "",
     scene_text: str = "",
 ) -> Optional[Tuple[Path, str, str, str]]:
@@ -1092,19 +1143,41 @@ def fetch_contextual_image(
         else None
     )
 
-    # Pass 1: Strict HD >= 900px width; Pass 2: >= 500px fallback
+    # Pass 1: Strict HD >= 900px width (1080px for Unsplash); Pass 2: >= 500px fallback
+    is_landscape = str(platform or "").strip().lower() == "youtube"
+    unsplash_orient = "landscape" if is_landscape else "portrait"
+    pixabay_orient = "horizontal" if is_landscape else "vertical"
+
     for min_w in (HD_MIN_WIDTH_PX, FALLBACK_MIN_WIDTH_PX):
         for q_idx, q_text in enumerate(candidate_queries):
             historical = is_historical_or_author_query(q_text)
             providers: List[Tuple[str, List[str]]] = []
 
+            if unsplash_access_key:
+                providers.append(
+                    ("unsplash", search_unsplash_candidates(
+                        q_text,
+                        unsplash_access_key,
+                        limit=8,
+                        min_width=min_w,
+                        orientation=unsplash_orient,
+                        require_human_or_subject=require_human,
+                    ))
+                )
+            if pixabay_api_key:
+                providers.append(
+                    ("pixabay", search_pixabay_candidates(
+                        q_text,
+                        pixabay_api_key,
+                        limit=8,
+                        min_width=min_w,
+                        orientation=pixabay_orient,
+                        require_human_or_subject=require_human,
+                    ))
+                )
             if pexels_api_key:
                 providers.append(
                     ("pexels", search_pexels_candidates(q_text, pexels_api_key, limit=8, min_width=min_w, require_human_or_subject=require_human))
-                )
-            if unsplash_access_key:
-                providers.append(
-                    ("unsplash", search_unsplash_candidates(q_text, unsplash_access_key, limit=8, min_width=min_w, require_human_or_subject=require_human))
                 )
             providers.append(
                 ("openverse", search_openverse_candidates(q_text, limit=10, min_width=min_w, require_human_or_subject=require_human))
@@ -1350,6 +1423,7 @@ def fetch_media_for_script(
 
     script = json.loads(script_path.read_text(encoding="utf-8"))
     slug = str(script.get("slug") or script_path.parent.name).strip()
+    platform = str(script.get("platform") or "tiktok").strip().lower()
     folder_id = re.sub(r"[^a-zA-Z0-9._-]+", "-", (episode_id or slug).strip()).strip("-") or slug
 
     # Unified public asset directory under `public/assets/<slug>/`
@@ -1368,6 +1442,7 @@ def fetch_media_for_script(
     new_hashes: List[str] = []
     pexels_api_key = os.environ.get("PEXELS_API_KEY", "").strip()
     unsplash_access_key = os.environ.get("UNSPLASH_ACCESS_KEY", "").strip()
+    pixabay_api_key = os.environ.get("PIXABAY_API_KEY", "").strip()
     gemini_api_key = os.environ.get("GEMINI_API_KEY", "").strip()
 
     report: Dict[str, Any] = {
@@ -1518,6 +1593,8 @@ def fetch_media_for_script(
                         history_hashes,
                         pexels_api_key,
                         unsplash_access_key=unsplash_access_key,
+                        pixabay_api_key=pixabay_api_key,
+                        platform=platform,
                         gemini_api_key=gemini_api_key,
                         scene_text=str(sc.get("displayText") or ""),
                     )
@@ -1579,6 +1656,8 @@ def fetch_media_for_script(
                 guarantee_documentary_photo=must_have_real_photo,
                 is_hook_scene=is_hook_scene,
                 unsplash_access_key=unsplash_access_key,
+                pixabay_api_key=pixabay_api_key,
+                platform=platform,
                 gemini_api_key=gemini_api_key,
                 scene_text=str(sc.get("displayText") or ""),
             )
@@ -1629,6 +1708,8 @@ def fetch_media_for_script(
                 pexels_api_key,
                 is_hook_scene=True,
                 unsplash_access_key=unsplash_access_key,
+                pixabay_api_key=pixabay_api_key,
+                platform=platform,
                 gemini_api_key=gemini_api_key,
                 scene_text=str(script.get("topic") or script.get("title") or ""),
             )
@@ -1674,6 +1755,7 @@ def verify_and_sanitize_script_assets(
 
     script = json.loads(script_path.read_text(encoding="utf-8"))
     slug = str(script.get("slug") or script_path.parent.name).strip()
+    platform = str(script.get("platform") or "tiktok").strip().lower()
     folder_id = re.sub(r"[^a-zA-Z0-9._-]+", "-", (episode_id or slug).strip()).strip("-") or slug
 
     asset_dir = Path("public") / "assets" / slug

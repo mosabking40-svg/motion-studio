@@ -254,6 +254,7 @@ export async function uploadEpisodeAssetOrFallback(
 export async function fetchMediaCandidatesClient(payload: {
   mode: "book" | "scene";
   query: string;
+  platform?: "tiktok" | "youtube";
   bookTitleAr?: string;
   bookTitleEn?: string;
   authorEn?: string;

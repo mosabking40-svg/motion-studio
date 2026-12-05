@@ -2420,7 +2420,7 @@ export const TwistCardScene: React.FC<SceneTemplateProps> = ({
 /**
  * Archetype 6 (`signature-outro`):
  * High-contrast dark obsidian finale with animated crimson ink brush underline beneath
- * the target punchline and the refined `أَثَر` (`@athar.doc`) stamp settling below
+ * the target punchline and the refined `أَثَر` (`@.athar953`) stamp settling below
  * (without duplicate bottom LiveWordHighlighter captions).
  */
 export const SignatureOutroScene: React.FC<SceneTemplateProps> = ({

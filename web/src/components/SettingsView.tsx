@@ -250,11 +250,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       {capabilities ? (
         <div className="bg-[#141311] border border-white/10 rounded-2xl p-5 space-y-3">
           <h3 className="text-sm font-bold text-[#C99A2E]">حالة مفاتيح الـ API على الخادم</h3>
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2.5 text-xs">
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-7 gap-2.5 text-xs">
             {[
               { key: "gemini", label: "Gemini AI" },
-              { key: "pexels", label: "Pexels API" },
               { key: "unsplash", label: "Unsplash API" },
+              { key: "pixabay", label: "Pixabay API" },
+              { key: "pexels", label: "Pexels API" },
               { key: "youtubeApiKey", label: "YouTube Key" },
               { key: "youtubeOAuth", label: "YT OAuth" },
               { key: "tiktokToken", label: "TikTok Token" },
