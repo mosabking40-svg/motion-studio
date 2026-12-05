@@ -8,10 +8,45 @@ const VALID_TEMPLATES = new Set([
   "book_reveal",
   "peak_quote",
   "practical",
+  "pause_dossier",
 ]);
+
+const PAUSE_PUNCT_RE = /[،,.:؛!؟—–…]/;
+const ARABIC_CHAR_TEST_RE = /[\u0621-\u064A]/;
+const TRAILING_HARAKA_STRIP_RE = /[\u064B-\u0650\u0670]+$/;
+const NO_SUKOON_FINAL_RE = /[اأإآىويئؤ]$/;
 
 function cleanLabel(text) {
   return String(text || "").replace(DIACRITICS_RE, "").replace(/\s+/g, " ").trim();
+}
+
+function enforcePausalSukoon(text) {
+  if (!text || !ARABIC_CHAR_TEST_RE.test(text)) return String(text || "");
+  const tokens = String(text).trim().split(/\s+/);
+  const out = [];
+  for (let i = 0; i < tokens.length; i += 1) {
+    const tok = tokens[i];
+    const isLast = i === tokens.length - 1;
+    const nextIsPause = i + 1 < tokens.length && [...tokens[i + 1]].every((ch) => PAUSE_PUNCT_RE.test(ch));
+    const m = tok.match(/^(.*?)([،,.:؛!؟—–…"'«»()]*)$/);
+    if (!m) {
+      out.push(tok);
+      continue;
+    }
+    let [, core, punct] = m;
+    const atPause = isLast || nextIsPause || PAUSE_PUNCT_RE.test(punct);
+    if (core && atPause && ARABIC_CHAR_TEST_RE.test(core)) {
+      const hadVowel = TRAILING_HARAKA_STRIP_RE.test(core);
+      core = core.replace(TRAILING_HARAKA_STRIP_RE, "");
+      if (core && !core.endsWith("\u0652") && !core.endsWith("\u0651") && !NO_SUKOON_FINAL_RE.test(core)) {
+        if (hadVowel || /[\u0621-\u064A]$/.test(core)) {
+          core = `${core}\u0652`;
+        }
+      }
+    }
+    out.push(`${core}${punct}`);
+  }
+  return out.join(" ");
 }
 
 function buildShortsPrompt(episode, channelHandle = "@.athar953") {
@@ -48,15 +83,14 @@ PARENT METADATA:
 SOURCE SCENES:
 ${sourceLines || episode.user_prompt || titleAr}
 
-8 BEHAVIORAL RULES:
-1. Zeigarnik Hook: Scene01 opens with a paradox/hidden cost (NEVER "في كتاب كذا..."); delay book_reveal to Scene02.
+8 BEHAVIORAL & VIRAL PACING RULES (150 WPM + SEAMLESS LOOP + PAUSAL SUKOON):
+1. Zeigarnik Hook: Scene01 opens mid-consequence with a paradox/hidden cost (NEVER "في كتاب كذا..."); delay book_reveal to Scene02.
 2. Loss Aversion: Frame hookHeadline, title, cover_a_headline, cover_b_headline around hidden loss/mistake.
-3. Orienting Response: Every scene sets varied non-repeating template from hook, book_reveal, comparison, stat_timeline, cutout_story, peak_quote, practical.
-4. Real Visual Query Grounding: Unique concrete 2-5 word visual_search_query_en on every scene (no abstract filler words).
+3. Rapid Orienting Response: 6-7 crisp rapid scenes (~2.5-3.9s each, 58-74 Arabic words total, ~22-29s at 150 WPM — NEVER 5-6s slow scenes). Alternate varied non-repeating templates from hook, book_reveal, comparison, stat_timeline, cutout_story, pause_dossier, peak_quote, practical.
+4. Face-Centered Visual Queries: Unique concrete 2-6 word visual_search_query_en on every scene using clear portrait/subject framing ("close up portrait dramatic lighting serious face", NOT vague "man black shirt office").
 5. Self-Reference Effect: Include an everyday 2nd-person micro-scenario.
-6. Cognitive Dissonance Ending: Scene05 ends with a sharp polarizing either/or question (... أم ...؟).
-7. Peak-End Rule: Include one peak_quote scene.
-8. Dual-Track Arabic TTS Rules: Output BOTH "narration" (clean zero diacritics for captions) and "narration_tashkeel" (exact same words in same order with complete accurate Arabic diacritics التشكيل الكامل on every word — e.g., يَسْهُلُ, نِيكُولُو مِكْيَافِيلِّي — plus natural punctuation ، — … for breathing cadence); spell numbers in Arabic words inside narration while keeping digits clean on cards; ~65-72 words per Short across 5 scenes.
+6. Mandatory Seamless Loop (ZERO Outro Screen): Final Scene MUST use template "peak_quote" and archetype "peak_quote" (~2.2-3.0s) ending with an incomplete grammatical bridge directly into Scene01's first word (NO signature-outro, NO black Q&A card). Move the debate/confession trigger into publish_kit.pinned_comment as a hyper-specific real-world test.
+7. Pausal Sukoon (الوقوف على سكون): Output BOTH "narration" (clean zero diacritics) AND "narration_tashkeel" (exact same words/order with clear internal vocalization like يَسْهُلُ and نِيكُولُو مِكْيَافِيلِّي, **BUT final letter of any word right before a pause ، — . ؟ … or scene end MUST use Sukoon ْ or omit case vowels — e.g. مِنَ المَكْسَبْ NOT مِنَ المَكْسَبِ, بِالأَرْقَامِ البَارِدَةْ NOT بِالأَرْقَامِ البَارِدَةِ**). Spell numbers in Arabic words inside narration while keeping digits clean on cards.
 
 Return ONLY valid JSON:
 {
@@ -83,7 +117,7 @@ Return ONLY valid JSON:
         "caption": "...",
         "pinned_comment": "..."
       },
-      "scenes": [ ...5 scenes... ]
+      "scenes": [ ...6-7 rapid scenes... ]
     }
   ]
 }`;
@@ -99,16 +133,21 @@ function normalizeShort(raw, parentEp, idx, usedQueries) {
   const coverA = cleanLabel(raw.cover_a_headline || rawPk.cover_text_a || raw.cover_headline) || title;
   const coverB = cleanLabel(raw.cover_b_headline || rawPk.cover_text_b || raw.subtitle) || coverA;
   const caption = cleanLabel(rawPk.caption || raw.caption) || `${title}\n\n#أثر #علم_النفس #كتب #تطوير_الذات #ملخص_كتاب`;
-  const pinnedComment = cleanLabel(rawPk.pinned_comment || raw.pinned_comment) || "أيهما برأيك أقرب للواقع؟ شاركنا في التعليقات.";
+  const pinnedComment =
+    cleanLabel(rawPk.pinned_comment || raw.pinned_comment) ||
+    "متى آخر مرة دفعتَ فيها ثمن تسرّعك أو صمتك رغم أن المؤشرات كانت أمامك بوضوح؟";
   const rawScenes = Array.isArray(raw.scenes) ? raw.scenes : [];
   let prevTpl = "";
 
-  const scenes = rawScenes.slice(0, 6).map((sc, sIdx) => {
-    const rawSpoken = String(sc.narration_tashkeel || sc.spokenText || sc.narration || sc.displayText || "")
-      .replace(/\.{3,}|…+/g, "…")
-      .replace(/\s*[—–]{1,2}\s*/g, " — ")
-      .replace(/\s+/g, " ")
-      .trim();
+  const scenes = rawScenes.slice(0, 8).map((sc, sIdx, arr) => {
+    const isLast = sIdx === arr.length - 1;
+    const rawSpoken = enforcePausalSukoon(
+      String(sc.narration_tashkeel || sc.spokenText || sc.narration || sc.displayText || "")
+        .replace(/\.{3,}|…+/g, "…")
+        .replace(/\s*[—–]{1,2}\s*/g, " — ")
+        .replace(/\s+/g, " ")
+        .trim(),
+    );
     const rawDisplay = cleanLabel(sc.narration || sc.displayText || sc.narration_tashkeel || sc.spokenText || "");
     const spokenTokens = rawSpoken.split(/\s+/).filter(Boolean);
     const spokenWords = spokenTokens.filter((t) => cleanLabel(t).replace(/[.,،؛:!؟"'«»()\-—–…]/g, "").length > 0);
@@ -120,26 +159,27 @@ function normalizeShort(raw, parentEp, idx, usedQueries) {
     ).join(" ");
     const finalTashkeel = spokenTokens.join(" ");
 
-    let tpl = String(sc.template || "").trim().toLowerCase();
+    let tpl = isLast ? "peak_quote" : String(sc.template || "").trim().toLowerCase();
     if (!VALID_TEMPLATES.has(tpl)) {
-      tpl = sIdx === 0 ? "hook" : sIdx === 1 ? "book_reveal" : sIdx === rawScenes.length - 1 ? "practical" : "cutout_story";
+      tpl = sIdx === 0 ? "hook" : sIdx === 1 ? "book_reveal" : isLast ? "peak_quote" : "cutout_story";
     }
-    if (tpl === prevTpl) {
-      const order = ["cutout_story", "practical", "peak_quote", "book_reveal", "hook"];
+    if (tpl === prevTpl && !isLast) {
+      const order = ["cutout_story", "practical", "pause_dossier", "book_reveal", "hook"];
       tpl = order.find((c) => c !== prevTpl && !(sIdx === 0 && c === "book_reveal")) || "cutout_story";
     }
     prevTpl = tpl;
 
     let query = String(sc.visual_search_query_en || "").replace(/[^A-Za-z0-9\s\-']/g, " ").trim();
     if (!query || query.split(/\s+/).length < 2 || usedQueries.has(query.toLowerCase())) {
-      query = `${sj.book_title_en || "editorial"} documentary scene ${idx + 1} ${sIdx + 1}`.trim();
+      query = sIdx === 0 ? `close up portrait dramatic lighting serious face ${idx + 1}` : `${sj.book_title_en || "editorial"} documentary portrait ${idx + 1} ${sIdx + 1}`.trim();
     }
     usedQueries.add(query.toLowerCase());
 
     return {
       ...sc,
-      id: `Scene0${sIdx + 1}`,
+      id: `Scene${String(sIdx + 1).padStart(2, "0")}`,
       template: tpl,
+      ...(isLast ? { archetype: "peak_quote", quoteText: sc.quoteText || syncedDisplay } : {}),
       visual_search_query_en: query,
       narration: syncedDisplay,
       narration_tashkeel: finalTashkeel,
@@ -147,6 +187,10 @@ function normalizeShort(raw, parentEp, idx, usedQueries) {
       spokenText: finalTashkeel,
     };
   });
+  if (scenes.length >= 3 && scenes[scenes.length - 2].template === "peak_quote") {
+    const prevPrev = scenes.length >= 4 ? scenes[scenes.length - 3].template : "";
+    scenes[scenes.length - 2].template = prevPrev !== "cutout_story" ? "cutout_story" : "practical";
+  }
 
   const tsPart = Date.now().toString(36);
   const slug = `athar-tt-${tsPart}-${idx + 1}`;
@@ -163,6 +207,8 @@ function normalizeShort(raw, parentEp, idx, usedQueries) {
     platform: "tiktok",
     theme,
     themeMode: "resolved",
+    production_mode: "standard_30s",
+    seamless_loop: true,
     targetDurationSec: 28,
     parentEpisodeId: parentEp.id,
     extractIndex: idx + 1,
@@ -191,6 +237,8 @@ function normalizeShort(raw, parentEp, idx, usedQueries) {
     slug,
     platform: "tiktok",
     theme,
+    production_mode: "standard_30s",
+    seamless_loop: true,
     target_duration_sec: 28,
     user_prompt: `مقطع قصير مستخرج (${idx + 1}/3) من حلقة: ${cleanLabel(parentEp.title || sj.title || parentEp.slug)}\n${title}`,
     status: "script_ready",

@@ -116,7 +116,7 @@ export const CreateEpisodeForm: React.FC<CreateEpisodeFormProps> = ({
   );
   const [customSeconds, setCustomSeconds] = useState<number>(90);
   const [seamlessLoop, setSeamlessLoop] = useState<boolean>(
-    initialProductionMode === "loop_shock_15s",
+    initialProductionMode !== "youtube_long",
   );
   const [toneIntensity, setToneIntensity] = useState<ToneIntensity>(
     initialProductionMode === "youtube_long" ? "balanced" : "sharp",
@@ -150,6 +150,12 @@ export const CreateEpisodeForm: React.FC<CreateEpisodeFormProps> = ({
       setPlatform("youtube");
       setDurationPreset(180);
       setSeamlessLoop(false);
+    } else {
+      setProductionMode("standard_30s");
+      setPlatform("tiktok");
+      setDurationPreset(30);
+      setSeamlessLoop(true);
+      setToneIntensity("sharp");
     }
   }, [initialProductionMode]);
 
@@ -179,6 +185,7 @@ export const CreateEpisodeForm: React.FC<CreateEpisodeFormProps> = ({
       if (durationPreset === 15 || durationPreset === 180 || durationPreset === 300) {
         setDurationPreset(30);
       }
+      setSeamlessLoop(true);
       setToneIntensity("sharp");
     }
   };
@@ -193,7 +200,7 @@ export const CreateEpisodeForm: React.FC<CreateEpisodeFormProps> = ({
       userPrompt: userPrompt.trim(),
       mode,
       productionMode,
-      seamlessLoop: productionMode === "loop_shock_15s" ? true : platform === "youtube" ? false : seamlessLoop,
+      seamlessLoop: platform === "youtube" ? false : seamlessLoop,
       toneIntensity,
       cliffhangerEnabled,
       cliffhangerRefFile: cliffhangerEnabled ? cliffhangerRefFile : null,
@@ -252,7 +259,7 @@ export const CreateEpisodeForm: React.FC<CreateEpisodeFormProps> = ({
             />
             <div>
               <div className="font-bold text-sm">صدمة 15 ثانية (حلقة لانهائية)</div>
-              <div className="text-[11px] opacity-85">9:16 • 30–38 كلمة • إعادة مشاهدة &gt; 100%</div>
+              <div className="text-[11px] opacity-85">9:16 • 36–46 كلمة • 150 WPM • إعادة مشاهدة &gt; 100%</div>
             </div>
           </button>
 
@@ -269,9 +276,9 @@ export const CreateEpisodeForm: React.FC<CreateEpisodeFormProps> = ({
               className={`w-5 h-5 shrink-0 ${productionMode === "standard_30s" ? "text-[#C99A2E]" : ""}`}
             />
             <div>
-              <div className="font-bold text-sm">تيك توك / ريلز (30ث قياسي)</div>
+              <div className="font-bold text-sm">تيك توك / ريلز (30ث سريع)</div>
               <div className="text-xs opacity-80" dir="ltr">
-                9:16 • 1080×1920
+                9:16 • 58–74w • 150 WPM • Loop
               </div>
             </div>
           </button>
@@ -320,7 +327,7 @@ export const CreateEpisodeForm: React.FC<CreateEpisodeFormProps> = ({
                   setDurationPreset(p.value);
                   if (p.value === 15) selectProductionMode("loop_shock_15s");
                   else if (p.value >= 180) selectProductionMode("youtube_long");
-                  else if (productionMode === "loop_shock_15s") setProductionMode("standard_30s");
+                  else if (productionMode === "loop_shock_15s") selectProductionMode("standard_30s");
                 }}
                 className={`px-3.5 py-2 rounded-xl text-sm font-semibold border transition cursor-pointer ${
                   active
@@ -467,14 +474,12 @@ export const CreateEpisodeForm: React.FC<CreateEpisodeFormProps> = ({
             <label className="flex items-center gap-2 text-xs font-semibold text-[#F3EFE6]/90 cursor-pointer">
               <input
                 type="checkbox"
-                checked={productionMode === "loop_shock_15s" ? true : seamlessLoop}
-                disabled={productionMode === "loop_shock_15s"}
+                checked={seamlessLoop}
                 onChange={(e) => setSeamlessLoop(e.target.checked)}
                 className="accent-[#C99A2E] w-4 h-4"
               />
               <span>
-                حلقة لانهائية بلا توقف (Seamless Loop){" "}
-                {productionMode === "loop_shock_15s" ? "(مفعّل تلقائياً)" : ""}
+                حلقة لانهائية بلا توقف (Seamless Loop — مفعّل تلقائياً في 9:16)
               </span>
             </label>
           ) : (

@@ -67,12 +67,48 @@ function condenseCardLabel(rawVal, displayText, maxWords = 5) {
   return tokens.slice(0, maxWords).join(" ");
 }
 
+const PAUSE_PUNCT_RE = /[،,.:؛!؟—–…]/;
+const ARABIC_CHAR_TEST_RE = /[\u0621-\u064A]/;
+const TRAILING_HARAKA_STRIP_RE = /[\u064B-\u0650\u0670]+$/;
+const NO_SUKOON_FINAL_RE = /[اأإآىويئؤ]$/;
+
+function enforcePausalSukoon(text) {
+  if (!text || !ARABIC_CHAR_TEST_RE.test(text)) return String(text || "");
+  const tokens = String(text).trim().split(/\s+/);
+  const out = [];
+  for (let i = 0; i < tokens.length; i += 1) {
+    const tok = tokens[i];
+    const isLast = i === tokens.length - 1;
+    const nextIsPause = i + 1 < tokens.length && [...tokens[i + 1]].every((ch) => PAUSE_PUNCT_RE.test(ch));
+    const m = tok.match(/^(.*?)([،,.:؛!؟—–…"'«»()]*)$/);
+    if (!m) {
+      out.push(tok);
+      continue;
+    }
+    let [, core, punct] = m;
+    const atPause = isLast || nextIsPause || PAUSE_PUNCT_RE.test(punct);
+    if (core && atPause && ARABIC_CHAR_TEST_RE.test(core)) {
+      const hadVowel = TRAILING_HARAKA_STRIP_RE.test(core);
+      core = core.replace(TRAILING_HARAKA_STRIP_RE, "");
+      if (core && !core.endsWith("\u0652") && !core.endsWith("\u0651") && !NO_SUKOON_FINAL_RE.test(core)) {
+        if (hadVowel || /[\u0621-\u064A]$/.test(core)) {
+          core = `${core}\u0652`;
+        }
+      }
+    }
+    out.push(`${core}${punct}`);
+  }
+  return out.join(" ");
+}
+
 function enforceWordParity(displayText, spokenText) {
-  const tashkeelRaw = String(spokenText || displayText || "")
-    .replace(/\.{3,}|…+/g, "…")
-    .replace(/\s*[—–]{1,2}\s*/g, " — ")
-    .replace(/\s+/g, " ")
-    .trim();
+  const tashkeelRaw = enforcePausalSukoon(
+    String(spokenText || displayText || "")
+      .replace(/\.{3,}|…+/g, "…")
+      .replace(/\s*[—–]{1,2}\s*/g, " — ")
+      .replace(/\s+/g, " ")
+      .trim(),
+  );
   const tashkeelTokens = tashkeelRaw.split(/\s+/).filter(Boolean);
   const wordTokens = tashkeelTokens.filter((t) => normalizeArToken(t).length > 0);
   const cleanTokens = String(displayText || "")
@@ -273,7 +309,7 @@ function planNextEpisode({ playbook, episodes, coveredTitles, studioSettings }) 
     platform: "tiktok",
     production_mode,
     target_duration_sec,
-    seamless_loop: useLoop,
+    seamless_loop: true,
     tone_intensity: "sharp",
     theme: VALID_THEMES.has(bestLaw.theme) ? bestLaw.theme : "power",
     source_episode_id: "",
@@ -285,7 +321,7 @@ function planNextEpisode({ playbook, episodes, coveredTitles, studioSettings }) 
     prompt: bestLaw.prompt,
     strategy_reason_ar: useLoop
       ? `تفعيل وضع صدمة 15 ثانية الدائري تلقائياً (دورية كل ${shortsSinceLoop + 1} مقاطع) لرفع إعادة المشاهدة.`
-      : "اختيار قانون نفسي جديد غير مكرر ومتوافق مع دستور القناة.",
+      : "اختيار قانون نفسي جديد مع حلقة لانهائية إلزامية وإيقاع 150 كلمة/دقيقة لتعظيم الإكمال.",
     channel_handle: channelHandle,
   };
 }
@@ -371,7 +407,7 @@ export async function onRequest(context) {
         platform: body.platform === "youtube" ? "youtube" : "tiktok",
         production_mode: body.production_mode || (body.platform === "youtube" ? "youtube_long" : "standard_30s"),
         target_duration_sec: Number(body.target_duration_sec || (body.platform === "youtube" ? 240 : 28)),
-        seamless_loop: body.production_mode === "loop_shock_15s",
+        seamless_loop: body.platform === "youtube" ? false : body.seamless_loop !== false,
         tone_intensity: body.tone_intensity || (body.platform === "youtube" ? "balanced" : "sharp"),
         theme: VALID_THEMES.has(String(body.theme || "")) ? body.theme : "power",
         source_episode_id: "",
@@ -405,8 +441,12 @@ export async function onRequest(context) {
   const nextFileNumber = maxFileNum + 1;
   const isYt = plan.platform === "youtube";
   const isLoop = plan.production_mode === "loop_shock_15s";
-  const sceneCount = isYt ? 16 : isLoop ? 4 : 7;
-  const wordBudget = isYt ? "~580 Arabic words across 16 scenes in 5 chapters" : isLoop ? "strictly 32-38 Arabic words across 4 scenes" : "~64-72 Arabic words across 7 scenes";
+  const sceneCount = isYt ? 16 : isLoop ? 5 : 7;
+  const wordBudget = isYt
+    ? "~580 Arabic words across 16 scenes in 5 chapters"
+    : isLoop
+      ? "strictly 36-46 Arabic words across 4-5 rapid scenes (~2.4-3.5s each, 150 WPM)"
+      : "strictly 58-74 Arabic words across 6-8 rapid scenes (~2.5-3.9s each, 150 WPM, ~22-29s total)";
 
   const directorPrompt = `You are the Lead Director & Behavioral Psychologist for "أَثَر" (${channelHandle}).
 Produce a complete viral documentary script JSON for:
@@ -421,12 +461,12 @@ TARGET SPECS:
 CHANNEL PLAYBOOK: ${JSON.stringify(playbook)}
 
 CONSTITUTION RULES:
-1. Scene01 ("hook", archetype "hook-card", sfxCue "bass-boom"): open inside a sharp paradox/hidden cost (NEVER "في كتاب..."). Delay book_reveal to Scene02.
+1. Scene01 ("hook", archetype "hook-card", sfxCue "bass-boom"): open inside a sharp paradox/hidden cost (NEVER "في كتاب..."). Delay book_reveal to Scene02. Keep scenes urgent at 150 WPM — ZERO 5-6s sluggish holds.
 2. NEVER repeat consecutive scene templates. Use varied templates: hook, book_reveal, cutout_story, comparison, stat_timeline, pause_dossier (1 mid-episode classified clues sheet with 4 concise bullets + red margin_note), peak_quote, practical.
 3. OVERLAP PREVENTION: Keep "hookHeadline", "secondaryText", and "fieldNoteAction" ultra-concise 2-4 keyword punchlines summarizing the frame — NEVER copy the full displayText spoken sentence.
-4. SCENE01 MEDIA RULE: Scene01 "visual_search_query_en" MUST depict a close/medium dramatic human face, statue bust, or human silhouette ("dramatic dark portrait man shadow", "classical marble bust dark", "office window silhouette"). NEVER empty buildings, mountains, cannons, or cells. Every scene needs a unique concrete 2-5 word query.
-5. ${plan.seamless_loop ? "SEAMLESS LOOP: Final scene archetype LoopTakeawayScene ending in an incomplete clause flowing straight back to Scene01 first words (put debate question in pinned_comment)." : "ENDING: Final scene (archetype signature-outro) and pinned_comment end with a binary either/or debate question (... أم ...؟)."}
-6. DUAL-TRACK NARRATION WITH FULL TASHKEEL: Every scene MUST output BOTH "narration" (clean diacritic-free Arabic for captions) AND "narration_tashkeel" (the exact same words in the exact same order with COMPLETE accurate Arabic diacritics التشكيل الكامل on every word — passive/active verbs like يَسْهُلُ, case endings before pauses, proper nouns like نِيكُولُو مِكْيَافِيلِّي — plus natural Arabic punctuation ، — … for breathing cadence). Spell numbers in words in narration, digits only on card visuals.
+4. FACE-CENTERED VISUAL QUERY RULE: Scene01 "visual_search_query_en" MUST specify clear close/medium human portrait framing ("close up portrait dramatic lighting serious face", "classical marble bust dark studio", "office window silhouette") — NEVER vague clothing shots like "man black shirt office", buildings, mountains, or walls. Every scene needs a unique concrete 2-6 word query.
+5. ${!isYt || plan.seamless_loop ? "MANDATORY SEAMLESS LOOP (ZERO OUTRO CARD): Final scene MUST use template \"peak_quote\" and archetype \"peak_quote\" (~2.2-3.0s) with concrete visual query ending in an incomplete clause flowing straight into Scene01's very first word (NO signature-outro, NO black Q&A card). Put a hyper-specific real-world confession/Cunningham's Law debate hook inside publish_kit.pinned_comment." : "ENDING: Final scene (archetype signature-outro) and pinned_comment end with a binary either/or debate question (... أم ...؟)."}
+6. DUAL-TRACK NARRATION & PAUSAL SUKOON (الوقوف على سكون): Output BOTH "narration" (zero diacritics) AND "narration_tashkeel" (identical words/order with clear internal diacritics on verbs & nouns like يَسْهُلُ and نِيكُولُو مِكْيَافِيلِّي, **BUT final letter before any pause ، — . ؟ … or scene end MUST use Sukoon ْ or omit case vowels — e.g. مِنَ المَكْسَبْ NOT مِنَ المَكْسَبِ, بِالأَرْقَامِ البَارِدَةْ NOT بِالأَرْقَامِ البَارِدَةِ**). Spell numbers in words in narration, digits only on card visuals.
 
 OUTPUT STRICT JSON:
 {
@@ -479,37 +519,51 @@ OUTPUT STRICT JSON:
     );
   }
 
-  // Normalize scenes cleanly
+  // Normalize scenes cleanly (force final 9:16 scene to non-repeating peak_quote, zero blank outro cards)
   const usedQueries = new Set();
-  const scenes = rawScript.scenes.map((sc, idx) => {
+  const scenes = rawScript.scenes.map((sc, idx, arr) => {
     const sid = `Scene${String(idx + 1).padStart(2, "0")}`;
+    const isLast = idx === arr.length - 1;
     const tplRaw = String(sc.template || "cutout_story").toLowerCase();
-    const template = idx === 0 ? "hook" : VALID_TEMPLATES.has(tplRaw) ? tplRaw : "cutout_story";
+    let template = !isYt && isLast
+      ? "peak_quote"
+      : idx === 0
+        ? "hook"
+        : VALID_TEMPLATES.has(tplRaw)
+          ? tplRaw
+          : "cutout_story";
     const parity = enforceWordParity(
       sc.narration || sc.displayText,
       sc.narration_tashkeel || sc.spokenText,
     );
     let qEn = String(sc.visual_search_query_en || "").replace(/[^a-zA-Z0-9\s-]/g, " ").replace(/\s+/g, " ").trim();
     if (!qEn || usedQueries.has(qEn.toLowerCase())) {
-      qEn = idx === 0 ? "dramatic dark portrait man shadow" : `wooden chess piece shadow ${idx + 1}`;
+      qEn = idx === 0 ? "close up portrait dramatic lighting serious face" : `wooden chess piece shadow ${idx + 1}`;
     }
     usedQueries.add(qEn.toLowerCase());
     const outSc = {
       ...sc,
       id: sid,
       template,
-      archetype: sc.archetype || (idx === 0 ? "hook-card" : template === "book_reveal" ? "book-card" : idx === rawScript.scenes.length - 1 ? (plan.seamless_loop ? "LoopTakeawayScene" : "signature-outro") : "cutout_story"),
+      archetype: !isYt && isLast
+        ? "peak_quote"
+        : sc.archetype || (idx === 0 ? "hook-card" : template === "book_reveal" ? "book-card" : isLast ? "signature-outro" : "cutout_story"),
       narration: parity.narration,
       narration_tashkeel: parity.narration_tashkeel,
       displayText: parity.displayText,
       spokenText: parity.spokenText,
       visual_search_query_en: qEn,
+      ...(template === "peak_quote" && !sc.quoteText ? { quoteText: parity.displayText } : {}),
       ...(sc.hookHeadline ? { hookHeadline: condenseCardLabel(sc.hookHeadline, parity.displayText, 5) } : {}),
       ...(sc.secondaryText ? { secondaryText: condenseCardLabel(sc.secondaryText, parity.displayText, 5) } : {}),
       ...(sc.fieldNoteAction ? { fieldNoteAction: condenseCardLabel(sc.fieldNoteAction, parity.displayText, 5) } : {}),
     };
     return outSc;
   });
+  if (!isYt && scenes.length >= 3 && scenes[scenes.length - 2].template === "peak_quote") {
+    const prevPrev = scenes.length >= 4 ? scenes[scenes.length - 3].template : "";
+    scenes[scenes.length - 2].template = prevPrev !== "cutout_story" ? "cutout_story" : "practical";
+  }
 
   // Run Internal 3-Persona AI Analyst Jury (`لجنة المحللين`)
   let juryDecision = buildFallbackJury(rawScript, scenes);
@@ -591,7 +645,9 @@ Output STRICT JSON:
 
   const captionBase = cleanLabel(rawScript.publish_kit?.caption || rawScript.caption || "");
   const caption = captionBase.includes(channelHandle) ? captionBase : `${captionBase}\n\n${channelHandle}`.trim();
-  const pinned_comment = cleanLabel(rawScript.publish_kit?.pinned_comment || rawScript.pinned_comment || "");
+  const pinned_comment =
+    cleanLabel(rawScript.publish_kit?.pinned_comment || rawScript.pinned_comment || "") ||
+    "بصراحة: متى كانت آخر مرة التزمتَ فيها بالصمت أو دفعت ثمن حُسن ظنّك رغم التحذير الواضح؟";
   const publish_kit = {
     title: finalTitle,
     cover_text_a: coverA.split(/\s+/).slice(0, 5).join(" "),

@@ -40,18 +40,24 @@ export const calculateUniversalMetadata: CalculateMetadataFunction<
 
   const targetSec = props.targetDurationSec ?? props.script?.targetDurationSec;
 
+  const isSeamlessVertical =
+    !isYoutube &&
+    (props.seamless_loop ?? props.script?.seamless_loop ?? props.timings?.seamlessLoop ?? true) !== false;
   const sourceTimingsFps = Math.max(1, props.timings?.fps || fps);
   const rawTailBufferMs = props.timings?.tailBufferMs;
+  const defaultTailMs = isSeamlessVertical ? 0 : isYoutube ? 180 : 65;
   const tailBufferMs =
-    typeof rawTailBufferMs === "number" && Number.isFinite(rawTailBufferMs) && rawTailBufferMs >= 180
+    typeof rawTailBufferMs === "number" && Number.isFinite(rawTailBufferMs) && rawTailBufferMs >= 0
       ? rawTailBufferMs
-      : 180;
+      : defaultTailMs;
   const rawTailFrames = props.timings?.loopTailFrames;
   const tailSec =
     rawTailFrames !== undefined
       ? rawTailFrames / sourceTimingsFps
       : tailBufferMs / 1000;
-  const outroTailFrames = Math.max(Math.ceil((tailBufferMs / 1000) * fps), Math.round(tailSec * fps));
+  const outroTailFrames = isSeamlessVertical
+    ? 0
+    : Math.max(Math.ceil((tailBufferMs / 1000) * fps), Math.round(tailSec * fps));
 
   const timingsScaledTotal =
     props.timings?.totalFrames && props.timings.totalFrames > 0
@@ -66,7 +72,7 @@ export const calculateUniversalMetadata: CalculateMetadataFunction<
     const audioSeconds = await getAudioDurationInSeconds(audioUrl);
     if (Number.isFinite(audioSeconds) && audioSeconds > 0) {
       const actualMasteredAudioMs = audioSeconds * 1000;
-      const audioDerivedFrames = Math.ceil(((actualMasteredAudioMs + tailBufferMs) / 1000) * fps);
+      const audioDerivedFrames = Math.ceil(((actualMasteredAudioMs + (isSeamlessVertical ? 0 : tailBufferMs)) / 1000) * fps);
       durationInFrames = Math.max(durationInFrames, audioDerivedFrames);
       hasRealAudio = true;
     }
@@ -182,11 +188,13 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
     );
   }, [slug, platform, resolvedThemeId, targetDurationSec, script, timings, durationInFrames, fps]);
 
-  const isSeamlessLoop = Boolean(
-    seamless_loop ??
-      script?.seamless_loop ??
-      ((production_mode ?? script?.production_mode) === "loop_shock_15s" || effectiveTimings.seamlessLoop),
-  );
+  const isSeamlessLoop = !isLandscape
+    ? (seamless_loop ?? script?.seamless_loop ?? effectiveTimings.seamlessLoop ?? true) !== false
+    : Boolean(
+        seamless_loop ??
+          script?.seamless_loop ??
+          ((production_mode ?? script?.production_mode) === "loop_shock_15s" || effectiveTimings.seamlessLoop),
+      );
 
   const outroFadeFrames = isSeamlessLoop
     ? 0

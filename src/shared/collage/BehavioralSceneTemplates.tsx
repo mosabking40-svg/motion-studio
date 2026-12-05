@@ -815,7 +815,7 @@ export const PeakQuoteScene: React.FC<BehavioralTemplateProps> = ({
               showTape={false}
               shadowDepth="low"
               style={{ width: "100%", height: "100%", opacity: 0.22 }}
-              imgStyle={{ objectFit: "cover", filter: "grayscale(1) contrast(1.25)" }}
+              imgStyle={{ objectFit: "cover", objectPosition: "50% 18%", filter: "grayscale(1) contrast(1.25)" }}
             />
           ) : null}
           {/* Faint Archival Paper/Grain Texture Overlay */}

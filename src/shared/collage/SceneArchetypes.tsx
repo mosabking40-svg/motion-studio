@@ -1411,11 +1411,17 @@ export const LoopTakeawayScene: React.FC<SceneTemplateProps> = ({
 };
 
 export const SceneRenderer: React.FC<SceneTemplateProps> = (props) => {
+  const { width, height } = useVideoConfig();
+  const isVertical = height > width;
   const rawTemplate = (props.scene.template || "").trim().toLowerCase();
   const archetype = props.scene.archetype ?? props.scene.type ?? "HookImpactScene";
   const isOutro =
     archetype === "signature-outro" ||
     archetype === "SignatureOutroScene";
+
+  if (isVertical && isOutro) {
+    return <PeakQuoteScene {...props} />;
+  }
 
   if (rawTemplate === "comparison") {
     return <ComparisonScene {...props} />;
@@ -1485,7 +1491,7 @@ export const SceneRenderer: React.FC<SceneTemplateProps> = (props) => {
       return <RealWorldCardScene {...props} />;
     case "signature-outro":
     case "SignatureOutroScene":
-      return <SignatureOutroScene {...props} />;
+      return isVertical ? <PeakQuoteScene {...props} /> : <SignatureOutroScene {...props} />;
     case "HookImpactScene":
       return <HookImpactScene {...props} />;
     case "SplitPhilosophyScene":

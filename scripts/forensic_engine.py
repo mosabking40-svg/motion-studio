@@ -535,7 +535,7 @@ def exploit_winner_episode(
         orig_pm = str(winner_ep.get("production_mode") or sj.get("production_mode") or "standard_30s")
         target_duration = 15 if orig_pm == "loop_shock_15s" else 28
         prod_mode = "loop_shock_15s" if target_duration <= 18 else "standard_30s"
-        is_seamless = prod_mode == "loop_shock_15s" or bool(winner_ep.get("seamless_loop") or sj.get("seamless_loop"))
+        is_seamless = True
         tone_val = "sharp"
         cliff_ref = winner_file_int
         new_slug = f"athar-tt-{hex(int(time.time()))[2:]}"
@@ -551,7 +551,7 @@ def exploit_winner_episode(
         orig_pm = str(winner_ep.get("production_mode") or sj.get("production_mode") or "standard_30s")
         target_duration = 15 if orig_pm == "loop_shock_15s" else 28
         prod_mode = "loop_shock_15s" if target_duration <= 18 else "standard_30s"
-        is_seamless = prod_mode == "loop_shock_15s" or bool(winner_ep.get("seamless_loop") or sj.get("seamless_loop"))
+        is_seamless = True
         tone_val = "sharp"
         cliff_ref = None
         new_slug = f"athar-tt-{hex(int(time.time()))[2:]}"

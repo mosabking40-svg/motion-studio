@@ -351,6 +351,7 @@ export const CoverPoster: React.FC<CoverPosterProps> = ({
                 width: "100%",
                 height: "100%",
                 objectFit: "cover",
+                objectPosition: "50% 18%",
                 filter: "contrast(1.22) saturate(0.32) brightness(0.92)",
               }}
             />

@@ -90,11 +90,11 @@ HUMAN_SUBJECT_HINT_RE = re.compile(
 )
 
 SCENE1_HOOK_FALLBACK_QUERIES = [
-    "dramatic dark portrait man shadow",
-    "classical marble philosopher bust dark",
+    "close up portrait dramatic lighting serious face",
+    "classical marble philosopher bust dark studio",
+    "intense male portrait dark shadow eyes",
     "person standing office window silhouette",
     "human eye portrait closeup monochrome",
-    "stressed businessman dark office portrait",
 ]
 
 SCENE_DOCUMENTARY_FALLBACK_QUERIES = [
@@ -360,11 +360,15 @@ def validate_and_optimize_image(
     min_width: int = HD_MIN_WIDTH_PX,
     max_axis: int = MAX_SCENE_AXIS_PX,
     documentary_grade: bool = False,
+    target_aspect_ratio: Optional[float] = None,
+    vertical_crop_bias: float = 0.18,
+    skip_aspect_crop: bool = False,
 ) -> Optional[Tuple[bytes, str, int, int]]:
     """
     Validates image bytes (Pillow primary + header fallback), enforces `min_width`,
-    optionally applies moody documentary Pillow grading on scene cutouts (keeping real
-    book covers crisp & full-color), and optimizes cleanly into JPEG or PNG.
+    optionally crops non-Unsplash scene images with upper-third bias (`top ~15-20%`) so
+    human heads/eyes stay centered without headless torso cuts (keeping book covers uncropped),
+    optionally applies moody documentary Pillow grading on scene cutouts, and optimizes cleanly.
     Returns (optimized_bytes, ext, width, height) or None if invalid.
     """
     if HAS_PIL and Image is not None:
@@ -381,12 +385,33 @@ def validate_and_optimize_image(
                 if aspect > 4.5 or aspect < 0.2:
                     return None
 
+                if (
+                    target_aspect_ratio is not None
+                    and not skip_aspect_crop
+                    and target_aspect_ratio > 0
+                    and abs(aspect - target_aspect_ratio) > 0.06
+                ):
+                    if aspect > target_aspect_ratio:
+                        crop_h = h
+                        crop_w = max(320, int(round(h * target_aspect_ratio)))
+                    else:
+                        crop_w = w
+                        crop_h = max(320, int(round(w / target_aspect_ratio)))
+                    y_bias = max(0.05, min(0.5, float(vertical_crop_bias)))
+                    img = ImageOps.fit(
+                        img,
+                        (crop_w, crop_h),
+                        method=Image.Resampling.LANCZOS,
+                        centering=(0.5, y_bias),
+                    )
+                    w, h = img.size
+
                 has_alpha = img.mode in ("RGBA", "LA") or (
                     img.mode == "P" and "transparency" in img.info
                 )
                 if max(w, h) > max_axis:
                     scale = max_axis / float(max(w, h))
-                    new_w = max(min_width, int(round(w * scale)))
+                    new_w = max(320, int(round(w * scale)))
                     new_h = max(120, int(round(h * scale)))
                     img = img.resize((new_w, new_h), Image.Resampling.LANCZOS)
                     w, h = img.size
@@ -848,7 +873,16 @@ def search_unsplash_candidates(
         if desc and rel_score < 0.32:
             continue
         urls_obj = item.get("urls") or {}
-        cand = str(urls_obj.get("regular") or urls_obj.get("full") or "").strip()
+        raw_url = str(urls_obj.get("raw") or "").strip()
+        if raw_url:
+            tw, th = (1920, 1080) if orientation == "landscape" else (1080, 1350)
+            sep = "&" if "?" in raw_url else "?"
+            cand = (
+                f"{raw_url}{sep}w={tw}&h={th}"
+                "&fit=crop&crop=faces,focalpoint,entropy&auto=format&q=85"
+            )
+        else:
+            cand = str(urls_obj.get("regular") or urls_obj.get("full") or "").strip()
         if cand and cand not in seen:
             seen.add(cand)
             if meta_out is not None:
@@ -915,6 +949,8 @@ def pick_and_download_distinct(
     min_width: int = HD_MIN_WIDTH_PX,
     documentary_grade: bool = False,
     vision_validator: Any = None,
+    target_aspect_ratio: Optional[float] = None,
+    vertical_crop_bias: float = 0.18,
 ) -> Optional[Tuple[Path, str, str]]:
     """
     Downloads ranked candidate URLs, validates HTTP 200 & pixel width >= `min_width`,
@@ -936,11 +972,15 @@ def pick_and_download_distinct(
         if raw_hash in used_hashes:
             continue
 
+        is_imgix_face_cropped = ("fit=crop" in url) and ("crop=faces" in url)
         validated = validate_and_optimize_image(
             raw_bytes,
             min_width=min_width,
             max_axis=max_axis,
             documentary_grade=documentary_grade,
+            target_aspect_ratio=target_aspect_ratio,
+            vertical_crop_bias=vertical_crop_bias,
+            skip_aspect_crop=is_imgix_face_cropped,
         )
         if not validated:
             continue
@@ -1201,6 +1241,8 @@ def fetch_contextual_image(
                     min_width=min_w,
                     documentary_grade=True,
                     vision_validator=vision_fn,
+                    target_aspect_ratio=(16.0 / 9.0) if is_landscape else (1080.0 / 1350.0),
+                    vertical_crop_bias=0.18,
                 )
                 if res:
                     suffix = "-fallback" if q_idx > 0 else ("-500px" if min_w < HD_MIN_WIDTH_PX else "")
@@ -1611,7 +1653,7 @@ def fetch_media_for_script(
                 else:
                     comp[path_key] = None
 
-        if arch in ("signature-outro", "signatureoutroscene") and not sc.get("visual_search_query_en"):
+        if platform == "youtube" and arch in ("signature-outro", "signatureoutroscene") and not sc.get("visual_search_query_en"):
             _sync_scene_image_fields(sc, None)
             sc["assets"] = []
             continue

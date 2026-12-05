@@ -125,10 +125,16 @@ async function searchSceneImageCandidates(query, { unsplashKey, pixabayKey, pexe
         for (const item of d?.results || []) {
           if (item?.width && item.width < 1080) continue;
           const desc = `${item?.alt_description || ""} ${item?.description || ""}`.trim() || cleanQ;
+          const rawUrl = String(item?.urls?.raw || "").trim();
+          const tw = isLandscape ? 1920 : 1080;
+          const th = isLandscape ? 1080 : 1350;
+          const smartUrl = rawUrl
+            ? `${rawUrl}${rawUrl.includes("?") ? "&" : "?"}w=${tw}&h=${th}&fit=crop&crop=faces,focalpoint,entropy&auto=format&q=85`
+            : item?.urls?.regular || item?.urls?.full;
           pushTo(
             buckets.unsplash,
-            item?.urls?.regular || item?.urls?.full,
-            item?.urls?.small || item?.urls?.regular,
+            smartUrl,
+            item?.urls?.small || smartUrl,
             "unsplash",
             desc,
           );

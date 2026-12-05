@@ -94,7 +94,8 @@ export const MediaSwapStudio: React.FC<MediaSwapStudioProps> = ({
       for (const sc of scenes) {
         if (cancelled) break;
         const arch = (sc.archetype || "").toLowerCase();
-        if (arch.includes("book") || arch.includes("signature-outro")) continue;
+        const isYtOutro = episode.platform === "youtube" && arch.includes("signature-outro");
+        if (arch.includes("book") || isYtOutro) continue;
         if (sc.customMediaDataUrl || sc.selectedMediaUrl || (sc.candidateMediaUrls && sc.candidateMediaUrls.length > 0)) {
           continue;
         }
@@ -397,7 +398,7 @@ export const MediaSwapStudio: React.FC<MediaSwapStudioProps> = ({
           {scenes.map((sc, idx) => {
             const arch = (sc.archetype || "").toLowerCase();
             const isBook = arch.includes("book");
-            const isOutro = arch.includes("signature-outro");
+            const isOutro = episode.platform === "youtube" && arch.includes("signature-outro");
             const previewUrl = isBook
               ? customBookCoverUrl
               : sc.customMediaDataUrl || sc.selectedMediaUrl || "";

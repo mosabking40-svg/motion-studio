@@ -148,13 +148,22 @@ def normalize_digits_for_tts(text: str) -> str:
 
 
 SCENE1_HUMAN_HOOK_QUERIES = [
-    "dramatic dark portrait man shadow",
-    "classical marble philosopher bust dark",
+    "close up portrait dramatic lighting serious face",
+    "classical marble philosopher bust dark studio",
+    "intense male portrait dark shadow eyes",
     "person standing office window silhouette",
-    "dramatic closeup human eye dark",
-    "stressed businessman dark office portrait",
+    "dramatic closeup human eye dark portrait",
     "two people talking dark silhouette",
 ]
+
+VAGUE_BODY_QUERY_RE = re.compile(
+    r"\b(shirt|suit|jacket|pants|trousers|shoes|tie|standing|walking|wearing|clothes)\b",
+    re.IGNORECASE,
+)
+PORTRAIT_FRAMING_RE = re.compile(
+    r"\b(portrait|face|closeup|close-up|eye|iris|headshot|bust|statue|sculpture|silhouette|desk|hands|crowd)\b",
+    re.IGNORECASE,
+)
 
 SCENE1_HUMAN_OR_SUBJECT_RE = re.compile(
     r"\b(portrait|face|person|people|man|woman|human|silhouette|statue|bust|sculpture|"
@@ -199,6 +208,11 @@ def sanitize_visual_query(
         if has_noise or not has_human_or_subject or len(cand.split()) < 2:
             cand = SCENE1_HUMAN_HOOK_QUERIES[scene_idx % len(SCENE1_HUMAN_HOOK_QUERIES)]
             words = cand.split()
+
+    # Upgrade vague body/clothing queries (e.g. "man black shirt office") to face-centered portrait framing
+    if VAGUE_BODY_QUERY_RE.search(cand) and not PORTRAIT_FRAMING_RE.search(cand):
+        cand = "close up portrait dramatic lighting serious face"
+        words = cand.split()
 
     if len(cand.split()) < 2:
         motif_q = MOTIF_CONCRETE_QUERIES.get(fallback_motif, CONCRETE_QUERY_FALLBACKS[scene_idx % len(CONCRETE_QUERY_FALLBACKS)])
@@ -253,6 +267,7 @@ VALID_ARCHETYPES = {
     "book-card",
     "author-quote",
     "real-world-card",
+    "peak_quote",
     "signature-outro",
     "HookImpactScene",
     "SplitPhilosophyScene",
@@ -342,7 +357,7 @@ DEFAULT_TEMPLATE_BY_ARCHETYPE = {
     "twist-card": "cutout_story",
     "TwistCardScene": "cutout_story",
     "QuestionCardScene": "cutout_story",
-    "LoopTakeawayScene": "practical",
+    "LoopTakeawayScene": "peak_quote",
     "signature-outro": "peak_quote",
     "SignatureOutroScene": "peak_quote",
 }
@@ -389,24 +404,24 @@ MOTIF_CONCRETE_QUERIES = {
     "crown": "antique gold crown shadow",
     "scroll": "ancient parchment scroll desk",
     "ship": "tall sailing ship stormy sea",
-    "mirror": "vintage ornate mirror reflection",
+    "mirror": "close up portrait mirror reflection",
     "mountain": "dramatic mountain ridge mist",
-    "eye": "closeup human iris portrait",
+    "eye": "dramatic closeup human eye dark portrait",
     "heart": "vintage anatomical heart drawing",
 }
 
 CONCRETE_QUERY_FALLBACKS = [
     "vintage chessboard dramatic shadow",
-    "modern office window silhouette",
+    "close up portrait dramatic lighting serious face",
     "antique pocket watch wooden desk",
-    "classical stone column colonnade",
-    "person checking wristwatch street",
+    "classical marble bust dark studio",
+    "person checking wristwatch dark street",
     "open hardcover notebook coffee table",
     "brass balance scale dark studio",
     "solitary figure misty bridge",
     "quill inkwell parchment desk",
     "empty conference room table",
-    "crowded subway station commuter",
+    "intense male portrait dark shadow",
     "brass lighthouse night ocean",
 ]
 
@@ -550,11 +565,63 @@ def _clean_caption_token(token: str) -> str:
     return t.strip()
 
 
+_PAUSE_END_PUNCT = set("،,.:؛!؟—–…")
+_AR_VOWEL_CHARS = "\u064B\u064C\u064D\u064E\u064F\u0650\u0670"
+_AR_SHORT_VOWEL_RE = re.compile(r"[\u064B-\u0650\u0670]+")
+_SUKOON_MARK = "\u0652"
+_SHADDA_MARK = "\u0651"
+_NO_SUKOON_FINALS = {"ا", "أ", "إ", "آ", "ى", "و", "ي", "ئ", "ؤ"}
+
+
+def _apply_pausal_sukoon_to_word(word_part: str) -> str:
+    if not word_part or not ARABIC_CHAR_RE.search(word_part):
+        return word_part
+    had_trailing_vowel = bool(re.search(rf"[{_AR_VOWEL_CHARS}]+$", word_part))
+    stripped = re.sub(rf"[{_AR_VOWEL_CHARS}]+$", "", word_part)
+    if not stripped:
+        return word_part
+    last_char = stripped[-1]
+    if last_char == _SUKOON_MARK or last_char == _SHADDA_MARK or last_char in _NO_SUKOON_FINALS:
+        return stripped
+    # Apply explicit Sukoon on consonants and taa marbuta (ة) when pausing or stopping
+    if (had_trailing_vowel or "\u0621" <= last_char <= "\u064A") and last_char not in _NO_SUKOON_FINALS:
+        return stripped + _SUKOON_MARK
+    return stripped
+
+
+def enforce_pausal_sukoon(text: str) -> str:
+    """
+    Modern Documentary Pausal Form (الوقوف على سكون):
+    Keeps internal syllables vocalized while forcing the final letter of any word
+    immediately before a pause (، — . ؟ …) or at the end of a scene to end in Sukoon (ْ)
+    or omit classical case endings (e.g., `مِنَ المَكْسَبْ` instead of `مِنَ المَكْسَبِ`,
+    `بِالأَرْقَامِ البَارِدَةْ` instead of `بِالأَرْقَامِ البَارِدَةِ`).
+    """
+    if not text or not ARABIC_CHAR_RE.search(text):
+        return text
+    tokens = text.split()
+    out: List[str] = []
+    n = len(tokens)
+    for i, tok in enumerate(tokens):
+        is_last = i == n - 1
+        next_is_pause = i + 1 < n and all(ch in _PAUSE_END_PUNCT for ch in tokens[i + 1])
+        m = re.match(r"^(.*?)([،,.:؛!؟—–…\"'«»()]*)$", tok)
+        if not m:
+            out.append(tok)
+            continue
+        core, punct = m.group(1), m.group(2)
+        at_pause = is_last or next_is_pause or any(ch in _PAUSE_END_PUNCT for ch in punct)
+        if core and at_pause and ARABIC_CHAR_RE.search(core):
+            core = _apply_pausal_sukoon_to_word(core)
+        out.append(f"{core}{punct}")
+    return " ".join(out)
+
+
 def enforce_word_parity(display_text: str, spoken_text: str) -> Tuple[str, str]:
     """
     Guarantees exact 1-to-1 word count and word order parity between clean `narration` (`displayText`)
-    and fully diacritized `narration_tashkeel` (`spokenText`) while preserving full diacritics and
-    natural breathing punctuation (`،` `—` `…`) inside `narration_tashkeel`.
+    and fully diacritized `narration_tashkeel` (`spokenText`) while applying modern documentary
+    pausal sukoon (الوقوف على سكون) at pauses and preserving natural breathing punctuation (`،` `—` `…`).
     Also expands stray numeric digits inside narration into spoken Arabic words while leaving
     digits intact inside visual card fields (`statData`, `hookHeadline`, `kineticAccent`).
     """
@@ -563,7 +630,7 @@ def enforce_word_parity(display_text: str, spoken_text: str) -> Tuple[str, str]:
         if re.search(r"[\d\u0660-\u0669]", spoken_text or "")
         else (spoken_text or "")
     )
-    clean_tashkeel = sanitize_arabic_text(normalized_spoken, strip_tashkeel=False)
+    clean_tashkeel = enforce_pausal_sukoon(sanitize_arabic_text(normalized_spoken, strip_tashkeel=False))
 
     normalized_display = (
         normalize_digits_for_tts(display_text)
@@ -601,34 +668,31 @@ def compute_scene_plan(
     production_mode: str = "standard_30s",
 ) -> Tuple[int, int]:
     """
-    Returns (target_scenes, target_total_words) enforcing:
-    - 30-38 Arabic words across 4-5 rapid scenes (~2.5-3.8s each) for 15s Loop-Shock (9:16)
-    - ~65-72 words across 7-8 rapid scenes (<= 4.0s each) for 30s Shorts (9:16)
-    - ~135 words/minute (2.25 wps) for YouTube (16:9) & longer formats
+    Returns (target_scenes, target_total_words) enforcing high-tension 150 WPM documentary density:
+    - 36-46 Arabic words across 4-5 rapid scenes (~2.4-3.5s each, ~13-17s total) for Loop-Shock 15s (9:16)
+    - 58-74 Arabic words across 6-8 rapid scenes (~2.5-3.9s each, ~22-29s total) for Standard 30s Shorts (9:16)
+    - ~135 words/minute (2.25 wps) for YouTube (16:9) long-form documentaries
     - Never truncating user-provided long scripts (>= 85 Arabic words)
     """
     dur = max(12, min(1800, int(target_duration_sec)))
     is_loop_shock = production_mode == "loop_shock_15s" or (platform == "tiktok" and dur <= 18)
 
     if is_loop_shock:
-        target_words = 36
-        scenes = 5 if dur >= 15 else 4
-    elif platform == "tiktok" and 20 <= dur <= 35:
-        target_words = 68
-        scenes = 8 if dur >= 27 else 7
+        scenes = 5 if dur >= 14 else 4
+        target_words = 42 if dur >= 15 else 38
+    elif platform != "youtube" and 20 <= dur <= 35:
+        scenes = 6 if dur <= 23 else (7 if dur <= 27 else 8)
+        target_words = 60 if dur <= 23 else (66 if dur <= 27 else 72)
     else:
-        words_per_sec = 135.0 / 60.0  # 2.25 wps (~135 wpm)
-        target_words = max(32, int(round(dur * words_per_sec)))
+        words_per_sec = (135.0 / 60.0) if platform == "youtube" else (150.0 / 60.0)
+        target_words = max(36, int(round(dur * words_per_sec)))
         if platform == "youtube":
             if dur >= 150:
                 scenes = max(16, min(30, int(round(dur / 15))))
             else:
                 scenes = max(6, min(15, int(round(dur / 12))))
         else:
-            if dur <= 50:
-                scenes = 8
-            else:
-                scenes = max(8, min(11, int(round(dur / 6))))
+            scenes = max(6, min(14, int(round(dur / 3.6))))
 
     # Never silently truncate user-provided long scripts
     prompt_ar_words = len([w for w in (user_prompt or "").split() if ARABIC_CHAR_RE.search(w)])
@@ -659,19 +723,21 @@ ATHAR BEHAVIORAL SCIENCE DIRECTOR CONSTITUTION (8 NON-NEGOTIABLE PRINCIPLES):
      * `"peak_quote"` (Peak-End dramatic dark spotlight on one pivotal sentence)
      * `"practical"` (Actionable application / steps / real-world payoff)
    - STRICTLY FORBIDDEN: Never assign the exact same `"template"` to two consecutive scenes (`scene[i].template != scene[i-1].template`). Alternate pacing dynamically instead of repeating flat bullet cards.
-4. REAL VISUAL QUERY GROUNDING:
+4. REAL VISUAL QUERY GROUNDING & FACE-CENTERED FRAMING:
    - Always supply accurate top-level `"book_title_ar"`, `"book_title_en"`, `"author_ar"`, `"author_en"`, and `"cover_search_query_en"`.
-   - SCENE 1 HOOK IMAGE RULE (STRICT): For Scene01 (`hook`), `"visual_search_query_en"` MUST strictly request a dramatic **human face, close-up portrait, classical marble statue/bust, dramatic human silhouette, or clear human workplace/psychological interaction** (e.g., `"dramatic dark portrait man shadow"`, `"classical marble bust dark studio"`, `"businessman standing office window silhouette"`). NEVER request empty walls, bricks, fences, signs, or generic exterior buildings for Scene01!
-   - EVERY scene (Scene01..Final) MUST have a concrete, unique, non-generic 2-5 word `"visual_search_query_en"` depicting an observable object, historical portrait, artwork, or real-life scene matching that exact narration line (e.g. `"Niccolo Machiavelli oil portrait"`, `"chess king isolated shadow"`, `"stressed employee office desk"`).
+   - SCENE 1 HOOK IMAGE RULE (STRICT): For Scene01 (`hook`), `"visual_search_query_en"` MUST request a clear close/medium human portrait or focal subject (e.g., `"close up portrait dramatic lighting serious face"`, `"classical marble bust dark studio"`, `"executive silhouette office window"`). NEVER request empty walls, bricks, fences, signs, or vague clothing descriptions like `"man black shirt office"`.
+   - EVERY scene (Scene01..Final) MUST have a concrete, unique, clearly framed 2-6 word `"visual_search_query_en"` specifying expressive face/portrait or focal object framing (e.g. `"Niccolo Machiavelli oil portrait"`, `"chess king isolated shadow"`, `"stressed executive closeup office portrait"`).
    - NEVER repeat any `visual_search_query_en` across scenes and NEVER use vague abstract buzzwords like `"success"`, `"mindset"`, `"motivation"`, `"happiness"`, `"philosophy"`, or `"growth"`.
 5. SELF-REFERENCE EFFECT:
    - Include at least one concrete, relatable everyday workplace, social, or relationship micro-scenario in direct second-person Arabic ("عندما تجلس في اجتماع...", "في اللحظة التي تبرر فيها...") so the viewer feels personally called out before connecting it to the book's rule.
-6. COGNITIVE DISSONANCE & BINARY DEBATE ENDING:
-   - For 9:16 TikTok/Shorts, the final 3 seconds (last scene narration + `pinned_comment`) MUST end with a sharp, polarizing either/or binary question (`... أم ...؟`) that compels viewers to pick a side in the comments — NEVER a closed cliché proverb.
+6. SEAMLESS LOOP & COGNITIVE DISSONANCE DEBATE PIN:
+   - For ALL 9:16 TikTok/Reels/Shorts (`loop_shock_15s` and `standard_30s`), NEVER generate a slow blank black Q&A outro screen! End the Final Scene cleanly on a high-tension `"peak_quote"` visual (~2.2-3.0s) whose final spoken clause grammatically and rhythmically bridges directly into the very first word of Scene01 (`hook`) with ZERO dead-air gap.
+   - Move the polarizing debate trigger into `publish_kit.pinned_comment` as a sharp, hyper-specific real-world confession or Cunningham's Law debate test (NEVER a generic philosophical cliché). Only 16:9 YouTube may end with a traditional `signature-outro`.
 7. PEAK-END RULE:
-   - Assign `"template": "peak_quote"` to at least one unforgettable pivotal sentence spotlight scene, and deliver a razor-sharp memorable close.
-8. CLEAN ARABIC TTS, FULL AUTO-TASHKEEL & FAITHFUL WORD COUNTS:
-   - Always spell out ALL numbers in Arabic words inside `narration` (`displayText`) AND `narration_tashkeel` (`spokenText`) (e.g., `"ثمانيةٍ وأربعين"` / `"خمسةٍ وسبعين بالمئة"`), while keeping crisp digits (`48`, `1513`, `75%`) on visual card fields (`statData`, `hookHeadline`, `kineticAccent`, `steps`, `comparisonData`).
+   - Feature `"template": "peak_quote"` on a pivotal realization (and as the Final ~2.2-3.0s looping climax in 9:16 vertical videos).
+8. CLEAN ARABIC TTS, MODERN PAUSAL SUKOON (`الوقوف على سكون`) & 150 WPM DENSITY:
+   - Keep internal syllables vocalized for crisp pronunciation, BUT the final letter of every word right before a pause (`،`, `—`, `.`, `؟`, `…`) or scene end MUST carry Sukoon (`ْ`) or omit classical grammatical case vowels (e.g., `مِنَ المَكْسَبْ` NOT `مِنَ المَكْسَبِ`, `بِالأَرْقَامِ البَارِدَةْ` NOT `بِالأَرْقَامِ البَارِدَةِ`). Never recite spoken narration like an old textbook/newsreader.
+   - Spell out ALL numbers in Arabic words inside `narration` (`displayText`) AND `narration_tashkeel` (`spokenText`), while keeping crisp digits (`48`, `1513`, `75%`) on visual card fields (`statData`, `hookHeadline`, `kineticAccent`, `steps`, `comparisonData`).
    - Do NOT summarize or silently drop sections if the user supplied a full script/text — honor the full word target cleanly.
 """
 
@@ -891,7 +957,7 @@ def build_prompt(
     playbook_context: Optional[Dict[str, Any]] = None,
     content_memory: Optional[List[Dict[str, Any]]] = None,
     production_mode: str = "standard_30s",
-    seamless_loop: bool = False,
+    seamless_loop: Optional[bool] = None,
     tone_intensity: str = "",
     file_number: Optional[int] = None,
     cliffhanger_ref_file: Optional[int] = None,
@@ -903,7 +969,11 @@ def build_prompt(
         else ("youtube_long" if platform == "youtube" else "standard_30s")
     )
     is_loop_shock = resolved_mode == "loop_shock_15s" or (platform == "tiktok" and target_duration_sec <= 18)
-    is_seamless = bool(seamless_loop or is_loop_shock) and platform != "youtube"
+    # Seamless infinite loop is the mandatory default for ALL 9:16 vertical videos
+    is_seamless = (platform != "youtube") if seamless_loop is None else (bool(seamless_loop) and platform != "youtube")
+    if platform != "youtube" and seamless_loop is False:
+        # Preserve explicit override only if really requested; vertical still uses fast peak_quote ending instead of black outro
+        is_seamless = True if is_loop_shock else False
     resolved_tone = (
         tone_intensity
         if tone_intensity in ("sharp", "balanced")
@@ -928,10 +998,10 @@ def build_prompt(
 
     archetype_guide = (
         "Pair each scene's `template` (`hook`, `book_reveal`, `comparison`, `stat_timeline`, `cutout_story`, `peak_quote`, `practical`, `pause_dossier`) with an editorial `archetype`: "
-        "'hook-card' (Scene01 — must be <= 4.0s), 'book-card' (Scene02 book reveal), 'author-quote', 'SplitPhilosophyScene', "
+        "'hook-card' (Scene01 — crisp <= 3.5s), 'book-card' (Scene02 book reveal), 'author-quote', 'SplitPhilosophyScene', "
         "'RealityTensionScene', 'QuestionCardScene', 'twist-card', 'PracticalBlueprintScene', "
         "'real-world-card', and end the final scene with "
-        + ("'LoopTakeawayScene' (incomplete grammatical loop lead-in)." if is_seamless else "'signature-outro'.")
+        + ("'peak_quote' (with `template: \"peak_quote\"`, ~2.2-3.0s seamless grammatical bridge into Scene01 — NEVER 'signature-outro')." if not is_youtube else "'signature-outro'.")
         + " Include 'comparison', 'stat_timeline', or 'pause_dossier' alongside 'cutout_story', 'peak_quote', and 'practical' so consecutive scenes NEVER repeat the same `template`."
     )
 
@@ -945,12 +1015,14 @@ def build_prompt(
 
     if is_loop_shock:
         duration_guide = (
-            f"- LOOP-SHOCK 15s RAPID PACING: Strictly {total_words} Arabic words TOTAL (30-38 words max) split across {scene_count} brisk scenes (~{words_per_scene} words/scene, ~2.5-3.8 seconds per scene, ~12-15s total). Never hold Scene01 static! Include ONE sharp `pause_dossier` scene (Scene03)."
+            f"- LOOP-SHOCK 15s HIGH-TENSION PACING (~150 WPM): Strictly {total_words} Arabic words TOTAL (36-46 words) across {scene_count} rapid scenes (~{words_per_scene} words/scene, ~2.4-3.5s/scene, ~13-17s total). Never hold Scene01 static or stall for 5-6s! Include ONE crisp `pause_dossier` scene (Scene03), and end Final Scene with `template: \"peak_quote\"` (~2.2-3.0s)."
         )
     elif is_youtube:
         duration_guide = f"- Target narration budget: ~{total_words} Arabic words (~135 words/minute across {scene_count} scenes, ~{words_per_scene} words/scene)."
     else:
-        duration_guide = f"- Target narration budget: ~{total_words} Arabic words total across {scene_count} rapid scenes (~{words_per_scene} words/scene; keep Scene01 and EVERY scene <= 4.0 seconds for fast orienting response!)."
+        duration_guide = (
+            f"- STANDARD 30s HIGH-TENSION PACING (~150 WPM): Strictly {total_words} Arabic words TOTAL (58-74 words) across {scene_count} rapid scenes (~{words_per_scene} words/scene, ~2.5-3.9s/scene, ~22-29s total — NEVER slow 44s pacing or 5-6s scenes!). End Final Scene with `template: \"peak_quote\"` (~2.2-3.0s)."
+        )
 
     dangling_guard_note = (
         "\n- CLEAN CLAUSE BOUNDARIES (ZERO DANGLING WORDS): NEVER end an intermediate scene (`Scene01` .. penultimate scene) on a dangling conjunction/preposition (`\"لأن\"`, `\"لأنّ\"`, `\"و\"`, `\"ثم\"`, `\"لكن\"`, `\"أو\"`, `\"عندما\"`, `\"بينما\"`, `\"إذا\"`). Finish every intermediate scene cleanly on a complete phrase so TTS pauses never sound cut off!"
@@ -959,18 +1031,18 @@ def build_prompt(
     loop_bridge_block = ""
     if is_seamless:
         loop_bridge_block = """
-SEAMLESS INFINITE LOOP BRIDGE PROTOCOL (MANDATORY — WATCH TIME > 100%):
-- STRICTLY FORBIDDEN closing phrases anywhere in the script: "في النهاية", "الخلاصة", "تذكّر", "تذكر", "أخيراً", "ختاماً". NEVER conclude or moralize.
-- Scene01 MUST open MID-CONSEQUENCE (e.g., "...وهذه هي اللحظة التي يكتشف فيها المدير أنك تهديد يجب إقصاؤه." or "...هكذا تخسر هيبتك دون أن تشعر.") — ZERO greetings, ZERO "في كتاب...".
-- Final Scene MUST use `"archetype": "LoopTakeawayScene"` and end with an INCOMPLETE grammatical lead-in clause suspended right before Scene01's first word so that looping to frame 0 forms one continuous seamless Arabic sentence (example end -> start: "...وحين تستعرض ذكاءك أمام الجميع، فأنت تصنع بيدك" -> "...هكذا تخسر هيبتك دون أن تشعر.").
-- Because the spoken ending flows grammatically into Scene01, place the polarizing debate question inside `pinned_comment` and optionally visual `secondaryText` — NEVER break the spoken grammatical loop with a closed sentence or sign-off!"""
+SEAMLESS INFINITE LOOP BRIDGE PROTOCOL (MANDATORY FOR ALL 9:16 VERTICAL — WATCH TIME > 100%):
+- STRICTLY FORBIDDEN closing phrases anywhere in the script: "في النهاية", "الخلاصة", "تذكّر", "تذكر", "أخيراً", "ختاماً". NEVER use a black outro screen or Q&A voiceover card.
+- Scene01 MUST open MID-CONSEQUENCE with explosive tension (e.g., "...وهذه هي اللحظة التي يكتشف فيها المدير أنك تهديد يجب إقصاؤه." or "...هكذا تخسر هيبتك دون أن تشعر.") — ZERO greetings, ZERO "في كتاب...".
+- Final Scene MUST use `"template": "peak_quote"`, `"archetype": "peak_quote"`, ~2.2-3.0 seconds (~6-8 crisp words), a concrete human/editorial `visual_search_query_en` + cutout/backdrop asset, and end with an INCOMPLETE grammatical and rhythmic clause bridging directly into Scene01's very first word so Frame Last -> Frame 0 forms one continuous breathable sentence with ZERO dead-air pause (example end -> start: "...وحين تستعرض ذكاءك أمام الجميع، فأنت تصنع بيدك" -> "...هكذا تخسر هيبتك دون أن تشعر.").
+- Move the engagement trigger completely out of the audio into `publish_kit.pinned_comment`: write a hyper-specific real-world confession or Cunningham's Law debate question tied to the episode's exact behavior trap (NEVER a generic philosophical cliché)."""
 
     tone_block = ""
     if resolved_tone == "sharp":
         tone_block = f"""
 ELITE TRIBE POSITIONING & CUNNINGHAM'S LAW COMMENT-WAR (TONE: SHARP & PROVOCATIVE):
 - Reject safe generic "everyone" phrasing. Speak directly to an observant minority ("معظم الناس يظنون... لكن القلة التي تقرأ المشهد تعرف...", "الأغلبية تقع في هذا الفخ كل يوم...").
-- Trigger Cunningham's Law in `{("pinned_comment" if is_seamless else "Final Scene narration AND pinned_comment")}`: assert a daring, polarizing hypothesis or stark binary dilemma that forces commenters to defend their ego or argue the opposite view!"""
+- Trigger Cunningham's Law in `{("publish_kit.pinned_comment" if is_seamless else "Final Scene narration AND publish_kit.pinned_comment")}`: assert a daring, specific real-world confession prompt or provocative test that compels commenters to share a real situation or argue back!"""
 
     pause_bait_block = """
 INTENTIONAL VISUAL FRICTION (`pause_dossier` PAUSE-BAIT CARD):
@@ -1032,13 +1104,17 @@ NON-NEGOTIABLE DUAL-TRACK ARABIC & FULL TASHKEEL RULES:
    - Every scene MUST output BOTH `"narration"` AND `"narration_tashkeel"` containing the EXACT SAME Arabic words in the EXACT SAME order! NEVER insert `<break/>` tags, never omit words, never summarize, never reorder words between `"narration"` and `"narration_tashkeel"`.
 2. CLEAN ON-SCREEN CAPTIONS (`narration` & Visual Copy):
    - `"narration"`, `"title"`, `"cover_headline"`, `"cover_a_headline"`, `"cover_b_headline"`, `"publish_kit.*"`, `"caption"`, `"pinned_comment"`, and all card labels (`bookTitle`, `authorName`, `hookHeadline`, `quoteText`, `stampText`, `secondaryText`, `steps`, `chapterTitle`) MUST have ZERO diacritics/Tashkeel so on-screen Word-Pop captions and Arabic typography render razor-sharp.
-3. COMPLETE ARABIC DIACRITIZATION (`narration_tashkeel` — التشكيل الكامل):
-   - `"narration_tashkeel"` MUST carry **complete, accurate Arabic diacritics (التشكيل الكامل: فتحة، ضمة، كسرة، شدّة، سكون، تنوين)** on EVERY word — especially passive/active verbs (e.g., `يَسْهُلُ` not `يسهل`, `يُبْنَى` not `يبنى`), accurate case endings before pauses, and proper nouns (e.g., `نِيكُولُو مِكْيَافِيلِّي`, `بِنْجَامِين فْرَانْكْلِين`, `رُوبِرْت غْرِين`) — plus natural Arabic breathing punctuation (`،` `—` `…`) to guide human documentary delivery and cadence.
+3. MODERN DOCUMENTARY ARABIC DIACRITIZATION — MANDATORY PAUSAL SUKOON (`الوقوف على سكون`):
+   - Internal syllables inside `"narration_tashkeel"` MUST carry accurate Arabic diacritics (فتحة، ضمة، كسرة، شدّة) for crisp TTS pronunciation (passive/active verbs like `يَسْهُلُ`, `يُبْنَى`, and proper nouns like `نِيكُولُو مِكْيَافِيلِّي`), plus brief punchy phrasing (`،` `—` `…`) — NO slow long pauses.
+   - **MANDATORY PAUSAL SUKOON RULE**: The final letter of EVERY word immediately before any pause (`،`, `—`, `.`, `؟`, `…`) OR at the end of a scene MUST use Sukoon (`ْ`) or omit final grammatical case vowels (`tanween/damma/fatha/kasra`)!
+     * Generate `مِنَ المَكْسَبْ` NOT `مِنَ المَكْسَبِ`
+     * Generate `بِالأَرْقَامِ البَارِدَةْ` NOT `بِالأَرْقَامِ البَارِدَةِ`
+     * NEVER recite classical case endings at pauses like an old textbook or newsreader!
 4. SCENE ARCHITECTURE & REQUIRED FIELDS:
    - {archetype_guide}
    - Top-level book metadata (required when discussing any book or thinker):
      * `book_title_ar`, `book_title_en`, `author_ar`, `author_en`, `cover_search_query_en`.
-   - Every scene (Scene01..Final) MUST include unique concrete 2-5 word `"visual_search_query_en"` AND 1-2 `assets` (empty `[]` only on `signature-outro`):
+   - Every scene (Scene01..Final) MUST include unique concrete 2-6 word `"visual_search_query_en"` with clear close/medium portrait or subject framing (e.g., `"close up portrait dramatic lighting serious face"` instead of `"man black shirt office"`) AND 1-2 `assets` (`[]` ONLY if `youtube` `signature-outro`):
      `id` (kebab-case ASCII), `filename` (`<id>.png`), `prompt`, `type` (`"cutout"`), `motif` (`bust`, `watch`, `hourglass`, `compass`, `scale`, `book`, `chess`, `handshake`, `pen`, `brain`, `pillar`, `lantern`, `key`, `crown`, `scroll`, `ship`, `mirror`, `mountain`, `eye`, `heart`).
    - Clean Arabic visual card fields by archetype/template (CRITICAL OVERLAP RULE: keep `hookHeadline`, `secondaryText`, and `fieldNoteAction` ultra-concise 2-5 punchy keywords summarizing the idea — NEVER repeat verbatim `displayText`!):
      * `hook-card`: `hookHeadline` (3-6 words, Loss Aversion!), `stampText`, optional `strikeWord` or `hookKeyword`
@@ -1061,7 +1137,7 @@ NON-NEGOTIABLE DUAL-TRACK ARABIC & FULL TASHKEEL RULES:
      * `cover_text_a`: Punchy 3-5 word Loss-Aversion headline for Cover A (mirrored cleanly to `cover_a_headline` / `cover_headline`)
      * `cover_text_b`: Crisp 3-5 word Curiosity headline for Cover B alongside the real book cover (mirrored cleanly to `cover_b_headline`)
      * `caption`: Concise engaging Arabic post description + exactly 5 relevant Arabic hashtags (`#أثر ...`)
-     * `pinned_comment`: High-arousal debate question ready to pin immediately after posting
+     * `pinned_comment`: Hyper-specific real-world confession or Cunningham's Law debate trigger tied directly to this scenario (e.g., asking viewers to admit a real situation or challenge a bold claim — NEVER a generic cliché like "أيهما أقرب للواقع؟")
 
 OUTPUT STRICTLY VALID JSON MATCHING THIS SCHEMA (NO markdown fences, NO commentary):
 {{
@@ -1182,14 +1258,14 @@ SOURCE YOUTUBE SCRIPT SCENES:
 
 CAMPAIGN REQUIREMENTS FOR ALL 3 EXTRACTED SHORTS:
 1. Return JSON strictly matching `{{"shorts": [ <Short 1>, <Short 2>, <Short 3> ]}}` (exact length: 3 distinct Shorts).
-2. Each Short MUST follow the exact single-episode JSON schema (`theme`, `title`, `cover_headline`, `cover_a_headline`, `cover_b_headline`, `subtitle`, `book_title_ar`, `book_title_en`, `author_ar`, `author_en`, `cover_search_query_en`, `caption`, `pinned_comment`, `hashtags`, `publish_kit`, `coverPrompt`, `scenes`).
-3. Every Short targets `25-30 seconds`: **5 scenes (Scene01..Scene05)** and **65-72 Arabic narration words total** (~13 words/scene).
-4. Each Short MUST stand completely on its own:
-   - Scene01 (`template: "hook"`, `archetype: "hook-card"`, `sfxCue: "bass-boom"`): unique Loss-Aversion / Zeigarnik paradox hook (NO `"في كتاب..."` opening).
+2. Each Short MUST follow the exact single-episode JSON schema (`theme`, `title`, `cover_headline`, `cover_a_headline`, `cover_b_headline`, `subtitle`, `book_title_ar`, `book_title_en`, `author_ar`, `author_en`, `cover_search_query_en`, `caption`, `pinned_comment`, `hashtags`, `publish_kit`, `coverPrompt`, `scenes`) with `"seamless_loop": true`.
+3. Every Short targets `22-29 seconds` at urgent `150 WPM` documentary pace: **6-7 rapid scenes (Scene01..Scene06/07)** and **58-74 Arabic narration words total** (~9-11 words/scene, ~2.5-3.9s/scene — zero 5-6s sluggish scenes!).
+4. Each Short MUST stand completely on its own with a mandatory **Seamless Infinite Loop**:
+   - Scene01 (`template: "hook"`, `archetype: "hook-card"`, `sfxCue: "bass-boom"`): unique mid-consequence Loss-Aversion / Zeigarnik paradox hook (NO `"في كتاب..."` opening).
    - Scene02 (`template: "book_reveal"`, `archetype: "book-card"`): inherits authentic `book_title_ar`, `book_title_en`, `author_ar`, `author_en`.
-   - Scene03..04: rapid visual orienting response using varied non-consecutive templates (`cutout_story`, `comparison`, `stat_timeline`, `peak_quote`, `practical`), including a concrete second-person Self-Reference micro-scenario and unique 2-5 word `visual_search_query_en` across ALL 15 scenes of the 3 Shorts!
-   - Scene05 (`archetype: "signature-outro"`, `template: "practical"` or `"peak_quote"` non-repeating): ends in a sharp polarizing either/or debate question (`... أم ...؟`).
-5. DUAL-TRACK NARRATION: Output BOTH `"narration"` (ZERO diacritics, clean Word-Pop captions) and `"narration_tashkeel"` (EXACT same words in same order with complete, accurate Arabic diacritics التشكيل الكامل on every word — passive/active verbs like `يَسْهُلُ`, case endings before pauses, proper nouns like `نِيكُولُو مِكْيَافِيلِّي` — plus natural Arabic punctuation `،` `—` `…` for breathing cadence). Spell all narration numbers in Arabic words and generate a tailored `publish_kit` per Short.
+   - Scene03..Penultimate: rapid visual orienting response using varied non-consecutive templates (`cutout_story`, `comparison`, `stat_timeline`, `pause_dossier`, `practical`), including a concrete second-person Self-Reference micro-scenario and unique clearly framed 2-6 word `visual_search_query_en` (e.g. `"close up portrait dramatic lighting serious face"` — never `"man black shirt office"`) across ALL scenes!
+   - Final Scene (`template: "peak_quote"`, `archetype: "peak_quote"`, ~2.2-3.0s): MUST have concrete visual query + asset and end in an INCOMPLETE grammatical loop lead-in into Scene01's first word (NO `signature-outro`, NO black outro screen). Place the hyper-specific real-world confession/debate trigger inside `publish_kit.pinned_comment`!
+5. DUAL-TRACK NARRATION & PAUSAL SUKOON (`الوقوف على سكون`): Output BOTH `"narration"` (ZERO diacritics, clean Word-Pop captions) and `"narration_tashkeel"` (EXACT same words in same order with internal diacritics for clear verbs/nouns like `يَسْهُلُ` and `نِيكُولُو مِكْيَافِيلِّي`, **PLUS mandatory Sukoon `ْ` or omitted case vowels on the final letter of every word before a pause `، — . ؟ …` or scene end, e.g., `مِنَ المَكْسَبْ` NOT `مِنَ المَكْسَبِ`, `بِالأَرْقَامِ البَارِدَةْ` NOT `بِالأَرْقَامِ البَارِدَةِ`**). Spell all narration numbers in Arabic words and generate a tailored `publish_kit` per Short.
 
 OUTPUT STRICTLY VALID JSON `{{"shorts": [...]}}` WITH NO MARKDOWN FENCES OR COMMENTARY."""
 
@@ -1519,9 +1595,11 @@ def postprocess_director_output(
     raw_mode = str(production_mode or raw.get("production_mode") or "").strip()
     if raw_mode not in ("standard_30s", "loop_shock_15s", "youtube_long"):
         raw_mode = "youtube_long" if platform == "youtube" else ("loop_shock_15s" if target_duration_sec <= 18 else "standard_30s")
-    is_seamless = (bool(seamless_loop) if seamless_loop is not None else bool(raw.get("seamless_loop"))) or (raw_mode == "loop_shock_15s")
-    if platform == "youtube":
-        is_seamless = False
+    is_seamless = (
+        False
+        if platform == "youtube"
+        else (bool(seamless_loop) if seamless_loop is not None else (bool(raw["seamless_loop"]) if raw.get("seamless_loop") is not None else True))
+    )
     raw_tone = str(tone_intensity or raw.get("tone_intensity") or "").strip().lower()
     resolved_tone = raw_tone if raw_tone in ("sharp", "balanced") else ("sharp" if platform == "tiktok" else "balanced")
 
@@ -1574,7 +1652,10 @@ def postprocess_director_output(
         if missing_tags:
             caption = f"{caption}\n\n{' '.join(missing_tags)}".strip()
 
-    pinned_comment = clean_label(raw_pk.get("pinned_comment") or raw.get("pinned_comment")) or "أيهما برأيك أقرب للواقع؟ شاركنا رأيك في التعليقات."
+    pinned_comment = (
+        clean_label(raw_pk.get("pinned_comment") or raw.get("pinned_comment"))
+        or "بصراحة تامّة: ما الموقف الأخير الذي دفعتَ فيه ثمن سُكوتك أو طيبتك الزائدة رغم أن حدسك حذّرك منذ اللحظة الأولى؟"
+    )
 
     publish_kit: Dict[str, Any] = {
         "title": title,
@@ -1623,18 +1704,19 @@ def postprocess_director_output(
 
         archetype = str(sc.get("archetype") or "").strip()
         if archetype not in VALID_ARCHETYPES:
-            archetype = "hook-card" if is_first else ("LoopTakeawayScene" if (is_last and is_seamless) else ("signature-outro" if is_last else "SplitPhilosophyScene"))
+            archetype = "hook-card" if is_first else ("peak_quote" if (is_last and platform != "youtube") else ("signature-outro" if is_last else "SplitPhilosophyScene"))
         if is_first and archetype in ("signature-outro", "SignatureOutroScene", "book-card", "BookCardScene"):
             archetype = "hook-card"
         if is_last:
-            if is_seamless:
-                archetype = "LoopTakeawayScene"
-            elif archetype not in ("signature-outro", "SignatureOutroScene", "LoopTakeawayScene"):
+            if platform != "youtube":
+                # Never emit a blank slow Q&A signature-outro card on 9:16 vertical videos
+                archetype = "peak_quote"
+            elif archetype not in ("signature-outro", "SignatureOutroScene", "LoopTakeawayScene", "peak_quote"):
                 archetype = "signature-outro"
 
         emotion = str(sc.get("emotion") or "").strip().lower()
         if emotion not in VALID_EMOTIONS:
-            emotion = "hook" if is_first else ("takeaway" if is_last else "philosophy")
+            emotion = "hook" if is_first else ("loop" if (is_last and is_seamless) else ("takeaway" if is_last else "philosophy"))
 
         sfx_cue = str(sc.get("sfxCue") or "").strip()
         if sfx_cue not in VALID_SFX:
@@ -1644,7 +1726,7 @@ def postprocess_director_output(
 
         assets_out: List[Dict[str, Any]] = []
         primary_motif = "chess" if is_first else ("book" if "book" in archetype.lower() else "bust")
-        if archetype not in ("signature-outro", "SignatureOutroScene"):
+        if not (platform == "youtube" and archetype in ("signature-outro", "SignatureOutroScene")):
             raw_assets = sc.get("assets") if isinstance(sc.get("assets"), list) else []
             for a_idx, a in enumerate(raw_assets[:2]):
                 if not isinstance(a, dict):
@@ -1960,6 +2042,15 @@ def postprocess_director_output(
             if not scene_obj.get("stampText"):
                 scene_obj["stampText"] = "ملف سري • مصنّف"
 
+        if is_last and platform != "youtube":
+            # End 9:16 vertical videos cleanly on a rapid peak_quote visual without black outro screens
+            cand_tpl = "peak_quote"
+            if prelim_scenes and prelim_scenes[-1].get("template") == "peak_quote":
+                prev_prev = prelim_scenes[-2].get("template") if len(prelim_scenes) >= 2 else ""
+                prelim_scenes[-1]["template"] = "cutout_story" if prev_prev != "cutout_story" else "practical"
+            if not scene_obj.get("quoteText"):
+                scene_obj["quoteText"] = display_text
+
         if cand_tpl == prev_template:
             rotation = [
                 DEFAULT_TEMPLATE_BY_ARCHETYPE.get(archetype, ""),
@@ -1973,6 +2064,8 @@ def postprocess_director_output(
                 if not opt or opt == prev_template:
                     continue
                 if is_first and opt == "book_reveal":
+                    continue
+                if is_last and platform != "youtube" and opt != "peak_quote":
                     continue
                 if opt == "book_reveal" and archetype in ("signature-outro", "SignatureOutroScene"):
                     continue
@@ -2034,11 +2127,73 @@ def postprocess_director_output(
                 nxt_sc["_wordCount"] = len([t for t in nxt_sc["displayText"].split() if _is_word_token(t)])
                 cur_sc["highlightWords"] = pick_highlight_words(cur_sc["displayText"], cur_sc.get("highlightWords"))
                 nxt_sc["highlightWords"] = pick_highlight_words(nxt_sc["displayText"], nxt_sc.get("highlightWords"))
+    # Split any oversized vertical intermediate scene (> 12 words) to prevent sluggish 5-6s holds
+    prompt_ar_words_cnt = len([w for w in (user_prompt or "").split() if ARABIC_CHAR_RE.search(w)])
+    if platform != "youtube" and prompt_ar_words_cnt < 85:
+        max_vertical_scenes = 5 if raw_mode == "loop_shock_15s" else 8
+        split_scenes: List[Dict[str, Any]] = []
+        for idx_p, sc in enumerate(prelim_scenes):
+            d_words = [t for t in sc["displayText"].split() if _is_word_token(t)]
+            is_edge_scene = idx_p == 0 or idx_p == len(prelim_scenes) - 1
+            if (
+                not is_edge_scene
+                and len(d_words) > 12
+                and len(prelim_scenes) < max_vertical_scenes
+                and sc.get("template") not in ("comparison", "stat_timeline", "book_reveal", "pause_dossier")
+            ):
+                s_all = sc["spokenText"].split()
+                d_all = sc["displayText"].split()
+                # Only split when token streams align cleanly for half-split
+                s_words = [t for t in s_all if _is_word_token(t)]
+                if len(s_words) == len(d_words):
+                    mid = len(d_words) // 2
+                    d_left, d_right = " ".join(d_words[:mid]), " ".join(d_words[mid:])
+                    s_left, s_right = " ".join(s_words[:mid]), " ".join(s_words[mid:])
+                    ld, ls = enforce_word_parity(d_left, s_left)
+                    rd, rs = enforce_word_parity(d_right, s_right)
+                    sc["displayText"], sc["spokenText"] = ld, ls
+                    sc["narration"], sc["narration_tashkeel"] = ld, ls
+                    sc["_wordCount"] = len([t for t in ld.split() if _is_word_token(t)])
+                    sc["highlightWords"] = pick_highlight_words(ld, sc.get("highlightWords"))
+                    alt_tpl = "practical" if sc.get("template") != "practical" else "cutout_story"
+                    right_assets = []
+                    for a_i, orig_a in enumerate((sc.get("assets") or [])[:1]):
+                        if isinstance(orig_a, dict):
+                            ra_id = sanitize_asset_id(f"{orig_a.get('id') or 'asset'}-b", f"scene{idx_p + 1:02d}b-asset")
+                            right_assets.append({**orig_a, "id": ra_id, "filename": f"{ra_id}.png"})
+                    right_sc = {
+                        "id": sc["id"],
+                        "archetype": "RealityTensionScene" if alt_tpl == "cutout_story" else "PracticalBlueprintScene",
+                        "narration": rd,
+                        "narration_tashkeel": rs,
+                        "displayText": rd,
+                        "spokenText": rs,
+                        "emotion": sc.get("emotion") or "revelation",
+                        "sfxCue": "page-flip",
+                        "highlightWords": pick_highlight_words(rd, None),
+                        "assets": right_assets,
+                        "annotations": [],
+                        "template": alt_tpl,
+                        "visual_search_query_en": sanitize_visual_query(
+                            f"{author_en} portrait shadow" if author_en else "close up portrait dramatic lighting serious face",
+                            idx_p + 10,
+                            episode_queries,
+                        ),
+                        "_wordCount": len([t for t in rd.split() if _is_word_token(t)]),
+                    }
+                    split_scenes.extend([sc, right_sc])
+                    continue
+            split_scenes.append(sc)
+        if len(split_scenes) != len(prelim_scenes):
+            for re_i, item_sc in enumerate(split_scenes):
+                item_sc["id"] = f"Scene{re_i + 1:02d}"
+            prelim_scenes = split_scenes
+
     raw_words_total = sum(int(sc.get("_wordCount") or 1) for sc in prelim_scenes)
 
     # Guarantee at least one `peak_quote` scene for the Peak-End Rule on multi-scene scripts
-    if len(prelim_scenes) >= 5 and not any(s.get("template") == "peak_quote" for s in prelim_scenes):
-        for i in range(len(prelim_scenes) - 2, 0, -1):
+    if len(prelim_scenes) >= 4 and not any(s.get("template") == "peak_quote" for s in prelim_scenes):
+        for i in range(len(prelim_scenes) - 1, 0, -1):
             prev_t = prelim_scenes[i - 1].get("template")
             next_t = prelim_scenes[i + 1].get("template") if i + 1 < len(prelim_scenes) else ""
             if prev_t != "peak_quote" and next_t != "peak_quote" and prelim_scenes[i].get("template") not in ("comparison", "stat_timeline", "book_reveal", "pause_dossier"):
@@ -2046,11 +2201,16 @@ def postprocess_director_output(
                 prelim_scenes[i].setdefault("quoteText", prelim_scenes[i]["displayText"])
                 break
 
-    # Scale estimatedDurationSec proportionally to target_duration_sec
-    min_scene_sec = 2.0 if raw_mode == "loop_shock_15s" else 2.4
-    for sc in prelim_scenes:
+    # Scale estimatedDurationSec at urgent 150 WPM (2.5 wps + 0.065s cut tail) for 9:16 vertical
+    min_scene_sec = 2.0 if raw_mode == "loop_shock_15s" else 2.2
+    for idx_e, sc in enumerate(prelim_scenes):
         wc = sc.pop("_wordCount", 10)
-        est = max(min_scene_sec, (wc / max(1, raw_words_total)) * target_duration_sec)
+        if platform != "youtube":
+            est = max(min_scene_sec, wc / 2.5 + 0.065)
+            if idx_e == len(prelim_scenes) - 1 and sc.get("template") == "peak_quote":
+                est = min(3.0, max(2.2, est))
+        else:
+            est = max(2.8, (wc / max(1, raw_words_total)) * target_duration_sec)
         if sc.get("template") == "pause_dossier":
             est = min(3.2, max(2.3, est))
         sc["estimatedDurationSec"] = round(est, 2)
@@ -2324,7 +2484,7 @@ def plan_next_autopilot_episode(
         "platform": "tiktok",
         "production_mode": chosen_mode,
         "target_duration_sec": target_duration_sec,
-        "seamless_loop": use_loop,
+        "seamless_loop": True,
         "tone_intensity": "sharp",
         "theme": best_law["theme"] if best_law["theme"] in VALID_THEMES else "power",
         "source_episode_id": "",
@@ -2337,7 +2497,7 @@ def plan_next_autopilot_episode(
         "strategy_reason_ar": (
             f"تفعيل وضع صدمة 15 ثانية الدائري تلقائياً (دورية كل {shorts_since_loop + 1} مقاطع) لرفع معدل إعادة المشاهدة."
             if use_loop
-            else "اختيار قانون نفسي جديد غير مكرر ومتوافق مع دستور القناة."
+            else "اختيار قانون نفسي جديد مع حلقة لانهائية إلزامية وإيقاع 150 كلمة/دقيقة لتعظيم الإكمال."
         ),
         "channel_handle": handle,
     }
@@ -2398,7 +2558,7 @@ def run_analyst_jury(
 Evaluate the draft script package below using ALL 3 specialist personas in ONE strict JSON response:
 1. محلل الخوارزمية (Retention & Scroll-Stopper Analyst): evaluates Scene01 hook tension, scroll-stopping power, loop flow, and pacing.
 2. محلل السلوك والهوية (Behavioral & Comment-War Analyst): evaluates psychological tension, Loss Aversion, elite-tribe framing, and polarizing debate power.
-3. المدير البصري (Visual & Thumbnail Director): chooses the single stronger Cover variant ("A" or "B") between Cover A and Cover B, crafts/confirms the best Arabic title and short 3-5 word Scene01 hookHeadline, and upgrades any weak/abstract/cliché `visual_search_query_en` (especially ensuring Scene01 is a dramatic human face/portrait/classical statue/silhouette, NEVER empty buildings/objects/mountains).
+3. المدير البصري (Visual & Thumbnail Director): chooses the single stronger Cover variant ("A" or "B") between Cover A and Cover B, crafts/confirms the best Arabic title and short 3-5 word Scene01 hookHeadline, and upgrades any weak/abstract/vague clothing `visual_search_query_en` (e.g. replace vague "man black shirt office" with clear close-up/medium face framing like "close up portrait dramatic lighting serious face", and ensure Scene01 is a sharp face/portrait/classical bust/silhouette — NEVER empty buildings/walls).
 
 CANDIDATE PACKAGE:
 - Candidate Title: {json.dumps(meta.get("title"), ensure_ascii=False)}
@@ -2417,7 +2577,7 @@ OUTPUT STRICTLY VALID JSON matching this schema (NO markdown fences, NO Arabic d
   "winning_hook_reason": "مبرر موجز لاختيار القرار (جملة أو جملتان)",
   "confidence_score": 92,
   "scene_query_upgrades": [
-    {{"id": "Scene01", "visual_search_query_en": "dramatic dark portrait man shadow"}}
+    {{"id": "Scene01", "visual_search_query_en": "close up portrait dramatic lighting serious face"}}
   ],
   "panel_notes_ar": {{
     "algorithm_analyst": "ملاحظة محلل الخوارزمية (جملة موجزة)",
@@ -2547,14 +2707,25 @@ def auto_tashkeel_scenes(
             needs_upgrade.append({"id": str(sc.get("id") or ""), "narration": clean_src})
 
     if not needs_upgrade or not api_key.strip():
+        # Still guarantee modern pausal sukoon (الوقوف على سكون) across all existing scenes
+        for sc in scenes:
+            if isinstance(sc, dict):
+                d_txt = str(sc.get("narration") or sc.get("displayText") or "").strip()
+                s_txt = str(sc.get("narration_tashkeel") or sc.get("spokenText") or d_txt).strip()
+                if d_txt or s_txt:
+                    d_out, s_out = enforce_word_parity(d_txt, s_txt)
+                    sc["narration"] = d_out
+                    sc["displayText"] = d_out
+                    sc["narration_tashkeel"] = s_out
+                    sc["spokenText"] = s_out
         return
 
-    prompt = f"""أنت مدقّق لغوي ومشكّل نصوص عربية محترف لإذاعة وثائقية فصيحة.
-المطلوب: أعد كتابة كل جملة بالتشكيل الكامل الدقيق (التشكيل الكامل: فتحة، ضمة، كسرة، شدّة، سكون، تنوين) على جميع الكلمات:
-- اضبط الأفعال المبنية للمعلوم والمجهول بدقة (مثل: يَسْهُلُ، يُبْنَى، يُدْمَرُ، تَخْسَرُ).
-- اضبط أواخر الكلمات والإعراب قبل الوقفات بدقة فصيحة.
+    prompt = f"""أنت مدقّق لغوي ومشكّل نصوص عربية محترف لإذاعة وثائقية سريعة وحادّة.
+المطلوب: أعد كتابة كل جملة بتشكيل واضح داخلياً مع الالتزام الصارم بقاعدة الوقوف على سكون:
+- اضبط الحروف الداخلية للأفعال المبنية للمعلوم والمجهول بدقة (مثل: يَسْهُلُ، يُبْنَى، يُدْمَرُ، تَخْسَرُ).
 - اضبط أسماء الأعلام الأجنبية والتاريخية صوتياً بدقة (مثل: نِيكُولُو مِكْيَافِيلِّي، بِنْجَامِين فْرَانْكْلِين، رُوبِرْت غْرِين).
-- أضف علامات الترقيم والتنفس الطبيعية (، — …) لتوجيه نبرة القراءة الوثائقية الهادئة.
+- قاعدة الوقوف على سكون (إلزامية): الحرف الأخير من كل كلمة تسبق وقفاً (، — . ؟ …) أو في نهاية المشهد يجب أن ينتهي بسكون (ْ) أو بلا حركة إعراب (مثال: «مِنَ المَكْسَبْ» وليس «مِنَ المَكْسَبِ»، «بِالأَرْقَامِ البَارِدَةْ» وليس «بِالأَرْقَامِ البَارِدَةِ») حتى يخرج الصوت وثائقياً عصرياً لا كأخبار تقليدية!
+- أضف علامات الترقيم والتنفس المقتضبة فقط (، — …) دون إبطاء الإيقاع.
 - ممنوع منعاً باتاً تغيير أي كلمة أو إضافتها أو حذفها أو تغيير ترتيب الكلمات!
 
 INPUT:
@@ -2643,11 +2814,14 @@ def extract_shorts_from_episode(parent_ep: Dict[str, Any], api_key: str) -> Dict
             user_prompt=str(short_raw.get("title") or parent_ep.get("user_prompt") or "مقطع قصير"),
             preferred_theme=inherited_theme,
             used_queries=shared_queries,
+            production_mode="standard_30s",
+            seamless_loop=True,
             channel_handle=channel_handle,
         )
         auto_tashkeel_scenes(meta["script_json"]["scenes"], api_key)
         meta["script_json"]["voice"] = voice_cfg["edge_tts_voice"]
         meta["script_json"]["voice_config"] = voice_cfg
+        meta["script_json"]["seamless_loop"] = True
         if book_cover_path:
             meta["script_json"]["bookCoverPath"] = book_cover_path
 
@@ -2660,6 +2834,8 @@ def extract_shorts_from_episode(parent_ep: Dict[str, Any], api_key: str) -> Dict
                 "slug": short_slug,
                 "platform": "tiktok",
                 "theme": inherited_theme,
+                "production_mode": "standard_30s",
+                "seamless_loop": True,
                 "target_duration_sec": 28,
                 "user_prompt": short_prompt,
                 "status": "script_ready",
@@ -2748,9 +2924,27 @@ def sync_existing_episode(ep: Dict[str, Any], out_script_path: Path, out_meta_pa
     resolved_theme = raw_theme if raw_theme in VALID_THEMES else "power"
     script_json["theme"] = resolved_theme
 
-    # Preserve Upgrade 4 growth engine flags cleanly
+    # Enforce Upgrade 8 mandatory seamless loop & zero dead-air peak_quote closing for all 9:16
     prod_mode = str(ep.get("production_mode") or script_json.get("production_mode") or ("youtube_long" if platform == "youtube" else ("loop_shock_15s" if duration <= 18 else "standard_30s"))).strip()
-    is_seamless = bool(ep.get("seamless_loop") or script_json.get("seamless_loop") or prod_mode == "loop_shock_15s") and platform != "youtube"
+    is_seamless = (platform != "youtube") if (ep.get("seamless_loop") is None and script_json.get("seamless_loop") is None) else (bool(ep.get("seamless_loop") if ep.get("seamless_loop") is not None else script_json.get("seamless_loop")) and platform != "youtube")
+    if platform != "youtube" and script_json.get("scenes"):
+        is_seamless = True
+        last_sc = script_json["scenes"][-1]
+        if isinstance(last_sc, dict) and str(last_sc.get("archetype") or "").lower() in ("signature-outro", "signatureoutroscene"):
+            last_sc["archetype"] = "peak_quote"
+            last_sc["template"] = "peak_quote"
+            last_sc.setdefault("quoteText", clean_label(last_sc.get("displayText") or last_sc.get("narration") or title))
+    # Apply pausal sukoon + 1:1 parity safely across synced scenes
+    for sc in script_json.get("scenes") or []:
+        if isinstance(sc, dict):
+            d_txt = str(sc.get("narration") or sc.get("displayText") or "").strip()
+            s_txt = str(sc.get("narration_tashkeel") or sc.get("spokenText") or d_txt).strip()
+            if d_txt or s_txt:
+                d_out, s_out = enforce_word_parity(d_txt, s_txt)
+                sc["narration"] = d_out
+                sc["displayText"] = d_out
+                sc["narration_tashkeel"] = s_out
+                sc["spokenText"] = s_out
     tone_val = str(ep.get("tone_intensity") or script_json.get("tone_intensity") or ("sharp" if platform == "tiktok" else "balanced")).strip()
     script_json["production_mode"] = prod_mode
     script_json["seamless_loop"] = is_seamless
@@ -2914,7 +3108,7 @@ def write_remotion_props(
         "coverHeadlineB": script.get("cover_b_headline") or script.get("subtitle") or script.get("coverHeadline") or script.get("title") or "",
         "bookCoverPath": script.get("bookCoverPath") or "",
         "production_mode": script.get("production_mode") or ("youtube_long" if script.get("platform") == "youtube" else "standard_30s"),
-        "seamless_loop": bool(script.get("seamless_loop") or script.get("production_mode") == "loop_shock_15s"),
+        "seamless_loop": False if script.get("platform") == "youtube" else (True if script.get("seamless_loop") is None else bool(script.get("seamless_loop"))),
         **({"file_number": int(script["file_number"])} if script.get("file_number") else {}),
         "script": script,
         "timings": timings,
@@ -2991,7 +3185,7 @@ def main() -> None:
     slug = args.slug.strip()
     preferred_theme = ""
     production_mode = "youtube_long" if platform == "youtube" else ("loop_shock_15s" if duration <= 18 else "standard_30s")
-    seamless_loop = production_mode == "loop_shock_15s"
+    seamless_loop = platform != "youtube"
     tone_intensity = "sharp" if platform == "tiktok" else "balanced"
     file_number: Optional[int] = None
     cliffhanger_ref_file: Optional[int] = None
@@ -3023,7 +3217,8 @@ def main() -> None:
             production_mode = "youtube_long" if platform == "youtube" else ("loop_shock_15s" if duration <= 18 else "standard_30s")
         if production_mode == "loop_shock_15s" and platform == "tiktok":
             duration = min(duration, 15) if duration > 18 else max(12, duration)
-        seamless_loop = bool(ep.get("seamless_loop") or sj.get("seamless_loop") or production_mode == "loop_shock_15s") and platform != "youtube"
+        explicit_loop = ep.get("seamless_loop") if ep.get("seamless_loop") is not None else sj.get("seamless_loop")
+        seamless_loop = (platform != "youtube") if explicit_loop is None else (bool(explicit_loop) and platform != "youtube")
         raw_tone = str(ep.get("tone_intensity") or sj.get("tone_intensity") or "").strip().lower()
         tone_intensity = raw_tone if raw_tone in ("sharp", "balanced") else ("sharp" if platform == "tiktok" else "balanced")
 

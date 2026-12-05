@@ -2,14 +2,14 @@
 """
 Athar Studio Human Documentary Voice Engine:
 - Reads dual-track Arabic script (`narration_tashkeel` / `spokenText` for TTS, `narration` / `displayText` for captions)
+- Enforces modern documentary pausal sukoon (`الوقوف على سكون`) before pauses and scene endings
 - Tiered Human-Grade TTS with automatic best-available fallback:
-    Tier 1: ElevenLabs (`ELEVENLABS_API_KEY`, `eleven_multilingual_v2`, deep documentary voice settings)
-    Tier 2: Gemini Native Audio TTS (`GEMINI_API_KEY`, `gemini-2.5-flash-preview-tts`, voice `Charon`, Arabic documentary prompt)
-    Tier 3: Tuned Documentary Edge TTS (`ar-SA-HamedNeural`, `rate="-7%"`, `pitch="-4Hz"`, natural micro-pauses)
-- Broadcast FFmpeg Studio Mastering Chain per scene (before duration measurement) with safe raw fallback
-- Conservative `-52dB` silence edge detection preserving 180-220ms natural tail buffer on every scene
-  + 120ms smooth fade-out at end of final scene (unless seamless_loop) + `+180ms` Remotion duration buffer
-- Word-level alignment via faster-whisper (with Edge WordBoundary / bare-Arabic proportional fallback)
+    Tier 1: ElevenLabs (`ELEVENLABS_API_KEY`, `eleven_multilingual_v2`, high-tension documentary urgency)
+    Tier 2: Gemini Native Audio TTS (`GEMINI_API_KEY`, `gemini-2.5-flash-preview-tts`, voice `Charon`, high-tension Arabic directive)
+    Tier 3: Tuned Documentary Edge TTS (`ar-SA-HamedNeural`, `rate="+14%"`, `pitch="-2Hz"`, snappy micro-pauses)
+- Automatic WPM Guardrail (`< 138 WPM` -> FFmpeg pitch-preserving `atempo` clamped to `1.08..1.24` targeting ~152 WPM)
+- Broadcast FFmpeg Studio Mastering Chain with `silenceremove` leading cut + `65ms` safety decay tail in 9:16
+- Word-level alignment via faster-whisper (with tempo-adjusted Edge WordBoundary / bare-Arabic proportional fallback)
 """
 
 import os
@@ -48,15 +48,24 @@ DEFAULT_ELEVENLABS_VOICE_ID = "pNInz6obpgDQGcFmaJgB"  # Adam — deep documentar
 FALLBACK_ELEVENLABS_VOICE_ID = "onwK4e9ZLuTAKqWW03F9"  # Daniel — deep calm male
 DEFAULT_GEMINI_TTS_VOICE = "Charon"
 DEFAULT_EDGE_VOICE = "ar-SA-HamedNeural"
-DEFAULT_EDGE_RATE = "-7%"
-DEFAULT_EDGE_PITCH = "-4Hz"
+DEFAULT_EDGE_RATE = "+14%"
+DEFAULT_EDGE_PITCH = "-2Hz"
 
 GEMINI_DOC_PERFORMANCE_PROMPT = (
-    "اقرأ بصوت وثائقي رجالي عميق، هادئ، واثق، بإيقاع متزن غير مستعجل، "
-    "مع نبرة جادة ووقفات نفس طبيعية خفيفة بدون مبالغة تمثيلية"
+    "اقرأ بصوت وثائقي رجالي عميق، حاد، سريع الإيقاع، مشوّق وواثق كأنك تكشف سراً نفسياً خطيراً للمشاهد في وقت ضيق. "
+    "لا تبطئ أبداً، لا تتصنّع نبرة نشرة أخبار قديمة، وركّز الضغط الصوتي على الكلمات الصادمة."
 )
 
-INTERMEDIATE_TAIL_BUFFER_MS = 200  # 180-220ms natural tail buffer after detected speech end
+VERTICAL_SAFETY_TAIL_MS = 65  # 65ms safety decay tail & tight 50-70ms inter-scene pacing for 9:16
+VERTICAL_INTER_CLAUSE_TAIL_MS = 35
+VERTICAL_PAUSE_COMMA_MS = 45
+VERTICAL_PAUSE_ELLIPSIS_MS = 60
+MIN_VERTICAL_WPM = 138.0
+TARGET_VERTICAL_WPM = 152.0
+ATEMPO_MIN = 1.08
+ATEMPO_MAX = 1.24
+
+INTERMEDIATE_TAIL_BUFFER_MS = 180  # Natural tail buffer for 16:9 YouTube
 FINAL_TAIL_BUFFER_MS = 200
 FINAL_FADE_OUT_MS = 120
 COMPOSITION_TAIL_BUFFER_MS = 180
@@ -209,6 +218,52 @@ def sanitize_arabic_for_tts(text: str, preserve_ssml_breaks: bool = False) -> st
     return re.sub(r"\s+", " ", " ".join(deduped)).strip()
 
 
+PAUSE_PUNCT_RE = re.compile(r"[،,.:؛!؟?…—–]+$")
+PAUSE_MARKER_START_RE = re.compile(r"^[—–…،,.:؛!؟?]+$")
+
+
+def _apply_pausal_sukoon_to_word(word_core: str) -> str:
+    if not word_core:
+        return word_core
+    if re.search(r"\u0629\u064B$", word_core):
+        return re.sub(r"\u064B$", "\u0652", word_core)
+    if re.search(r"(?:\u0651[\u064E\u064F\u0650\u064C\u064D]+|[\u064E\u064F\u0650\u064C\u064D]+\u0651)$", word_core):
+        return re.sub(r"(?:\u0651[\u064E\u064F\u0650\u064C\u064D]+|[\u064E\u064F\u0650\u064C\u064D]+\u0651)$", "\u0651", word_core)
+    if re.search(r"([\u0648\u064A])[\u064E\u064F\u0650\u064C\u064D]+$", word_core):
+        return re.sub(r"([\u0648\u064A])[\u064E\u064F\u0650\u064C\u064D]+$", r"\1", word_core)
+    return re.sub(r"([^\u0627\u0649\u0648\u064A\s])[\u064E\u064F\u0650\u064C\u064D]+$", r"\1\u0652", word_core)
+
+
+def enforce_pausal_sukoon(text: str) -> str:
+    """
+    Modern Arabic documentary delivery (الوقوف على سكون):
+    Keeps internal vocalization crisp while applying Sukoon (`ْ`) or dropping
+    trailing grammatical case vowels on words before pauses or at scene end.
+    """
+    tokens = (text or "").split()
+    if not tokens:
+        return ""
+    word_indices = [i for i, t in enumerate(tokens) if is_word_token(t)]
+    if not word_indices:
+        return text
+    last_word_idx = word_indices[-1]
+    out: List[str] = []
+    for i, tok in enumerate(tokens):
+        if not is_word_token(tok):
+            out.append(tok)
+            continue
+        next_tok = tokens[i + 1] if i + 1 < len(tokens) else ""
+        has_pause_punct = bool(PAUSE_PUNCT_RE.search(tok))
+        followed_by_pause_marker = bool(next_tok and PAUSE_MARKER_START_RE.match(next_tok))
+        if i == last_word_idx or has_pause_punct or followed_by_pause_marker:
+            m = re.match(r"^(.*?)([،,.:؛!؟?…—–\"'«»()]*)$", tok)
+            if m:
+                core, trail = m.group(1), m.group(2)
+                tok = f"{_apply_pausal_sukoon_to_word(core)}{trail}"
+        out.append(tok)
+    return " ".join(out)
+
+
 def bare_char_weight(token: str) -> int:
     bare = TASHKEEL_RE.sub("", token or "")
     bare = PUNCT_STRIP_RE.sub("", bare).strip()
@@ -275,18 +330,44 @@ def convert_audio_to_pcm_wav(ffmpeg_bin: str, src_path: str, out_wav: str, sampl
     )
 
 
+def measure_speech_bounds_samples(audio: np.ndarray, sr: int) -> Tuple[int, int]:
+    """
+    Measures active speech onset and offset (excluding leading & trailing dead silence)
+    using a -42dB RMS energy gate while protecting soft trailing Arabic consonants.
+    """
+    n = len(audio)
+    if n == 0:
+        return 0, 0
+    peak = float(np.max(np.abs(audio)))
+    if peak < 1e-5:
+        return 0, n
+
+    win = max(1, int(sr * 0.010))
+    hop = max(1, win // 2)
+    thresh = max(peak * 0.0065, 0.0020)
+
+    active_starts: List[int] = []
+    for start in range(0, n, hop):
+        end = min(n, start + win)
+        rms = float(np.sqrt(np.mean(audio[start:end] ** 2)))
+        if rms >= thresh:
+            active_starts.append(start)
+
+    if not active_starts:
+        return 0, n
+    return active_starts[0], min(n, active_starts[-1] + win)
+
+
 def trim_and_pad_scene_audio(
     audio: np.ndarray,
     sr: int,
-    lead_keep_ms: int = 35,
-    tail_buffer_ms: int = INTERMEDIATE_TAIL_BUFFER_MS,
+    lead_keep_ms: int = 25,
+    tail_buffer_ms: int = VERTICAL_SAFETY_TAIL_MS,
 ) -> np.ndarray:
     """
-    Audited conservative edge trimming:
-    - Uses `-52dB` threshold (`max(peak * 0.006, 0.0020)`) so soft trailing Arabic consonants
-      (like final 'ك', 'ت', 'س', 'ه') and natural exhale breaths are NEVER clipped.
-    - Guarantees `tail_buffer_ms` (180-220ms) natural room/decay buffer after speech end.
-    - Never compresses internal human breath pauses.
+    Precision edge trimming preserving soft trailing Arabic consonants while capping dead air:
+    - Detects speech onset/offset via -42dB RMS gate.
+    - Guarantees `tail_buffer_ms` (65ms safety decay tail on 9:16; 180-200ms on 16:9 YouTube).
     """
     if len(audio) == 0:
         return np.zeros(max(1, int(sr * (tail_buffer_ms / 1000.0))), dtype=np.float32)
@@ -295,25 +376,9 @@ def trim_and_pad_scene_audio(
     if peak < 1e-5:
         return audio
 
-    win = max(1, int(sr * 0.010))
-    hop = max(1, win // 2)
-    thresh = max(peak * 0.006, 0.0020)
-
-    active_starts: List[int] = []
-    for start in range(0, len(audio), hop):
-        end = min(len(audio), start + win)
-        rms = float(np.sqrt(np.mean(audio[start:end] ** 2)))
-        if rms >= thresh:
-            active_starts.append(start)
-
-    if not active_starts:
-        return audio
-
+    speech_start, speech_end = measure_speech_bounds_samples(audio, sr)
     pre_roll = int(round(sr * (max(6, lead_keep_ms) / 1000.0)))
-    tail_pad = int(round(sr * (max(80, tail_buffer_ms) / 1000.0)))
-
-    speech_start = active_starts[0]
-    speech_end = min(len(audio), active_starts[-1] + win)
+    tail_pad = int(round(sr * (max(20, tail_buffer_ms) / 1000.0)))
 
     trim_start = max(0, speech_start - pre_roll)
     desired_end = speech_end + tail_pad
@@ -324,11 +389,11 @@ def trim_and_pad_scene_audio(
         pad_len = desired_end - len(audio)
         out = np.concatenate([audio[trim_start:], np.zeros(pad_len, dtype=np.float32)])
 
-    # Ultra-gentle 6ms fade-in & 12ms splice safety fade-out at edge of trailing buffer
-    fade_in = min(len(out), int(sr * 0.006))
+    # Ultra-gentle 5ms fade-in & 10ms splice safety fade-out at edge of trailing decay tail
+    fade_in = min(len(out), int(sr * 0.005))
     if fade_in > 1:
         out[:fade_in] *= np.linspace(0.0, 1.0, fade_in, dtype=np.float32)
-    fade_out = min(len(out), int(sr * 0.012))
+    fade_out = min(len(out), int(sr * 0.010))
     if fade_out > 1:
         out[-fade_out:] *= np.linspace(1.0, 0.0, fade_out, dtype=np.float32)
 
@@ -343,13 +408,18 @@ def master_scene_with_ffmpeg(
     is_first: bool,
     is_last: bool,
     is_seamless_loop: bool,
-) -> int:
+    is_youtube: bool = False,
+    word_count: int = 0,
+    scene_id: str = "",
+) -> Tuple[int, int, float]:
     """
-    1. Preserves conservative speech edges + 200ms natural tail buffer before mastering.
-    2. Applies Broadcast Documentary Studio Mastering Chain (`STUDIO_MASTERING_CHAIN`),
-       plus smooth 120ms fade-out at the end of the final scene (unless seamless_loop).
-    3. Safely falls back to un-mastered trimmed WAV if FFmpeg mastering ever errors.
-    4. Returns actual mastered duration in milliseconds.
+    1. Measures raw active speech duration (excluding leading/trailing silence) and WPM.
+    2. For vertical 9:16 scenes slower than 138 WPM, applies FFmpeg pitch-preserving
+       `atempo` (clamped 1.08..1.24) targeting ~152 WPM.
+    3. Trims leading silence via `silenceremove=start_periods=1:start_threshold=-42dB:start_silence=0.02`
+       and trims trailing dead silence while strictly preserving a `65ms` safety decay tail in 9:16.
+    4. Applies Broadcast Documentary Studio Mastering Chain (`STUDIO_MASTERING_CHAIN`).
+    Returns `(mastered_duration_ms, trimmed_lead_ms, atempo_factor)`.
     """
     audio, sr = read_wav_float32(raw_scene_wav)
     if sr != 44100:
@@ -357,22 +427,43 @@ def master_scene_with_ffmpeg(
         convert_audio_to_pcm_wav(ffmpeg_bin, raw_scene_wav, resampled_tmp, sample_rate=44100)
         audio, sr = read_wav_float32(resampled_tmp)
 
-    lead_keep = 6 if (is_seamless_loop and is_first) else 35
-    tail_buf = 85 if (is_seamless_loop and is_last) else (
-        FINAL_TAIL_BUFFER_MS if is_last else INTERMEDIATE_TAIL_BUFFER_MS
+    speech_start_smp, speech_end_smp = measure_speech_bounds_samples(audio, sr)
+    speech_sec = max(0.20, (speech_end_smp - speech_start_smp) / float(sr))
+    raw_wpm = (word_count / speech_sec) * 60.0 if word_count > 0 else TARGET_VERTICAL_WPM
+
+    atempo_factor = 1.0
+    if not is_youtube and word_count >= 2 and speech_sec >= 0.30 and raw_wpm < MIN_VERTICAL_WPM:
+        raw_factor = TARGET_VERTICAL_WPM / max(1.0, raw_wpm)
+        atempo_factor = round(max(ATEMPO_MIN, min(ATEMPO_MAX, raw_factor)), 3)
+
+    target_tail_ms = (
+        VERTICAL_SAFETY_TAIL_MS
+        if not is_youtube
+        else (FINAL_TAIL_BUFFER_MS if is_last else INTERMEDIATE_TAIL_BUFFER_MS)
     )
-    prepared = trim_and_pad_scene_audio(audio, sr, lead_keep_ms=lead_keep, tail_buffer_ms=tail_buf)
+    pre_atempo_tail_ms = int(round(target_tail_ms * atempo_factor))
+    lead_keep = 35 if is_youtube else 24
+
+    speech_start_ms = int(round((speech_start_smp / float(sr)) * 1000))
+    trim_lead_ms = max(0, speech_start_ms - 20)
+
+    prepared = trim_and_pad_scene_audio(audio, sr, lead_keep_ms=lead_keep, tail_buffer_ms=pre_atempo_tail_ms)
     prepared_wav = raw_scene_wav + ".prep.wav"
     write_wav_float32(prepared_wav, prepared, sr)
     prep_dur_sec = max(0.15, len(prepared) / float(sr))
+    expected_post_sec = max(0.15, prep_dur_sec / atempo_factor)
 
-    af_chain = STUDIO_MASTERING_CHAIN
+    chain_parts = ["silenceremove=start_periods=1:start_threshold=-42dB:start_silence=0.02"]
+    if atempo_factor > 1.0:
+        chain_parts.append(f"atempo={atempo_factor:.3f}")
+    chain_parts.append(STUDIO_MASTERING_CHAIN)
     if is_last and not is_seamless_loop:
         fade_sec = FINAL_FADE_OUT_MS / 1000.0
-        fade_start = max(0.05, prep_dur_sec - fade_sec)
-        af_chain = f"{af_chain},afade=t=out:st={fade_start:.3f}:d={fade_sec:.3f}"
+        fade_start = max(0.05, expected_post_sec - fade_sec)
+        chain_parts.append(f"afade=t=out:st={fade_start:.3f}:d={fade_sec:.3f}")
+    af_chain = ",".join(chain_parts)
 
-    try:
+    def _run_master(af_str: str) -> int:
         run_cmd(
             [
                 ffmpeg_bin,
@@ -380,7 +471,7 @@ def master_scene_with_ffmpeg(
                 "-i",
                 prepared_wav,
                 "-af",
-                af_chain,
+                af_str,
                 "-ac",
                 "1",
                 "-ar",
@@ -390,14 +481,33 @@ def master_scene_with_ffmpeg(
                 mastered_scene_wav,
             ]
         )
+        return probe_duration_ms(ffprobe_bin, mastered_scene_wav)
+
+    try:
+        mastered_dur_ms = _run_master(af_chain)
+        if mastered_dur_ms < 150 and prep_dur_sec > 0.35:
+            raise RuntimeError(f"silenceremove collapsed duration to {mastered_dur_ms}ms")
     except Exception as exc:
         print(
-            f"[voice-master] Warning: FFmpeg mastering failed ({exc}); falling back safely to raw audio.",
+            f"[voice-master] Warning ({scene_id}): FFmpeg chain fallback without silenceremove ({exc})",
             flush=True,
         )
-        shutil.copyfile(prepared_wav, mastered_scene_wav)
+        try:
+            fallback_parts = ([f"atempo={atempo_factor:.3f}"] if atempo_factor > 1.0 else []) + [STUDIO_MASTERING_CHAIN]
+            mastered_dur_ms = _run_master(",".join(fallback_parts))
+        except Exception:
+            shutil.copyfile(prepared_wav, mastered_scene_wav)
+            mastered_dur_ms = probe_duration_ms(ffprobe_bin, mastered_scene_wav)
+            atempo_factor = 1.0
 
-    return probe_duration_ms(ffprobe_bin, mastered_scene_wav)
+    final_speech_sec = max(0.20, (mastered_dur_ms - target_tail_ms) / 1000.0)
+    final_wpm = (word_count / final_speech_sec) * 60.0 if word_count > 0 else TARGET_VERTICAL_WPM
+    if scene_id:
+        print(
+            f"[voice-pace] {scene_id}: {word_count}w | raw={raw_wpm:.1f} WPM ({speech_sec:.2f}s) | atempo={atempo_factor:.3f} -> final={final_wpm:.1f} WPM ({mastered_dur_ms}ms)",
+            flush=True,
+        )
+    return mastered_dur_ms, trim_lead_ms, atempo_factor
 
 
 def fetch_studio_voice_settings_from_supabase() -> Dict[str, Any]:
@@ -458,6 +568,13 @@ def resolve_voice_runtime_config(script: Dict[str, Any], args: argparse.Namespac
         or os.environ.get("EDGE_TTS_VOICE", "").strip()
         or DEFAULT_EDGE_VOICE
     )
+    raw_script_rate = str(script.get("voiceRate") or "").strip()
+    is_youtube = str(script.get("platform") or "").strip().lower() == "youtube"
+    if not is_youtube and raw_script_rate in ("-7%", "-5%", "+0%", "0%"):
+        raw_script_rate = ""
+    raw_script_pitch = str(script.get("voicePitch") or "").strip()
+    if not is_youtube and raw_script_pitch == "-4Hz":
+        raw_script_pitch = ""
     return {
         "preferred_engine": pref,
         "elevenlabs_api_key": os.environ.get("ELEVENLABS_API_KEY", "").strip(),
@@ -465,8 +582,8 @@ def resolve_voice_runtime_config(script: Dict[str, Any], args: argparse.Namespac
         "gemini_api_key": os.environ.get("GEMINI_API_KEY", "").strip(),
         "gemini_tts_voice": gem_voice,
         "edge_tts_voice": edge_voice,
-        "edge_rate": str(args.rate or script.get("voiceRate") or DEFAULT_EDGE_RATE).strip(),
-        "edge_pitch": str(args.pitch or script.get("voicePitch") or DEFAULT_EDGE_PITCH).strip(),
+        "edge_rate": str(args.rate or raw_script_rate or DEFAULT_EDGE_RATE).strip(),
+        "edge_pitch": str(args.pitch or raw_script_pitch or DEFAULT_EDGE_PITCH).strip(),
     }
 
 
@@ -519,9 +636,9 @@ def synthesize_elevenlabs_scene(
             "text": text,
             "model_id": "eleven_multilingual_v2",
             "voice_settings": {
-                "stability": 0.45,
-                "similarity_boost": 0.78,
-                "style": 0.35,
+                "stability": 0.36,
+                "similarity_boost": 0.80,
+                "style": 0.45,
                 "use_speaker_boost": True,
             },
         }
@@ -696,11 +813,14 @@ def synthesize_gemini_scene(
     raise last_err or RuntimeError("Gemini Native Audio TTS synthesis failed")
 
 
-def _prepare_edge_clauses(tashkeel_text: str, is_seamless_tail_clause: bool = False) -> List[Dict[str, Any]]:
+def _prepare_edge_clauses(
+    tashkeel_text: str,
+    is_seamless_tail_clause: bool = False,
+    is_youtube: bool = False,
+) -> List[Dict[str, Any]]:
     """
-    Splits `narration_tashkeel` at natural breathing markers (`—`, `…`, `<break/>`) into calm
-    Edge-TTS clauses with 115ms micro-pauses, ensuring declarative clauses end in a period `.`
-    so `ar-SA-HamedNeural` never pitches statements upward like questions.
+    Splits `narration_tashkeel` at breathing markers (`—`, `…`, `<break/>`) into Edge-TTS
+    clauses with snappy viral documentary pauses on 9:16 (45-60ms) or measured pauses on 16:9.
     """
     raw = sanitize_arabic_for_tts(tashkeel_text, preserve_ssml_breaks=True)
     raw = re.sub(r"<break\s+[^>]*\/?>", " — ", raw, flags=re.IGNORECASE)
@@ -724,7 +844,12 @@ def _prepare_edge_clauses(tashkeel_text: str, is_seamless_tail_clause: bool = Fa
                 pass
             else:
                 clean_part = clean_part.rstrip("،,") + "."
-        pause_after_ms = 0 if is_last_part else (140 if has_ellipsis else 115)
+        if is_last_part:
+            pause_after_ms = 0
+        elif is_youtube:
+            pause_after_ms = 140 if has_ellipsis else 115
+        else:
+            pause_after_ms = VERTICAL_PAUSE_ELLIPSIS_MS if has_ellipsis else VERTICAL_PAUSE_COMMA_MS
         clauses.append({"text": clean_part, "pause_after_ms": pause_after_ms})
 
     return clauses
@@ -774,12 +899,17 @@ def synthesize_edge_scene(
     rate: str = DEFAULT_EDGE_RATE,
     pitch: str = DEFAULT_EDGE_PITCH,
     is_seamless_tail: bool = False,
+    is_youtube: bool = False,
 ) -> Tuple[str, List[Dict[str, Any]]]:
     """
-    Tier 3: Tuned Documentary Edge TTS (`ar-SA-HamedNeural`, `rate="-7%"`, `pitch="-4Hz"`)
-    fed with fully vocalized `narration_tashkeel` and calm breathing micro-pauses.
+    Tier 3: Tuned Viral Documentary Edge TTS (`ar-SA-HamedNeural`, `rate="+14%"`, `pitch="-2Hz"`)
+    fed with vocalized `narration_tashkeel` (pausal sukoon) and tight inter-clause timing.
     """
-    clauses = _prepare_edge_clauses(text, is_seamless_tail_clause=is_seamless_tail)
+    clauses = _prepare_edge_clauses(
+        text,
+        is_seamless_tail_clause=is_seamless_tail,
+        is_youtube=is_youtube,
+    )
     if not clauses:
         raise ValueError("No speakable Arabic text for Edge TTS")
 
@@ -812,11 +942,16 @@ def synthesize_edge_scene(
         convert_audio_to_pcm_wav(ffmpeg_bin, seg_mp3, seg_wav, sample_rate=44100)
 
         seg_audio, seg_sr = read_wav_float32(seg_wav)
+        seg_tail = (
+            (90 if clause["pause_after_ms"] > 0 else 160)
+            if is_youtube
+            else (VERTICAL_INTER_CLAUSE_TAIL_MS if clause["pause_after_ms"] > 0 else VERTICAL_SAFETY_TAIL_MS)
+        )
         trimmed = trim_and_pad_scene_audio(
             seg_audio,
             seg_sr,
-            lead_keep_ms=30,
-            tail_buffer_ms=90 if clause["pause_after_ms"] > 0 else 160,
+            lead_keep_ms=30 if is_youtube else 20,
+            tail_buffer_ms=seg_tail,
         )
         write_wav_float32(seg_wav, trimmed, seg_sr)
         seg_dur_ms = probe_duration_ms(ffprobe_bin, seg_wav)
@@ -879,8 +1014,10 @@ def synthesize_tiered_scenes(
         raise ValueError("No scenes found in script.json")
 
     is_youtube = str(script.get("platform") or "").strip().lower() == "youtube"
-    is_seamless_loop = bool(
-        script.get("seamless_loop") or script.get("production_mode") == "loop_shock_15s"
+    is_seamless_loop = (
+        False
+        if is_youtube
+        else (True if script.get("seamless_loop") is None else bool(script.get("seamless_loop")))
     )
 
     pref = runtime_cfg["preferred_engine"]
@@ -910,6 +1047,7 @@ def synthesize_tiered_scenes(
             print(f"[voice-engine] Auto-tashkeel check note: {exc}", flush=True)
 
     scene_texts: List[str] = []
+    scene_word_counts: List[int] = []
     for sc in scenes:
         raw_tashkeel = str(
             sc.get("narration_tashkeel")
@@ -918,10 +1056,13 @@ def synthesize_tiered_scenes(
             or sc.get("displayText")
             or ""
         ).strip()
-        cleaned = sanitize_arabic_for_tts(raw_tashkeel, preserve_ssml_breaks=True)
+        cleaned = enforce_pausal_sukoon(sanitize_arabic_for_tts(raw_tashkeel, preserve_ssml_breaks=True))
         if not cleaned:
             raise ValueError(f"Scene {sc.get('id')} is missing narration text")
         scene_texts.append(cleaned)
+        display_src = str(sc.get("narration") or sc.get("displayText") or cleaned).strip()
+        wc = len([w for w in strip_ssml(display_src).split() if is_word_token(w)])
+        scene_word_counts.append(max(1, wc))
 
     last_tier_err: Optional[Exception] = None
 
@@ -984,9 +1125,10 @@ def synthesize_tiered_scenes(
                         rate=runtime_cfg["edge_rate"],
                         pitch=runtime_cfg["edge_pitch"],
                         is_seamless_tail=(is_seamless_loop and is_last),
+                        is_youtube=is_youtube,
                     )
 
-                mastered_dur_ms = master_scene_with_ffmpeg(
+                mastered_dur_ms, trim_lead_ms, atempo_factor = master_scene_with_ffmpeg(
                     ffmpeg_bin,
                     ffprobe_bin,
                     raw_wav,
@@ -994,6 +1136,9 @@ def synthesize_tiered_scenes(
                     is_first=is_first,
                     is_last=is_last,
                     is_seamless_loop=is_seamless_loop,
+                    is_youtube=is_youtube,
+                    word_count=scene_word_counts[idx],
+                    scene_id=scene_id,
                 )
 
                 if bumper_ms > 0:
@@ -1003,14 +1148,21 @@ def synthesize_tiered_scenes(
 
                 slot_wavs.append(mastered_wav)
                 speech_start_ms = cursor_ms + bumper_ms
-                # Keep speechEndMs excluding trailing silence buffer for tight word-pop alignment
-                tail_used_ms = 85 if (is_seamless_loop and is_last) else FINAL_TAIL_BUFFER_MS
-                speech_end_ms = speech_start_ms + max(180, mastered_dur_ms - max(0, tail_used_ms - 40))
+                # Exclude trailing safety decay tail from active speechEndMs so Word-Pop stays locked to syllables
+                tail_used_ms = (
+                    VERTICAL_SAFETY_TAIL_MS
+                    if not is_youtube
+                    else (FINAL_TAIL_BUFFER_MS if is_last else INTERMEDIATE_TAIL_BUFFER_MS)
+                )
+                tail_trim_offset = max(0, tail_used_ms - (15 if not is_youtube else 40))
+                speech_end_ms = speech_start_ms + max(180, mastered_dur_ms - tail_trim_offset)
                 slot_end_ms = speech_start_ms + mastered_dur_ms
 
                 for w in seg_words:
-                    ws = speech_start_ms + max(0, w["startMs"])
-                    we = speech_start_ms + max(w["startMs"] + 40, min(mastered_dur_ms, w["endMs"]))
+                    adj_s = max(0, int(round((w["startMs"] - trim_lead_ms) / max(1.0, atempo_factor))))
+                    adj_e = max(adj_s + 35, int(round((w["endMs"] - trim_lead_ms) / max(1.0, atempo_factor))))
+                    ws = speech_start_ms + min(max(0, mastered_dur_ms - 45), adj_s)
+                    we = speech_start_ms + min(mastered_dur_ms, max(adj_s + 40, adj_e))
                     all_raw_words.append(
                         {
                             "word": w["word"],
@@ -1366,14 +1518,16 @@ def build_timings_json(
     scene_windows: List[Dict[str, Any]],
     aligned_source_words: List[Dict[str, Any]],
     is_seamless_loop: bool = False,
+    is_youtube: bool = False,
 ) -> Dict[str, Any]:
     outro_settle_frames = 0 if is_seamless_loop else int(round(0.18 * fps))
     outro_fade_frames = 0 if is_seamless_loop else max(3, int(round((FINAL_FADE_OUT_MS / 1000.0) * fps)))
+    comp_tail_ms = 0 if is_seamless_loop else (COMPOSITION_TAIL_BUFFER_MS if is_youtube else VERTICAL_SAFETY_TAIL_MS)
 
-    # Strict formula: durationInFrames = Math.ceil((actualMasteredAudioMs + 180) / 1000 * fps)
-    total_frames = int(math.ceil(((audio_duration_ms + COMPOSITION_TAIL_BUFFER_MS) / 1000.0) * fps))
+    # Strict formula: durationInFrames = Math.ceil((actualMasteredAudioMs + comp_tail_ms) / 1000 * fps)
+    total_frames = int(math.ceil(((audio_duration_ms + comp_tail_ms) / 1000.0) * fps))
     base_audio_frames = int(math.ceil((audio_duration_ms / 1000.0) * fps))
-    loop_tail_frames = max(1, total_frames - base_audio_frames)
+    loop_tail_frames = 0 if is_seamless_loop else max(1, total_frames - base_audio_frames)
     total_ms = int(round((total_frames / fps) * 1000))
 
     scene_timings: List[Dict[str, Any]] = []
@@ -1404,8 +1558,8 @@ def build_timings_json(
         slice_words = [
             w
             for w in aligned_source_words
-            if ((w["startMs"] + w["endMs"]) * 0.5) >= (s_speech_start_ms - 80)
-            and ((w["startMs"] + w["endMs"]) * 0.5) <= (s_speech_end_ms + 80)
+            if ((w["startMs"] + w["endMs"]) * 0.5) >= max(s_start_ms, s_speech_start_ms - 15)
+            and ((w["startMs"] + w["endMs"]) * 0.5) <= min(s_slot_end_ms, s_speech_end_ms + 30)
         ]
 
         aligned_spans, matched_count = align_words_dp(
@@ -1478,7 +1632,7 @@ def build_timings_json(
         "fps": fps,
         "totalMs": total_ms,
         "audioDurationMs": audio_duration_ms,
-        "tailBufferMs": COMPOSITION_TAIL_BUFFER_MS,
+        "tailBufferMs": comp_tail_ms,
         "loopTailFrames": loop_tail_frames,
         "outroSettleFrames": outro_settle_frames,
         "outroFadeFrames": outro_fade_frames,
@@ -1564,8 +1718,11 @@ def main() -> None:
         whisper_words = transcribe_whisper_words(args.out_audio, full_display_prompt)
         aligned_source_words = whisper_words if whisper_words is not None else raw_word_events
 
-        is_seamless_loop = bool(
-            script.get("seamless_loop") or script.get("production_mode") == "loop_shock_15s"
+        is_youtube = str(script.get("platform") or "").strip().lower() == "youtube"
+        is_seamless_loop = (
+            False
+            if is_youtube
+            else (True if script.get("seamless_loop") is None else bool(script.get("seamless_loop")))
         )
         timings = build_timings_json(
             slug=slug,
@@ -1577,6 +1734,7 @@ def main() -> None:
             scene_windows=scene_windows,
             aligned_source_words=aligned_source_words,
             is_seamless_loop=is_seamless_loop,
+            is_youtube=is_youtube,
         )
 
     out_timings_path = Path(args.out_timings)

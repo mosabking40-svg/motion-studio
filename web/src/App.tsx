@@ -400,8 +400,7 @@ export const App: React.FC = () => {
             ? "loop_shock_15s"
             : "standard_30s");
       const resolvedLoop =
-        payload.platform !== "youtube" &&
-        (resolvedPm === "loop_shock_15s" || Boolean(payload.seamlessLoop));
+        payload.platform !== "youtube" && payload.seamlessLoop !== false;
       const resolvedTone: ToneIntensity =
         payload.toneIntensity ||
         studioSettings.analytics_config?.preferred_tone ||
@@ -930,10 +929,7 @@ export const App: React.FC = () => {
           : "standard_30s";
       const targetPlatform: Platform = isPromote ? "youtube" : "tiktok";
       const targetDuration = isPromote ? 300 : targetPm === "loop_shock_15s" ? 15 : 28;
-      const targetLoop =
-        !isPromote &&
-        (targetPm === "loop_shock_15s" ||
-          Boolean(winnerEp.seamless_loop || winnerEp.script_json?.seamless_loop));
+      const targetLoop = !isPromote;
       const winnerFileNum = resolveFileNumber(winnerEp);
       const cliffRef = mode === "part2" || isPromote ? winnerFileNum : null;
       const placeholderSlug = buildEpisodeSlug(targetPlatform);
