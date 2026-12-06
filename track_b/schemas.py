@@ -1,9 +1,9 @@
 """Strict Pydantic v2 Intermediate Representation (IR) schemas for Track-B.
 
 Covers all 6 compiler stages for the isolated English 16:9 long-form documentary
-compiler: configuration, narrative AST, grounded chapter scripts with AI-cliché
-guardrails, zero-drift 30fps quantized timelines, 14 native 16:9 visual scene
-components, and YouTube CTR packaging kits.
+compiler: configuration, multi-channel profiles, narrative AST, grounded chapter
+scripts with AI-cliché guardrails, zero-drift 30fps quantized timelines, 14 native
+16:9 broadcast-grade visual scene components, and YouTube CTR packaging kits.
 """
 
 from __future__ import annotations
@@ -15,6 +15,9 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 SCHEMA_VERSION: str = "1.2.0"
 VAULT_PASSPHRASE_MIN_LENGTH: int = 16
+
+DOCUMENTARY_8_12M_MIN_SEC: int = 480
+DOCUMENTARY_8_12M_MAX_SEC: int = 720
 
 BANNED_AI_CLICHES: tuple[str, ...] = (
     "delve",
@@ -32,41 +35,61 @@ BANNED_AI_CLICHES: tuple[str, ...] = (
 )
 
 MVP_VISUAL_COMPONENTS: tuple[str, ...] = (
-    "ColdOpenHook",
-    "KineticQuoteReveal",
-    "AnimatedDataChart",
+    "KineticTitleCard",
     "SplitComparison",
-    "BookCitationCard",
+    "QuoteSpotlight",
+    "DataBarChart",
+    "HighlightedDocument",
 )
 
 EXPANSION_VISUAL_COMPONENTS: tuple[str, ...] = (
-    "HorizontalTimeline",
-    "PsychExperimentCard",
-    "CausalFlowMap",
-    "RedactedDocument",
-    "StatCounterHighlight",
-    "ScenarioDialogueUI",
-    "PatternInterruptChapterCard",
-    "DocumentaryPhotoFrame",
-    "EvidenceMatrixGrid",
+    "AnimatedStatCounter",
+    "TimelineFlow",
+    "MindMapDiagram",
+    "LineTrendGraph",
+    "ProcessSteps",
+    "ContrastCallout",
+    "ChapterDivider",
+    "FocusChecklist",
+    "SummaryTakeawayCard",
+)
+
+ALL_VISUAL_COMPONENTS: tuple[str, ...] = (
+    MVP_VISUAL_COMPONENTS + EXPANSION_VISUAL_COMPONENTS
 )
 
 VisualComponentType = Literal[
-    "ColdOpenHook",
-    "KineticQuoteReveal",
-    "AnimatedDataChart",
+    "KineticTitleCard",
     "SplitComparison",
-    "BookCitationCard",
-    "HorizontalTimeline",
-    "PsychExperimentCard",
-    "CausalFlowMap",
-    "RedactedDocument",
-    "StatCounterHighlight",
-    "ScenarioDialogueUI",
-    "PatternInterruptChapterCard",
-    "DocumentaryPhotoFrame",
-    "EvidenceMatrixGrid",
+    "AnimatedStatCounter",
+    "TimelineFlow",
+    "MindMapDiagram",
+    "QuoteSpotlight",
+    "DataBarChart",
+    "LineTrendGraph",
+    "HighlightedDocument",
+    "ProcessSteps",
+    "ContrastCallout",
+    "ChapterDivider",
+    "FocusChecklist",
+    "SummaryTakeawayCard",
 ]
+
+LEGACY_COMPONENT_ALIASES: dict[str, str] = {
+    "ColdOpenHook": "KineticTitleCard",
+    "KineticQuoteReveal": "QuoteSpotlight",
+    "AnimatedDataChart": "DataBarChart",
+    "BookCitationCard": "HighlightedDocument",
+    "HorizontalTimeline": "TimelineFlow",
+    "PsychExperimentCard": "ContrastCallout",
+    "CausalFlowMap": "MindMapDiagram",
+    "RedactedDocument": "HighlightedDocument",
+    "StatCounterHighlight": "AnimatedStatCounter",
+    "ScenarioDialogueUI": "ProcessSteps",
+    "PatternInterruptChapterCard": "ChapterDivider",
+    "DocumentaryPhotoFrame": "ContrastCallout",
+    "EvidenceMatrixGrid": "FocusChecklist",
+}
 
 SfxCueType = Literal[
     "none",
@@ -91,6 +114,36 @@ _SLUG_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 _SCENE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
 _SHA256_RE = re.compile(r"^[a-f0-9]{64}$")
 _MMSS_RE = re.compile(r"^\d{2,}:\d{2}$")
+_HEX_COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}(?:[0-9A-Fa-f]{2})?$")
+
+
+def normalize_visual_component_name(value: Any) -> Any:
+    """Normalize legacy pre-T9 component names onto the canonical 14 T9 components."""
+    if isinstance(value, str):
+        cleaned = value.strip()
+        return LEGACY_COMPONENT_ALIASES.get(cleaned, cleaned)
+    return value
+
+
+def validate_documentary_duration_sec(
+    duration_sec: int, *, pacing_profile: str | None = None
+) -> int:
+    """Validate duration bounds [60, 900] and 8-12m documentary range [480, 720]."""
+    if isinstance(duration_sec, bool) or not isinstance(duration_sec, int):
+        raise ValueError("target_duration_sec must be an integer")
+    if duration_sec < 60 or duration_sec > 900:
+        raise ValueError(
+            f"target_duration_sec ({duration_sec}) must be between 60 and 900 seconds"
+        )
+    if pacing_profile == "documentary_8_12m" and not (
+        DOCUMENTARY_8_12M_MIN_SEC <= duration_sec <= DOCUMENTARY_8_12M_MAX_SEC
+    ):
+        raise ValueError(
+            f"documentary_8_12m pacing profile expects duration between "
+            f"{DOCUMENTARY_8_12M_MIN_SEC} and {DOCUMENTARY_8_12M_MAX_SEC} seconds, "
+            f"got {duration_sec}"
+        )
+    return duration_sec
 
 
 def _compile_cliche_pattern(phrase: str) -> re.Pattern[str]:
@@ -133,6 +186,68 @@ class TrackBBaseModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class ChannelColorPalette(TrackBBaseModel):
+    """Channel-level 16:9 theme palette injected into Remotion compositions."""
+
+    bg: str = Field(default="#0B0F19", pattern=_HEX_COLOR_RE)
+    surface: str = Field(default="#141B2D", pattern=_HEX_COLOR_RE)
+    primary: str = Field(default="#F59E0B", pattern=_HEX_COLOR_RE)
+    accent: str = Field(default="#38BDF8", pattern=_HEX_COLOR_RE)
+    text: str = Field(default="#F8FAFC", pattern=_HEX_COLOR_RE)
+
+
+class ChannelProfileConfig(TrackBBaseModel):
+    """Resolved Track-B channel profile guiding script tone, rules, and Remotion theme."""
+
+    id: str | None = None
+    slug: str = Field(..., min_length=2, max_length=80, pattern=_SLUG_RE)
+    name: str = Field(..., min_length=1, max_length=120)
+    niche: str = Field(..., min_length=1, max_length=500)
+    tone_style: str = Field(..., min_length=1, max_length=500)
+    pacing_profile: str = Field(
+        default="documentary_8_12m", min_length=1, max_length=80
+    )
+    color_palette: ChannelColorPalette = Field(default_factory=ChannelColorPalette)
+    default_voice_engine: Literal["kokoro", "edge_andrew", "ab_compare"] = "kokoro"
+    default_target_duration_sec: int = Field(default=600, ge=60, le=900)
+    learned_rules: list[str] = Field(default_factory=list)
+    is_active: bool = True
+
+    @field_validator("name", "niche", "tone_style", "pacing_profile")
+    @classmethod
+    def _validate_channel_strings(cls, value: str, info: Any) -> str:
+        return _require_non_empty_text(value, info.field_name)
+
+    @field_validator("learned_rules", mode="before")
+    @classmethod
+    def _normalize_learned_rules(cls, value: Any) -> list[str]:
+        if value is None:
+            return []
+        if not isinstance(value, list):
+            raise ValueError("learned_rules must be a list")
+        cleaned: list[str] = []
+        for item in value:
+            if isinstance(item, str):
+                text = item.strip()
+                if text:
+                    cleaned.append(text)
+            elif isinstance(item, dict):
+                approved = item.get("approved")
+                status = str(item.get("status") or "").strip().lower()
+                if approved is False or status in ("rejected", "pending", "archived"):
+                    continue
+                text = str(
+                    item.get("rule")
+                    or item.get("text")
+                    or item.get("description")
+                    or item.get("summary")
+                    or ""
+                ).strip()
+                if text:
+                    cleaned.append(text)
+        return cleaned
+
+
 class TrackBJobConfig(TrackBBaseModel):
     """Stage 0 job configuration for an isolated Track-B 16:9 documentary run."""
 
@@ -148,6 +263,20 @@ class TrackBJobConfig(TrackBBaseModel):
     max_llm_retries: int = Field(default=2, ge=0, le=10)
     max_schema_repairs: int = Field(default=2, ge=0, le=10)
     dry_run_only: bool = False
+    channel_slug: str | None = Field(
+        default=None, min_length=2, max_length=80, pattern=_SLUG_RE
+    )
+    channel_profile: ChannelProfileConfig | None = None
+
+    @field_validator("channel_slug", mode="before")
+    @classmethod
+    def _normalize_channel_slug(cls, value: Any) -> str | None:
+        if value is None:
+            return None
+        if isinstance(value, str):
+            trimmed = value.strip()
+            return trimmed or None
+        return value
 
     @field_validator("topic")
     @classmethod
@@ -383,6 +512,11 @@ class VisualSceneNode(TrackBBaseModel):
     max_headline_chars: int = Field(default=80, ge=1)
     max_subtext_chars: int = Field(default=180, ge=0)
 
+    @field_validator("component", mode="before")
+    @classmethod
+    def _normalize_component(cls, value: Any) -> Any:
+        return normalize_visual_component_name(value)
+
     @field_validator("headline", "fallback_motif")
     @classmethod
     def _validate_required_strings(cls, value: str, info: Any) -> str:
@@ -556,10 +690,16 @@ class PackagingKit(TrackBBaseModel):
 
 
 __all__ = [
+    "ALL_VISUAL_COMPONENTS",
     "BANNED_AI_CLICHES",
+    "ChannelColorPalette",
+    "ChannelProfileConfig",
     "ChapterOutline",
     "ChapterScript",
+    "DOCUMENTARY_8_12M_MAX_SEC",
+    "DOCUMENTARY_8_12M_MIN_SEC",
     "EXPANSION_VISUAL_COMPONENTS",
+    "LEGACY_COMPONENT_ALIASES",
     "MVP_VISUAL_COMPONENTS",
     "NarrativeAST",
     "PackagingKit",
@@ -578,4 +718,6 @@ __all__ = [
     "WordTimestamp",
     "YouTubeChapterMark",
     "find_banned_cliches",
+    "normalize_visual_component_name",
+    "validate_documentary_duration_sec",
 ]

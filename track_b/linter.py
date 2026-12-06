@@ -40,20 +40,20 @@ MAX_CONSECUTIVE_IDENTICAL_COMPONENTS = 2
 
 # (headline_chars_per_line, headline_max_lines, subtext_chars_per_line, subtext_max_lines, payload_item_max_chars)
 COMPONENT_TEXT_BUDGETS: dict[str, tuple[int, int, int, int, int]] = {
-    "ColdOpenHook": (34, 2, 56, 3, 80),
-    "KineticQuoteReveal": (34, 2, 52, 2, 130),
-    "AnimatedDataChart": (38, 2, 60, 2, 42),
+    "KineticTitleCard": (34, 2, 56, 3, 80),
     "SplitComparison": (36, 2, 56, 2, 68),
-    "BookCitationCard": (34, 2, 52, 3, 80),
-    "HorizontalTimeline": (38, 2, 58, 2, 65),
-    "PsychExperimentCard": (36, 2, 56, 3, 80),
-    "CausalFlowMap": (38, 2, 58, 2, 55),
-    "RedactedDocument": (34, 2, 54, 3, 85),
-    "StatCounterHighlight": (36, 2, 58, 2, 60),
-    "ScenarioDialogueUI": (34, 2, 54, 2, 95),
-    "PatternInterruptChapterCard": (32, 2, 52, 2, 70),
-    "DocumentaryPhotoFrame": (38, 2, 60, 2, 75),
-    "EvidenceMatrixGrid": (38, 2, 58, 2, 55),
+    "AnimatedStatCounter": (36, 2, 58, 2, 65),
+    "TimelineFlow": (38, 2, 58, 2, 70),
+    "MindMapDiagram": (38, 2, 58, 2, 60),
+    "QuoteSpotlight": (34, 2, 52, 2, 130),
+    "DataBarChart": (38, 2, 60, 2, 42),
+    "LineTrendGraph": (38, 2, 60, 2, 42),
+    "HighlightedDocument": (34, 2, 54, 3, 120),
+    "ProcessSteps": (38, 2, 58, 2, 70),
+    "ContrastCallout": (36, 2, 56, 2, 90),
+    "ChapterDivider": (32, 2, 52, 2, 75),
+    "FocusChecklist": (38, 2, 58, 2, 75),
+    "SummaryTakeawayCard": (36, 2, 56, 2, 90),
 }
 
 _NON_DISPLAY_PAYLOAD_KEYS = frozenset(
@@ -72,6 +72,9 @@ _NON_DISPLAY_PAYLOAD_KEYS = frozenset(
         "accent_color",
         "hex",
         "fallback_motif",
+        "prefix",
+        "suffix",
+        "checked",
     }
 )
 
@@ -210,26 +213,40 @@ def _non_empty_str(val: Any) -> bool:
     return isinstance(val, str) and bool(val.strip())
 
 
+def _count_numeric_series_points(series: Any) -> int:
+    if not isinstance(series, list):
+        return 0
+    valid_pts = 0
+    for item in series:
+        if _is_number(item):
+            valid_pts += 1
+        elif isinstance(item, dict) and any(
+            _is_number(item.get(k)) for k in ("value", "y", "val", "score")
+        ):
+            valid_pts += 1
+    return valid_pts
+
+
+def _count_named_entries(items: Any, keys: tuple[str, ...]) -> int:
+    if not isinstance(items, list):
+        return 0
+    valid = 0
+    for item in items:
+        if _non_empty_str(item):
+            valid += 1
+        elif isinstance(item, dict) and any(_non_empty_str(item.get(k)) for k in keys):
+            valid += 1
+    return valid
+
+
 def _validate_component_payload(scene: VisualSceneNode) -> list[str]:
     payload = scene.data_payload or {}
     comp = scene.component
     problems: list[str] = []
 
-    if comp == "AnimatedDataChart":
-        series = payload.get("series")
-        if not isinstance(series, list) or len(series) < 2:
-            problems.append("AnimatedDataChart requires 'series' list with >= 2 points")
-        else:
-            valid_pts = 0
-            for item in series:
-                if _is_number(item):
-                    valid_pts += 1
-                elif isinstance(item, dict) and any(
-                    _is_number(item.get(k)) for k in ("value", "y", "val", "score")
-                ):
-                    valid_pts += 1
-            if valid_pts < 2:
-                problems.append("AnimatedDataChart 'series' must contain >= 2 numeric points")
+    if comp == "KineticTitleCard":
+        if not _non_empty_str(payload.get("promise_label")):
+            problems.append("KineticTitleCard requires non-empty 'promise_label'")
 
     elif comp == "SplitComparison":
         if not _non_empty_str(payload.get("left_title")):
@@ -243,22 +260,114 @@ def _validate_component_payload(scene: VisualSceneNode) -> list[str]:
         if not isinstance(right_pts, list) or not any(_non_empty_str(p) for p in right_pts):
             problems.append("SplitComparison requires non-empty 'right_points' list")
 
-    elif comp == "BookCitationCard":
-        if not _non_empty_str(payload.get("book_title")):
-            problems.append("BookCitationCard requires non-empty 'book_title'")
-        if not _non_empty_str(payload.get("author")):
-            problems.append("BookCitationCard requires non-empty 'author'")
+    elif comp == "AnimatedStatCounter":
+        raw_val = payload.get("value") if "value" in payload else payload.get("target_value")
+        if not _is_number(raw_val):
+            problems.append("AnimatedStatCounter requires numeric 'value' or 'target_value'")
+        if not (_non_empty_str(payload.get("metric_label")) or _non_empty_str(payload.get("label"))):
+            problems.append("AnimatedStatCounter requires non-empty 'metric_label'")
 
-    elif comp == "KineticQuoteReveal":
+    elif comp == "TimelineFlow":
+        events = payload.get("events")
+        if not isinstance(events, list) or len(events) < 2:
+            problems.append("TimelineFlow requires 'events' list with >= 2 items")
+        else:
+            valid_ev = 0
+            for ev in events:
+                if isinstance(ev, dict):
+                    has_date = any(_non_empty_str(ev.get(k)) for k in ("date", "year", "time"))
+                    has_title = any(_non_empty_str(ev.get(k)) for k in ("title", "label"))
+                    if has_date and has_title:
+                        valid_ev += 1
+            if valid_ev < 2:
+                problems.append(
+                    "TimelineFlow 'events' must contain >= 2 objects with date/year and title/label"
+                )
+
+    elif comp == "MindMapDiagram":
+        has_center = _non_empty_str(payload.get("center_label")) or _non_empty_str(
+            payload.get("center_node")
+        )
+        if not has_center:
+            problems.append("MindMapDiagram requires non-empty 'center_node' or 'center_label'")
+        nodes = payload.get("nodes") if "nodes" in payload else payload.get("branches")
+        if _count_named_entries(nodes, ("label", "title", "text")) < 2:
+            problems.append("MindMapDiagram requires 'branches' (or 'nodes') with >= 2 items")
+
+    elif comp == "QuoteSpotlight":
         has_quote = _non_empty_str(payload.get("quote_text"))
         emp = payload.get("emphasis_words")
         has_emphasis = isinstance(emp, list) and any(_non_empty_str(w) for w in emp)
         if not (has_quote or has_emphasis):
-            problems.append("KineticQuoteReveal requires 'quote_text' or non-empty 'emphasis_words'")
+            problems.append("QuoteSpotlight requires 'quote_text' or non-empty 'emphasis_words'")
 
-    elif comp == "ColdOpenHook":
-        if not _non_empty_str(payload.get("promise_label")):
-            problems.append("ColdOpenHook requires non-empty 'promise_label'")
+    elif comp == "DataBarChart":
+        series = payload.get("series")
+        if not isinstance(series, list) or len(series) < 2:
+            problems.append("DataBarChart requires 'series' list with >= 2 points")
+        elif _count_numeric_series_points(series) < 2:
+            problems.append("DataBarChart 'series' must contain >= 2 numeric points")
+
+    elif comp == "LineTrendGraph":
+        pts = payload.get("points") if "points" in payload else payload.get("series")
+        if not isinstance(pts, list) or len(pts) < 2:
+            problems.append("LineTrendGraph requires 'points' (or 'series') list with >= 2 points")
+        elif _count_numeric_series_points(pts) < 2:
+            problems.append("LineTrendGraph 'points' must contain >= 2 numeric points")
+
+    elif comp == "HighlightedDocument":
+        has_title = (
+            _non_empty_str(payload.get("document_title"))
+            or _non_empty_str(payload.get("book_title"))
+            or _non_empty_str(payload.get("source_title"))
+        )
+        has_source = any(
+            _non_empty_str(payload.get(k))
+            for k in ("source_author", "author", "excerpt", "citation_note")
+        )
+        if not has_title:
+            problems.append(
+                "HighlightedDocument requires non-empty 'source_title', 'document_title', or 'book_title'"
+            )
+        if not has_source:
+            problems.append(
+                "HighlightedDocument requires non-empty 'source_author', 'author', or 'excerpt'"
+            )
+
+    elif comp == "ProcessSteps":
+        if _count_named_entries(payload.get("steps"), ("title", "label", "name")) < 2:
+            problems.append("ProcessSteps requires 'steps' list with >= 2 items")
+
+    elif comp == "ContrastCallout":
+        has_exp = _non_empty_str(payload.get("expected_text")) or _non_empty_str(payload.get("myth"))
+        has_act = _non_empty_str(payload.get("actual_text")) or _non_empty_str(
+            payload.get("reality")
+        )
+        if not has_exp or not has_act:
+            problems.append(
+                "ContrastCallout requires non-empty 'expected_text'/'myth' and 'actual_text'/'reality'"
+            )
+
+    elif comp == "ChapterDivider":
+        has_title = _non_empty_str(payload.get("chapter_title")) or _non_empty_str(
+            payload.get("title")
+        )
+        ch_num = payload.get("chapter_number")
+        has_num = (
+            isinstance(ch_num, int) and not isinstance(ch_num, bool)
+        ) or _non_empty_str(ch_num)
+        if not has_title:
+            problems.append("ChapterDivider requires non-empty 'chapter_title'")
+        if not has_num:
+            problems.append("ChapterDivider requires 'chapter_number'")
+
+    elif comp == "FocusChecklist":
+        if _count_named_entries(payload.get("items"), ("label", "title", "text")) < 2:
+            problems.append("FocusChecklist requires 'items' list with >= 2 items")
+
+    elif comp == "SummaryTakeawayCard":
+        if _count_named_entries(payload.get("takeaways"), ("title", "label", "text")) < 2:
+            problems.append("SummaryTakeawayCard requires 'takeaways' list with >= 2 items")
 
     return problems
 
@@ -475,7 +584,7 @@ def lint_visual_ir(
                                 scene.scene_id,
                                 f"Asset {resolved_asset} failed validation ({reason}, dims={dims})",
                             )
-        elif scene.component in ("BookCitationCard", "DocumentaryPhotoFrame"):
+        elif scene.component == "HighlightedDocument":
             add_warning(
                 "MISSING_PREFERRED_ASSET",
                 scene.scene_id,

@@ -23,12 +23,15 @@ const EPISODE_SELECT_COLUMNS = [
   "voice_engine",
   "whisper_model",
   "dry_run_only",
+  "channel_id",
+  "proposal_id",
   "status",
   "stage",
   "total_frames",
   "chapter_count",
   "video_url",
   "release_url",
+  "release_video_url",
   "release_tag",
   "storage_cleaned_at",
   "packaging_kit",
@@ -177,7 +180,125 @@ async function handleGetActions(env, fetchImpl) {
 }
 
 async function handleProduceAction(body, env, fetchImpl, extraSecrets) {
-  const rawTopic = typeof body.topic === "string" ? body.topic.replace(/\s+/g, " ").trim() : "";
+  const supa = resolveSupabaseServiceEnv(env);
+  const gh = resolveGithubEnv(env);
+
+  let resolvedChannelId = null;
+  if (body.channel_id !== undefined && body.channel_id !== null && body.channel_id !== "") {
+    if (typeof body.channel_id !== "string" || !UUID_RE.test(body.channel_id.trim())) {
+      return jsonResponse(
+        {
+          ok: false,
+          error: "Invalid channel_id: expected UUID.",
+          dispatch_status: "not_dispatched",
+        },
+        400,
+      );
+    }
+    resolvedChannelId = body.channel_id.trim();
+  }
+
+  let resolvedProposalId = null;
+  if (body.proposal_id !== undefined && body.proposal_id !== null && body.proposal_id !== "") {
+    if (typeof body.proposal_id !== "string" || !UUID_RE.test(body.proposal_id.trim())) {
+      return jsonResponse(
+        {
+          ok: false,
+          error: "Invalid proposal_id: expected UUID.",
+          dispatch_status: "not_dispatched",
+        },
+        400,
+      );
+    }
+    resolvedProposalId = body.proposal_id.trim();
+  }
+
+  let proposalRow = null;
+  if (resolvedProposalId) {
+    const propRes = await supabaseRestRequest(
+      supa,
+      `track_b_proposals?select=id,channel_id,topic,episode_slug,status&id=eq.${encodeURIComponent(resolvedProposalId)}&limit=1`,
+      { method: "GET", fetchImpl, extraSecrets },
+    );
+    if (!propRes.ok) {
+      return jsonResponse(
+        {
+          ok: false,
+          error: propRes.error,
+          dispatch_status: "not_dispatched",
+        },
+        502,
+      );
+    }
+    const propRows = Array.isArray(propRes.data) ? propRes.data : [];
+    if (propRows.length === 0) {
+      return jsonResponse(
+        {
+          ok: false,
+          error: "Proposal not found.",
+          dispatch_status: "not_dispatched",
+        },
+        404,
+      );
+    }
+    proposalRow = propRows[0];
+    if (!resolvedChannelId && typeof proposalRow.channel_id === "string" && proposalRow.channel_id) {
+      resolvedChannelId = proposalRow.channel_id;
+    }
+  }
+
+  let channelRow = null;
+  let resolvedChannelSlug =
+    typeof body.channel_slug === "string" ? body.channel_slug.trim() : "";
+  if (resolvedChannelSlug && !isValidEpisodeSlug(resolvedChannelSlug)) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: "Invalid channel_slug: must match ^[a-z0-9]+(?:-[a-z0-9]+)*$ (length 2-80).",
+        dispatch_status: "not_dispatched",
+      },
+      400,
+    );
+  }
+
+  if (resolvedChannelId) {
+    const chRes = await supabaseRestRequest(
+      supa,
+      `track_b_channel_profiles?select=id,slug,default_voice_engine,default_target_duration_sec&id=eq.${encodeURIComponent(resolvedChannelId)}&limit=1`,
+      { method: "GET", fetchImpl, extraSecrets },
+    );
+    if (!chRes.ok) {
+      return jsonResponse(
+        {
+          ok: false,
+          error: chRes.error,
+          dispatch_status: "not_dispatched",
+        },
+        502,
+      );
+    }
+    const chRows = Array.isArray(chRes.data) ? chRes.data : [];
+    if (chRows.length === 0) {
+      return jsonResponse(
+        {
+          ok: false,
+          error: "Channel profile not found.",
+          dispatch_status: "not_dispatched",
+        },
+        404,
+      );
+    }
+    channelRow = chRows[0];
+    if (!resolvedChannelSlug && typeof channelRow.slug === "string") {
+      resolvedChannelSlug = channelRow.slug;
+    }
+  }
+
+  const topicSource =
+    body.topic !== undefined && body.topic !== null && String(body.topic).trim()
+      ? body.topic
+      : proposalRow?.topic || "";
+  const rawTopic = typeof topicSource === "string" ? topicSource.replace(/\s+/g, " ").trim() : "";
   if (rawTopic.length < 5 || rawTopic.length > 240 || /[\x00-\x1f\x7f]/.test(rawTopic)) {
     return jsonResponse(
       {
@@ -189,7 +310,11 @@ async function handleProduceAction(body, env, fetchImpl, extraSecrets) {
     );
   }
 
-  if (!isValidEpisodeSlug(body.episode_slug)) {
+  const slugCandidate =
+    body.episode_slug !== undefined && body.episode_slug !== null && String(body.episode_slug).trim()
+      ? body.episode_slug
+      : proposalRow?.episode_slug;
+  if (!isValidEpisodeSlug(slugCandidate)) {
     return jsonResponse(
       {
         ok: false,
@@ -199,9 +324,12 @@ async function handleProduceAction(body, env, fetchImpl, extraSecrets) {
       400,
     );
   }
-  const episodeSlug = body.episode_slug;
+  const episodeSlug = slugCandidate;
 
-  let targetDurationSec = 105;
+  let targetDurationSec =
+    channelRow && Number.isInteger(Number(channelRow.default_target_duration_sec))
+      ? Number(channelRow.default_target_duration_sec)
+      : 105;
   if (
     body.target_duration_sec !== undefined &&
     body.target_duration_sec !== null &&
@@ -231,9 +359,13 @@ async function handleProduceAction(body, env, fetchImpl, extraSecrets) {
     targetDurationSec = parsedDur;
   }
 
+  const defaultVoice =
+    channelRow && VALID_VOICE_ENGINES.has(String(channelRow.default_voice_engine || ""))
+      ? String(channelRow.default_voice_engine)
+      : "kokoro";
   const voiceEngine =
     body.voice_engine === undefined || body.voice_engine === ""
-      ? "kokoro"
+      ? defaultVoice
       : String(body.voice_engine).trim();
   if (!VALID_VOICE_ENGINES.has(voiceEngine)) {
     return jsonResponse(
@@ -276,7 +408,6 @@ async function handleProduceAction(body, env, fetchImpl, extraSecrets) {
     dryRunOnly = body.dry_run_only;
   }
 
-  const gh = resolveGithubEnv(env);
   if (!gh.configured) {
     return jsonResponse(
       {
@@ -288,23 +419,30 @@ async function handleProduceAction(body, env, fetchImpl, extraSecrets) {
     );
   }
 
-  const supa = resolveSupabaseServiceEnv(env);
   const nowIso = new Date().toISOString();
+  const upsertBody = {
+    slug: episodeSlug,
+    topic: rawTopic,
+    target_duration_sec: targetDurationSec,
+    voice_engine: voiceEngine,
+    whisper_model: whisperModel,
+    dry_run_only: dryRunOnly,
+    status: "queued",
+    stage: "queued",
+    error_log: null,
+    updated_at: nowIso,
+  };
+  if (resolvedChannelId) {
+    upsertBody.channel_id = resolvedChannelId;
+  }
+  if (resolvedProposalId) {
+    upsertBody.proposal_id = resolvedProposalId;
+  }
+
   const upsertRes = await supabaseRestRequest(supa, "track_b_episodes?on_conflict=slug", {
     method: "POST",
     headers: { Prefer: "resolution=merge-duplicates,return=representation" },
-    body: {
-      slug: episodeSlug,
-      topic: rawTopic,
-      target_duration_sec: targetDurationSec,
-      voice_engine: voiceEngine,
-      whisper_model: whisperModel,
-      dry_run_only: dryRunOnly,
-      status: "queued",
-      stage: "queued",
-      error_log: null,
-      updated_at: nowIso,
-    },
+    body: upsertBody,
     fetchImpl,
     extraSecrets: [...extraSecrets, gh.token],
   });
@@ -346,6 +484,7 @@ async function handleProduceAction(body, env, fetchImpl, extraSecrets) {
       whisper_model: whisperModel,
       dry_run_only: dryRunOnly ? "true" : "false",
       episode_id: episodeId,
+      channel_slug: resolvedChannelSlug,
     },
     fetchImpl,
     [...extraSecrets, supa.serviceRoleKey],
@@ -398,12 +537,28 @@ async function handleProduceAction(body, env, fetchImpl, extraSecrets) {
     );
   }
 
+  if (resolvedProposalId) {
+    await supabaseRestRequest(
+      supa,
+      `track_b_proposals?id=eq.${encodeURIComponent(resolvedProposalId)}`,
+      {
+        method: "PATCH",
+        headers: { Prefer: "return=minimal" },
+        body: { status: "launched" },
+        fetchImpl,
+        extraSecrets: [...extraSecrets, gh.token],
+      },
+    );
+  }
+
   return jsonResponse(
     {
       ok: true,
       episode,
       dispatch_status: "dispatched",
       workflow: "track-b-render.yml",
+      channel_slug: resolvedChannelSlug || null,
+      proposal_status: resolvedProposalId ? "launched" : null,
     },
     200,
   );

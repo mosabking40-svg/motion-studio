@@ -10,6 +10,7 @@ import {
   useCurrentFrame,
   useVideoConfig,
 } from "remotion";
+import { useTrackBTheme } from "../theme";
 import {
   EDITORIAL_TOKENS,
   type EditorialFonts,
@@ -91,9 +92,11 @@ export const SafeAssetImg: React.FC<{
   );
 };
 
-const SubtleGridBackdrop: React.FC<{ accentColor?: string }> = ({
-  accentColor = EDITORIAL_TOKENS.crimson,
+export const SubtleGridBackdrop: React.FC<{ accentColor?: string }> = ({
+  accentColor,
 }) => {
+  const theme = useTrackBTheme();
+  const resolvedAccent = accentColor || theme.gold || EDITORIAL_TOKENS.crimson;
   const verticalXs = [240, 480, 720, 960, 1200, 1440, 1680];
   const horizontalYs = [180, 360, 540, 720, 900];
   return (
@@ -115,7 +118,7 @@ const SubtleGridBackdrop: React.FC<{ accentColor?: string }> = ({
           y1={0}
           x2={x}
           y2={1080}
-          stroke={EDITORIAL_TOKENS.gridLine}
+          stroke={theme.gridLine}
           strokeWidth={1}
         />
       ))}
@@ -126,62 +129,64 @@ const SubtleGridBackdrop: React.FC<{ accentColor?: string }> = ({
           y1={y}
           x2={1920}
           y2={y}
-          stroke={EDITORIAL_TOKENS.gridLine}
+          stroke={theme.gridLine}
           strokeWidth={1}
         />
       ))}
-      <circle cx={1580} cy={220} r={320} fill="none" stroke={accentColor} strokeWidth={1.5} opacity={0.14} />
-      <circle cx={1580} cy={220} r={210} fill="none" stroke={EDITORIAL_TOKENS.gold} strokeWidth={1} opacity={0.12} />
+      <circle cx={1580} cy={220} r={320} fill="none" stroke={resolvedAccent} strokeWidth={1.5} opacity={0.14} />
+      <circle cx={1580} cy={220} r={210} fill="none" stroke={theme.gold} strokeWidth={1} opacity={0.12} />
     </svg>
   );
 };
 
-const MotifArtwork: React.FC<{ motif: string; accentColor?: string }> = ({
+export const MotifArtwork: React.FC<{ motif: string; accentColor?: string }> = ({
   motif,
-  accentColor = EDITORIAL_TOKENS.crimson,
+  accentColor,
 }) => {
+  const theme = useTrackBTheme();
+  const resolvedAccent = accentColor || theme.gold || EDITORIAL_TOKENS.crimson;
   const lower = (motif || "").toLowerCase();
   return (
     <svg
       width="100%"
       height="100%"
       viewBox="0 0 640 640"
-      style={{ display: "block", backgroundColor: "#0E1420" }}
+      style={{ display: "block", backgroundColor: theme.bg }}
     >
-      <rect width={640} height={640} fill="#0E1420" />
-      <circle cx={320} cy={320} r={230} fill="none" stroke={EDITORIAL_TOKENS.border} strokeWidth={2} />
+      <rect width={640} height={640} fill={theme.bg} />
+      <circle cx={320} cy={320} r={230} fill="none" stroke={theme.border} strokeWidth={2} />
       {lower.indexOf("scale") !== -1 || lower.indexOf("balance") !== -1 ? (
         <>
-          <line x1={320} y1={140} x2={320} y2={500} stroke={EDITORIAL_TOKENS.textMuted} strokeWidth={4} />
-          <line x1={150} y1={240} x2={490} y2={205} stroke={accentColor} strokeWidth={5} />
-          <rect x={125} y={295} width={110} height={140} rx={10} fill={EDITORIAL_TOKENS.card} stroke={accentColor} strokeWidth={2} />
-          <rect x={405} y={260} width={110} height={140} rx={10} fill={EDITORIAL_TOKENS.card} stroke={EDITORIAL_TOKENS.gold} strokeWidth={2} />
+          <line x1={320} y1={140} x2={320} y2={500} stroke={theme.textMuted} strokeWidth={4} />
+          <line x1={150} y1={240} x2={490} y2={205} stroke={resolvedAccent} strokeWidth={5} />
+          <rect x={125} y={295} width={110} height={140} rx={10} fill={theme.card} stroke={resolvedAccent} strokeWidth={2} />
+          <rect x={405} y={260} width={110} height={140} rx={10} fill={theme.card} stroke={theme.teal} strokeWidth={2} />
         </>
       ) : lower.indexOf("curve") !== -1 || lower.indexOf("chart") !== -1 ? (
         <>
           <polyline
             points="90,500 200,470 300,420 400,320 550,150"
             fill="none"
-            stroke={EDITORIAL_TOKENS.gold}
+            stroke={theme.gold}
             strokeWidth={6}
             strokeLinecap="round"
           />
-          <line x1={90} y1={500} x2={550} y2={500} stroke={EDITORIAL_TOKENS.border} strokeWidth={3} />
-          <circle cx={550} cy={150} r={10} fill={accentColor} />
+          <line x1={90} y1={500} x2={550} y2={500} stroke={theme.border} strokeWidth={3} />
+          <circle cx={550} cy={150} r={10} fill={resolvedAccent} />
         </>
       ) : (
         <>
-          <circle cx={320} cy={320} r={150} fill="none" stroke={accentColor} strokeWidth={2.5} strokeDasharray="10 8" />
-          <circle cx={320} cy={320} r={75} fill="none" stroke={EDITORIAL_TOKENS.gold} strokeWidth={2} />
-          <line x1={80} y1={320} x2={560} y2={320} stroke={EDITORIAL_TOKENS.border} strokeWidth={1.5} />
-          <line x1={320} y1={80} x2={320} y2={560} stroke={EDITORIAL_TOKENS.border} strokeWidth={1.5} />
+          <circle cx={320} cy={320} r={150} fill="none" stroke={resolvedAccent} strokeWidth={2.5} strokeDasharray="10 8" />
+          <circle cx={320} cy={320} r={75} fill="none" stroke={theme.teal} strokeWidth={2} />
+          <line x1={80} y1={320} x2={560} y2={320} stroke={theme.border} strokeWidth={1.5} />
+          <line x1={320} y1={80} x2={320} y2={560} stroke={theme.border} strokeWidth={1.5} />
         </>
       )}
     </svg>
   );
 };
 
-const parseWordTimings = (payload: Record<string, unknown>): WordTimestamp[] => {
+export const parseWordTimings = (payload: Record<string, unknown>): WordTimestamp[] => {
   const raw = payload.word_timings;
   if (!Array.isArray(raw)) {
     return [];
@@ -207,12 +212,12 @@ const parseWordTimings = (payload: Record<string, unknown>): WordTimestamp[] => 
   return out;
 };
 
-const getStringProp = (payload: Record<string, unknown>, key: string, fallback = ""): string => {
+export const getStringProp = (payload: Record<string, unknown>, key: string, fallback = ""): string => {
   const val = payload[key];
   return typeof val === "string" && val.trim() ? val.trim() : fallback;
 };
 
-const getStringArrayProp = (payload: Record<string, unknown>, key: string): string[] => {
+export const getStringArrayProp = (payload: Record<string, unknown>, key: string): string[] => {
   const raw = payload[key];
   if (!Array.isArray(raw)) {
     return [];
@@ -226,13 +231,14 @@ const getStringArrayProp = (payload: Record<string, unknown>, key: string): stri
   return items;
 };
 
-const stripPunctuationKey = (word: string): string =>
+export const stripPunctuationKey = (word: string): string =>
   word.toLowerCase().replace(/[^a-z0-9]/g, "");
 
-const AmplitudeReactiveBar: React.FC<{ amplitude: number; fonts: EditorialFonts }> = ({
+export const AmplitudeReactiveBar: React.FC<{ amplitude: number; fonts: EditorialFonts }> = ({
   amplitude,
   fonts,
 }) => {
+  const theme = useTrackBTheme();
   const bars = 24;
   const clampedAmp = clampNum(amplitude, 0, 1);
   return (
@@ -248,7 +254,7 @@ const AmplitudeReactiveBar: React.FC<{ amplitude: number; fonts: EditorialFonts 
           fontFamily: fonts.mono,
           fontSize: 12,
           letterSpacing: 1.5,
-          color: EDITORIAL_TOKENS.textMuted,
+          color: theme.textMuted,
           marginRight: 6,
         }}
       >
@@ -267,7 +273,7 @@ const AmplitudeReactiveBar: React.FC<{ amplitude: number; fonts: EditorialFonts 
                 height: barHeight,
                 borderRadius: 2,
                 backgroundColor:
-                  idx % 3 === 0 ? EDITORIAL_TOKENS.crimson : EDITORIAL_TOKENS.gold,
+                  idx % 3 === 0 ? theme.teal : theme.gold,
                 opacity: clampNum(0.35 + clampedAmp * 0.65, 0.35, 1),
               }}
             />
@@ -1046,6 +1052,7 @@ export const SplitComparison: React.FC<SceneRenderProps> = ({
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const fonts = loadEditorialFonts();
+  const theme = useTrackBTheme();
   const payload = scene.data_payload || {};
 
   const leftTitle = truncateSafe(getStringProp(payload, "left_title", "Option A"), 44);
@@ -1089,8 +1096,8 @@ export const SplitComparison: React.FC<SceneRenderProps> = ({
       <div
         style={{
           flex: 1,
-          backgroundColor: EDITORIAL_TOKENS.card,
-          border: `1px solid ${EDITORIAL_TOKENS.border}`,
+          backgroundColor: theme.card,
+          border: `1px solid ${theme.border}`,
           borderTop: `6px solid ${accent}`,
           borderRadius: 18,
           padding: "36px 42px",
@@ -1119,7 +1126,7 @@ export const SplitComparison: React.FC<SceneRenderProps> = ({
             margin: 0,
             fontFamily: fonts.serif,
             fontSize: titleSize,
-            color: EDITORIAL_TOKENS.textPrimary,
+            color: theme.textPrimary,
             lineHeight: 1.2,
             overflow: "hidden",
             wordBreak: "break-word",
@@ -1147,11 +1154,11 @@ export const SplitComparison: React.FC<SceneRenderProps> = ({
                   opacity: itemOpacity,
                   padding: "16px 20px",
                   borderRadius: 12,
-                  backgroundColor: EDITORIAL_TOKENS.cardElevated,
+                  backgroundColor: theme.bg,
                   borderLeft: `4px solid ${accent}`,
                   fontSize: ptSize,
                   lineHeight: 1.35,
-                  color: EDITORIAL_TOKENS.textSecondary,
+                  color: theme.textSecondary,
                   overflow: "hidden",
                   wordBreak: "break-word",
                 }}
@@ -1169,8 +1176,8 @@ export const SplitComparison: React.FC<SceneRenderProps> = ({
     <AbsoluteFill
       dir="ltr"
       style={{
-        backgroundColor: EDITORIAL_TOKENS.bg,
-        backgroundImage: EDITORIAL_TOKENS.bgGradient,
+        backgroundColor: theme.bg,
+        backgroundImage: theme.bgGradient,
         fontFamily: fonts.sans,
         padding: "68px 96px 54px",
         display: "flex",
@@ -1179,7 +1186,7 @@ export const SplitComparison: React.FC<SceneRenderProps> = ({
         overflow: "hidden",
       }}
     >
-      <SubtleGridBackdrop accentColor={EDITORIAL_TOKENS.teal} />
+      <SubtleGridBackdrop accentColor={theme.teal} />
 
       <div style={{ opacity: headerEnter, maxWidth: 1520 }}>
         <h2
@@ -1187,7 +1194,7 @@ export const SplitComparison: React.FC<SceneRenderProps> = ({
             margin: 0,
             fontFamily: fonts.serif,
             fontSize: headlineFontPx,
-            color: EDITORIAL_TOKENS.textPrimary,
+            color: theme.textPrimary,
             overflow: "hidden",
             wordBreak: "break-word",
           }}
@@ -1199,7 +1206,7 @@ export const SplitComparison: React.FC<SceneRenderProps> = ({
             style={{
               margin: "8px 0 0",
               fontSize: subtextFontPx,
-              color: EDITORIAL_TOKENS.textSecondary,
+              color: theme.textSecondary,
               overflow: "hidden",
               wordBreak: "break-word",
             }}
@@ -1219,21 +1226,21 @@ export const SplitComparison: React.FC<SceneRenderProps> = ({
           marginBottom: 24,
         }}
       >
-        {renderPanel(leftTitle, leftPoints, EDITORIAL_TOKENS.teal, "SIDE A", 6)}
+        {renderPanel(leftTitle, leftPoints, theme.teal, "SIDE A", 6)}
         <div
           style={{
             width: 3,
             alignSelf: "center",
             height: `${dividerHeight}%`,
-            backgroundColor: EDITORIAL_TOKENS.border,
+            backgroundColor: theme.border,
             borderRadius: 2,
           }}
         />
-        {renderPanel(rightTitle, rightPoints, EDITORIAL_TOKENS.crimson, "SIDE B", 12)}
+        {renderPanel(rightTitle, rightPoints, theme.gold, "SIDE B", 12)}
       </div>
 
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-        <span style={{ fontFamily: fonts.mono, fontSize: 13, color: EDITORIAL_TOKENS.textMuted }}>
+        <span style={{ fontFamily: fonts.mono, fontSize: 13, color: theme.textMuted }}>
           {scene.scene_id.toUpperCase()} // CONTRAST MATRIX
         </span>
         <AmplitudeReactiveBar amplitude={amplitude} fonts={fonts} />

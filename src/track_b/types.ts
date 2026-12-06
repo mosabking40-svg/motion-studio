@@ -3,27 +3,75 @@ import { loadFont as loadJetBrainsMonoFont } from "@remotion/google-fonts/JetBra
 import { loadFont as loadPlayfairFont } from "@remotion/google-fonts/PlayfairDisplay";
 
 export type VisualComponentType =
-  | "ColdOpenHook"
-  | "KineticQuoteReveal"
-  | "AnimatedDataChart"
+  | "KineticTitleCard"
   | "SplitComparison"
-  | "BookCitationCard"
-  | "HorizontalTimeline"
-  | "PsychExperimentCard"
-  | "CausalFlowMap"
-  | "RedactedDocument"
-  | "StatCounterHighlight"
-  | "ScenarioDialogueUI"
-  | "PatternInterruptChapterCard"
-  | "DocumentaryPhotoFrame"
-  | "EvidenceMatrixGrid";
+  | "AnimatedStatCounter"
+  | "TimelineFlow"
+  | "MindMapDiagram"
+  | "QuoteSpotlight"
+  | "DataBarChart"
+  | "LineTrendGraph"
+  | "HighlightedDocument"
+  | "ProcessSteps"
+  | "ContrastCallout"
+  | "ChapterDivider"
+  | "FocusChecklist"
+  | "SummaryTakeawayCard";
 
 export type MvpComponentType =
-  | "ColdOpenHook"
-  | "KineticQuoteReveal"
-  | "AnimatedDataChart"
+  | "KineticTitleCard"
   | "SplitComparison"
-  | "BookCitationCard";
+  | "QuoteSpotlight"
+  | "DataBarChart"
+  | "HighlightedDocument";
+
+export const LEGACY_COMPONENT_ALIASES: Record<string, VisualComponentType> = {
+  ColdOpenHook: "KineticTitleCard",
+  KineticQuoteReveal: "QuoteSpotlight",
+  AnimatedDataChart: "DataBarChart",
+  BookCitationCard: "HighlightedDocument",
+  HorizontalTimeline: "TimelineFlow",
+  PsychExperimentCard: "ProcessSteps",
+  CausalFlowMap: "MindMapDiagram",
+  RedactedDocument: "HighlightedDocument",
+  StatCounterHighlight: "AnimatedStatCounter",
+  ScenarioDialogueUI: "ContrastCallout",
+  PatternInterruptChapterCard: "ChapterDivider",
+  DocumentaryPhotoFrame: "SummaryTakeawayCard",
+  EvidenceMatrixGrid: "FocusChecklist",
+};
+
+export const normalizeVisualComponentName = (
+  component: string
+): VisualComponentType | string => {
+  const clean = String(component || "").trim();
+  if (Object.prototype.hasOwnProperty.call(LEGACY_COMPONENT_ALIASES, clean)) {
+    return LEGACY_COMPONENT_ALIASES[clean];
+  }
+  return clean;
+};
+
+export interface ChannelColorPalette {
+  bg: string;
+  surface: string;
+  primary: string;
+  accent: string;
+  text: string;
+}
+
+export interface ChannelProfileConfig {
+  id?: string | null;
+  slug: string;
+  name: string;
+  niche: string;
+  tone_style: string;
+  pacing_profile: string;
+  color_palette: ChannelColorPalette;
+  default_voice_engine: "kokoro" | "edge_andrew" | "ab_compare";
+  default_target_duration_sec: number;
+  learned_rules: string[];
+  is_active: boolean;
+}
 
 export interface WordTimestamp {
   word: string;
@@ -46,12 +94,14 @@ export interface TrackBJobConfig {
   max_llm_retries: number;
   max_schema_repairs: number;
   dry_run_only: boolean;
+  channel_slug?: string | null;
+  channel_profile?: ChannelProfileConfig | null;
 }
 
 export interface VisualSceneNode {
   scene_id: string;
   chapter_index: number;
-  component: VisualComponentType;
+  component: VisualComponentType | string;
   start_frame: number;
   duration_frames: number;
   headline: string;
@@ -97,6 +147,7 @@ export type TrackBDocumentaryProps = {
   chapterIndex: number | null;
   amplitudeEnvelope?: number[];
   assetBaseUrl?: string;
+  themePalette?: Partial<ChannelColorPalette>;
 };
 
 export type TrackBThumbnailProps = {
@@ -130,6 +181,54 @@ export const EDITORIAL_TOKENS = {
   textSecondary: "#CBD5E1",
   textMuted: "#94A3B8",
 } as const;
+
+export interface ResolvedTrackBTheme {
+  bg: string;
+  bgGradient: string;
+  card: string;
+  cardElevated: string;
+  border: string;
+  gridLine: string;
+  crimson: string;
+  crimsonMuted: string;
+  gold: string;
+  goldMuted: string;
+  teal: string;
+  textPrimary: string;
+  textSecondary: string;
+  textMuted: string;
+  channelName?: string;
+}
+
+export const resolveTrackBTheme = (
+  profile?: ChannelProfileConfig | null,
+  overridePalette?: Partial<ChannelColorPalette>
+): ResolvedTrackBTheme => {
+  const cp = profile?.color_palette;
+  const bg = overridePalette?.bg || cp?.bg || EDITORIAL_TOKENS.bg;
+  const card = overridePalette?.surface || cp?.surface || EDITORIAL_TOKENS.card;
+  const primary = overridePalette?.primary || cp?.primary || EDITORIAL_TOKENS.gold;
+  const accent = overridePalette?.accent || cp?.accent || EDITORIAL_TOKENS.teal;
+  const textPrimary = overridePalette?.text || cp?.text || EDITORIAL_TOKENS.textPrimary;
+
+  return {
+    bg,
+    bgGradient: `radial-gradient(circle at 50% 35%, ${card} 0%, ${bg} 78%)`,
+    card,
+    cardElevated: card,
+    border: EDITORIAL_TOKENS.border,
+    gridLine: EDITORIAL_TOKENS.gridLine,
+    crimson: EDITORIAL_TOKENS.crimson,
+    crimsonMuted: EDITORIAL_TOKENS.crimsonMuted,
+    gold: primary,
+    goldMuted: `${primary}29`,
+    teal: accent,
+    textPrimary,
+    textSecondary: EDITORIAL_TOKENS.textSecondary,
+    textMuted: EDITORIAL_TOKENS.textMuted,
+    channelName: profile?.name,
+  };
+};
 
 let cachedFonts: EditorialFonts | null = null;
 

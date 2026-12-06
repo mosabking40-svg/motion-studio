@@ -12,6 +12,8 @@ import {
 } from "../_shared/track-b-auth.js";
 import { handleVaultRequest } from "../functions/api/track-b/vault.js";
 import { handleActionsRequest } from "../functions/api/track-b/actions.js";
+import { handleChannelsRequest } from "../functions/api/track-b/channels.ts";
+import { GEMINI_MODEL_WATERFALL, handleProposeRequest } from "../functions/api/track-b/propose.ts";
 import { handleDownloadRequest } from "../functions/api/download.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -28,12 +30,16 @@ const TEST_ENV_BASE = {
 
 function createMockBackend({
   githubDispatchHandler,
+  geminiHandler,
   vaultErrorOnUpsert = null,
 } = {}) {
   const lockouts = new Map();
   const vaultRows = [];
   const episodes = [];
+  const channels = [];
+  const proposals = [];
   const githubCalls = [];
+  const geminiCalls = [];
   let seqId = 1;
 
   const makeUuid = () => {
@@ -64,6 +70,53 @@ function createMockBackend({
         return githubDispatchHandler(rawUrl, init, parsedBody);
       }
       return new Response(null, { status: 204 });
+    }
+
+    if (url.hostname === "generativelanguage.googleapis.com") {
+      geminiCalls.push({
+        url: rawUrl,
+        method,
+        headers: init.headers || {},
+        body: parsedBody,
+      });
+      if (geminiHandler) {
+        return geminiHandler(rawUrl, init, parsedBody);
+      }
+      return jsonRes(
+        {
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      topic: "How the Sunk Cost Trap Hijacks Rational Choices",
+                      episode_slug: "sunk-cost-trap-choices",
+                      hook_preview:
+                        "Most people finish terrible movies just because they bought the ticket. Here's why loss aversion flips rational math.",
+                      outline_chapters: [
+                        {
+                          chapter_index: 1,
+                          title: "The Theater Experiment",
+                          beat_summary: "Two identical audiences react to sunk ticket price.",
+                          key_visual: "SplitComparison",
+                        },
+                      ],
+                      critic_summary: {
+                        hook_retention_critic: "Immediate everyday paradox lands in 4s.",
+                        pacing_clarity_critic: "Clean progressive causal arc.",
+                        ctr_packaging_critic: "Curiosity gap with tangible mechanism.",
+                        overall_score: 92,
+                      },
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        },
+        200,
+      );
     }
 
     if (url.hostname === "mock-project.supabase.co" && url.pathname.startsWith("/rest/v1/")) {
@@ -177,12 +230,105 @@ function createMockBackend({
           return jsonRes([structuredClone(episodes[idx])], 200);
         }
       }
+
+      if (table === "track_b_channel_profiles") {
+        if (method === "GET") {
+          let rows = [...channels];
+          const activeParam = url.searchParams.get("is_active") || "";
+          if (activeParam === "eq.true") {
+            rows = rows.filter((r) => r.is_active === true);
+          }
+          const idParam = url.searchParams.get("id") || "";
+          if (idParam.startsWith("eq.")) {
+            rows = rows.filter((r) => r.id === idParam.slice(3));
+          }
+          const slugParam = url.searchParams.get("slug") || "";
+          if (slugParam.startsWith("eq.")) {
+            rows = rows.filter((r) => r.slug === slugParam.slice(3));
+          }
+          return jsonRes(rows.map((r) => structuredClone(r)), 200);
+        }
+
+        if (method === "POST") {
+          const existing = channels.find((c) => c.slug === parsedBody.slug);
+          if (existing) {
+            return jsonRes({ message: "duplicate key value violates unique constraint" }, 409);
+          }
+          const nowIso = new Date().toISOString();
+          const saved = {
+            id: makeUuid(),
+            created_at: nowIso,
+            updated_at: nowIso,
+            ...parsedBody,
+          };
+          channels.push(saved);
+          return jsonRes([structuredClone(saved)], 201);
+        }
+
+        if (method === "PATCH") {
+          const idParam = url.searchParams.get("id") || "";
+          const slugParam = url.searchParams.get("slug") || "";
+          const idx = channels.findIndex((c) =>
+            idParam.startsWith("eq.")
+              ? c.id === idParam.slice(3)
+              : slugParam.startsWith("eq.")
+                ? c.slug === slugParam.slice(3)
+                : false,
+          );
+          if (idx < 0) return jsonRes([], 200);
+          channels[idx] = { ...channels[idx], ...parsedBody };
+          return jsonRes([structuredClone(channels[idx])], 200);
+        }
+      }
+
+      if (table === "track_b_proposals") {
+        if (method === "GET") {
+          let rows = [...proposals];
+          const chParam = url.searchParams.get("channel_id") || "";
+          if (chParam.startsWith("eq.")) {
+            rows = rows.filter((r) => r.channel_id === chParam.slice(3));
+          }
+          const idParam = url.searchParams.get("id") || "";
+          if (idParam.startsWith("eq.")) {
+            rows = rows.filter((r) => r.id === idParam.slice(3));
+          }
+          return jsonRes(rows.map((r) => structuredClone(r)), 200);
+        }
+
+        if (method === "POST") {
+          const saved = {
+            id: makeUuid(),
+            created_at: new Date().toISOString(),
+            ...parsedBody,
+          };
+          proposals.push(saved);
+          return jsonRes([structuredClone(saved)], 201);
+        }
+
+        if (method === "PATCH") {
+          const idParam = url.searchParams.get("id") || "";
+          const targetId = idParam.startsWith("eq.") ? idParam.slice(3) : "";
+          const idx = proposals.findIndex((p) => p.id === targetId);
+          if (idx < 0) return jsonRes([], 200);
+          proposals[idx] = { ...proposals[idx], ...parsedBody };
+          return jsonRes([structuredClone(proposals[idx])], 200);
+        }
+      }
     }
 
     throw new Error(`Unexpected fetch URL in offline test: ${method} ${rawUrl}`);
   };
 
-  return { fetchImpl, lockouts, vaultRows, episodes, githubCalls };
+  return {
+    fetchImpl,
+    lockouts,
+    vaultRows,
+    episodes,
+    channels,
+    proposals,
+    githubCalls,
+    geminiCalls,
+  };
 }
 
 function extractWorkflowDispatchInputKeys(yamlText) {
@@ -826,7 +972,7 @@ test("workers_bundle_hygiene_zero_node_imports", async () => {
 
   // (b) _auth.js removed from web/functions/ and moved to web/_shared/track-b-auth.js
   const trackBEntries = (await readdir(trackBFunctionsDir)).sort();
-  assert.deepEqual(trackBEntries, ["actions.js", "vault.js"]);
+  assert.deepEqual(trackBEntries, ["actions.js", "channels.ts", "propose.ts", "vault.js"]);
   assert.ok(
     sharedFiles.some((f) => path.basename(f) === "track-b-auth.js"),
     "web/_shared/track-b-auth.js must exist",
@@ -1204,4 +1350,243 @@ test("download_streaming_extensions_and_ssrf_shield", async () => {
     );
     assert.equal(redirRes.status, 403, `Evil redirect ${evilTarget} must return 403`);
   }
+});
+
+test("sql_20261206_channels_and_proposals_isolation_invariants", async () => {
+  const sql = await readFile(
+    path.join(REPO_ROOT, "supabase/migrations/20261206_track_b_channels_and_proposals.sql"),
+    "utf8",
+  );
+  const trackATables = ["episodes", "episode_analytics", "channel_playbook", "studio_settings"];
+  for (const tbl of trackATables) {
+    assert.equal(
+      new RegExp(`\\b(?:ALTER|DROP)\\s+TABLE\\s+(?:IF\\s+EXISTS\\s+)?(?:public\\.)?${tbl}\\b`, "i").test(
+        sql,
+      ),
+      false,
+      `Must NEVER modify Track-A table ${tbl}`,
+    );
+  }
+  assert.match(sql, /create\s+table\s+if\s+not\s+exists\s+public\.track_b_channel_profiles/i);
+  assert.match(sql, /create\s+table\s+if\s+not\s+exists\s+public\.track_b_proposals/i);
+  assert.match(sql, /'deep-psychology-en'/);
+  assert.match(sql, /'curious-minds-en'/);
+  assert.match(sql, /on\s+conflict\s*\(\s*slug\s*\)\s*do\s+nothing/i);
+  assert.match(sql, /add\s+column\s+if\s+not\s+exists\s+release_video_url\s+text/i);
+});
+
+test("channels_propose_3_critic_and_launch_integration", async () => {
+  const backend = createMockBackend({
+    geminiHandler: async (rawUrl) => {
+      if (rawUrl.includes("gemini-3.5-flash-lite")) {
+        return new Response("Rate limit exceeded", { status: 429 });
+      }
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      topic: "Why Waiting in Slow Lines Feels Twice as Long",
+                      episode_slug: "waiting-in-slow-lines-perception",
+                      hook_preview:
+                        "An empty queue stresses your brain less than a slower moving one behind it. Behavioral experiments explain why occupied time shrinks perceived wait.",
+                      outline_chapters: [
+                        {
+                          chapter_index: 1,
+                          title: "The Airport Baggage Paradox",
+                          beat_summary: "Houston flyers stopped complaining after walking further.",
+                          key_visual: "KineticTitleCard",
+                        },
+                        {
+                          chapter_index: 2,
+                          title: "Occupied vs Unoccupied Time",
+                          beat_summary: "Attention bandwidth shapes subjective duration.",
+                          key_visual: "SplitComparison",
+                        },
+                      ],
+                      critic_summary: {
+                        hook_retention_critic: "Concrete airport example locks curiosity immediately.",
+                        pacing_clarity_critic: "600s documentary pacing balanced cleanly.",
+                        ctr_packaging_critic: "Relatable topic with clear title tension.",
+                        overall_score: 94,
+                      },
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    },
+  });
+
+  // Seed vault Gemini key
+  backend.vaultRows.push({
+    id: "vault-gem-1",
+    provider: "gemini",
+    key_name: "gem_primary",
+    secret_value: "AIzaMockGeminiProposeKey987654",
+    priority: 10,
+    is_active: true,
+  });
+
+  // 1. Write guard requires TRACK_B_ADMIN_PIN
+  const unauthChannel = await handleChannelsRequest(
+    new Request("https://example.pages.dev/api/track-b/channels", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        slug: "history-lens-en",
+        name: "History Lens",
+        niche: "Micro-history mysteries",
+        tone_style: "Crisp investigative narration",
+      }),
+    }),
+    TEST_ENV_BASE,
+    backend.fetchImpl,
+  );
+  assert.equal(unauthChannel.status, 401);
+
+  // 2. Create channel profile + patch voice toggle
+  const createRes = await handleChannelsRequest(
+    new Request("https://example.pages.dev/api/track-b/channels", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Track-B-Passphrase": TEST_ENV_BASE.TRACK_B_ADMIN_PIN,
+      },
+      body: JSON.stringify({
+        slug: "deep-psychology-en",
+        name: "Deep Psychology EN",
+        niche: "Behavioral psychology & cognitive biases",
+        tone_style: "Analytical documentary narration",
+        default_voice_engine: "kokoro",
+        default_target_duration_sec: 600,
+        learned_rules: [
+          "Lead with concrete paradox in first 5 seconds",
+          { rule: "Draft ignored rule", status: "rejected" },
+        ],
+      }),
+    }),
+    TEST_ENV_BASE,
+    backend.fetchImpl,
+  );
+  assert.equal(createRes.status, 201);
+  const createdData = await createRes.json();
+  const channelId = createdData.channel.id;
+  assert.equal(createdData.channel.default_voice_engine, "kokoro");
+
+  const patchRes = await handleChannelsRequest(
+    new Request("https://example.pages.dev/api/track-b/channels", {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Track-B-Passphrase": TEST_ENV_BASE.TRACK_B_ADMIN_PIN,
+      },
+      body: JSON.stringify({
+        id: channelId,
+        default_voice_engine: "edge_andrew",
+        default_target_duration_sec: 540,
+      }),
+    }),
+    TEST_ENV_BASE,
+    backend.fetchImpl,
+  );
+  assert.equal(patchRes.status, 200);
+  const patchedData = await patchRes.json();
+  assert.equal(patchedData.channel.default_voice_engine, "edge_andrew");
+  assert.equal(patchedData.channel.default_target_duration_sec, 540);
+
+  // 3. Seed an existing episode under this channel & test GET episode_count
+  backend.episodes.push({
+    id: "ep-existing-1",
+    slug: "already-covered-bias",
+    topic: "Why Sunk Costs Keep Us Stuck",
+    channel_id: channelId,
+    created_at: new Date().toISOString(),
+  });
+  const getChRes = await handleChannelsRequest(
+    new Request("https://example.pages.dev/api/track-b/channels", { method: "GET" }),
+    TEST_ENV_BASE,
+    backend.fetchImpl,
+  );
+  assert.equal(getChRes.status, 200);
+  const getChData = await getChRes.json();
+  assert.equal(getChData.channels.length, 1);
+  assert.equal(getChData.channels[0].episode_count, 1);
+
+  // 4. POST /api/track-b/propose uses Gemini waterfall + 3-Critic Pass + saves proposal
+  assert.deepEqual(GEMINI_MODEL_WATERFALL, [
+    "gemini-3.5-flash-lite",
+    "gemini-3.5-flash",
+    "gemini-3-flash-preview",
+  ]);
+  const propRes = await handleProposeRequest(
+    new Request("https://example.pages.dev/api/track-b/propose", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Track-B-Passphrase": TEST_ENV_BASE.TRACK_B_ADMIN_PIN,
+      },
+      body: JSON.stringify({
+        channel_id: channelId,
+        optional_seed: "queue psychology",
+      }),
+    }),
+    TEST_ENV_BASE,
+    backend.fetchImpl,
+  );
+  assert.equal(propRes.status, 201);
+  const propText = await propRes.text();
+  assert.equal(propText.includes("AIzaMockGeminiProposeKey987654"), false);
+  const propData = JSON.parse(propText);
+  assert.equal(propData.ok, true);
+  assert.equal(propData.model_used, "gemini-3.5-flash");
+  assert.equal(propData.proposal.status, "pending_approval");
+  assert.equal(propData.proposal.episode_slug, "waiting-in-slow-lines-perception");
+
+  // Verify Gemini API key was passed in x-goog-api-key header, NEVER query string, and prompt injected learned_rules & avoided covered topic
+  assert.equal(backend.geminiCalls.length, 2);
+  for (const gc of backend.geminiCalls) {
+    assert.equal(gc.url.includes("AIza"), false);
+    assert.equal(gc.headers["x-goog-api-key"], "AIzaMockGeminiProposeKey987654");
+  }
+  const secondPrompt = backend.geminiCalls[1].body.contents[0].parts[0].text;
+  assert.match(secondPrompt, /Lead with concrete paradox in first 5 seconds/);
+  assert.equal(secondPrompt.includes("Draft ignored rule"), false);
+  assert.match(secondPrompt, /Why Sunk Costs Keep Us Stuck/);
+
+  // 5. Produce with channel_id + proposal_id inherits channel defaults & marks proposal 'launched'
+  const launchRes = await handleActionsRequest(
+    new Request("https://example.pages.dev/api/track-b/actions", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Track-B-Passphrase": TEST_ENV_BASE.TRACK_B_ADMIN_PIN,
+      },
+      body: JSON.stringify({
+        action: "produce",
+        channel_id: channelId,
+        proposal_id: propData.proposal.id,
+      }),
+    }),
+    TEST_ENV_BASE,
+    backend.fetchImpl,
+  );
+  assert.equal(launchRes.status, 200);
+  const launchData = await launchRes.json();
+  assert.equal(launchData.ok, true);
+  assert.equal(launchData.channel_slug, "deep-psychology-en");
+  assert.equal(launchData.proposal_status, "launched");
+  assert.equal(backend.proposals[0].status, "launched");
+
+  const ghDispatch = backend.githubCalls[backend.githubCalls.length - 1];
+  assert.equal(ghDispatch.body.inputs.channel_slug, "deep-psychology-en");
+  assert.equal(ghDispatch.body.inputs.voice_engine, "edge_andrew");
+  assert.equal(ghDispatch.body.inputs.target_duration_sec, "540");
 });

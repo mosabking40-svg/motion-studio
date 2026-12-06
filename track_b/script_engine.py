@@ -25,6 +25,11 @@ if __package__ is None or __package__ == "":
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from track_b.cache import DEFAULT_CACHE_ROOT, ContentAddressedCache, build_stage_cache_key, sha256_data
+from track_b.channel_loader import (
+    channel_cache_signature,
+    format_channel_prompt_block,
+    resolve_channel_profile,
+)
 from track_b.llm_client import LLMClientError, TrackBLLMClient
 from track_b.schemas import (
     BANNED_AI_CLICHES,
@@ -97,9 +102,11 @@ def recommended_chapter_bounds(target_duration_sec: int) -> tuple[int, int]:
         return (3, 4)
     if dur <= 479:
         return (4, 6)
-    if dur <= 720:
+    if dur <= 600:
         return (6, 8)
-    return (7, 9)
+    if dur <= 720:
+        return (7, 10)
+    return (8, 12)
 
 
 def cap_words(text: str, max_words: int = ROLLING_STATE_MAX_WORDS) -> str:
@@ -300,11 +307,13 @@ def _build_ast_prompt(
         if min_chapters == max_chapters
         else f"{min_chapters} to {max_chapters}"
     )
+    channel_block = format_channel_prompt_block(config)
     return (
         f"Create a NarrativeAST JSON plan for an English 16:9 documentary.\n"
         f"Episode slug: {config.episode_slug}\n"
         f"Topic: {config.topic}\n"
-        f"Target duration: {config.target_duration_sec} seconds (~{approx_total_words} spoken words).\n\n"
+        f"Target duration: {config.target_duration_sec} seconds (~{approx_total_words} spoken words).\n"
+        f"{channel_block}\n"
         "Requirements [INV-05]:\n"
         "1. first_5s_promise_hook: Immediately confirms the title/thumbnail promise within the first 5 seconds.\n"
         "2. hook_0_to_30s: Tension-driven 0:00-0:30 curiosity gap establishing why this matters now.\n"
@@ -324,16 +333,21 @@ def _build_draft_prompt(
 ) -> str:
     outline_json = json.dumps(outline.model_dump(mode="json"), ensure_ascii=False)
     state_block = rolling_state.strip() or f"Opening premise: {ast.first_5s_promise_hook}"
+    channel_block = format_channel_prompt_block(config)
+    est_sec = max(20.0, (float(outline.estimated_words) / float(ast.target_wpm or 155)) * 60.0)
+    target_beats = max(3, int(round(est_sec / 8.0)))
     return (
         f"Write Pass 2 ChapterScript draft for chapter_index={outline.chapter_index}.\n"
         f"Topic: {config.topic}\n"
         f"Target WPM: {ast.target_wpm} (145-165 WPM spoken documentary cadence).\n"
-        f"Target chapter words: ~{outline.estimated_words}.\n\n"
+        f"Target chapter words: ~{outline.estimated_words} (~{target_beats} scenes of 12-24 spoken words each).\n"
+        f"{channel_block}\n"
         f"Rolling Narrative State (<= 250 words; do NOT repeat covered claims/examples):\n"
         f"{state_block}\n\n"
         f"ChapterOutline:\n{outline_json}\n\n"
         "Directives:\n"
-        f"- Output ChapterScript JSON with chapter_index={outline.chapter_index}, title, and >= 3 SceneBeat items in beats.\n"
+        f"- Output ChapterScript JSON with chapter_index={outline.chapter_index}, title, and >= 3 (aim ~{target_beats}) SceneBeat items in beats.\n"
+        f"- Keep each beat's narration_text crisp (12-24 words so spoken duration stays <= 10 seconds and never exceeds 12 seconds).\n"
         f"- Use scene_id format like ch{outline.chapter_index:02d}_sc01, ch{outline.chapter_index:02d}_sc02, ...\n"
         "- Every SceneBeat MUST set chapter_index equal to "
         f"{outline.chapter_index}.\n"
@@ -357,11 +371,13 @@ def _build_critic_prompt(
     draft_chapter: ChapterScript,
 ) -> str:
     draft_json = json.dumps(draft_chapter.model_dump(mode="json"), ensure_ascii=False)
+    channel_block = format_channel_prompt_block(config)
     return (
         f"Run Pass 3 Critic & Grounding Pass on ChapterScript chapter_index={outline.chapter_index}.\n"
         f"Topic: {config.topic}\n"
         f"Target WPM: {ast.target_wpm}\n"
-        f"Expected open loop handoff: {outline.re_hook_open_loop}\n\n"
+        f"Expected open loop handoff: {outline.re_hook_open_loop}\n"
+        f"{channel_block}\n"
         f"Draft ChapterScript:\n{draft_json}\n\n"
         "Critic Checklist (enforce ALL items):\n"
         "1. Enforce spoken documentary cadence: break up long academic sentences into short, punchy spoken beats "
@@ -416,12 +432,14 @@ def _build_packaging_prompt(
         }
         for ch in chapters
     ]
+    channel_block = format_channel_prompt_block(config)
     return (
         "Generate CTR PackagingKit JSON for this completed Track-B documentary script.\n"
         f"Episode slug: {config.episode_slug}\n"
         f"Topic: {config.topic}\n"
         f"First 5s promise hook: {ast.first_5s_promise_hook}\n"
         f"0-30s curiosity hook: {ast.hook_0_to_30s}\n"
+        f"{channel_block}"
         f"Chapters summary: {json.dumps(chapter_summaries, ensure_ascii=False)}\n"
         f"Initial estimated chapter markers: {json.dumps(est_marks, ensure_ascii=False)}\n\n"
         "Packaging Requirements:\n"
@@ -446,7 +464,7 @@ def generate_narrative_ast(
 ) -> NarrativeAST:
     """Pass 1: Generate or load cached NarrativeAST enforcing [INV-05] retention rules."""
     min_chapters, max_chapters = recommended_chapter_bounds(config.target_duration_sec)
-    cache_payload = {
+    cache_payload: dict[str, Any] = {
         "prompt_version": SCRIPT_ENGINE_PROMPT_VERSION,
         "episode_slug": config.episode_slug,
         "topic": config.topic,
@@ -454,6 +472,9 @@ def generate_narrative_ast(
         "min_chapters": min_chapters,
         "max_chapters": max_chapters,
     }
+    ch_sig = channel_cache_signature(config)
+    if ch_sig is not None:
+        cache_payload["channel_context"] = ch_sig
     cache_key = build_stage_cache_key("ast", cache_payload)
     cached_data = cache.get_json(cache_key)
     if cached_data is not None:
@@ -500,15 +521,18 @@ def generate_grounded_chapters(
     )
     grounded_chapters: list[ChapterScript] = []
 
+    ch_sig = channel_cache_signature(config)
     for outline in ast.chapters:
         rolling_state_hash = sha256_data({"rolling_state": rolling_state})
-        draft_payload = {
+        draft_payload: dict[str, Any] = {
             "prompt_version": SCRIPT_ENGINE_PROMPT_VERSION,
             "episode_slug": config.episode_slug,
             "ast_hash": ast_hash,
             "chapter_index": outline.chapter_index,
             "rolling_state_sha256": rolling_state_hash,
         }
+        if ch_sig is not None:
+            draft_payload["channel_context"] = ch_sig
         draft_key = build_stage_cache_key("chapter_draft", draft_payload)
         cached_draft = cache.get_json(draft_key)
 
@@ -550,13 +574,15 @@ def generate_grounded_chapters(
             )
 
         draft_hash = sha256_data(draft_chapter)
-        grounded_payload = {
+        grounded_payload: dict[str, Any] = {
             "prompt_version": SCRIPT_ENGINE_PROMPT_VERSION,
             "episode_slug": config.episode_slug,
             "ast_hash": ast_hash,
             "chapter_index": outline.chapter_index,
             "draft_hash": draft_hash,
         }
+        if ch_sig is not None:
+            grounded_payload["channel_context"] = ch_sig
         grounded_key = build_stage_cache_key("chapter_grounded", grounded_payload)
         cached_grounded = cache.get_json(grounded_key)
 
@@ -620,12 +646,15 @@ def generate_packaging_kit(
     """CTR Packaging pass: Generate or load cached PackagingKit from grounded chapters."""
     ast_hash = sha256_data(ast)
     chapters_hash = sha256_data([ch.model_dump(mode="json") for ch in chapters])
-    pkg_payload = {
+    pkg_payload: dict[str, Any] = {
         "prompt_version": SCRIPT_ENGINE_PROMPT_VERSION,
         "episode_slug": config.episode_slug,
         "ast_hash": ast_hash,
         "chapters_hash": chapters_hash,
     }
+    ch_sig = channel_cache_signature(config)
+    if ch_sig is not None:
+        pkg_payload["channel_context"] = ch_sig
     pkg_key = build_stage_cache_key("packaging", pkg_payload)
     cached_pkg = cache.get_json(pkg_key)
     if cached_pkg is not None:
@@ -754,8 +783,13 @@ def _build_cli_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--duration",
         type=int,
-        default=105,
-        help="Target documentary duration in seconds (default: 105).",
+        default=None,
+        help="Target documentary duration in seconds (default: channel default or 105).",
+    )
+    parser.add_argument(
+        "--channel-slug",
+        default="",
+        help="Optional Track-B channel profile slug to inject niche/tone/rules.",
     )
     parser.add_argument(
         "--cache-dir",
@@ -780,10 +814,23 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     slug = args.slug or _derive_slug(args.topic)
+    ch_slug = (args.channel_slug or "").strip() or None
+    ch_profile = (
+        resolve_channel_profile(ch_slug, fallback_to_builtins=True)
+        if ch_slug
+        else None
+    )
+    resolved_duration = (
+        args.duration
+        if args.duration is not None
+        else (ch_profile.default_target_duration_sec if ch_profile else 105)
+    )
     config = TrackBJobConfig(
         episode_slug=slug,
         topic=args.topic,
-        target_duration_sec=args.duration,
+        target_duration_sec=resolved_duration,
+        channel_slug=ch_slug,
+        channel_profile=ch_profile,
     )
     credentials = load_failover_credentials(allow_vault=not args.no_vault)
     if not credentials:

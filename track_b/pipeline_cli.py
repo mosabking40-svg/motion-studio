@@ -334,11 +334,13 @@ def prepare_episode(
     *,
     topic: str,
     episode_slug: str,
-    target_duration_sec: int = 105,
-    voice_engine: str = "kokoro",
+    target_duration_sec: int | None = None,
+    voice_engine: str | None = None,
     whisper_model: str = "small.en",
     dry_run_only: bool = False,
     episode_id: str | None = None,
+    channel_slug: str | None = None,
+    channel_profile: Any | None = None,
     out_dir: Path | str,
     cache_dir: Path | str = DEFAULT_CACHE_ROOT,
     models_dir: Path | str | None = None,
@@ -355,10 +357,11 @@ def prepare_episode(
     http_opener: Any | None = None,
     mask_stream: TextIO | None = None,
     warn_stream: TextIO | None = None,
-    renderer_version: str = "track-b-v1.2",
+    renderer_version: str = "track-b-v2.0",
 ) -> dict[str, Any]:
     """Run Stages 2 -> 3 -> 4 -> Linter -> CI Ref Check -> Dry-Run Preview & Matrix Plan."""
     from track_b.audio_master import stitch_master_narrator_wav
+    from track_b.channel_loader import resolve_channel_profile
     from track_b.dry_run_preview import (
         DryRunPreviewError,
         build_dry_run_preview,
@@ -373,13 +376,37 @@ def prepare_episode(
     from track_b.voice_engine import TrackBVoiceEngine
 
     valid_slug = validate_episode_slug(episode_slug)
+    clean_channel_slug = (channel_slug or "").strip() or None
+    resolved_channel = (
+        resolve_channel_profile(
+            clean_channel_slug,
+            explicit_profile=channel_profile,
+            http_opener=http_opener,
+            mask_stream=mask_stream,
+            warn_stream=warn_stream,
+        )
+        if (clean_channel_slug or channel_profile is not None)
+        else None
+    )
+    resolved_duration = (
+        int(target_duration_sec)
+        if target_duration_sec is not None
+        else (resolved_channel.default_target_duration_sec if resolved_channel else 105)
+    )
+    resolved_voice = (
+        str(voice_engine).strip()
+        if (voice_engine is not None and str(voice_engine).strip())
+        else (resolved_channel.default_voice_engine if resolved_channel else "kokoro")
+    )
     config = TrackBJobConfig(
         episode_slug=valid_slug,
         topic=topic,
-        target_duration_sec=int(target_duration_sec),
-        voice_engine=voice_engine,  # type: ignore[arg-type]
+        target_duration_sec=resolved_duration,
+        voice_engine=resolved_voice,  # type: ignore[arg-type]
         whisper_model=whisper_model,  # type: ignore[arg-type]
         dry_run_only=bool(dry_run_only),
+        channel_slug=(resolved_channel.slug if resolved_channel else clean_channel_slug),
+        channel_profile=resolved_channel,
     )
 
     out_path = Path(out_dir)
@@ -404,7 +431,13 @@ def prepare_episode(
             raise RuntimeError(
                 "No LLM credentials available in environment or track_b_vault."
             )
-        llm = TrackBLLMClient(credentials=active_creds)
+        llm_calls = 80 if resolved_duration >= 480 else 60
+        llm_tokens = 600_000 if resolved_duration >= 480 else 300_000
+        llm = TrackBLLMClient(
+            credentials=active_creds,
+            max_total_calls=llm_calls,
+            max_token_budget=llm_tokens,
+        )
     else:
         llm = llm_client
 
@@ -460,7 +493,7 @@ def prepare_episode(
             http_opener=http_opener,
             mask_stream=mask_stream,
         )
-        resolved_mvp = config.target_duration_sec <= 180
+        resolved_mvp = False
         visual_res = build_visual_ir(
             config=config,
             ast=ast,
@@ -562,6 +595,7 @@ def prepare_episode(
 
         summary = {
             "episode_slug": config.episode_slug,
+            "channel_slug": config.channel_slug,
             "topic": config.topic,
             "target_duration_sec": config.target_duration_sec,
             "voice_engine": config.voice_engine,
@@ -628,6 +662,7 @@ def master_episode(
     out_dir: Path | str,
     episode_id: str | None = None,
     release_url: str | None = None,
+    release_video_url: str | None = None,
     dry_run_only: bool = False,
     music_bed: Path | str | None = None,
     strict_shard_parity: bool = False,
@@ -800,6 +835,8 @@ def master_episode(
     }
     if release_url:
         patch_fields["release_url"] = release_url
+    if release_video_url:
+        patch_fields["release_video_url"] = release_video_url
 
     supa_result = patch_track_b_episode_status(
         episode_id,
@@ -826,6 +863,7 @@ def master_episode(
         "ab_compare_kokoro_wav": str(ab_kokoro_path) if ab_kokoro_path else None,
         "ab_compare_edge_andrew_wav": str(ab_edge_path) if ab_edge_path else None,
         "release_url": release_url or None,
+        "release_video_url": release_video_url or None,
         "supabase_patch": supa_result,
     }
     manifest_path = out_path / "master_manifest.json"
@@ -857,12 +895,22 @@ def _build_cli_parser() -> argparse.ArgumentParser:
         required=True,
         help="Episode slug matching ^[a-z0-9]+(?:-[a-z0-9]+)*$.",
     )
-    p_prep.add_argument("--duration", type=int, default=105, help="Target duration in seconds (default: 105).")
+    p_prep.add_argument(
+        "--duration",
+        type=int,
+        default=None,
+        help="Target duration in seconds (defaults to channel default or 105).",
+    )
     p_prep.add_argument(
         "--voice-engine",
         choices=("kokoro", "edge_andrew", "ab_compare"),
-        default="kokoro",
-        help="TTS voice engine mode (default: kokoro).",
+        default=None,
+        help="TTS voice engine mode (defaults to channel default or kokoro).",
+    )
+    p_prep.add_argument(
+        "--channel-slug",
+        default="",
+        help="Optional Track-B channel profile slug to inject niche/tone/palette/learned rules.",
     )
     p_prep.add_argument(
         "--whisper-model",
@@ -900,6 +948,7 @@ def _build_cli_parser() -> argparse.ArgumentParser:
     p_master.add_argument("--out-dir", required=True, help="Output directory for final deliverables.")
     p_master.add_argument("--episode-id", default="", help="Optional Supabase track_b_episodes UUID.")
     p_master.add_argument("--release-url", default="", help="Optional GitHub Release URL.")
+    p_master.add_argument("--release-video-url", default="", help="Optional direct MP4 download URL.")
     p_master.add_argument("--dry-run-only", action="store_true", help="Skip video shard concat/muxing.")
     p_master.add_argument("--music-bed", default=None, help="Optional custom ambient music bed WAV.")
     p_master.add_argument(
@@ -922,6 +971,8 @@ def _build_cli_parser() -> argparse.ArgumentParser:
     p_patch.add_argument("--clear-video-url", action="store_true", help="Set video_url=null.")
     p_patch.add_argument("--release-url", default=None, help="GitHub Release URL.")
     p_patch.add_argument("--clear-release-url", action="store_true", help="Set release_url=null.")
+    p_patch.add_argument("--release-video-url", default=None, help="Direct GitHub Release .mp4 download URL.")
+    p_patch.add_argument("--clear-release-video-url", action="store_true", help="Set release_video_url=null.")
     p_patch.add_argument("--release-tag", default=None, help="GitHub Release tag name.")
     p_patch.add_argument("--clear-release-tag", action="store_true", help="Set release_tag=null.")
     p_patch.add_argument("--packaging-kit-file", default=None, help="Path to packaging_kit.json.")
@@ -1025,6 +1076,10 @@ def _build_status_patch_fields(args: argparse.Namespace) -> dict[str, Any]:
         fields["release_url"] = None
     elif args.release_url is not None and args.release_url.strip():
         fields["release_url"] = args.release_url.strip()
+    if getattr(args, "clear_release_video_url", False):
+        fields["release_video_url"] = None
+    elif getattr(args, "release_video_url", None) is not None and args.release_video_url.strip():
+        fields["release_video_url"] = args.release_video_url.strip()
     if args.clear_release_tag:
         fields["release_tag"] = None
     elif args.release_tag is not None and args.release_tag.strip():
@@ -1098,6 +1153,7 @@ def main(argv: list[str] | None = None) -> int:
             whisper_model=args.whisper_model,
             dry_run_only=args.dry_run_only,
             episode_id=args.episode_id,
+            channel_slug=(args.channel_slug or "").strip() or None,
             out_dir=out_dir,
             cache_dir=args.cache_dir,
             models_dir=args.models_dir,
@@ -1115,6 +1171,7 @@ def main(argv: list[str] | None = None) -> int:
             out_dir=args.out_dir,
             episode_id=args.episode_id,
             release_url=args.release_url or None,
+            release_video_url=(getattr(args, "release_video_url", "") or None),
             dry_run_only=args.dry_run_only,
             music_bed=args.music_bed,
             strict_shard_parity=args.strict_shard_parity,

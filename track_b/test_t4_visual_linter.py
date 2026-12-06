@@ -812,7 +812,7 @@ class TestTrackBT4VisualLinter(unittest.TestCase):
             ir1: VisualIR = res1["visual_ir"]
             self.assertTrue(res1["lint_report"].passed)
             self.assertEqual(ir1.total_frames, 3150)
-            self.assertEqual(ir1.scenes[0].component, "ColdOpenHook")
+            self.assertEqual(ir1.scenes[0].component, "KineticTitleCard")
             self.assertIn("word_timings", ir1.scenes[0].data_payload)
             self.assertEqual(res1["cache_hits"], 0)
             self.assertEqual(res1["cache_misses"], 2)
@@ -820,7 +820,7 @@ class TestTrackBT4VisualLinter(unittest.TestCase):
             self.assertTrue(res1["visual_ir_path"].is_file())
             self.assertTrue(res1["storyboard_html"].is_file())
             self.assertTrue(res1["storyboard_manifest"].is_file())
-            self.assertIn("ColdOpenHook", res1["storyboard_html"].read_text(encoding="utf-8"))
+            self.assertIn("KineticTitleCard", res1["storyboard_html"].read_text(encoding="utf-8"))
             self.assertEqual(
                 [s.start_frame for s in ir1.scenes],
                 [i * 315 for i in range(10)],

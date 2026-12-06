@@ -43,6 +43,11 @@ on:
         required: false
         default: ""
         type: string
+      channel_slug:
+        description: "Optional Track-B channel profile slug (e.g. deep-psychology-en)"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
@@ -51,7 +56,7 @@ jobs:
   prepare:
     name: Prepare Script, Voice, Visual IR & Matrix Plan
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     permissions:
       contents: read
     env:
@@ -62,6 +67,7 @@ jobs:
       WHISPER_MODEL: ${{ inputs.whisper_model }}
       DRY_RUN_ONLY: ${{ inputs.dry_run_only }}
       EPISODE_ID: ${{ inputs.episode_id }}
+      CHANNEL_SLUG: ${{ inputs.channel_slug }}
     outputs:
       matrix_json: ${{ steps.run_prepare.outputs.matrix_json }}
       episode_slug: ${{ steps.run_prepare.outputs.episode_slug }}
@@ -101,6 +107,12 @@ jobs:
           if [ -n "$EPISODE_ID" ] && [[ ! "$EPISODE_ID" =~ ^[0-9a-fA-F-]+$ ]]; then
             echo "Invalid episode_id format." >&2
             exit 1
+          fi
+          if [ -n "$CHANNEL_SLUG" ]; then
+            if [[ ! "$CHANNEL_SLUG" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]] || [ "${#CHANNEL_SLUG}" -lt 2 ] || [ "${#CHANNEL_SLUG}" -gt 80 ]; then
+              echo "Invalid channel_slug: must match ^[a-z0-9]+(?:-[a-z0-9]+)*$ (length 2-80)." >&2
+              exit 1
+            fi
           fi
 
       - name: Checkout repository
@@ -172,6 +184,9 @@ jobs:
             --cache-dir ".cache/track_b"
             --github-output "$GITHUB_OUTPUT"
           )
+          if [ -n "$CHANNEL_SLUG" ]; then
+            ARGS+=(--channel-slug "$CHANNEL_SLUG")
+          fi
           if [ "$DRY_RUN_ONLY" = "true" ]; then
             ARGS+=(--dry-run-only)
           fi
@@ -206,12 +221,12 @@ jobs:
     needs: prepare
     if: needs.prepare.outputs.dry_run_only != 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     permissions:
       contents: read
     strategy:
       fail-fast: false
-      max-parallel: 6
+      max-parallel: 8
       matrix:
         shard: ${{ fromJson(needs.prepare.outputs.matrix_json) }}
 
@@ -252,6 +267,7 @@ jobs:
         env:
           SHARD_CHAPTER_INDEX: ${{ matrix.shard.chapter_index }}
           SHARD_ENVELOPE_RELPATH: ${{ matrix.shard.envelope_relpath }}
+          NODE_OPTIONS: "--max-old-space-size=4096"
         run: |
           set -euo pipefail
           mkdir -p shard_out
@@ -299,11 +315,16 @@ jobs:
           env_rel = os.environ["SHARD_ENVELOPE_RELPATH"]
           with open("handoff_ws/visual_ir.json", "r", encoding="utf-8") as fh:
               visual_ir = json.load(fh)
+          shard_visual_ir = dict(visual_ir)
+          shard_visual_ir["scenes"] = [
+              s for s in visual_ir.get("scenes", [])
+              if s.get("chapter_index") == ch_idx
+          ]
           with open(os.path.join("handoff_ws", env_rel), "r", encoding="utf-8") as fh:
               env_data = json.load(fh)
           envelope = env_data.get("envelope", env_data) if isinstance(env_data, dict) else env_data
           props = {
-              "visualIr": visual_ir,
+              "visualIr": shard_visual_ir,
               "chapterIndex": ch_idx,
               "amplitudeEnvelope": envelope,
               "assetBaseUrl": "http://127.0.0.1:8765",
@@ -364,7 +385,7 @@ jobs:
     needs: [prepare, render-matrix]
     if: always() && needs.prepare.result == 'success' && (needs.prepare.outputs.dry_run_only == 'true' || needs.render-matrix.result == 'success')
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     permissions:
       contents: write
       actions: write
@@ -459,6 +480,46 @@ jobs:
               --target "$GITHUB_SHA" \
               --title "Track-B Documentary: ${EPISODE_SLUG}" \
               --notes "Track-B isolated 16:9 documentary artifact for ${EPISODE_SLUG}"
+          fi
+
+          MP4_FILENAME="${EPISODE_SLUG}.mp4"
+          if [ "$DRY_RUN_ONLY" = "true" ] || [ ! -f "master_out/${EPISODE_SLUG}.mp4" ]; then
+            MP4_FILENAME="dry_run_preview.mp4"
+          fi
+          RESOLVED_DL_URL="$(python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          tag = f"track-b-{os.environ['EPISODE_SLUG']}"
+          target_name = f"{os.environ['EPISODE_SLUG']}.mp4"
+          if os.environ.get("DRY_RUN_ONLY") == "true" or not os.path.isfile(f"master_out/{target_name}"):
+              target_name = "dry_run_preview.mp4"
+          proc = subprocess.run(
+              ["gh", "api", f"repos/{repo}/releases/tags/{tag}"],
+              capture_output=True,
+              text=True,
+              check=False,
+          )
+          found_url = ""
+          if proc.returncode == 0 and proc.stdout.strip():
+              try:
+                  rel = json.loads(proc.stdout)
+                  for asset in rel.get("assets") or []:
+                      if isinstance(asset, dict) and asset.get("name") == target_name:
+                          found_url = str(asset.get("browser_download_url") or "").strip()
+                          break
+              except json.JSONDecodeError:
+                  found_url = ""
+          print(found_url)
+          PY
+          )"
+          if [ -z "$RESOLVED_DL_URL" ] && [ -f "master_out/${MP4_FILENAME}" ]; then
+            RESOLVED_DL_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/${MP4_FILENAME}"
+          fi
+          if [ -n "$RESOLVED_DL_URL" ]; then
+            echo "RELEASE_VIDEO_URL=${RESOLVED_DL_URL}" >> "$GITHUB_ENV"
           fi
 
       - name: Enforce 10GB Actions cache cap (protect models, pip & Track-A athar-)
@@ -600,10 +661,14 @@ jobs:
             --clear-error
           )
 
-          if [ "$DRY_RUN_ONLY" != "true" ] && [ -f "master_out/${EPISODE_SLUG}.mp4" ]; then
-            PATCH_ARGS+=(--video-url "${RELEASE_DL_BASE}/${EPISODE_SLUG}.mp4")
+          if [ -n "${RELEASE_VIDEO_URL:-}" ]; then
+            PATCH_ARGS+=(--video-url "$RELEASE_VIDEO_URL" --release-video-url "$RELEASE_VIDEO_URL")
+          elif [ "$DRY_RUN_ONLY" != "true" ] && [ -f "master_out/${EPISODE_SLUG}.mp4" ]; then
+            FALLBACK_VIDEO_URL="${RELEASE_DL_BASE}/${EPISODE_SLUG}.mp4"
+            PATCH_ARGS+=(--video-url "$FALLBACK_VIDEO_URL" --release-video-url "$FALLBACK_VIDEO_URL")
           elif [ "$DRY_RUN_ONLY" = "true" ] && [ -f "master_out/dry_run_preview.mp4" ]; then
-            PATCH_ARGS+=(--video-url "${RELEASE_DL_BASE}/dry_run_preview.mp4")
+            FALLBACK_VIDEO_URL="${RELEASE_DL_BASE}/dry_run_preview.mp4"
+            PATCH_ARGS+=(--video-url "$FALLBACK_VIDEO_URL" --release-video-url "$FALLBACK_VIDEO_URL")
           fi
 
           if [ -f "master_out/dry_run_preview.mp4" ]; then

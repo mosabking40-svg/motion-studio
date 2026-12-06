@@ -47,7 +47,7 @@ export const DEFAULT_TRACK_B_PROPS: TrackBDocumentaryProps = {
       {
         scene_id: "ch01_sc01",
         chapter_index: 1,
-        component: "ColdOpenHook",
+        component: "KineticTitleCard",
         start_frame: 0,
         duration_frames: 60,
         headline: "Why $100 Losses Sting Twice",
@@ -62,7 +62,7 @@ export const DEFAULT_TRACK_B_PROPS: TrackBDocumentaryProps = {
       {
         scene_id: "ch01_sc02",
         chapter_index: 1,
-        component: "AnimatedDataChart",
+        component: "DataBarChart",
         start_frame: 60,
         duration_frames: 60,
         headline: "Subjective Utility Around Zero",
@@ -84,12 +84,15 @@ export const DEFAULT_TRACK_B_PROPS: TrackBDocumentaryProps = {
       {
         scene_id: "ch01_sc03",
         chapter_index: 1,
-        component: "BookCitationCard",
+        component: "HighlightedDocument",
         start_frame: 120,
         duration_frames: 60,
         headline: "Thinking, Fast and Slow",
         subtext: "Kahneman and Tversky mapped prospect theory across controlled trials.",
         data_payload: {
+          excerpt: "Losses loom larger than gains across human choices under risk.",
+          highlight_phrases: ["Losses loom larger"],
+          source_title: "Thinking, Fast and Slow",
           book_title: "Thinking, Fast and Slow",
           author: "Daniel Kahneman",
         },
@@ -122,13 +125,14 @@ export const DEFAULT_TRACK_B_PROPS: TrackBDocumentaryProps = {
       {
         scene_id: "ch01_sc05",
         chapter_index: 1,
-        component: "KineticQuoteReveal",
+        component: "QuoteSpotlight",
         start_frame: 240,
         duration_frames: 60,
         headline: "Losses Loom Larger",
         subtext: "Prospect Theory, Econometrica 1979",
         data_payload: {
           quote_text: "Losses loom larger than equivalent gains.",
+          attribution: "Kahneman & Tversky, 1979",
           emphasis_words: ["Losses", "larger"],
         },
         asset_ref: null,

@@ -657,7 +657,7 @@ class TrackBMediaResolver:
             }
 
         fetched: tuple[bytes, str, int, int, str] | None = None
-        if component == "BookCitationCard" and book_title and book_title.strip():
+        if component in ("HighlightedDocument", "BookCitationCard") and book_title and book_title.strip():
             fetched = self._fetch_book_cover(book_title, book_author)
         if fetched is None and query and query.strip():
             fetched = self._fetch_landscape_stock(query)

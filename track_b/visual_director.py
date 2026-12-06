@@ -23,7 +23,7 @@ import sys
 import tempfile
 from typing import Any
 
-from pydantic import Field
+from pydantic import Field, field_validator
 
 if __package__ is None or __package__ == "":
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -35,6 +35,10 @@ from track_b.cache import (
     build_stage_cache_key,
     sha256_data,
     sha256_file,
+)
+from track_b.channel_loader import (
+    channel_cache_signature,
+    format_channel_prompt_block,
 )
 from track_b.linter import (
     LintReport,
@@ -57,6 +61,7 @@ from track_b.schemas import (
     VisualComponentType,
     VisualIR,
     VisualSceneNode,
+    normalize_visual_component_name,
 )
 from track_b.vault_reader import load_failover_credentials, scrub_text
 
@@ -87,6 +92,13 @@ class SceneVisualPlanItem(TrackBBaseModel):
     pattern_interrupt: bool = False
     max_headline_chars: int = Field(default=68, ge=1, le=120)
     max_subtext_chars: int = Field(default=140, ge=0, le=200)
+
+    @field_validator("component", mode="before")
+    @classmethod
+    def _coerce_legacy_component(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            return normalize_visual_component_name(value)
+        return value
 
 
 class ChapterVisualPlanDraft(TrackBBaseModel):
@@ -144,9 +156,9 @@ def _validate_chapter_plan_draft(
             f"Draft scene_ids {actual_ids!r} do not match ChapterScript beats {expected_ids!r}"
         )
 
-    if is_first_chapter and draft.scenes[0].component != "ColdOpenHook":
+    if is_first_chapter and draft.scenes[0].component != "KineticTitleCard":
         raise ValueError(
-            f"Scene 1 ({draft.scenes[0].scene_id!r}) must use component='ColdOpenHook', "
+            f"Scene 1 ({draft.scenes[0].scene_id!r}) must use component='KineticTitleCard', "
             f"got {draft.scenes[0].component!r}"
         )
 
@@ -203,30 +215,44 @@ def _build_visual_prompt(
             }
         )
 
+    channel_block = format_channel_prompt_block(config)
     prompt_parts = [
         f"Compile Pass-4 ChapterVisualPlanDraft JSON for Chapter {chapter.chapter_index}: {chapter.title!r}.",
         f"Episode topic: {config.topic}",
         f"First 5s promise hook: {ast.first_5s_promise_hook}",
-        f"Allowed components ({'MVP-only' if mvp_only else 'Full'}): {', '.join(allowed)}",
+        f"Allowed components ({'MVP-only' if mvp_only else 'Full 14-Component Broadcast Library'}): {', '.join(allowed)}",
+    ]
+    if channel_block:
+        prompt_parts.append(channel_block.strip())
+    prompt_parts.extend([
         f"Beats (audio-locked durations in seconds):\n{json.dumps(beat_specs, ensure_ascii=False, indent=2)}",
         "",
         "Strict Director Rules:",
         "1. Preserve exact scene_id order from Beats. NEVER emit start_frame or duration_frames.",
         "2. Keep headlines crisp (<= 55 chars, max 2 wrapped lines) and subtext <= 110 chars.",
-        "3. Never repeat the same component > 2 times consecutively.",
+        "3. Never repeat the same component > 2 times consecutively; use varied components across chapters.",
         "4. Mark pattern_interrupt=true at least every 45-60 seconds across long chapters.",
         "5. Required data_payload keys by component:",
-        "   - ColdOpenHook: {'promise_label': str}",
-        "   - KineticQuoteReveal: {'quote_text': str, 'emphasis_words': [str, ...]}",
-        "   - AnimatedDataChart: {'series': [{'label': str, 'value': number}, ...] (>=2 points)}",
-        "   - SplitComparison: {'left_title': str, 'right_title': str, 'left_points': [str], 'right_points': [str]}",
-        "   - BookCitationCard: {'book_title': str, 'author': str} (+ top-level book_title & book_author)",
+        "   - KineticTitleCard: {'promise_label': str}",
+        "   - SplitComparison: {'left_title': str, 'right_title': str, 'left_points': [str, ...], 'right_points': [str, ...]}",
+        "   - AnimatedStatCounter: {'value': number, 'unit': str, 'prefix': str, 'label': str, 'context': str}",
+        "   - TimelineFlow: {'events': [{'year': str, 'label': str, 'detail': str}, ...] (>=2 events)}",
+        "   - MindMapDiagram: {'center_node': str, 'branches': [{'label': str, 'detail': str}, ...] (>=2 branches)}",
+        "   - QuoteSpotlight: {'quote_text': str, 'attribution': str, 'emphasis_words': [str, ...]}",
+        "   - DataBarChart: {'series': [{'label': str, 'value': number}, ...] (>=2 points), 'unit': str}",
+        "   - LineTrendGraph: {'points': [{'label': str, 'value': number}, ...] (>=3 points), 'unit': str}",
+        "   - HighlightedDocument: {'excerpt': str, 'highlight_phrases': [str, ...], 'source_title': str, 'author': str} (+ optional top-level book_title & book_author)",
+        "   - ProcessSteps: {'steps': [{'title': str, 'detail': str}, ...] (>=2 steps)}",
+        "   - ContrastCallout: {'myth': str, 'reality': str, 'takeaway': str}",
+        "   - ChapterDivider: {'chapter_number': int|str, 'chapter_title': str, 'open_loop': str}",
+        "   - FocusChecklist: {'items': [{'text': str, 'checked': bool}, ...] (>=2 items)}",
+        "   - SummaryTakeawayCard: {'takeaways': [str, ...] (>=2 takeaways), 'action_prompt': str}",
         "6. Provide non-empty fallback_motif (grid_radar, balance_scale, compound_curve, dossier_frame, or book_emblem) and optional landscape media_query.",
         "7. Zero banned AI clichés: " + _BANNED_CLICHES_TEXT + ".",
-    ]
+    ])
     if is_first_chapter:
         prompt_parts.append(
-            f"8. MANDATORY: Scene 0 ({chapter.beats[0].scene_id}) MUST be component='ColdOpenHook' directly visualizing {ast.first_5s_promise_hook!r}."
+            f"8. MANDATORY: Scene 0 ({chapter.beats[0].scene_id}) MUST be component='KineticTitleCard' directly visualizing {ast.first_5s_promise_hook!r}."
         )
     if repair_feedback:
         prompt_parts.extend(
@@ -292,7 +318,7 @@ def compile_chapter_visuals(
         }
         for s in timeline.scenes
     ]
-    cache_payload = {
+    cache_payload: dict[str, Any] = {
         "prompt_version": VISUAL_DIRECTOR_PROMPT_VERSION,
         "episode_slug": config.episode_slug,
         "chapter_index": chapter.chapter_index,
@@ -301,6 +327,9 @@ def compile_chapter_visuals(
         "mvp_only": bool(mvp_only),
         "is_first_chapter": bool(is_first_chapter),
     }
+    ch_sig = channel_cache_signature(config)
+    if ch_sig is not None:
+        cache_payload["channel_context"] = ch_sig
     cache_key = build_stage_cache_key("visual_chapter", cache_payload)
 
     draft: ChapterVisualPlanDraft | None = None
@@ -384,7 +413,7 @@ def compile_chapter_visuals(
 
         payload = dict(plan.data_payload or {})
         if (
-            plan.component in ("KineticQuoteReveal", "ColdOpenHook")
+            plan.component in ("QuoteSpotlight", "KineticTitleCard")
             and t_scene.word_timings
             and "word_timings" not in payload
         ):
@@ -694,7 +723,7 @@ def build_visual_ir(
     media_resolver: TrackBMediaResolver | None = None,
     audio_dir: Path | str | None = None,
     mvp_only: bool | None = None,
-    renderer_version: str = "track-b-v1.2",
+    renderer_version: str = "track-b-v2.0",
 ) -> dict[str, Any]:
     """Compile VisualIR from T2 scripts + T3 timelines, lint fail-fast, and export storyboard."""
     if not chapters:
@@ -707,7 +736,7 @@ def build_visual_ir(
     out_path = Path(out_dir)
     out_path.mkdir(parents=True, exist_ok=True)
     audio_path = Path(audio_dir) if audio_dir is not None else None
-    resolved_mvp = (config.target_duration_sec <= 180) if mvp_only is None else bool(mvp_only)
+    resolved_mvp = False if mvp_only is None else bool(mvp_only)
     resolver = media_resolver or TrackBMediaResolver(
         cache=cache, assets_dir=out_path / "assets"
     )
