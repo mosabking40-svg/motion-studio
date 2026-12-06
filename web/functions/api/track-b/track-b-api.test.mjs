@@ -1,0 +1,770 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+import {
+  constantTimeEqual,
+  maskSecretValue,
+  scrubSecretText,
+  sha256Hex,
+} from "./_auth.js";
+import { handleVaultRequest } from "./vault.js";
+import { handleActionsRequest } from "./actions.js";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(__dirname, "../../../..");
+
+const TEST_ENV_BASE = {
+  SUPABASE_URL: "https://mock-project.supabase.co",
+  SUPABASE_SERVICE_ROLE_KEY: "service-role-secret-key-99999999",
+  TRACK_B_ADMIN_PIN: "correct-horse-battery-staple-2026",
+  GITHUB_TOKEN: "ghp_MockGitHubWorkflowDispatchToken123456",
+  GITHUB_OWNER: "mosabking40-svg",
+  GITHUB_REPO: "motion-studio",
+};
+
+function createMockBackend({
+  githubDispatchHandler,
+  vaultErrorOnUpsert = null,
+} = {}) {
+  const lockouts = new Map();
+  const vaultRows = [];
+  const episodes = [];
+  const githubCalls = [];
+  let seqId = 1;
+
+  const makeUuid = () => {
+    const hex = String(seqId++).padStart(12, "0");
+    return `11111111-2222-4333-8444-${hex}`;
+  };
+
+  const jsonRes = (data, status = 200) =>
+    new Response(data === null ? "" : JSON.stringify(data), {
+      status,
+      headers: { "Content-Type": "application/json" },
+    });
+
+  const fetchImpl = async (rawUrl, init = {}) => {
+    const url = new URL(rawUrl);
+    const method = (init.method || "GET").toUpperCase();
+    const bodyText = typeof init.body === "string" ? init.body : "";
+    const parsedBody = bodyText ? JSON.parse(bodyText) : null;
+
+    if (url.hostname === "api.github.com") {
+      githubCalls.push({
+        url: rawUrl,
+        method,
+        headers: init.headers || {},
+        body: parsedBody,
+      });
+      if (githubDispatchHandler) {
+        return githubDispatchHandler(rawUrl, init, parsedBody);
+      }
+      return new Response(null, { status: 204 });
+    }
+
+    if (url.hostname === "mock-project.supabase.co" && url.pathname.startsWith("/rest/v1/")) {
+      const table = url.pathname.slice("/rest/v1/".length);
+
+      if (table === "track_b_admin_lockout") {
+        if (method === "GET") {
+          const eqParam = url.searchParams.get("client_hash") || "";
+          const clientHash = eqParam.startsWith("eq.") ? eqParam.slice(3) : "";
+          const row = lockouts.get(clientHash);
+          return jsonRes(row ? [structuredClone(row)] : [], 200);
+        }
+        if (method === "POST") {
+          const existing = lockouts.get(parsedBody.client_hash) || {};
+          const merged = { ...existing, ...parsedBody };
+          lockouts.set(parsedBody.client_hash, merged);
+          return new Response(null, { status: 201 });
+        }
+      }
+
+      if (table === "track_b_vault") {
+        if (method === "GET") {
+          let rows = [...vaultRows];
+          if (url.searchParams.get("is_active") === "eq.true") {
+            rows = rows.filter((r) => r.is_active === true);
+          }
+          const idParam = url.searchParams.get("id") || "";
+          if (idParam.startsWith("eq.")) {
+            const targetId = idParam.slice(3);
+            rows = rows.filter((r) => r.id === targetId);
+          }
+          rows.sort((a, b) => a.priority - b.priority || a.key_name.localeCompare(b.key_name));
+          return jsonRes(rows.map((r) => structuredClone(r)), 200);
+        }
+
+        if (method === "POST") {
+          if (vaultErrorOnUpsert) {
+            return jsonRes({ message: vaultErrorOnUpsert }, 500);
+          }
+          const idx = vaultRows.findIndex((r) => r.key_name === parsedBody.key_name);
+          const nowIso = new Date().toISOString();
+          let saved;
+          if (idx >= 0) {
+            saved = { ...vaultRows[idx], ...parsedBody, updated_at: nowIso };
+            vaultRows[idx] = saved;
+          } else {
+            saved = {
+              id: makeUuid(),
+              created_at: nowIso,
+              updated_at: nowIso,
+              ...parsedBody,
+            };
+            vaultRows.push(saved);
+          }
+          return jsonRes([structuredClone(saved)], 201);
+        }
+
+        if (method === "PATCH") {
+          const idParam = url.searchParams.get("id") || "";
+          const targetId = idParam.startsWith("eq.") ? idParam.slice(3) : "";
+          const idx = vaultRows.findIndex((r) => r.id === targetId);
+          if (idx < 0) return jsonRes([], 200);
+          vaultRows[idx] = { ...vaultRows[idx], ...parsedBody };
+          return jsonRes([structuredClone(vaultRows[idx])], 200);
+        }
+
+        if (method === "DELETE") {
+          const idParam = url.searchParams.get("id") || "";
+          const targetId = idParam.startsWith("eq.") ? idParam.slice(3) : "";
+          const idx = vaultRows.findIndex((r) => r.id === targetId);
+          if (idx < 0) return jsonRes([], 200);
+          const [removed] = vaultRows.splice(idx, 1);
+          return jsonRes([structuredClone(removed)], 200);
+        }
+      }
+
+      if (table === "track_b_episodes") {
+        if (method === "GET") {
+          const limit = Number(url.searchParams.get("limit") || "30");
+          const ordered = [...episodes]
+            .sort((a, b) => b.created_at.localeCompare(a.created_at))
+            .slice(0, limit);
+          return jsonRes(ordered.map((r) => structuredClone(r)), 200);
+        }
+
+        if (method === "POST") {
+          const idx = episodes.findIndex((e) => e.slug === parsedBody.slug);
+          const nowIso = new Date().toISOString();
+          let saved;
+          if (idx >= 0) {
+            saved = { ...episodes[idx], ...parsedBody, updated_at: nowIso };
+            episodes[idx] = saved;
+          } else {
+            saved = {
+              id: makeUuid(),
+              created_at: nowIso,
+              updated_at: nowIso,
+              ...parsedBody,
+            };
+            episodes.push(saved);
+          }
+          return jsonRes([structuredClone(saved)], 201);
+        }
+
+        if (method === "PATCH") {
+          const idParam = url.searchParams.get("id") || "";
+          const targetId = idParam.startsWith("eq.") ? idParam.slice(3) : "";
+          const idx = episodes.findIndex((e) => e.id === targetId);
+          if (idx < 0) return jsonRes([], 200);
+          episodes[idx] = { ...episodes[idx], ...parsedBody };
+          return jsonRes([structuredClone(episodes[idx])], 200);
+        }
+      }
+    }
+
+    throw new Error(`Unexpected fetch URL in offline test: ${method} ${rawUrl}`);
+  };
+
+  return { fetchImpl, lockouts, vaultRows, episodes, githubCalls };
+}
+
+function extractWorkflowDispatchInputKeys(yamlText) {
+  const lines = yamlText.split(/\r?\n/);
+  const keys = [];
+  let inInputs = false;
+  for (const line of lines) {
+    if (/^\s{4}inputs:\s*$/.test(line)) {
+      inInputs = true;
+      continue;
+    }
+    if (inInputs) {
+      if (/^(permissions|jobs|env):/.test(line)) break;
+      const m = line.match(/^\s{6}([a-z0-9_]+):\s*$/);
+      if (m) keys.push(m[1]);
+    }
+  }
+  return keys;
+}
+
+test("sql_migration_invariants", async () => {
+  const sql = await readFile(
+    path.join(REPO_ROOT, "supabase/migrations/006_track_b_compiler.sql"),
+    "utf8",
+  );
+  const vaultReaderPy = await readFile(path.join(REPO_ROOT, "track_b/vault_reader.py"), "utf8");
+  const pipelineCliPy = await readFile(path.join(REPO_ROOT, "track_b/pipeline_cli.py"), "utf8");
+
+  // 1. ZERO ALTER TABLE or DROP targeting Track-A tables
+  const trackATables = ["episodes", "episode_analytics", "channel_playbook", "studio_settings"];
+  for (const tbl of trackATables) {
+    const alterRe = new RegExp(`\\bALTER\\s+TABLE\\s+(?:public\\.)?${tbl}\\b`, "i");
+    const dropTableRe = new RegExp(`\\bDROP\\s+TABLE\\s+(?:IF\\s+EXISTS\\s+)?(?:public\\.)?${tbl}\\b`, "i");
+    const dropPolicyRe = new RegExp(`\\bON\\s+(?:public\\.)?${tbl}\\b`, "i");
+    assert.equal(alterRe.test(sql), false, `Must not ALTER Track-A table ${tbl}`);
+    assert.equal(dropTableRe.test(sql), false, `Must not DROP Track-A table ${tbl}`);
+    assert.equal(dropPolicyRe.test(sql), false, `Must not alter policies/triggers on Track-A table ${tbl}`);
+  }
+
+  // 2. RLS enabled on all 3 Track-B tables
+  assert.match(sql, /alter\s+table\s+public\.track_b_episodes\s+enable\s+row\s+level\s+security/i);
+  assert.match(sql, /alter\s+table\s+public\.track_b_vault\s+enable\s+row\s+level\s+security/i);
+  assert.match(sql, /alter\s+table\s+public\.track_b_admin_lockout\s+enable\s+row\s+level\s+security/i);
+
+  // 3. REVOKE ALL on vault & lockout + ZERO anon/authenticated policies on vault & lockout
+  assert.match(sql, /revoke\s+all\s+on\s+public\.track_b_vault\s+from\s+anon,\s*authenticated/i);
+  assert.match(sql, /revoke\s+all\s+on\s+public\.track_b_admin_lockout\s+from\s+anon,\s*authenticated/i);
+  assert.equal(/create\s+policy[^;]*?\bon\s+public\.track_b_vault\b/i.test(sql), false);
+  assert.equal(/create\s+policy[^;]*?\bon\s+public\.track_b_admin_lockout\b/i.test(sql), false);
+
+  // 4. Read-only SELECT policy on track_b_episodes for anon/authenticated (zero write policies)
+  assert.match(
+    sql,
+    /create\s+policy\s+"Public read track_b_episodes"\s+on\s+public\.track_b_episodes\s+for\s+select\s+to\s+anon,\s*authenticated\s+using\s*\(\s*true\s*\)/i,
+  );
+  assert.equal(
+    /create\s+policy[^;]*?\bon\s+public\.track_b_episodes\b[^;]*?\bfor\s+(insert|update|delete|all)\b/i.test(
+      sql,
+    ),
+    false,
+  );
+
+  // 5. Column parity with track_b/vault_reader.py
+  const vaultSelectMatch = vaultReaderPy.match(/\?select=([a-z0-9_,]+)/);
+  assert.ok(vaultSelectMatch, "vault_reader.py must contain track_b_vault ?select= clause");
+  const vaultQueriedCols = vaultSelectMatch[1].split(",");
+  const vaultTableBlock = sql.match(/create\s+table\s+if\s+not\s+exists\s+public\.track_b_vault\s*\(([\s\S]*?)\);/i);
+  assert.ok(vaultTableBlock, "track_b_vault CREATE TABLE block must exist");
+  for (const col of vaultQueriedCols) {
+    assert.match(
+      vaultTableBlock[1],
+      new RegExp(`\\b${col}\\b`),
+      `track_b_vault missing column queried by vault_reader.py: ${col}`,
+    );
+  }
+
+  // 6. Column parity with track_b/pipeline_cli.py + required Track-B columns
+  assert.match(pipelineCliPy, /"total_frames"/);
+  assert.match(pipelineCliPy, /"chapter_count"/);
+  assert.match(pipelineCliPy, /"release_url"/);
+  assert.match(pipelineCliPy, /"storage_cleaned_at"/);
+  const episodesBlock = sql.match(
+    /create\s+table\s+if\s+not\s+exists\s+public\.track_b_episodes\s*\(([\s\S]*?)\);/i,
+  );
+  assert.ok(episodesBlock, "track_b_episodes CREATE TABLE block must exist");
+
+  const requiredEpisodeCols = [
+    "id",
+    "slug",
+    "topic",
+    "target_duration_sec",
+    "voice_engine",
+    "whisper_model",
+    "dry_run_only",
+    "status",
+    "stage",
+    "total_frames",
+    "chapter_count",
+    "video_url",
+    "release_url",
+    "release_tag",
+    "storage_cleaned_at",
+    "packaging_kit",
+    "chapters_txt",
+    "master_manifest",
+    "preview_url",
+    "storyboard_url",
+    "thumb_url",
+    "ab_compare_urls",
+    "error_log",
+    "created_at",
+    "updated_at",
+  ];
+  for (const col of requiredEpisodeCols) {
+    assert.match(
+      episodesBlock[1],
+      new RegExp(`\\b${col}\\b`),
+      `track_b_episodes missing column: ${col}`,
+    );
+  }
+  assert.ok(episodesBlock[1].includes("^[a-z0-9]+(?:-[a-z0-9]+)*$"));
+});
+
+test("auth_passphrase_length_and_db_lockout", async () => {
+  // Constant-time helper & masking sanity checks
+  assert.equal(await constantTimeEqual("alpha-beta-123456", "alpha-beta-123456"), true);
+  assert.equal(await constantTimeEqual("alpha-beta-123456", "alpha-beta-123457"), false);
+  assert.equal(await constantTimeEqual("short", "much-longer-secret"), false);
+  assert.equal(maskSecretValue("gsk_abcdef1234"), "gsk_••••1234");
+  assert.equal(maskSecretValue("shortkey"), "••••");
+
+  const backend = createMockBackend();
+
+  // Weak (<16 chars) or missing TRACK_B_ADMIN_PIN must fail closed with 503
+  for (const badPin of [undefined, "", "too-short-15chr", "                "]) {
+    const req = new Request("https://example.pages.dev/api/track-b/actions", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Track-B-Passphrase": badPin || "anything-at-all-1234",
+      },
+      body: JSON.stringify({ action: "verify_auth" }),
+    });
+    const res = await handleActionsRequest(
+      req,
+      { ...TEST_ENV_BASE, TRACK_B_ADMIN_PIN: badPin },
+      backend.fetchImpl,
+    );
+    assert.equal(res.status, 503);
+  }
+
+  // 5 consecutive failed attempts from one IP -> persisted to DB -> 6th attempt returns 429 even with valid passphrase
+  const attackerIp = "203.0.113.42";
+  const attackerHash = await sha256Hex(`${attackerIp}:track_b_admin`);
+  for (let attempt = 1; attempt <= 5; attempt += 1) {
+    const req = new Request("https://example.pages.dev/api/track-b/actions", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "CF-Connecting-IP": attackerIp,
+        "X-Track-B-Passphrase": `wrong-passphrase-attempt-${attempt}`,
+      },
+      body: JSON.stringify({ action: "verify_auth" }),
+    });
+    const res = await handleActionsRequest(req, TEST_ENV_BASE, backend.fetchImpl);
+    assert.equal(res.status, 401);
+    const data = await res.json();
+    assert.equal(data.attemptsRemaining, 5 - attempt);
+  }
+
+  const lockedRow = backend.lockouts.get(attackerHash);
+  assert.ok(lockedRow, "Lockout row must be persisted in Supabase table");
+  assert.equal(lockedRow.failed_attempts, 5);
+  assert.ok(Date.parse(lockedRow.locked_until) > Date.now());
+
+  // Attempt #6 with the CORRECT passphrase must still be blocked with 429
+  const blockedReq = new Request("https://example.pages.dev/api/track-b/actions", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "CF-Connecting-IP": attackerIp,
+      "X-Track-B-Passphrase": TEST_ENV_BASE.TRACK_B_ADMIN_PIN,
+    },
+    body: JSON.stringify({ action: "verify_auth" }),
+  });
+  const blockedRes = await handleActionsRequest(blockedReq, TEST_ENV_BASE, backend.fetchImpl);
+  assert.equal(blockedRes.status, 429);
+  const blockedData = await blockedRes.json();
+  assert.ok(blockedData.retryAfterSec > 0);
+  assert.ok(Number(blockedRes.headers.get("Retry-After")) > 0);
+
+  // Separate IP: 2 bad attempts then 1 valid attempt resets failed_attempts to 0
+  const adminIp = "198.51.100.77";
+  const adminHash = await sha256Hex(`${adminIp}:track_b_admin`);
+  for (let i = 0; i < 2; i += 1) {
+    await handleActionsRequest(
+      new Request("https://example.pages.dev/api/track-b/actions", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "CF-Connecting-IP": adminIp,
+          "X-Track-B-Passphrase": "wrong-passphrase-on-typo",
+        },
+        body: JSON.stringify({ action: "verify_auth" }),
+      }),
+      TEST_ENV_BASE,
+      backend.fetchImpl,
+    );
+  }
+  assert.equal(backend.lockouts.get(adminHash).failed_attempts, 2);
+
+  const okRes = await handleActionsRequest(
+    new Request("https://example.pages.dev/api/track-b/actions", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "CF-Connecting-IP": adminIp,
+        "X-Track-B-Passphrase": TEST_ENV_BASE.TRACK_B_ADMIN_PIN,
+      },
+      body: JSON.stringify({ action: "verify_auth" }),
+    }),
+    TEST_ENV_BASE,
+    backend.fetchImpl,
+  );
+  assert.equal(okRes.status, 200);
+  assert.equal(backend.lockouts.get(adminHash).failed_attempts, 0);
+  assert.equal(backend.lockouts.get(adminHash).locked_until, null);
+});
+
+test("vault_never_leaks_raw_secrets", async () => {
+  const backend = createMockBackend();
+  const rawGeminiSecret = "AIzaSyFakeGeminiSecretValue998877665544";
+  const rawGroqSecret = "gsk_FakeGroqBackupSecretValue11223344";
+
+  // GET must be rejected with 405
+  const getRes = await handleVaultRequest(
+    new Request("https://example.pages.dev/api/track-b/vault", { method: "GET" }),
+    TEST_ENV_BASE,
+    backend.fetchImpl,
+  );
+  assert.equal(getRes.status, 405);
+
+  // Validation checks
+  const badProviderRes = await handleVaultRequest(
+    new Request("https://example.pages.dev/api/track-b/vault", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Track-B-Passphrase": TEST_ENV_BASE.TRACK_B_ADMIN_PIN,
+      },
+      body: JSON.stringify({
+        action: "upsert",
+        provider: "openai",
+        key_name: "bad_provider",
+        secret_value: rawGeminiSecret,
+      }),
+    }),
+    TEST_ENV_BASE,
+    backend.fetchImpl,
+  );
+  assert.equal(badProviderRes.status, 400);
+
+  // Upsert Gemini + Groq keys
+  for (const [provider, keyName, secretVal, priority] of [
+    ["gemini", "gemini_backup_1", rawGeminiSecret, 15],
+    ["groq", "groq_backup_1", rawGroqSecret, 30],
+  ]) {
+    const upRes = await handleVaultRequest(
+      new Request("https://example.pages.dev/api/track-b/vault", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Track-B-Passphrase": TEST_ENV_BASE.TRACK_B_ADMIN_PIN,
+        },
+        body: JSON.stringify({
+          action: "upsert",
+          provider,
+          key_name: keyName,
+          secret_value: secretVal,
+          priority,
+        }),
+      }),
+      TEST_ENV_BASE,
+      backend.fetchImpl,
+    );
+    assert.equal(upRes.status, 200);
+    const upText = await upRes.text();
+    assert.equal(upText.includes(rawGeminiSecret), false);
+    assert.equal(upText.includes(rawGroqSecret), false);
+    assert.equal(upText.includes('"secret_value"'), false);
+    const upJson = JSON.parse(upText);
+    assert.equal(upJson.ok, true);
+    assert.equal("secret_value" in upJson.key, false);
+    assert.equal(upJson.key.masked_preview, maskSecretValue(secretVal));
+  }
+
+  // List keys -> masked_preview ONLY, zero raw secret_value anywhere in serialized payload
+  const listRes = await handleVaultRequest(
+    new Request("https://example.pages.dev/api/track-b/vault", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Track-B-Passphrase": TEST_ENV_BASE.TRACK_B_ADMIN_PIN,
+      },
+      body: JSON.stringify({ action: "list" }),
+    }),
+    TEST_ENV_BASE,
+    backend.fetchImpl,
+  );
+  assert.equal(listRes.status, 200);
+  const listText = await listRes.text();
+  assert.equal(listText.includes(rawGeminiSecret), false);
+  assert.equal(listText.includes(rawGroqSecret), false);
+  assert.equal(listText.includes('"secret_value"'), false);
+
+  const listJson = JSON.parse(listText);
+  assert.equal(listJson.keys.length, 2);
+  assert.equal(listJson.keys[0].masked_preview, "AIza••••5544");
+  assert.equal(listJson.keys[1].masked_preview, "gsk_••••3344");
+
+  // Toggle + Delete work cleanly and never leak secret_value
+  const toggleRes = await handleVaultRequest(
+    new Request("https://example.pages.dev/api/track-b/vault", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Track-B-Passphrase": TEST_ENV_BASE.TRACK_B_ADMIN_PIN,
+      },
+      body: JSON.stringify({ action: "toggle", id: listJson.keys[0].id }),
+    }),
+    TEST_ENV_BASE,
+    backend.fetchImpl,
+  );
+  assert.equal(toggleRes.status, 200);
+  const toggleText = await toggleRes.text();
+  assert.equal(toggleText.includes(rawGeminiSecret), false);
+  assert.equal(JSON.parse(toggleText).key.is_active, false);
+
+  const delRes = await handleVaultRequest(
+    new Request("https://example.pages.dev/api/track-b/vault", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Track-B-Passphrase": TEST_ENV_BASE.TRACK_B_ADMIN_PIN,
+      },
+      body: JSON.stringify({ action: "delete", id: listJson.keys[1].id }),
+    }),
+    TEST_ENV_BASE,
+    backend.fetchImpl,
+  );
+  assert.equal(delRes.status, 200);
+  assert.equal(backend.vaultRows.length, 1);
+
+  // Error scrubbing check: upstream error echoing secret_value & service key must be redacted
+  const leakyBackend = createMockBackend({
+    vaultErrorOnUpsert: `rejected key ${rawGeminiSecret} with apikey ${TEST_ENV_BASE.SUPABASE_SERVICE_ROLE_KEY}`,
+  });
+  const errRes = await handleVaultRequest(
+    new Request("https://example.pages.dev/api/track-b/vault", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Track-B-Passphrase": TEST_ENV_BASE.TRACK_B_ADMIN_PIN,
+      },
+      body: JSON.stringify({
+        action: "upsert",
+        provider: "gemini",
+        key_name: "gemini_err_test",
+        secret_value: rawGeminiSecret,
+      }),
+    }),
+    TEST_ENV_BASE,
+    leakyBackend.fetchImpl,
+  );
+  assert.equal(errRes.status, 502);
+  const errText = await errRes.text();
+  assert.equal(errText.includes(rawGeminiSecret), false);
+  assert.equal(errText.includes(TEST_ENV_BASE.SUPABASE_SERVICE_ROLE_KEY), false);
+  assert.match(errText, /\[REDACTED\]/);
+});
+
+test("actions_produce_cleanup_and_slug_shield", async () => {
+  const renderWorkflowYaml = await readFile(
+    path.join(REPO_ROOT, ".github/workflows/track-b-render.yml"),
+    "utf8",
+  );
+  const cleanupWorkflowYaml = await readFile(
+    path.join(REPO_ROOT, ".github/workflows/track-b-cleanup.yml"),
+    "utf8",
+  );
+  const expectedRenderInputs = extractWorkflowDispatchInputKeys(renderWorkflowYaml).sort();
+  const expectedCleanupInputs = extractWorkflowDispatchInputKeys(cleanupWorkflowYaml).sort();
+
+  const backend = createMockBackend();
+  backend.vaultRows.push({
+    id: "99999999-9999-4999-8999-999999999999",
+    provider: "gemini",
+    key_name: "gemini_active",
+    secret_value: "AIzaSyMockActiveKey1234567890",
+    priority: 10,
+    is_active: true,
+    created_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(),
+  });
+
+  // 1. Unauthenticated POST must return 401
+  const unauthRes = await handleActionsRequest(
+    new Request("https://example.pages.dev/api/track-b/actions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "produce",
+        topic: "How Rome built concrete harbors",
+        episode_slug: "roman-concrete-harbors",
+      }),
+    }),
+    TEST_ENV_BASE,
+    backend.fetchImpl,
+  );
+  assert.equal(unauthRes.status, 401);
+  assert.equal(backend.githubCalls.length, 0);
+
+  // 2. Injection / invalid slugs must return 400 without DB writes or GitHub dispatch
+  const badSlugs = [
+    "../etc/passwd",
+    "bad slug",
+    "Upper-Case",
+    "a",
+    "slug;rm -rf /",
+    "slug\necho",
+    "slug--double",
+    "-leading-dash",
+  ];
+  for (const badSlug of badSlugs) {
+    for (const action of ["produce", "cleanup"]) {
+      const badRes = await handleActionsRequest(
+        new Request("https://example.pages.dev/api/track-b/actions", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Track-B-Passphrase": TEST_ENV_BASE.TRACK_B_ADMIN_PIN,
+          },
+          body: JSON.stringify({
+            action,
+            topic: "Valid documentary topic here",
+            episode_slug: badSlug,
+          }),
+        }),
+        TEST_ENV_BASE,
+        backend.fetchImpl,
+      );
+      assert.equal(badRes.status, 400, `Slug ${JSON.stringify(badSlug)} must be rejected for ${action}`);
+    }
+  }
+  assert.equal(backend.episodes.length, 0);
+  assert.equal(backend.githubCalls.length, 0);
+
+  // 3. Valid produce inserts DB row + dispatches track-b-render.yml with exact workflow input parity
+  const prodRes = await handleActionsRequest(
+    new Request("https://example.pages.dev/api/track-b/actions", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Track-B-Passphrase": TEST_ENV_BASE.TRACK_B_ADMIN_PIN,
+      },
+      body: JSON.stringify({
+        action: "produce",
+        topic: "Why the Bronze Age Collapsed in 50 Years",
+        episode_slug: "bronze-age-collapse",
+        target_duration_sec: 120,
+        voice_engine: "ab_compare",
+        whisper_model: "small.en",
+        dry_run_only: true,
+      }),
+    }),
+    TEST_ENV_BASE,
+    backend.fetchImpl,
+  );
+  assert.equal(prodRes.status, 200);
+  const prodData = await prodRes.json();
+  assert.equal(prodData.ok, true);
+  assert.equal(prodData.dispatch_status, "dispatched");
+  assert.equal(prodData.episode.status, "queued");
+  assert.equal(prodData.episode.slug, "bronze-age-collapse");
+  assert.equal(backend.episodes.length, 1);
+  assert.equal(backend.githubCalls.length, 1);
+
+  const renderCall = backend.githubCalls[0];
+  assert.equal(
+    renderCall.url,
+    "https://api.github.com/repos/mosabking40-svg/motion-studio/actions/workflows/track-b-render.yml/dispatches",
+  );
+  assert.equal(renderCall.body.ref, "main");
+  assert.deepEqual(Object.keys(renderCall.body.inputs).sort(), expectedRenderInputs);
+  assert.equal(typeof renderCall.body.inputs.target_duration_sec, "string");
+  assert.equal(renderCall.body.inputs.target_duration_sec, "120");
+  assert.equal(renderCall.body.inputs.dry_run_only, "true");
+  assert.equal(renderCall.body.inputs.episode_id, prodData.episode.id);
+
+  // 4. GET returns episodes + vault_configured + admin_pin_ready with zero secrets
+  const listRes = await handleActionsRequest(
+    new Request("https://example.pages.dev/api/track-b/actions", { method: "GET" }),
+    TEST_ENV_BASE,
+    backend.fetchImpl,
+  );
+  assert.equal(listRes.status, 200);
+  const listText = await listRes.text();
+  assert.equal(listText.includes("AIzaSyMockActiveKey1234567890"), false);
+  assert.equal(listText.includes(TEST_ENV_BASE.TRACK_B_ADMIN_PIN), false);
+  assert.equal(listText.includes(TEST_ENV_BASE.GITHUB_TOKEN), false);
+  const listData = JSON.parse(listText);
+  assert.equal(listData.ok, true);
+  assert.equal(listData.vault_configured, true);
+  assert.equal(listData.admin_pin_ready, true);
+  assert.equal(listData.episodes.length, 1);
+  assert.equal(listData.episodes[0].slug, "bronze-age-collapse");
+
+  // 5. Valid cleanup dispatches track-b-cleanup.yml with exact input parity
+  const cleanRes = await handleActionsRequest(
+    new Request("https://example.pages.dev/api/track-b/actions", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Track-B-Passphrase": TEST_ENV_BASE.TRACK_B_ADMIN_PIN,
+      },
+      body: JSON.stringify({
+        action: "cleanup",
+        episode_slug: "bronze-age-collapse",
+        episode_id: prodData.episode.id,
+        delete_stage_caches: true,
+      }),
+    }),
+    TEST_ENV_BASE,
+    backend.fetchImpl,
+  );
+  assert.equal(cleanRes.status, 200);
+  const cleanData = await cleanRes.json();
+  assert.equal(cleanData.ok, true);
+  assert.equal(cleanData.dispatched, "track-b-cleanup.yml");
+  assert.equal(backend.githubCalls.length, 2);
+
+  const cleanupCall = backend.githubCalls[1];
+  assert.equal(
+    cleanupCall.url,
+    "https://api.github.com/repos/mosabking40-svg/motion-studio/actions/workflows/track-b-cleanup.yml/dispatches",
+  );
+  assert.equal(cleanupCall.body.ref, "main");
+  assert.deepEqual(Object.keys(cleanupCall.body.inputs).sort(), expectedCleanupInputs);
+  assert.equal(cleanupCall.body.inputs.delete_stage_caches, "true");
+
+  // 6. GitHub dispatch failure patches episode status="failed" with scrubbed error_log
+  const failingBackend = createMockBackend({
+    githubDispatchHandler: async () =>
+      new Response(
+        JSON.stringify({
+          message: `Bad token Bearer ${TEST_ENV_BASE.GITHUB_TOKEN}`,
+        }),
+        { status: 500 },
+      ),
+  });
+  const failProdRes = await handleActionsRequest(
+    new Request("https://example.pages.dev/api/track-b/actions", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Track-B-Passphrase": TEST_ENV_BASE.TRACK_B_ADMIN_PIN,
+      },
+      body: JSON.stringify({
+        action: "produce",
+        topic: "How Roman Aqueducts Kept Cities Alive",
+        episode_slug: "roman-aqueducts",
+      }),
+    }),
+    TEST_ENV_BASE,
+    failingBackend.fetchImpl,
+  );
+  assert.equal(failProdRes.status, 502);
+  const failText = await failProdRes.text();
+  assert.equal(failText.includes(TEST_ENV_BASE.GITHUB_TOKEN), false);
+  const failData = JSON.parse(failText);
+  assert.equal(failData.ok, false);
+  assert.equal(failData.dispatch_status, "dispatch_failed");
+  assert.equal(failData.episode.status, "failed");
+  assert.match(failData.episode.error_log, /\[REDACTED\]/);
+  assert.equal(scrubSecretText("Bearer xyz", ["xyz"]), "Bearer [REDACTED]");
+});
