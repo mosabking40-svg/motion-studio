@@ -1,0 +1,669 @@
+"""Stage 4 Fail-Fast Static Linter ([INV-07]) for Track-B VisualIR & Audio.
+
+Validates VisualIR + QuantizedChapterTimelines + local 48kHz audio & visual
+assets BEFORE any Remotion render starts:
+- Frame continuity & zero-drift parity (0.0ms cumulative drift)
+- MVP component scoping and anti-monotony (<= 2 identical consecutive scenes)
+- Real word-wrapped LTR 16:9 text-overflow simulation (headline, subtext, payload)
+- Banned AI cliché sweep across all visible visual copy & nested payloads
+- Duration bounds (45..360 frames) and <= 60s (1800 frames) Pattern Interrupt cadence
+- Component-specific structural data_payload contracts
+- Local 48kHz PCM WAV sample-count parity & asset image integrity checks
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import math
+from pathlib import Path
+import sys
+from typing import Any, Iterable, Literal
+
+if __package__ is None or __package__ == "":
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from track_b.media_track_b import validate_image_bytes
+from track_b.quantizer import SAMPLES_PER_FRAME, TARGET_SAMPLE_RATE, read_pcm16_mono_wav
+from track_b.schemas import (
+    MVP_VISUAL_COMPONENTS,
+    QuantizedChapterTimeline,
+    VisualIR,
+    VisualSceneNode,
+    find_banned_cliches,
+)
+
+MIN_SCENE_FRAMES = 45    # 1.5s at 30fps
+MAX_SCENE_FRAMES = 360   # 12.0s at 30fps
+INTERRUPT_CHECK_MIN_TOTAL_FRAMES = 2250  # 75s at 30fps
+MAX_PATTERN_INTERRUPT_GAP_FRAMES = 1800  # 60s at 30fps
+MAX_CONSECUTIVE_IDENTICAL_COMPONENTS = 2
+
+# (headline_chars_per_line, headline_max_lines, subtext_chars_per_line, subtext_max_lines, payload_item_max_chars)
+COMPONENT_TEXT_BUDGETS: dict[str, tuple[int, int, int, int, int]] = {
+    "ColdOpenHook": (34, 2, 56, 3, 80),
+    "KineticQuoteReveal": (34, 2, 52, 2, 130),
+    "AnimatedDataChart": (38, 2, 60, 2, 42),
+    "SplitComparison": (36, 2, 56, 2, 68),
+    "BookCitationCard": (34, 2, 52, 3, 80),
+    "HorizontalTimeline": (38, 2, 58, 2, 65),
+    "PsychExperimentCard": (36, 2, 56, 3, 80),
+    "CausalFlowMap": (38, 2, 58, 2, 55),
+    "RedactedDocument": (34, 2, 54, 3, 85),
+    "StatCounterHighlight": (36, 2, 58, 2, 60),
+    "ScenarioDialogueUI": (34, 2, 54, 2, 95),
+    "PatternInterruptChapterCard": (32, 2, 52, 2, 70),
+    "DocumentaryPhotoFrame": (38, 2, 60, 2, 75),
+    "EvidenceMatrixGrid": (38, 2, 58, 2, 55),
+}
+
+_NON_DISPLAY_PAYLOAD_KEYS = frozenset(
+    {
+        "word_timings",
+        "sha256",
+        "audio_sha256",
+        "asset_ref",
+        "url",
+        "source",
+        "id",
+        "scene_id",
+        "unit",
+        "axis_unit",
+        "color",
+        "accent_color",
+        "hex",
+        "fallback_motif",
+    }
+)
+
+
+@dataclass(frozen=True)
+class LintIssue:
+    """Single structured validation issue emitted by the Track-B static linter."""
+
+    severity: Literal["ERROR", "WARNING"]
+    code: str
+    scene_id: str | None
+    message: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "severity": self.severity,
+            "code": self.code,
+            "scene_id": self.scene_id,
+            "message": self.message,
+        }
+
+
+@dataclass(frozen=True)
+class LintReport:
+    """Aggregate static lint result returned before any Remotion render."""
+
+    passed: bool
+    errors: list[LintIssue]
+    warnings: list[LintIssue]
+    checked_scenes: int
+    total_frames: int
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "passed": self.passed,
+            "checked_scenes": self.checked_scenes,
+            "total_frames": self.total_frames,
+            "error_count": len(self.errors),
+            "warning_count": len(self.warnings),
+            "errors": [e.to_dict() for e in self.errors],
+            "warnings": [w.to_dict() for w in self.warnings],
+        }
+
+
+class StaticLintError(ValueError):
+    """Fail-fast exception raised when VisualIR violates any [INV-07] lint rule."""
+
+    def __init__(self, report: LintReport) -> None:
+        self.report = report
+        summary = "; ".join(
+            f"[{err.code}] ({err.scene_id or 'global'}) {err.message}"
+            for err in report.errors[:8]
+        )
+        if len(report.errors) > 8:
+            summary += f"; ... (+{len(report.errors) - 8} more error(s))"
+        super().__init__(f"Static lint failed with {len(report.errors)} error(s): {summary}")
+
+
+def _char_visual_width(ch: str) -> float:
+    if ch in "MWmw" or ch.isupper():
+        return 1.18
+    return 1.0
+
+
+def _word_visual_width(word: str) -> float:
+    return sum(_char_visual_width(ch) for ch in word)
+
+
+def estimate_wrapped_lines(text: str, chars_per_line: int) -> int:
+    """Simulate real word-wrapped LTR line count using wide-glyph visual weighting."""
+    if not text or not text.strip():
+        return 0
+    limit = max(1, int(chars_per_line))
+    total_lines = 0
+
+    for raw_para in text.strip().splitlines():
+        para = raw_para.strip()
+        if not para:
+            total_lines += 1
+            continue
+
+        line_width = 0.0
+        lines_in_para = 1
+        for word in para.split():
+            w_width = _word_visual_width(word)
+            if w_width > limit:
+                if line_width > 0.0:
+                    lines_in_para += 1
+                    line_width = 0.0
+                extra_lines = max(1, int(math.ceil(w_width / limit)))
+                lines_in_para += extra_lines - 1
+                rem = w_width % limit
+                line_width = rem if rem > 0 else float(limit)
+            elif line_width == 0.0:
+                line_width = w_width
+            elif line_width + 1.0 + w_width <= limit:
+                line_width += 1.0 + w_width
+            else:
+                lines_in_para += 1
+                line_width = w_width
+
+        total_lines += lines_in_para
+
+    return total_lines
+
+
+def _iter_nested_strings(
+    value: Any, *, key_path: str = "", skip_non_display: bool = False
+) -> Iterable[tuple[str, str]]:
+    if isinstance(value, str):
+        yield key_path, value
+        return
+    if isinstance(value, dict):
+        for k, v in value.items():
+            k_str = str(k)
+            if skip_non_display and k_str in _NON_DISPLAY_PAYLOAD_KEYS:
+                continue
+            next_path = f"{key_path}.{k_str}" if key_path else k_str
+            yield from _iter_nested_strings(
+                v, key_path=next_path, skip_non_display=skip_non_display
+            )
+        return
+    if isinstance(value, (list, tuple)):
+        for idx, item in enumerate(value):
+            next_path = f"{key_path}[{idx}]"
+            yield from _iter_nested_strings(
+                item, key_path=next_path, skip_non_display=skip_non_display
+            )
+
+
+def _is_number(val: Any) -> bool:
+    return isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(float(val))
+
+
+def _non_empty_str(val: Any) -> bool:
+    return isinstance(val, str) and bool(val.strip())
+
+
+def _validate_component_payload(scene: VisualSceneNode) -> list[str]:
+    payload = scene.data_payload or {}
+    comp = scene.component
+    problems: list[str] = []
+
+    if comp == "AnimatedDataChart":
+        series = payload.get("series")
+        if not isinstance(series, list) or len(series) < 2:
+            problems.append("AnimatedDataChart requires 'series' list with >= 2 points")
+        else:
+            valid_pts = 0
+            for item in series:
+                if _is_number(item):
+                    valid_pts += 1
+                elif isinstance(item, dict) and any(
+                    _is_number(item.get(k)) for k in ("value", "y", "val", "score")
+                ):
+                    valid_pts += 1
+            if valid_pts < 2:
+                problems.append("AnimatedDataChart 'series' must contain >= 2 numeric points")
+
+    elif comp == "SplitComparison":
+        if not _non_empty_str(payload.get("left_title")):
+            problems.append("SplitComparison requires non-empty 'left_title'")
+        if not _non_empty_str(payload.get("right_title")):
+            problems.append("SplitComparison requires non-empty 'right_title'")
+        left_pts = payload.get("left_points")
+        right_pts = payload.get("right_points")
+        if not isinstance(left_pts, list) or not any(_non_empty_str(p) for p in left_pts):
+            problems.append("SplitComparison requires non-empty 'left_points' list")
+        if not isinstance(right_pts, list) or not any(_non_empty_str(p) for p in right_pts):
+            problems.append("SplitComparison requires non-empty 'right_points' list")
+
+    elif comp == "BookCitationCard":
+        if not _non_empty_str(payload.get("book_title")):
+            problems.append("BookCitationCard requires non-empty 'book_title'")
+        if not _non_empty_str(payload.get("author")):
+            problems.append("BookCitationCard requires non-empty 'author'")
+
+    elif comp == "KineticQuoteReveal":
+        has_quote = _non_empty_str(payload.get("quote_text"))
+        emp = payload.get("emphasis_words")
+        has_emphasis = isinstance(emp, list) and any(_non_empty_str(w) for w in emp)
+        if not (has_quote or has_emphasis):
+            problems.append("KineticQuoteReveal requires 'quote_text' or non-empty 'emphasis_words'")
+
+    elif comp == "ColdOpenHook":
+        if not _non_empty_str(payload.get("promise_label")):
+            problems.append("ColdOpenHook requires non-empty 'promise_label'")
+
+    return problems
+
+
+def _resolve_asset_path(ref: str, assets_root: Path | None) -> Path | None:
+    ref_path = Path(ref)
+    if ref_path.is_absolute():
+        return ref_path
+    if assets_root is None:
+        return None
+    candidate = assets_root / ref_path
+    if candidate.is_file():
+        return candidate
+    # Support paths stored relative to repo/cwd that already begin with assets_root path prefix
+    root_norm = assets_root.as_posix().rstrip("/")
+    ref_norm = ref_path.as_posix()
+    if root_norm and ref_norm.startswith(root_norm + "/") and ref_path.is_file():
+        return ref_path
+    return candidate
+
+
+def lint_visual_ir(
+    visual_ir: VisualIR,
+    chapter_timelines: list[QuantizedChapterTimeline] | None = None,
+    audio_dir: Path | str | None = None,
+    assets_root: Path | str | None = None,
+    mvp_only: bool = False,
+) -> LintReport:
+    """Run all [INV-07] static lint checks across VisualIR, timelines, audio, and assets."""
+    errors: list[LintIssue] = []
+    warnings: list[LintIssue] = []
+
+    def add_error(code: str, scene_id: str | None, message: str) -> None:
+        errors.append(LintIssue(severity="ERROR", code=code, scene_id=scene_id, message=message))
+
+    def add_warning(code: str, scene_id: str | None, message: str) -> None:
+        warnings.append(LintIssue(severity="WARNING", code=code, scene_id=scene_id, message=message))
+
+    scenes = list(visual_ir.scenes or [])
+    if not scenes:
+        add_error("EMPTY_SCENES", None, "VisualIR contains no VisualSceneNode entries")
+        return LintReport(
+            passed=False,
+            errors=errors,
+            warnings=warnings,
+            checked_scenes=0,
+            total_frames=visual_ir.total_frames,
+        )
+
+    # 1. Frame continuity & total_frames parity
+    if scenes[0].start_frame != 0:
+        add_error(
+            "FRAME_CONTINUITY_BROKEN",
+            scenes[0].scene_id,
+            f"First scene must start at frame 0, got {scenes[0].start_frame}",
+        )
+
+    expected_cursor = 0
+    seen_ids: set[str] = set()
+    consecutive_component: str | None = None
+    consecutive_count = 0
+
+    for idx, scene in enumerate(scenes):
+        if scene.scene_id in seen_ids:
+            add_error("DUPLICATE_SCENE_ID", scene.scene_id, f"Duplicate scene_id {scene.scene_id!r}")
+        seen_ids.add(scene.scene_id)
+
+        if scene.start_frame != expected_cursor:
+            add_error(
+                "FRAME_CONTINUITY_BROKEN",
+                scene.scene_id,
+                f"Scene start_frame ({scene.start_frame}) != expected contiguous frame ({expected_cursor})",
+            )
+        expected_cursor = scene.start_frame + scene.duration_frames
+
+        # 2. Component scope & anti-monotony
+        if mvp_only and scene.component not in MVP_VISUAL_COMPONENTS:
+            add_error(
+                "NON_MVP_COMPONENT",
+                scene.scene_id,
+                f"Component {scene.component!r} is outside MVP_VISUAL_COMPONENTS",
+            )
+
+        if scene.component == consecutive_component:
+            consecutive_count += 1
+            if consecutive_count > MAX_CONSECUTIVE_IDENTICAL_COMPONENTS:
+                add_error(
+                    "MONOTONOUS_COMPONENTS",
+                    scene.scene_id,
+                    f"Component {scene.component!r} repeated {consecutive_count} consecutive scenes "
+                    f"(max {MAX_CONSECUTIVE_IDENTICAL_COMPONENTS})",
+                )
+        else:
+            consecutive_component = scene.component
+            consecutive_count = 1
+
+        # 3. LTR text overflow (Layer 1 word-wrap simulator + char caps)
+        budget = COMPONENT_TEXT_BUDGETS.get(scene.component, (34, 2, 54, 2, 80))
+        h_cpl, h_max_lines, s_cpl, s_max_lines, payload_max_chars = budget
+
+        if not isinstance(scene.headline, str) or not scene.headline.strip():
+            add_error("EMPTY_HEADLINE", scene.scene_id, "Scene headline must be non-empty")
+        else:
+            if len(scene.headline) > scene.max_headline_chars:
+                add_error(
+                    "HEADLINE_CHAR_BUDGET_EXCEEDED",
+                    scene.scene_id,
+                    f"Headline length ({len(scene.headline)}) exceeds max_headline_chars ({scene.max_headline_chars})",
+                )
+            h_lines = estimate_wrapped_lines(scene.headline, h_cpl)
+            if h_lines > h_max_lines:
+                add_error(
+                    "LTR_HEADLINE_OVERFLOW",
+                    scene.scene_id,
+                    f"Headline wraps to {h_lines} lines at {h_cpl} cpl (max {h_max_lines} lines for {scene.component})",
+                )
+
+        if len(scene.subtext) > scene.max_subtext_chars:
+            add_error(
+                "SUBTEXT_CHAR_BUDGET_EXCEEDED",
+                scene.scene_id,
+                f"Subtext length ({len(scene.subtext)}) exceeds max_subtext_chars ({scene.max_subtext_chars})",
+            )
+        if scene.subtext.strip():
+            s_lines = estimate_wrapped_lines(scene.subtext, s_cpl)
+            if s_lines > s_max_lines:
+                add_error(
+                    "LTR_SUBTEXT_OVERFLOW",
+                    scene.scene_id,
+                    f"Subtext wraps to {s_lines} lines at {s_cpl} cpl (max {s_max_lines} lines for {scene.component})",
+                )
+
+        for key_path, text_val in _iter_nested_strings(
+            scene.data_payload, skip_non_display=True
+        ):
+            if len(text_val.strip()) > payload_max_chars:
+                add_error(
+                    "LTR_PAYLOAD_OVERFLOW",
+                    scene.scene_id,
+                    f"data_payload.{key_path} length ({len(text_val.strip())}) exceeds "
+                    f"limit ({payload_max_chars} chars for {scene.component})",
+                )
+
+        # 4. Banned AI cliché sweep across headline, subtext, and all payload strings
+        cliche_sources: list[tuple[str, str]] = [
+            ("headline", scene.headline),
+            ("subtext", scene.subtext),
+        ]
+        cliche_sources.extend(
+            (f"data_payload.{kp}", val)
+            for kp, val in _iter_nested_strings(scene.data_payload, skip_non_display=False)
+        )
+        for field_label, candidate_text in cliche_sources:
+            cliches = find_banned_cliches(candidate_text)
+            if cliches:
+                add_error(
+                    "BANNED_CLICHE_IN_VISUAL",
+                    scene.scene_id,
+                    f"{field_label} contains banned AI cliché(s): {', '.join(cliches)}",
+                )
+
+        # 5. Duration bounds
+        if scene.duration_frames < MIN_SCENE_FRAMES:
+            add_error(
+                "SCENE_TOO_SHORT",
+                scene.scene_id,
+                f"duration_frames ({scene.duration_frames}) < minimum {MIN_SCENE_FRAMES} frames (1.5s)",
+            )
+        elif scene.duration_frames > MAX_SCENE_FRAMES:
+            add_error(
+                "SCENE_TOO_LONG",
+                scene.scene_id,
+                f"duration_frames ({scene.duration_frames}) > maximum {MAX_SCENE_FRAMES} frames (12.0s)",
+            )
+
+        # 6. Component data_payload structural contracts
+        for problem in _validate_component_payload(scene):
+            add_error("INVALID_COMPONENT_PAYLOAD", scene.scene_id, problem)
+
+        # 7b. Asset integrity & fallback motif checks
+        if not isinstance(scene.fallback_motif, str) or not scene.fallback_motif.strip():
+            add_error(
+                "MISSING_FALLBACK_MOTIF",
+                scene.scene_id,
+                "Scene fallback_motif must be non-empty",
+            )
+
+        if scene.asset_ref:
+            assets_root_path = Path(assets_root) if assets_root is not None else None
+            resolved_asset = _resolve_asset_path(scene.asset_ref, assets_root_path)
+            if resolved_asset is not None:
+                if not resolved_asset.is_file():
+                    add_error(
+                        "ASSET_MISSING_OR_CORRUPT",
+                        scene.scene_id,
+                        f"Referenced asset file does not exist: {resolved_asset}",
+                    )
+                else:
+                    try:
+                        raw_asset = resolved_asset.read_bytes()
+                    except OSError as exc:
+                        add_error(
+                            "ASSET_MISSING_OR_CORRUPT",
+                            scene.scene_id,
+                            f"Cannot read asset file {resolved_asset}: {exc}",
+                        )
+                    else:
+                        ok, reason, dims = validate_image_bytes(
+                            raw_asset, min_width=240, min_height=240, allow_svg=True
+                        )
+                        if not ok:
+                            add_error(
+                                "ASSET_MISSING_OR_CORRUPT",
+                                scene.scene_id,
+                                f"Asset {resolved_asset} failed validation ({reason}, dims={dims})",
+                            )
+        elif scene.component in ("BookCitationCard", "DocumentaryPhotoFrame"):
+            add_warning(
+                "MISSING_PREFERRED_ASSET",
+                scene.scene_id,
+                f"{scene.component} has asset_ref=None; renderer will use fallback_motif={scene.fallback_motif!r}",
+            )
+
+    if expected_cursor != visual_ir.total_frames:
+        add_error(
+            "TOTAL_FRAMES_MISMATCH",
+            None,
+            f"Sum of contiguous scene frames ({expected_cursor}) != visual_ir.total_frames ({visual_ir.total_frames})",
+        )
+
+    # 5b. Pattern Interrupt spacing check for videos >= 75s (2250 frames)
+    if visual_ir.total_frames >= INTERRUPT_CHECK_MIN_TOTAL_FRAMES:
+        last_interrupt_frame = 0
+        for scene in scenes:
+            gap = scene.start_frame - last_interrupt_frame
+            if gap > MAX_PATTERN_INTERRUPT_GAP_FRAMES:
+                add_error(
+                    "PATTERN_INTERRUPT_GAP",
+                    scene.scene_id,
+                    f"Gap without pattern_interrupt=True reached {gap} frames "
+                    f"(> {MAX_PATTERN_INTERRUPT_GAP_FRAMES} frames / 60s)",
+                )
+                break
+            if scene.pattern_interrupt:
+                last_interrupt_frame = scene.start_frame
+        else:
+            tail_gap = visual_ir.total_frames - last_interrupt_frame
+            if tail_gap > MAX_PATTERN_INTERRUPT_GAP_FRAMES:
+                add_error(
+                    "PATTERN_INTERRUPT_GAP",
+                    scenes[-1].scene_id,
+                    f"Trailing gap after last pattern_interrupt=True is {tail_gap} frames "
+                    f"(> {MAX_PATTERN_INTERRUPT_GAP_FRAMES} frames / 60s)",
+                )
+
+    # 1b. QuantizedChapterTimeline zero-drift & frame parity checks
+    chapter_frame_totals: dict[int, int] = {}
+    for scene in scenes:
+        chapter_frame_totals[scene.chapter_index] = (
+            chapter_frame_totals.get(scene.chapter_index, 0) + scene.duration_frames
+        )
+
+    if chapter_timelines is not None:
+        tl_total_frames = 0
+        tl_scenes_by_id: dict[str, Any] = {}
+        for tl in chapter_timelines:
+            if tl.cumulative_drift_ms != 0.0:
+                add_error(
+                    "NONZERO_TIMELINE_DRIFT",
+                    None,
+                    f"Chapter {tl.chapter_index} timeline cumulative_drift_ms={tl.cumulative_drift_ms} != 0.0",
+                )
+            tl_total_frames += tl.total_frames
+            if (
+                tl.chapter_index in chapter_frame_totals
+                and chapter_frame_totals[tl.chapter_index] != tl.total_frames
+            ):
+                add_error(
+                    "TIMELINE_FRAME_PARITY_MISMATCH",
+                    None,
+                    f"Chapter {tl.chapter_index} visual frames ({chapter_frame_totals[tl.chapter_index]}) "
+                    f"!= quantized timeline frames ({tl.total_frames})",
+                )
+            for tl_scene in tl.scenes:
+                tl_scenes_by_id[tl_scene.scene_id] = tl_scene
+
+        if tl_total_frames != visual_ir.total_frames:
+            add_error(
+                "TIMELINE_FRAME_PARITY_MISMATCH",
+                None,
+                f"Sum of chapter timelines ({tl_total_frames}) != visual_ir.total_frames ({visual_ir.total_frames})",
+            )
+
+        for scene in scenes:
+            tl_scene = tl_scenes_by_id.get(scene.scene_id)
+            if tl_scene is not None and scene.duration_frames != tl_scene.duration_frames:
+                add_error(
+                    "SCENE_TIMING_MISMATCH",
+                    scene.scene_id,
+                    f"Visual duration_frames ({scene.duration_frames}) != T3 quantized duration ({tl_scene.duration_frames})",
+                )
+
+    # 7a. Local 48kHz PCM WAV audio verification
+    audio_dir_path = Path(audio_dir) if audio_dir is not None else None
+    manifest_entries = list(visual_ir.chapters_manifest or [])
+    if audio_dir_path is not None or any(
+        isinstance(m, dict) and (m.get("chapter_wav") or m.get("audio_path"))
+        for m in manifest_entries
+    ):
+        chapter_targets: list[tuple[int, int, Path]] = []
+        if manifest_entries:
+            for entry in manifest_entries:
+                if not isinstance(entry, dict) or "chapter_index" not in entry:
+                    continue
+                ch_idx = int(entry["chapter_index"])
+                expected_ch_frames = int(
+                    entry.get("duration_frames") or chapter_frame_totals.get(ch_idx, 0)
+                )
+                explicit_wav = entry.get("chapter_wav") or entry.get("audio_path")
+                if explicit_wav:
+                    wav_path = Path(str(explicit_wav))
+                elif audio_dir_path is not None:
+                    wav_path = audio_dir_path / f"chapter_{ch_idx:02d}_voice.wav"
+                else:
+                    continue
+                chapter_targets.append((ch_idx, expected_ch_frames, wav_path))
+        elif audio_dir_path is not None:
+            for ch_idx, expected_ch_frames in sorted(chapter_frame_totals.items()):
+                chapter_targets.append(
+                    (ch_idx, expected_ch_frames, audio_dir_path / f"chapter_{ch_idx:02d}_voice.wav")
+                )
+
+        for ch_idx, expected_ch_frames, wav_path in chapter_targets:
+            if not wav_path.is_file():
+                add_error(
+                    "AUDIO_MISSING_OR_CORRUPT",
+                    None,
+                    f"Chapter {ch_idx} audio WAV missing: {wav_path}",
+                )
+                continue
+            try:
+                samples, sr = read_pcm16_mono_wav(wav_path)
+            except ValueError as exc:
+                add_error(
+                    "AUDIO_MISSING_OR_CORRUPT",
+                    None,
+                    f"Chapter {ch_idx} audio WAV invalid ({wav_path}): {exc}",
+                )
+                continue
+            if sr != TARGET_SAMPLE_RATE:
+                add_error(
+                    "AUDIO_MISSING_OR_CORRUPT",
+                    None,
+                    f"Chapter {ch_idx} WAV sample rate {sr} != {TARGET_SAMPLE_RATE}",
+                )
+                continue
+            expected_samples = expected_ch_frames * SAMPLES_PER_FRAME
+            if len(samples) != expected_samples:
+                add_error(
+                    "AUDIO_FRAME_MISMATCH",
+                    None,
+                    f"Chapter {ch_idx} WAV samples ({len(samples)}) != expected {expected_samples} "
+                    f"({expected_ch_frames} frames * {SAMPLES_PER_FRAME})",
+                )
+
+    return LintReport(
+        passed=(len(errors) == 0),
+        errors=errors,
+        warnings=warnings,
+        checked_scenes=len(scenes),
+        total_frames=visual_ir.total_frames,
+    )
+
+
+def assert_visual_ir_valid(
+    visual_ir: VisualIR,
+    chapter_timelines: list[QuantizedChapterTimeline] | None = None,
+    audio_dir: Path | str | None = None,
+    assets_root: Path | str | None = None,
+    mvp_only: bool = False,
+) -> LintReport:
+    """Run lint_visual_ir and raise StaticLintError immediately on any error."""
+    report = lint_visual_ir(
+        visual_ir,
+        chapter_timelines=chapter_timelines,
+        audio_dir=audio_dir,
+        assets_root=assets_root,
+        mvp_only=mvp_only,
+    )
+    if not report.passed:
+        raise StaticLintError(report)
+    return report
+
+
+__all__ = [
+    "COMPONENT_TEXT_BUDGETS",
+    "INTERRUPT_CHECK_MIN_TOTAL_FRAMES",
+    "MAX_CONSECUTIVE_IDENTICAL_COMPONENTS",
+    "MAX_PATTERN_INTERRUPT_GAP_FRAMES",
+    "MAX_SCENE_FRAMES",
+    "MIN_SCENE_FRAMES",
+    "LintIssue",
+    "LintReport",
+    "StaticLintError",
+    "assert_visual_ir_valid",
+    "estimate_wrapped_lines",
+    "lint_visual_ir",
+]

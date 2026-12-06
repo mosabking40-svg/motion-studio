@@ -1,0 +1,930 @@
+"""Stage 4 Pass-4 Visual Director, Bounded Lint Auto-Repair & Dry-Run Storyboard.
+
+Compiles grounded ChapterScripts + T3 QuantizedChapterTimelines into a frozen,
+lint-validated VisualIR JSON:
+- Locks every start_frame and duration_frames strictly to T3 Quantizer output
+  (LLM draft schema uses extra='forbid' and never supplies timing math).
+- Enforces ColdOpenHook on Scene 1 matching NarrativeAST.first_5s_promise_hook.
+- Resolves copyright-safe 16:9 media or procedural SVG fallbacks via TrackBMediaResolver.
+- Caches per-chapter visual plans in ContentAddressedCache via SHA-256 keys.
+- Computes deterministic Remotion chapter shard keys via build_shard_cache_key().
+- Runs Fail-Fast Static Linter ([INV-07]) with at most 1 bounded repair pass.
+- Exports self-contained dark-mode storyboard_preview.html + storyboard_manifest.json.
+"""
+
+from __future__ import annotations
+
+import argparse
+import html
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+from typing import Any
+
+from pydantic import Field
+
+if __package__ is None or __package__ == "":
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from track_b.cache import (
+    DEFAULT_CACHE_ROOT,
+    ContentAddressedCache,
+    build_shard_cache_key,
+    build_stage_cache_key,
+    sha256_data,
+    sha256_file,
+)
+from track_b.linter import (
+    LintReport,
+    StaticLintError,
+    assert_visual_ir_valid,
+    lint_visual_ir,
+)
+from track_b.llm_client import TrackBLLMClient
+from track_b.media_track_b import TrackBMediaResolver
+from track_b.schemas import (
+    BANNED_AI_CLICHES,
+    EXPANSION_VISUAL_COMPONENTS,
+    MVP_VISUAL_COMPONENTS,
+    SCHEMA_VERSION,
+    ChapterScript,
+    NarrativeAST,
+    QuantizedChapterTimeline,
+    TrackBBaseModel,
+    TrackBJobConfig,
+    VisualComponentType,
+    VisualIR,
+    VisualSceneNode,
+)
+from track_b.vault_reader import load_failover_credentials, scrub_text
+
+VISUAL_DIRECTOR_PROMPT_VERSION = "track-b-visual-director-v1.0"
+_BANNED_CLICHES_TEXT = ", ".join(f'"{phrase}"' for phrase in BANNED_AI_CLICHES)
+
+_VISUAL_SYSTEM_PROMPT = (
+    "You are the Lead 16:9 Motion Graphics Director for a crisp English editorial documentary. "
+    "Output strictly valid JSON matching ChapterVisualPlanDraft. "
+    "Design strictly for native 16:9 (1920x1080) dark editorial layouts—never vertical/9:16 cards. "
+    "NEVER include start_frame or duration_frames; timing is locked deterministically by audio quantization. "
+    "Never use banned AI clichés: " + _BANNED_CLICHES_TEXT + "."
+)
+
+
+class SceneVisualPlanItem(TrackBBaseModel):
+    """LLM-authored creative/visual plan for one scene (frame math strictly forbidden)."""
+
+    scene_id: str = Field(..., min_length=1, max_length=80)
+    component: VisualComponentType
+    headline: str = Field(..., min_length=1)
+    subtext: str = ""
+    data_payload: dict[str, Any] = Field(default_factory=dict)
+    media_query: str | None = None
+    book_title: str | None = None
+    book_author: str | None = None
+    fallback_motif: str = Field(default="grid_radar", min_length=1)
+    pattern_interrupt: bool = False
+    max_headline_chars: int = Field(default=68, ge=1, le=120)
+    max_subtext_chars: int = Field(default=140, ge=0, le=200)
+
+
+class ChapterVisualPlanDraft(TrackBBaseModel):
+    """LLM-authored Pass-4 visual plan for a single ChapterScript."""
+
+    chapter_index: int = Field(..., ge=0)
+    scenes: list[SceneVisualPlanItem] = Field(..., min_length=1)
+
+
+def _atomic_write_bytes(dest: Path, data: bytes) -> None:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{dest.name}.", suffix=".tmp", dir=str(dest.parent)
+    )
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, dest)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def _atomic_write_json(dest: Path, data: Any) -> None:
+    payload = (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+    _atomic_write_bytes(dest, payload)
+
+
+def _format_timecode(frame_idx: int, fps: int = 30) -> str:
+    safe_fps = max(1, int(fps))
+    total_sec, rem_frames = divmod(max(0, int(frame_idx)), safe_fps)
+    mins, secs = divmod(total_sec, 60)
+    return f"{mins:02d}:{secs:02d}.{rem_frames:02d}"
+
+
+def _validate_chapter_plan_draft(
+    draft: ChapterVisualPlanDraft,
+    *,
+    chapter: ChapterScript,
+    mvp_only: bool,
+    is_first_chapter: bool,
+) -> None:
+    if draft.chapter_index != chapter.chapter_index:
+        raise ValueError(
+            f"Draft chapter_index ({draft.chapter_index}) != expected ({chapter.chapter_index})"
+        )
+
+    expected_ids = [beat.scene_id for beat in chapter.beats]
+    actual_ids = [item.scene_id for item in draft.scenes]
+    if actual_ids != expected_ids:
+        raise ValueError(
+            f"Draft scene_ids {actual_ids!r} do not match ChapterScript beats {expected_ids!r}"
+        )
+
+    if is_first_chapter and draft.scenes[0].component != "ColdOpenHook":
+        raise ValueError(
+            f"Scene 1 ({draft.scenes[0].scene_id!r}) must use component='ColdOpenHook', "
+            f"got {draft.scenes[0].component!r}"
+        )
+
+    allowed_components = (
+        MVP_VISUAL_COMPONENTS
+        if mvp_only
+        else (MVP_VISUAL_COMPONENTS + EXPANSION_VISUAL_COMPONENTS)
+    )
+    for item in draft.scenes:
+        if item.component not in allowed_components:
+            raise ValueError(
+                f"Scene {item.scene_id!r} selected disallowed component {item.component!r} "
+                f"(mvp_only={mvp_only})"
+            )
+        if not item.headline.strip():
+            raise ValueError(f"Scene {item.scene_id!r} headline cannot be empty")
+        if len(item.headline) > item.max_headline_chars:
+            raise ValueError(
+                f"Scene {item.scene_id!r} headline length ({len(item.headline)}) > "
+                f"max_headline_chars ({item.max_headline_chars})"
+            )
+        if len(item.subtext) > item.max_subtext_chars:
+            raise ValueError(
+                f"Scene {item.scene_id!r} subtext length ({len(item.subtext)}) > "
+                f"max_subtext_chars ({item.max_subtext_chars})"
+            )
+
+
+def _build_visual_prompt(
+    config: TrackBJobConfig,
+    ast: NarrativeAST,
+    chapter: ChapterScript,
+    timeline: QuantizedChapterTimeline,
+    *,
+    mvp_only: bool,
+    is_first_chapter: bool,
+    repair_feedback: str | None = None,
+) -> str:
+    allowed = MVP_VISUAL_COMPONENTS if mvp_only else (MVP_VISUAL_COMPONENTS + EXPANSION_VISUAL_COMPONENTS)
+    timing_by_id = {s.scene_id: s for s in timeline.scenes}
+
+    beat_specs = []
+    for idx, beat in enumerate(chapter.beats):
+        t = timing_by_id.get(beat.scene_id)
+        dur_frames = t.duration_frames if t else 120
+        dur_sec = round(dur_frames / float(config.fps), 2)
+        beat_specs.append(
+            {
+                "order": idx,
+                "scene_id": beat.scene_id,
+                "duration_sec_locked": dur_sec,
+                "narration_text": beat.narration_text,
+                "claims_grounded": beat.claims_grounded,
+            }
+        )
+
+    prompt_parts = [
+        f"Compile Pass-4 ChapterVisualPlanDraft JSON for Chapter {chapter.chapter_index}: {chapter.title!r}.",
+        f"Episode topic: {config.topic}",
+        f"First 5s promise hook: {ast.first_5s_promise_hook}",
+        f"Allowed components ({'MVP-only' if mvp_only else 'Full'}): {', '.join(allowed)}",
+        f"Beats (audio-locked durations in seconds):\n{json.dumps(beat_specs, ensure_ascii=False, indent=2)}",
+        "",
+        "Strict Director Rules:",
+        "1. Preserve exact scene_id order from Beats. NEVER emit start_frame or duration_frames.",
+        "2. Keep headlines crisp (<= 55 chars, max 2 wrapped lines) and subtext <= 110 chars.",
+        "3. Never repeat the same component > 2 times consecutively.",
+        "4. Mark pattern_interrupt=true at least every 45-60 seconds across long chapters.",
+        "5. Required data_payload keys by component:",
+        "   - ColdOpenHook: {'promise_label': str}",
+        "   - KineticQuoteReveal: {'quote_text': str, 'emphasis_words': [str, ...]}",
+        "   - AnimatedDataChart: {'series': [{'label': str, 'value': number}, ...] (>=2 points)}",
+        "   - SplitComparison: {'left_title': str, 'right_title': str, 'left_points': [str], 'right_points': [str]}",
+        "   - BookCitationCard: {'book_title': str, 'author': str} (+ top-level book_title & book_author)",
+        "6. Provide non-empty fallback_motif (grid_radar, balance_scale, compound_curve, dossier_frame, or book_emblem) and optional landscape media_query.",
+        "7. Zero banned AI clichés: " + _BANNED_CLICHES_TEXT + ".",
+    ]
+    if is_first_chapter:
+        prompt_parts.append(
+            f"8. MANDATORY: Scene 0 ({chapter.beats[0].scene_id}) MUST be component='ColdOpenHook' directly visualizing {ast.first_5s_promise_hook!r}."
+        )
+    if repair_feedback:
+        prompt_parts.extend(
+            [
+                "",
+                "STATIC LINTER REPAIR REQUIRED — fix ALL listed issues cleanly:",
+                repair_feedback,
+            ]
+        )
+    prompt_parts.append("\nReturn ONLY valid JSON matching ChapterVisualPlanDraft.")
+    return "\n".join(prompt_parts)
+
+
+def _normalize_asset_ref(asset_ref: str | None, base_dir: Path | None) -> str | None:
+    if not asset_ref:
+        return None
+    ref_path = Path(asset_ref)
+    if base_dir is not None:
+        try:
+            return ref_path.resolve().relative_to(base_dir.resolve()).as_posix()
+        except ValueError:
+            pass
+    return ref_path.as_posix()
+
+
+def compile_chapter_visuals(
+    config: TrackBJobConfig,
+    ast: NarrativeAST,
+    chapter: ChapterScript,
+    timeline: QuantizedChapterTimeline,
+    llm: TrackBLLMClient,
+    cache: ContentAddressedCache,
+    media_resolver: TrackBMediaResolver,
+    mvp_only: bool,
+    is_first_chapter: bool,
+    *,
+    _start_frame_offset: int = 0,
+    _assets_base_dir: Path | None = None,
+    _repair_feedback: str | None = None,
+    _bypass_cache: bool = False,
+    _stats: dict[str, int] | None = None,
+) -> list[VisualSceneNode]:
+    """Compile one ChapterScript + QuantizedChapterTimeline into locked VisualSceneNodes."""
+    if chapter.chapter_index != timeline.chapter_index:
+        raise ValueError(
+            f"ChapterScript index ({chapter.chapter_index}) != QuantizedChapterTimeline index ({timeline.chapter_index})"
+        )
+
+    timing_by_id = {scene.scene_id: scene for scene in timeline.scenes}
+    missing_beats = [b.scene_id for b in chapter.beats if b.scene_id not in timing_by_id]
+    if missing_beats:
+        raise ValueError(
+            f"QuantizedChapterTimeline missing scene timing(s) for chapter {chapter.chapter_index}: {missing_beats}"
+        )
+
+    chapter_hash = sha256_data(chapter.model_dump(mode="json"))
+    timeline_sig = [
+        {
+            "scene_id": s.scene_id,
+            "start_frame": s.start_frame,
+            "duration_frames": s.duration_frames,
+            "audio_sha256": s.audio_sha256,
+        }
+        for s in timeline.scenes
+    ]
+    cache_payload = {
+        "prompt_version": VISUAL_DIRECTOR_PROMPT_VERSION,
+        "episode_slug": config.episode_slug,
+        "chapter_index": chapter.chapter_index,
+        "chapter_sha256": chapter_hash,
+        "timeline_signature": timeline_sig,
+        "mvp_only": bool(mvp_only),
+        "is_first_chapter": bool(is_first_chapter),
+    }
+    cache_key = build_stage_cache_key("visual_chapter", cache_payload)
+
+    draft: ChapterVisualPlanDraft | None = None
+    if not _bypass_cache:
+        cached = cache.get_json(cache_key)
+        if cached is not None:
+            try:
+                candidate = ChapterVisualPlanDraft.model_validate(cached)
+                _validate_chapter_plan_draft(
+                    candidate,
+                    chapter=chapter,
+                    mvp_only=mvp_only,
+                    is_first_chapter=is_first_chapter,
+                )
+                draft = candidate
+                if _stats is not None:
+                    _stats["hits"] = _stats.get("hits", 0) + 1
+            except Exception:
+                draft = None
+
+    if draft is None:
+        if _stats is not None and not _bypass_cache:
+            _stats["misses"] = _stats.get("misses", 0) + 1
+        user_prompt = _build_visual_prompt(
+            config,
+            ast,
+            chapter,
+            timeline,
+            mvp_only=mvp_only,
+            is_first_chapter=is_first_chapter,
+            repair_feedback=_repair_feedback,
+        )
+        draft = llm.generate_structured(
+            _VISUAL_SYSTEM_PROMPT,
+            user_prompt,
+            ChapterVisualPlanDraft,
+            max_schema_repairs=config.max_schema_repairs,
+            validator_fn=lambda parsed: _validate_chapter_plan_draft(
+                parsed,
+                chapter=chapter,
+                mvp_only=mvp_only,
+                is_first_chapter=is_first_chapter,
+            ),
+        )
+        _validate_chapter_plan_draft(
+            draft,
+            chapter=chapter,
+            mvp_only=mvp_only,
+            is_first_chapter=is_first_chapter,
+        )
+        cache.put_json(
+            cache_key,
+            draft.model_dump(mode="json"),
+            metadata={
+                "stage": "visual_chapter",
+                "episode_slug": config.episode_slug,
+                "chapter_index": chapter.chapter_index,
+            },
+        )
+
+    plan_by_id = {item.scene_id: item for item in draft.scenes}
+
+    # Shift local-zero timelines seamlessly onto global frame cursor when multi-chapter timelines start at 0
+    tl_first_start = timeline.scenes[0].start_frame
+    shift_offset = _start_frame_offset if (tl_first_start == 0 and _start_frame_offset > 0) else 0
+
+    nodes: list[VisualSceneNode] = []
+    for beat in chapter.beats:
+        t_scene = timing_by_id[beat.scene_id]
+        plan = plan_by_id[beat.scene_id]
+
+        asset_meta = media_resolver.resolve_scene_asset(
+            scene_id=beat.scene_id,
+            query=plan.media_query,
+            component=plan.component,
+            fallback_motif=plan.fallback_motif,
+            book_title=plan.book_title,
+            book_author=plan.book_author,
+        )
+        asset_ref = _normalize_asset_ref(asset_meta.get("asset_ref"), _assets_base_dir)
+
+        payload = dict(plan.data_payload or {})
+        if (
+            plan.component in ("KineticQuoteReveal", "ColdOpenHook")
+            and t_scene.word_timings
+            and "word_timings" not in payload
+        ):
+            payload["word_timings"] = [
+                wt.model_dump(mode="json") for wt in t_scene.word_timings
+            ]
+
+        node = VisualSceneNode(
+            scene_id=beat.scene_id,
+            chapter_index=chapter.chapter_index,
+            component=plan.component,
+            start_frame=t_scene.start_frame + shift_offset,
+            duration_frames=t_scene.duration_frames,
+            headline=plan.headline,
+            subtext=plan.subtext,
+            data_payload=payload,
+            asset_ref=asset_ref,
+            fallback_motif=plan.fallback_motif,
+            pattern_interrupt=plan.pattern_interrupt,
+            max_headline_chars=plan.max_headline_chars,
+            max_subtext_chars=plan.max_subtext_chars,
+        )
+        nodes.append(node)
+
+    return nodes
+
+
+def export_dry_run_storyboard(
+    visual_ir: VisualIR,
+    out_dir: Path | str,
+) -> tuple[Path, Path]:
+    """Export storyboard_manifest.json and self-contained dark-mode storyboard_preview.html."""
+    workspace = Path(out_dir)
+    workspace.mkdir(parents=True, exist_ok=True)
+    fps = visual_ir.config.fps
+
+    manifest_scenes: list[dict[str, Any]] = []
+    cards_html: list[str] = []
+
+    for idx, scene in enumerate(visual_ir.scenes):
+        end_frame = scene.start_frame + scene.duration_frames
+        tc_start = _format_timecode(scene.start_frame, fps)
+        tc_end = _format_timecode(end_frame, fps)
+
+        # Keep storyboard JSON preview concise by summarizing word_timings list length
+        preview_payload = dict(scene.data_payload or {})
+        if isinstance(preview_payload.get("word_timings"), list):
+            preview_payload["word_timings"] = (
+                f"[{len(preview_payload['word_timings'])} quantized words]"
+            )
+
+        manifest_entry = {
+            "index": idx + 1,
+            "scene_id": scene.scene_id,
+            "chapter_index": scene.chapter_index,
+            "component": scene.component,
+            "start_frame": scene.start_frame,
+            "duration_frames": scene.duration_frames,
+            "end_frame": end_frame,
+            "timecode_start": tc_start,
+            "timecode_end": tc_end,
+            "pattern_interrupt": scene.pattern_interrupt,
+            "headline": scene.headline,
+            "subtext": scene.subtext,
+            "fallback_motif": scene.fallback_motif,
+            "asset_ref": scene.asset_ref,
+            "data_payload": preview_payload,
+        }
+        manifest_scenes.append(manifest_entry)
+
+        asset_preview_html = '<div class="asset-placeholder">NO ASSET (MOTIF ONLY)</div>'
+        if scene.asset_ref:
+            ref_path = Path(scene.asset_ref)
+            resolved = ref_path if ref_path.is_absolute() else (workspace / ref_path)
+            if resolved.is_file() and resolved.suffix.lower() == ".svg":
+                try:
+                    svg_inline = resolved.read_text(encoding="utf-8", errors="replace")
+                    asset_preview_html = f'<div class="svg-thumb">{svg_inline}</div>'
+                except OSError:
+                    asset_preview_html = f'<div class="asset-placeholder">{html.escape(scene.asset_ref)}</div>'
+            else:
+                safe_src = html.escape(scene.asset_ref)
+                asset_preview_html = f'<img class="img-thumb" src="{safe_src}" alt="{html.escape(scene.scene_id)}"/>'
+
+        interrupt_badge = (
+            '<span class="badge badge-interrupt">PATTERN INTERRUPT</span>'
+            if scene.pattern_interrupt
+            else ""
+        )
+        payload_pretty = html.escape(json.dumps(preview_payload, indent=2, ensure_ascii=False))
+        subtext_html = (
+            f'<p class="subtext">{html.escape(scene.subtext)}</p>'
+            if scene.subtext.strip()
+            else ""
+        )
+
+        cards_html.append(
+            f'<article class="card">\n'
+            f'  <div class="meta-row">\n'
+            f'    <span class="tc">{tc_start} – {tc_end}</span>\n'
+            f'    <span class="frames">f{scene.start_frame}..{end_frame} ({scene.duration_frames}f)</span>\n'
+            f'    <span class="badge badge-comp">{html.escape(scene.component)}</span>\n'
+            f'    {interrupt_badge}\n'
+            f'  </div>\n'
+            f'  <div class="preview-box">{asset_preview_html}</div>\n'
+            f'  <h3>{html.escape(scene.headline)}</h3>\n'
+            f'  {subtext_html}\n'
+            f'  <div class="motif">Scene <code>{html.escape(scene.scene_id)}</code> · Ch {scene.chapter_index} · Motif: <code>{html.escape(scene.fallback_motif)}</code></div>\n'
+            f'  <pre class="payload">{payload_pretty}</pre>\n'
+            f'</article>'
+        )
+
+    manifest_path = workspace / "storyboard_manifest.json"
+    _atomic_write_json(
+        manifest_path,
+        {
+            "schema_version": visual_ir.schema_version,
+            "episode_slug": visual_ir.episode_slug,
+            "topic": visual_ir.config.topic,
+            "fps": fps,
+            "total_frames": visual_ir.total_frames,
+            "total_duration_sec": round(visual_ir.total_frames / float(fps), 3),
+            "scene_count": len(manifest_scenes),
+            "scenes": manifest_scenes,
+        },
+    )
+
+    total_tc = _format_timecode(visual_ir.total_frames, fps)
+    html_doc = f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Track-B Dry-Run Storyboard — {html.escape(visual_ir.episode_slug)}</title>
+  <style>
+    :root {{ color-scheme: dark; }}
+    * {{ box-sizing: border-box; }}
+    body {{
+      margin: 0; padding: 32px; background: #0B0F17; color: #E2E8F0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }}
+    header {{
+      max-width: 1440px; margin: 0 auto 28px; padding-bottom: 20px;
+      border-bottom: 1px solid #1E293B;
+    }}
+    h1 {{ margin: 0 0 8px; font-size: 24px; color: #F8FAFC; }}
+    .summary {{ color: #94A3B8; font-size: 14px; }}
+    .grid {{
+      max-width: 1440px; margin: 0 auto;
+      display: grid; grid-template-columns: repeat(auto-fill, minmax(400px, 1fr)); gap: 20px;
+    }}
+    .card {{
+      background: #111827; border: 1px solid #1E293B; border-radius: 12px;
+      padding: 16px; display: flex; flex-direction: column; gap: 10px;
+    }}
+    .meta-row {{ display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 12px; }}
+    .tc {{ font-family: ui-monospace, monospace; color: #38BDF8; font-weight: 600; }}
+    .frames {{ font-family: ui-monospace, monospace; color: #94A3B8; }}
+    .badge {{
+      padding: 2px 8px; border-radius: 999px; font-weight: 600; font-size: 11px;
+    }}
+    .badge-comp {{ background: #1E293B; color: #F8FAFC; border: 1px solid #334155; }}
+    .badge-interrupt {{ background: #78350F; color: #FDE68A; border: 1px solid #F59E0B; }}
+    .preview-box {{
+      width: 100%; aspect-ratio: 16 / 9; background: #090D14;
+      border: 1px solid #1E293B; border-radius: 8px; overflow: hidden;
+      display: flex; align-items: center; justify-content: center;
+    }}
+    .svg-thumb, .svg-thumb svg, .img-thumb {{
+      width: 100%; height: 100%; object-fit: cover; display: block;
+    }}
+    .asset-placeholder {{ color: #64748B; font-size: 12px; letter-spacing: 1px; }}
+    h3 {{ margin: 4px 0 0; font-size: 17px; color: #F8FAFC; line-height: 1.3; }}
+    .subtext {{ margin: 0; font-size: 13px; color: #CBD5E1; line-height: 1.4; }}
+    .motif {{ font-size: 12px; color: #94A3B8; }}
+    .payload {{
+      margin: 0; padding: 10px; background: #090D14; border: 1px solid #1E293B;
+      border-radius: 8px; font-size: 11px; color: #93C5FD;
+      max-height: 140px; overflow: auto; white-space: pre-wrap;
+    }}
+  </style>
+</head>
+<body>
+  <header>
+    <h1>{html.escape(visual_ir.config.topic)}</h1>
+    <div class="summary">
+      Slug: <code>{html.escape(visual_ir.episode_slug)}</code> ·
+      Duration: <strong>{total_tc}</strong> ({visual_ir.total_frames} frames @ {fps}fps) ·
+      Scenes: <strong>{len(visual_ir.scenes)}</strong> ·
+      Schema: <code>{html.escape(visual_ir.schema_version)}</code>
+    </div>
+  </header>
+  <main class="grid">
+    {"".join(cards_html)}
+  </main>
+</body>
+</html>
+"""
+    html_path = workspace / "storyboard_preview.html"
+    _atomic_write_bytes(html_path, html_doc.encode("utf-8"))
+    return html_path, manifest_path
+
+
+def _assemble_visual_ir(
+    *,
+    config: TrackBJobConfig,
+    chapters: list[ChapterScript],
+    timelines: list[QuantizedChapterTimeline],
+    chapter_nodes_map: dict[int, list[VisualSceneNode]],
+    audio_dir: Path | None,
+    renderer_version: str,
+) -> tuple[VisualIR, dict[str, str]]:
+    all_scenes: list[VisualSceneNode] = []
+    chapter_hashes: dict[str, str] = {}
+    shard_keys: dict[str, str] = {}
+    chapters_manifest: list[dict[str, Any]] = []
+
+    for chapter, timeline in zip(chapters, timelines):
+        nodes = chapter_nodes_map[chapter.chapter_index]
+        all_scenes.extend(nodes)
+        serialized_nodes = [n.model_dump(mode="json") for n in nodes]
+        ch_hash = sha256_data(serialized_nodes)
+        chapter_hashes[str(chapter.chapter_index)] = ch_hash
+
+        ch_wav_path: Path | None = None
+        if audio_dir is not None:
+            candidate = audio_dir / f"chapter_{chapter.chapter_index:02d}_voice.wav"
+            if candidate.is_file():
+                ch_wav_path = candidate
+                ch_audio_sha = sha256_file(candidate)
+            else:
+                ch_audio_sha = sha256_data([s.audio_sha256 for s in timeline.scenes])
+        else:
+            ch_audio_sha = sha256_data([s.audio_sha256 for s in timeline.scenes])
+
+        shard_key = build_shard_cache_key(
+            episode_slug=config.episode_slug,
+            chapter_index=chapter.chapter_index,
+            visual_ir_slice=serialized_nodes,
+            audio_sha256=ch_audio_sha,
+            renderer_version=renderer_version,
+        )
+        shard_keys[str(chapter.chapter_index)] = shard_key
+
+        ch_start = nodes[0].start_frame
+        ch_dur = sum(n.duration_frames for n in nodes)
+        chapters_manifest.append(
+            {
+                "chapter_index": chapter.chapter_index,
+                "title": chapter.title,
+                "start_frame": ch_start,
+                "end_frame": ch_start + ch_dur,
+                "duration_frames": ch_dur,
+                "shard_cache_key": shard_key,
+                "audio_sha256": ch_audio_sha,
+                "chapter_wav": str(ch_wav_path) if ch_wav_path else None,
+            }
+        )
+
+    total_frames = sum(n.duration_frames for n in all_scenes)
+    visual_ir = VisualIR(
+        schema_version=SCHEMA_VERSION,
+        episode_slug=config.episode_slug,
+        config=config,
+        total_frames=total_frames,
+        chapter_hashes=chapter_hashes,
+        scenes=all_scenes,
+        chapters_manifest=chapters_manifest,
+    )
+    return visual_ir, shard_keys
+
+
+def _identify_failing_chapters(
+    report: LintReport,
+    chapters: list[ChapterScript],
+    chapter_nodes_map: dict[int, list[VisualSceneNode]],
+) -> dict[int, list[str]]:
+    scene_to_chapter: dict[str, int] = {}
+    for ch_idx, nodes in chapter_nodes_map.items():
+        for node in nodes:
+            scene_to_chapter[node.scene_id] = ch_idx
+
+    errors_by_chapter: dict[int, list[str]] = {}
+    global_errors: list[str] = []
+    for err in report.errors:
+        line = f"[{err.code}] ({err.scene_id or 'global'}) {err.message}"
+        if err.scene_id and err.scene_id in scene_to_chapter:
+            ch_idx = scene_to_chapter[err.scene_id]
+            errors_by_chapter.setdefault(ch_idx, []).append(line)
+        else:
+            global_errors.append(line)
+
+    if global_errors:
+        for ch in chapters:
+            errors_by_chapter.setdefault(ch.chapter_index, []).extend(global_errors)
+    return errors_by_chapter
+
+
+def build_visual_ir(
+    config: TrackBJobConfig,
+    ast: NarrativeAST,
+    chapters: list[ChapterScript],
+    timelines: list[QuantizedChapterTimeline],
+    llm: TrackBLLMClient,
+    cache: ContentAddressedCache,
+    out_dir: Path | str,
+    media_resolver: TrackBMediaResolver | None = None,
+    audio_dir: Path | str | None = None,
+    mvp_only: bool | None = None,
+    renderer_version: str = "track-b-v1.2",
+) -> dict[str, Any]:
+    """Compile VisualIR from T2 scripts + T3 timelines, lint fail-fast, and export storyboard."""
+    if not chapters:
+        raise ValueError("chapters must be non-empty")
+    if len(chapters) != len(timelines):
+        raise ValueError(
+            f"chapters ({len(chapters)}) and timelines ({len(timelines)}) must have equal length"
+        )
+
+    out_path = Path(out_dir)
+    out_path.mkdir(parents=True, exist_ok=True)
+    audio_path = Path(audio_dir) if audio_dir is not None else None
+    resolved_mvp = (config.target_duration_sec <= 180) if mvp_only is None else bool(mvp_only)
+    resolver = media_resolver or TrackBMediaResolver(
+        cache=cache, assets_dir=out_path / "assets"
+    )
+
+    cache_stats = {"hits": 0, "misses": 0}
+    chapter_nodes_map: dict[int, list[VisualSceneNode]] = {}
+    chapter_offsets: dict[int, int] = {}
+    cursor_frame = 0
+
+    for idx, (chapter, timeline) in enumerate(zip(chapters, timelines)):
+        chapter_offsets[chapter.chapter_index] = cursor_frame
+        nodes = compile_chapter_visuals(
+            config=config,
+            ast=ast,
+            chapter=chapter,
+            timeline=timeline,
+            llm=llm,
+            cache=cache,
+            media_resolver=resolver,
+            mvp_only=resolved_mvp,
+            is_first_chapter=(idx == 0),
+            _start_frame_offset=cursor_frame,
+            _assets_base_dir=out_path,
+            _stats=cache_stats,
+        )
+        chapter_nodes_map[chapter.chapter_index] = nodes
+        cursor_frame += sum(n.duration_frames for n in nodes)
+
+    visual_ir, shard_keys = _assemble_visual_ir(
+        config=config,
+        chapters=chapters,
+        timelines=timelines,
+        chapter_nodes_map=chapter_nodes_map,
+        audio_dir=audio_path,
+        renderer_version=renderer_version,
+    )
+
+    lint_report = lint_visual_ir(
+        visual_ir,
+        chapter_timelines=timelines,
+        audio_dir=audio_path,
+        assets_root=out_path,
+        mvp_only=resolved_mvp,
+    )
+
+    repairs_attempted = 0
+    if not lint_report.passed:
+        failing_by_ch = _identify_failing_chapters(lint_report, chapters, chapter_nodes_map)
+        if failing_by_ch:
+            repairs_attempted = 1
+            for idx, (chapter, timeline) in enumerate(zip(chapters, timelines)):
+                ch_issues = failing_by_ch.get(chapter.chapter_index)
+                if not ch_issues:
+                    continue
+                feedback = "\n".join(f"- {msg}" for msg in ch_issues)
+                chapter_nodes_map[chapter.chapter_index] = compile_chapter_visuals(
+                    config=config,
+                    ast=ast,
+                    chapter=chapter,
+                    timeline=timeline,
+                    llm=llm,
+                    cache=cache,
+                    media_resolver=resolver,
+                    mvp_only=resolved_mvp,
+                    is_first_chapter=(idx == 0),
+                    _start_frame_offset=chapter_offsets[chapter.chapter_index],
+                    _assets_base_dir=out_path,
+                    _repair_feedback=feedback,
+                    _bypass_cache=True,
+                )
+            visual_ir, shard_keys = _assemble_visual_ir(
+                config=config,
+                chapters=chapters,
+                timelines=timelines,
+                chapter_nodes_map=chapter_nodes_map,
+                audio_dir=audio_path,
+                renderer_version=renderer_version,
+            )
+
+        lint_report = assert_visual_ir_valid(
+            visual_ir,
+            chapter_timelines=timelines,
+            audio_dir=audio_path,
+            assets_root=out_path,
+            mvp_only=resolved_mvp,
+        )
+
+    visual_ir_path = out_path / "visual_ir.json"
+    _atomic_write_json(visual_ir_path, visual_ir.model_dump(mode="json"))
+
+    storyboard_html, storyboard_manifest = export_dry_run_storyboard(visual_ir, out_path)
+
+    return {
+        "visual_ir": visual_ir,
+        "visual_ir_path": visual_ir_path,
+        "lint_report": lint_report,
+        "storyboard_html": storyboard_html,
+        "storyboard_manifest": storyboard_manifest,
+        "cache_hits": cache_stats["hits"],
+        "cache_misses": cache_stats["misses"],
+        "shard_keys": shard_keys,
+        "repairs_attempted": repairs_attempted,
+    }
+
+
+def _load_chapters_file(path: Path) -> list[ChapterScript]:
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    items = raw["chapters"] if isinstance(raw, dict) and "chapters" in raw else raw
+    if isinstance(items, dict):
+        items = [items]
+    return [ChapterScript.model_validate(item) for item in items]
+
+
+def _load_timelines_file(path: Path) -> list[QuantizedChapterTimeline]:
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    items = raw["timelines"] if isinstance(raw, dict) and "timelines" in raw else raw
+    if isinstance(items, dict):
+        items = [items]
+    return [QuantizedChapterTimeline.model_validate(item) for item in items]
+
+
+def _build_cli_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Track-B Pass-4 Visual Director, Fail-Fast Static Linter & Dry-Run Storyboard",
+    )
+    parser.add_argument("--config-json", required=True, help="Path to TrackBJobConfig JSON.")
+    parser.add_argument("--ast-json", required=True, help="Path to NarrativeAST JSON.")
+    parser.add_argument("--chapters-json", required=True, help="Path to grounded ChapterScript list JSON.")
+    parser.add_argument("--timelines-json", required=True, help="Path to T3 QuantizedChapterTimeline list JSON.")
+    parser.add_argument("--out-dir", required=True, help="Output directory for visual_ir.json and storyboard.")
+    parser.add_argument(
+        "--cache-dir",
+        default=str(DEFAULT_CACHE_ROOT),
+        help="Directory for ContentAddressedCache (default: .cache/track_b).",
+    )
+    parser.add_argument(
+        "--audio-dir",
+        default=None,
+        help="Optional directory containing chapter_XX_voice.wav files for static lint audio checks.",
+    )
+    parser.add_argument(
+        "--mvp-only",
+        action="store_true",
+        help="Restrict visual components strictly to the 5 MVP_VISUAL_COMPONENTS.",
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = _build_cli_parser()
+    args = parser.parse_args(argv)
+
+    config = TrackBJobConfig.model_validate_json(Path(args.config_json).read_text(encoding="utf-8"))
+    ast = NarrativeAST.model_validate_json(Path(args.ast_json).read_text(encoding="utf-8"))
+    chapters = _load_chapters_file(Path(args.chapters_json))
+    timelines = _load_timelines_file(Path(args.timelines_json))
+
+    credentials = load_failover_credentials(allow_vault=True)
+    if not credentials:
+        sys.stderr.write("[track_b.visual_director] ERROR: No LLM credentials found.\n")
+        sys.stderr.flush()
+        return 1
+
+    llm = TrackBLLMClient(credentials=credentials)
+    cache = ContentAddressedCache(root=args.cache_dir)
+    mvp_flag: bool | None = True if args.mvp_only else None
+
+    try:
+        result = build_visual_ir(
+            config=config,
+            ast=ast,
+            chapters=chapters,
+            timelines=timelines,
+            llm=llm,
+            cache=cache,
+            out_dir=args.out_dir,
+            audio_dir=args.audio_dir,
+            mvp_only=mvp_flag,
+        )
+    except StaticLintError as exc:
+        sys.stderr.write(f"[track_b.visual_director] LINT FAILED: {exc}\n")
+        sys.stderr.flush()
+        return 2
+    except Exception as exc:
+        secret_vals = [c.api_key for c in credentials]
+        sys.stderr.write(
+            f"[track_b.visual_director] ERROR: {scrub_text(str(exc), secret_vals)}\n"
+        )
+        sys.stderr.flush()
+        return 3
+
+    summary = {
+        "episode_slug": config.episode_slug,
+        "total_frames": result["visual_ir"].total_frames,
+        "scene_count": len(result["visual_ir"].scenes),
+        "lint_passed": result["lint_report"].passed,
+        "visual_ir_path": str(result["visual_ir_path"]),
+        "storyboard_html": str(result["storyboard_html"]),
+        "cache_hits": result["cache_hits"],
+        "cache_misses": result["cache_misses"],
+        "shard_keys": result["shard_keys"],
+    }
+    sys.stdout.write(json.dumps(summary, indent=2, ensure_ascii=False) + "\n")
+    sys.stdout.flush()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+
+
+__all__ = [
+    "ChapterVisualPlanDraft",
+    "SceneVisualPlanItem",
+    "VISUAL_DIRECTOR_PROMPT_VERSION",
+    "build_visual_ir",
+    "compile_chapter_visuals",
+    "export_dry_run_storyboard",
+    "main",
+]
