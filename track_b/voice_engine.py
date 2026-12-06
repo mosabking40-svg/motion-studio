@@ -25,6 +25,7 @@ import shutil
 import sys
 import tempfile
 import time
+import traceback
 from typing import Any, Callable, Literal
 
 if __package__ is None or __package__ == "":
@@ -60,6 +61,7 @@ from track_b.schemas import (
     TrackBJobConfig,
     WordTimestamp,
 )
+from track_b.vault_reader import scrub_text
 
 logger = logging.getLogger(__name__)
 
@@ -463,6 +465,8 @@ class TrackBVoiceEngine:
         scene: SceneBeat,
         work_dir: Path | str,
         engine_override: EngineChoice | None = None,
+        *,
+        allow_kokoro_fallback: bool = True,
     ) -> tuple[Path, list[WordTimestamp], str]:
         """Synthesize (or restore from SHA-256 cache) 48kHz raw WAV and word timings for one SceneBeat."""
         work_path = Path(work_dir)
@@ -522,6 +526,8 @@ class TrackBVoiceEngine:
                         raw_out_wav,
                     )
                 except Exception as kokoro_exc:
+                    if not allow_kokoro_fallback:
+                        raise
                     logger.warning(
                         "Kokoro synthesis failed for scene %s (%s); failing over to Edge-Andrew (%s).",
                         scene.scene_id,
@@ -597,6 +603,7 @@ class TrackBVoiceEngine:
         *,
         engine_override: EngineChoice,
         start_frame_offset: int,
+        allow_kokoro_fallback: bool = True,
     ) -> dict[str, Any]:
         target_dir.mkdir(parents=True, exist_ok=True)
         scenes_dir = target_dir / "scenes"
@@ -611,7 +618,10 @@ class TrackBVoiceEngine:
 
         for beat in chapter.beats:
             raw_wav_path, word_timings, used_engine = self.synthesize_scene(
-                beat, scenes_dir, engine_override=engine_override
+                beat,
+                scenes_dir,
+                engine_override=engine_override,
+                allow_kokoro_fallback=allow_kokoro_fallback,
             )
             if self._last_scene_cache_hit:
                 cache_hits += 1
@@ -670,6 +680,43 @@ class TrackBVoiceEngine:
             "engines_used": engines_used,
         }
 
+    @staticmethod
+    def _env_secrets() -> list[str]:
+        return [
+            val
+            for key in (
+                "GEMINI_API_KEY",
+                "GEMINI_API_KEY_2",
+                "GROQ_API_KEY",
+                "SUPABASE_SERVICE_ROLE_KEY",
+            )
+            if (val := os.environ.get(key, "").strip())
+        ]
+
+    @classmethod
+    def _emit_scrubbed_traceback(cls, label: str) -> None:
+        safe_tb = scrub_text(traceback.format_exc(), cls._env_secrets())
+        sys.stderr.write(f"[track_b.voice_engine] {label} failed during ab_compare:\n{safe_tb}\n")
+        sys.stderr.flush()
+
+    def _build_ab_engine_summary(
+        self, engine_name: str, res: dict[str, Any], total_words: int
+    ) -> dict[str, Any]:
+        timeline: QuantizedChapterTimeline = res["timeline"]
+        dur_sec = timeline.total_frames / float(self.config.fps)
+        wpm = round((total_words / dur_sec) * 60.0, 2) if dur_sec > 0 else 0.0
+        return {
+            "engine": engine_name,
+            "engines_used": res["engines_used"],
+            "duration_frames": timeline.total_frames,
+            "duration_sec": round(dur_sec, 3),
+            "wpm": wpm,
+            "cache_hits": res["cache_hits"],
+            "cache_misses": res["cache_misses"],
+            "chapter_wav": str(res["chapter_wav"]),
+            "timeline_path": str(res["timeline_path"]),
+        }
+
     def compile_chapter_audio(
         self,
         chapter: ChapterScript,
@@ -680,88 +727,156 @@ class TrackBVoiceEngine:
         out_path = Path(out_dir)
         out_path.mkdir(parents=True, exist_ok=True)
 
-        primary_engine: EngineChoice = (
-            "edge_andrew" if self.config.voice_engine == "edge_andrew" else "kokoro"
-        )
-        primary_res = self._compile_single_engine_chapter(
-            chapter,
-            out_path,
-            engine_override=primary_engine,
-            start_frame_offset=start_frame_offset,
-        )
-
-        total_hits = int(primary_res["cache_hits"])
-        total_misses = int(primary_res["cache_misses"])
-        engines_used = list(primary_res["engines_used"])
-        ab_compare_dir: Path | None = None
-        ab_report_path: Path | None = None
-
-        if self.config.voice_engine == "ab_compare":
-            ab_compare_dir = out_path / "ab_compare"
-            edge_dir = ab_compare_dir / "edge_andrew"
-            secondary_res = self._compile_single_engine_chapter(
+        if self.config.voice_engine != "ab_compare":
+            primary_engine: EngineChoice = (
+                "edge_andrew" if self.config.voice_engine == "edge_andrew" else "kokoro"
+            )
+            primary_res = self._compile_single_engine_chapter(
                 chapter,
-                edge_dir,
+                out_path,
+                engine_override=primary_engine,
+                start_frame_offset=start_frame_offset,
+            )
+            return {
+                "timeline": primary_res["timeline"],
+                "chapter_wav": primary_res["chapter_wav"],
+                "envelope_path": primary_res["envelope_path"],
+                "timeline_path": primary_res["timeline_path"],
+                "cache_hits": int(primary_res["cache_hits"]),
+                "cache_misses": int(primary_res["cache_misses"]),
+                "ab_compare_dir": None,
+                "ab_compare_report_path": None,
+                "engines_used": list(primary_res["engines_used"]),
+            }
+
+        ab_compare_dir = out_path / "ab_compare"
+        ab_report_path = ab_compare_dir / "ab_compare_report.json"
+        edge_dir = ab_compare_dir / "edge_andrew"
+        total_words = sum(len(beat.narration_text.split()) for beat in chapter.beats)
+
+        kokoro_res: dict[str, Any] | None = None
+        kokoro_error: str | None = None
+        try:
+            kokoro_res = self._compile_single_engine_chapter(
+                chapter,
+                out_path,
+                engine_override="kokoro",
+                start_frame_offset=start_frame_offset,
+                allow_kokoro_fallback=False,
+            )
+        except Exception as exc:
+            self._emit_scrubbed_traceback("kokoro")
+            kokoro_error = scrub_text(f"{type(exc).__name__}: {exc}", self._env_secrets())
+
+        edge_res: dict[str, Any] | None = None
+        edge_error: str | None = None
+        edge_target_dir = edge_dir if kokoro_res is not None else out_path
+        try:
+            edge_res = self._compile_single_engine_chapter(
+                chapter,
+                edge_target_dir,
                 engine_override="edge_andrew",
                 start_frame_offset=start_frame_offset,
             )
-            total_hits += int(secondary_res["cache_hits"])
-            total_misses += int(secondary_res["cache_misses"])
-            for eng in secondary_res["engines_used"]:
+        except Exception as exc:
+            self._emit_scrubbed_traceback("edge_andrew")
+            edge_error = scrub_text(f"{type(exc).__name__}: {exc}", self._env_secrets())
+            if kokoro_res is not None and edge_dir.exists():
+                shutil.rmtree(edge_dir, ignore_errors=True)
+
+        if kokoro_res is None and edge_res is None:
+            raise VoiceSynthesisError(
+                f"Both engines failed in ab_compare mode: kokoro={kokoro_error}; edge_andrew={edge_error}"
+            )
+
+        if kokoro_res is not None and edge_res is not None:
+            total_hits = int(kokoro_res["cache_hits"]) + int(edge_res["cache_hits"])
+            total_misses = int(kokoro_res["cache_misses"]) + int(edge_res["cache_misses"])
+            engines_used = list(kokoro_res["engines_used"])
+            for eng in edge_res["engines_used"]:
                 if eng not in engines_used:
                     engines_used.append(eng)
 
-            total_words = sum(len(beat.narration_text.split()) for beat in chapter.beats)
-            p_timeline: QuantizedChapterTimeline = primary_res["timeline"]
-            s_timeline: QuantizedChapterTimeline = secondary_res["timeline"]
-            p_sec = p_timeline.total_frames / float(self.config.fps)
-            s_sec = s_timeline.total_frames / float(self.config.fps)
-            p_wpm = round((total_words / p_sec) * 60.0, 2) if p_sec > 0 else 0.0
-            s_wpm = round((total_words / s_sec) * 60.0, 2) if s_sec > 0 else 0.0
+            primary_summary = self._build_ab_engine_summary("kokoro", kokoro_res, total_words)
+            secondary_summary = self._build_ab_engine_summary("edge_andrew", edge_res, total_words)
+            p_sec = primary_summary["duration_frames"] / float(self.config.fps)
+            s_sec = secondary_summary["duration_frames"] / float(self.config.fps)
 
-            ab_report_path = ab_compare_dir / "ab_compare_report.json"
             _atomic_write_json(
                 ab_report_path,
                 {
                     "chapter_index": chapter.chapter_index,
                     "total_words": total_words,
-                    "primary": {
-                        "engine": "kokoro",
-                        "engines_used": primary_res["engines_used"],
-                        "duration_frames": p_timeline.total_frames,
-                        "duration_sec": round(p_sec, 3),
-                        "wpm": p_wpm,
-                        "cache_hits": primary_res["cache_hits"],
-                        "cache_misses": primary_res["cache_misses"],
-                        "chapter_wav": str(primary_res["chapter_wav"]),
-                        "timeline_path": str(primary_res["timeline_path"]),
-                    },
-                    "secondary": {
-                        "engine": "edge_andrew",
-                        "engines_used": secondary_res["engines_used"],
-                        "duration_frames": s_timeline.total_frames,
-                        "duration_sec": round(s_sec, 3),
-                        "wpm": s_wpm,
-                        "cache_hits": secondary_res["cache_hits"],
-                        "cache_misses": secondary_res["cache_misses"],
-                        "chapter_wav": str(secondary_res["chapter_wav"]),
-                        "timeline_path": str(secondary_res["timeline_path"]),
-                    },
-                    "duration_delta_frames": p_timeline.total_frames - s_timeline.total_frames,
+                    "kokoro_status": "ok",
+                    "edge_andrew_status": "ok",
+                    "primary": primary_summary,
+                    "secondary": secondary_summary,
+                    "duration_delta_frames": primary_summary["duration_frames"] - secondary_summary["duration_frames"],
                     "duration_delta_ms": round((p_sec - s_sec) * 1000.0, 3),
                 },
             )
+            return {
+                "timeline": kokoro_res["timeline"],
+                "chapter_wav": kokoro_res["chapter_wav"],
+                "envelope_path": kokoro_res["envelope_path"],
+                "timeline_path": kokoro_res["timeline_path"],
+                "cache_hits": total_hits,
+                "cache_misses": total_misses,
+                "ab_compare_dir": ab_compare_dir,
+                "ab_compare_report_path": ab_report_path,
+                "engines_used": engines_used,
+            }
 
+        if kokoro_res is None:
+            assert edge_res is not None
+            _atomic_write_json(
+                ab_report_path,
+                {
+                    "chapter_index": chapter.chapter_index,
+                    "total_words": total_words,
+                    "kokoro_status": "failed",
+                    "kokoro_error": kokoro_error,
+                    "edge_andrew_status": "ok",
+                    "active_engine": "edge_andrew",
+                    "secondary": self._build_ab_engine_summary("edge_andrew", edge_res, total_words),
+                },
+            )
+            return {
+                "timeline": edge_res["timeline"],
+                "chapter_wav": edge_res["chapter_wav"],
+                "envelope_path": edge_res["envelope_path"],
+                "timeline_path": edge_res["timeline_path"],
+                "cache_hits": int(edge_res["cache_hits"]),
+                "cache_misses": int(edge_res["cache_misses"]),
+                "ab_compare_dir": ab_compare_dir,
+                "ab_compare_report_path": ab_report_path,
+                "engines_used": list(edge_res["engines_used"]),
+            }
+
+        # edge_andrew failed; continue cleanly with kokoro output
+        assert kokoro_res is not None
+        _atomic_write_json(
+            ab_report_path,
+            {
+                "chapter_index": chapter.chapter_index,
+                "total_words": total_words,
+                "kokoro_status": "ok",
+                "edge_andrew_status": "failed",
+                "edge_andrew_error": edge_error,
+                "active_engine": "kokoro",
+                "primary": self._build_ab_engine_summary("kokoro", kokoro_res, total_words),
+            },
+        )
         return {
-            "timeline": primary_res["timeline"],
-            "chapter_wav": primary_res["chapter_wav"],
-            "envelope_path": primary_res["envelope_path"],
-            "timeline_path": primary_res["timeline_path"],
-            "cache_hits": total_hits,
-            "cache_misses": total_misses,
+            "timeline": kokoro_res["timeline"],
+            "chapter_wav": kokoro_res["chapter_wav"],
+            "envelope_path": kokoro_res["envelope_path"],
+            "timeline_path": kokoro_res["timeline_path"],
+            "cache_hits": int(kokoro_res["cache_hits"]),
+            "cache_misses": int(kokoro_res["cache_misses"]),
             "ab_compare_dir": ab_compare_dir,
             "ab_compare_report_path": ab_report_path,
-            "engines_used": engines_used,
+            "engines_used": list(kokoro_res["engines_used"]),
         }
 
 

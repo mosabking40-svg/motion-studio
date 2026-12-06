@@ -16,6 +16,7 @@ import unittest
 from unittest.mock import patch
 import urllib.error
 import urllib.request
+import yaml
 
 if __package__ is None or __package__ == "":
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -25,15 +26,23 @@ from track_b.cache import ContentAddressedCache
 from track_b.dry_run_preview import validate_ci_asset_refs
 from track_b.llm_client import TrackBLLMClient
 from track_b.pipeline_cli import (
+    main as cli_main,
     master_episode,
     patch_track_b_episode_status,
     prepare_episode,
     prune_local_cache,
     validate_episode_slug,
 )
-from track_b.quantizer import SAMPLES_PER_FRAME, TARGET_SAMPLE_RATE, write_pcm16_mono_wav
-from track_b.schemas import VisualIR
+from track_b.quantizer import SAMPLES_PER_FRAME, TARGET_FPS, TARGET_SAMPLE_RATE, write_pcm16_mono_wav
+from track_b.schemas import ChapterScript, NarrativeAST, SceneBeat, TrackBJobConfig, VisualIR
+from track_b.script_engine import (
+    _CRITIC_SYSTEM_PROMPT,
+    _DRAFT_SYSTEM_PROMPT,
+    _build_critic_prompt,
+    _build_draft_prompt,
+)
 from track_b.vault_reader import ProviderCredential
+from track_b.voice_engine import TrackBVoiceEngine, VoiceSynthesisError
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 RENDER_WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "track-b-render.yml"
@@ -539,7 +548,14 @@ class TestTrackBT7PipelineCI(unittest.TestCase):
             self.assertEqual(gh_lines["dry_run_only"], "false")
             self.assertEqual(gh_lines["shard_count"], "2")
             self.assertEqual(int(gh_lines["total_frames"]), visual_ir.total_frames)
-            self.assertEqual(json.loads(gh_lines["matrix_json"]), matrix_plan)
+            raw_matrix_line = gh_lines["matrix_json"]
+            self.assertNotIn("\n", raw_matrix_line)
+            self.assertNotIn("\r", raw_matrix_line)
+            self.assertEqual(
+                raw_matrix_line,
+                json.dumps(matrix_plan, separators=(",", ":"), ensure_ascii=False),
+            )
+            self.assertEqual(json.loads(raw_matrix_line), matrix_plan)
 
             # Verify ab_compare WAVs exist from prepare
             self.assertTrue((prep_dir / "ab_compare" / "edge_andrew" / "chapter_01_voice.wav").is_file())
@@ -875,6 +891,476 @@ class TestTrackBT7PipelineCI(unittest.TestCase):
                 line,
                 f"Unsafe direct input interpolation inside cleanup run block: {line!r}",
             )
+
+    def test_t8c2_pyyaml_ci_contracts_and_requirements(self) -> None:
+        render_doc = yaml.safe_load(RENDER_WORKFLOW_PATH.read_text(encoding="utf-8"))
+        cleanup_doc = yaml.safe_load(CLEANUP_WORKFLOW_PATH.read_text(encoding="utf-8"))
+
+        self.assertIsInstance(render_doc, dict)
+        self.assertIsInstance(cleanup_doc, dict)
+        self.assertEqual(
+            set(render_doc["jobs"].keys()),
+            {"prepare", "render-matrix", "master"},
+        )
+        self.assertEqual(set(cleanup_doc["jobs"].keys()), {"cleanup"})
+
+        # Explicit contents: write on master & cleanup
+        self.assertEqual(
+            render_doc["jobs"]["master"]["permissions"]["contents"],
+            "write",
+        )
+        self.assertEqual(cleanup_doc["permissions"]["contents"], "write")
+        self.assertEqual(cleanup_doc["jobs"]["cleanup"]["permissions"]["contents"], "write")
+
+        # All artifact & cache actions must be pinned to @v4; zero inputs.* in run blocks
+        pinned_prefixes = (
+            "actions/upload-artifact",
+            "actions/download-artifact",
+            "actions/cache/restore",
+            "actions/cache/save",
+            "actions/cache",
+        )
+        for doc_name, doc in (("render", render_doc), ("cleanup", cleanup_doc)):
+            for job_name, job in doc["jobs"].items():
+                for step in job.get("steps", []):
+                    uses = str(step.get("uses") or "")
+                    for prefix in pinned_prefixes:
+                        if uses == prefix or uses.startswith(f"{prefix}@"):
+                            self.assertTrue(
+                                uses.endswith("@v4"),
+                                f"{doc_name}.{job_name} action {uses!r} must be pinned to @v4",
+                            )
+                    run_script = str(step.get("run") or "")
+                    self.assertNotIn(
+                        "${{ inputs.",
+                        run_script,
+                        f"Direct inputs interpolation found in {doc_name}.{job_name}",
+                    )
+
+        # prepare apt deps + handoff artifact hygiene
+        prep_steps = render_doc["jobs"]["prepare"]["steps"]
+        prep_runs = "\n".join(str(s.get("run") or "") for s in prep_steps)
+        self.assertIn(
+            "sudo apt-get update && sudo apt-get install -y espeak-ng libsndfile1 ffmpeg",
+            prep_runs,
+        )
+        self.assertLess(
+            prep_runs.index("espeak-ng libsndfile1 ffmpeg"),
+            prep_runs.index("track_b.pipeline_cli prepare"),
+        )
+
+        upload_steps = [
+            s
+            for s in prep_steps
+            if str(s.get("uses") or "").startswith("actions/upload-artifact@v4")
+        ]
+        self.assertEqual(len(upload_steps), 1)
+        handoff_paths = str(upload_steps[0]["with"]["path"])
+        self.assertNotIn("out/track_b_handoff/**", handoff_paths)
+        for req_entry in (
+            "visual_ir.json",
+            "packaging_kit.json",
+            "matrix_plan.json",
+            "prepare_summary.json",
+            "dry_run_preview.mp4",
+            "storyboard_preview.html",
+            "chapter_*_voice.wav",
+            "chapter_*_envelope.json",
+            "assets/**",
+            "ab_compare/**",
+        ):
+            self.assertIn(req_entry, handoff_paths)
+
+        # render-matrix CORS server, readiness poll, trap, and browser ensure
+        rm_steps = render_doc["jobs"]["render-matrix"]["steps"]
+        rm_runs = "\n".join(str(s.get("run") or "") for s in rm_steps)
+        self.assertIn("npx remotion browser ensure", rm_runs)
+        self.assertIn("SimpleHTTPRequestHandler", rm_runs)
+        self.assertIn("Access-Control-Allow-Origin", rm_runs)
+        self.assertIn("Cache-Control", rm_runs)
+        self.assertIn("127.0.0.1", rm_runs)
+        self.assertIn("trap 'kill $HTTP_PID 2>/dev/null || true' EXIT", rm_runs)
+
+        # master metadata sync flags
+        master_runs = "\n".join(
+            str(s.get("run") or "") for s in render_doc["jobs"]["master"]["steps"]
+        )
+        for flag in (
+            "--packaging-kit-file",
+            "--chapters-file",
+            "--master-manifest-file",
+            "--preview-url",
+            "--storyboard-url",
+            "--thumb-url",
+            "--ab-compare-urls-json",
+            "--stage",
+        ):
+            self.assertIn(flag, master_runs)
+
+        # requirements.txt pins edge-tts>=7.0.0,<8 and excludes PyYAML
+        req_text = (REPO_ROOT / "track_b" / "requirements.txt").read_text(encoding="utf-8")
+        self.assertIn("edge-tts>=7.0.0,<8", req_text)
+        self.assertNotIn("pyyaml", req_text.lower())
+
+    def test_t8c2_status_patch_full_metadata_without_pydantic(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            pkg_path = root / "packaging_kit.json"
+            chapters_path = root / "chapters.txt"
+            manifest_path = root / "master_manifest.json"
+            capture_path = root / "captured_patch.json"
+
+            pkg_payload = {
+                "titles": ["Title 1", "Title 2", "Title 3", "Title 4", "Title 5"],
+                "first_5s_alignment_verdict": True,
+                "youtube_description": "Doc summary",
+                "youtube_chapters": [{"timestamp_mmss": "00:00", "start_sec": 0, "title": "Intro"}],
+            }
+            manifest_payload = {
+                "episode_slug": "sync-test",
+                "dry_run_only": False,
+                "chapter_count": 2,
+                "total_frames": 3150,
+                "integrated_lufs": -14.0,
+                "true_peak_dbtp": -1.5,
+                "av_delta_ms": 0.0,
+                "file_size_bytes": 123456,
+            }
+            pkg_path.write_text(json.dumps(pkg_payload), encoding="utf-8")
+            chapters_path.write_text("00:00 Intro\n00:50 Proof\n", encoding="utf-8")
+            manifest_path.write_text(json.dumps(manifest_payload), encoding="utf-8")
+
+            ab_urls = {
+                "kokoro": "https://github.com/o/r/releases/download/track-b-sync-test/ab_compare_kokoro.wav",
+                "edge_andrew": "https://github.com/o/r/releases/download/track-b-sync-test/ab_compare_edge_andrew.wav",
+            }
+            runner = (
+                "import json, sys, urllib.request\n"
+                "from pathlib import Path\n"
+                "sys.modules['pydantic'] = None\n"
+                "captured = {}\n"
+                "class _FakeResp:\n"
+                "    status = 204\n"
+                "    def read(self): return b''\n"
+                "    def __enter__(self): return self\n"
+                "    def __exit__(self, *a): return None\n"
+                "def _fake_urlopen(req, timeout=15.0):\n"
+                "    captured['url'] = req.full_url\n"
+                "    captured['method'] = req.get_method()\n"
+                "    captured['body'] = json.loads(req.data.decode('utf-8'))\n"
+                "    captured['pydantic_loaded'] = sys.modules.get('pydantic') is not None\n"
+                f"    Path({str(capture_path)!r}).write_text(json.dumps(captured), encoding='utf-8')\n"
+                "    return _FakeResp()\n"
+                "urllib.request.urlopen = _fake_urlopen\n"
+                "from track_b.pipeline_cli import main\n"
+                "rc = main([\n"
+                "    'status-patch',\n"
+                "    '--episode-id', '11111111-2222-3333-4444-555555555555',\n"
+                "    '--status', 'ready',\n"
+                "    '--stage', 'ready',\n"
+                "    '--video-url', 'https://github.com/o/r/releases/download/track-b-sync-test/sync-test.mp4',\n"
+                "    '--release-url', 'https://github.com/o/r/releases/tag/track-b-sync-test',\n"
+                "    '--release-tag', 'track-b-sync-test',\n"
+                "    '--preview-url', 'https://github.com/o/r/releases/download/track-b-sync-test/dry_run_preview.mp4',\n"
+                "    '--storyboard-url', 'https://github.com/o/r/releases/download/track-b-sync-test/storyboard_preview.html',\n"
+                "    '--thumb-url', 'https://github.com/o/r/releases/download/track-b-sync-test/thumb_0.png',\n"
+                f"    '--packaging-kit-file', {str(pkg_path)!r},\n"
+                f"    '--chapters-file', {str(chapters_path)!r},\n"
+                f"    '--master-manifest-file', {str(manifest_path)!r},\n"
+                f"    '--ab-compare-urls-json', {json.dumps(ab_urls)!r},\n"
+                "    '--clear-error',\n"
+                "])\n"
+                "raise SystemExit(rc)\n"
+            )
+            env = dict(os.environ)
+            env["PYTHONDONTWRITEBYTECODE"] = "1"
+            env["SUPABASE_URL"] = "https://example.supabase.co"
+            env["SUPABASE_SERVICE_ROLE_KEY"] = "sb_test_service_role_secret_123"
+            proc = subprocess.run(
+                [sys.executable, "-B", "-c", runner],
+                cwd=str(REPO_ROOT),
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+            captured = json.loads(capture_path.read_text(encoding="utf-8"))
+            self.assertFalse(captured["pydantic_loaded"])
+            self.assertEqual(captured["method"], "PATCH")
+            body = captured["body"]
+            self.assertEqual(body["status"], "ready")
+            self.assertEqual(body["stage"], "ready")
+            self.assertEqual(body["total_frames"], 3150)
+            self.assertEqual(body["chapter_count"], 2)
+            self.assertEqual(body["packaging_kit"], pkg_payload)
+            self.assertEqual(body["chapters_txt"], "00:00 Intro\n00:50 Proof")
+            self.assertEqual(body["master_manifest"], manifest_payload)
+            self.assertEqual(body["ab_compare_urls"], ab_urls)
+            self.assertIn("dry_run_preview.mp4", body["preview_url"])
+            self.assertIn("storyboard_preview.html", body["storyboard_url"])
+            self.assertIn("thumb_0.png", body["thumb_url"])
+            self.assertIn("sync-test.mp4", body["video_url"])
+            self.assertEqual(body["release_tag"], "track-b-sync-test")
+            self.assertIsNone(body["error_log"])
+
+            # Verify partial status-patch never emits unspecified columns as null
+            captured_partial: dict[str, object] = {}
+
+            def _partial_opener(req: urllib.request.Request, timeout: float = 15.0) -> object:
+                captured_partial["body"] = json.loads(req.data.decode("utf-8"))  # type: ignore[union-attr]
+                resp = io.BytesIO(b"")
+                resp.status = 204  # type: ignore[attr-defined]
+                return resp
+
+            with patch.dict(os.environ, env, clear=False), patch(
+                "urllib.request.urlopen", side_effect=_partial_opener
+            ), patch.object(sys, "stdout", io.StringIO()):
+                rc = cli_main(
+                    [
+                        "status-patch",
+                        "--episode-id",
+                        "11111111-2222-3333-4444-555555555555",
+                        "--status",
+                        "preparing",
+                    ]
+                )
+                self.assertEqual(rc, 0)
+            self.assertEqual(captured_partial["body"], {"status": "preparing"})
+
+    def test_t8c2_ab_compare_fault_isolation_both_directions(self) -> None:
+        chapter = ChapterScript(
+            chapter_index=1,
+            title="Isolation Test",
+            beats=[
+                SceneBeat(
+                    scene_id="ch01_sc01",
+                    chapter_index=1,
+                    narration_text="First short line. It's clear and fast.",
+                    pause_after_ms=250,
+                ),
+                SceneBeat(
+                    scene_id="ch01_sc02",
+                    chapter_index=1,
+                    narration_text="Second line proves the fallback holds up.",
+                    pause_after_ms=650,
+                ),
+            ],
+        )
+        config = TrackBJobConfig(
+            episode_slug="ab-fault-isolation",
+            topic="Testing isolated A/B voice failure recovery",
+            voice_engine="ab_compare",
+        )
+
+        def ok_kokoro(_text: str, out_wav: Path) -> Path:
+            return _make_speech_wav(out_wav, 45, freq_hz=190.0)
+
+        def ok_edge(_text: str, out_wav: Path) -> Path:
+            return _make_speech_wav(out_wav, 48, freq_hz=230.0)
+
+        def failing_edge(_text: str, _out_wav: Path) -> Path:
+            raise RuntimeError("Edge TTS failed ?key=secret-edge-token-999")
+
+        def failing_kokoro(_text: str, _out_wav: Path) -> Path:
+            raise RuntimeError("Kokoro failed Authorization: Bearer secret-kokoro-token-888")
+
+        def fake_align(wav_path: Path, text: str, raw_ms: float) -> list[dict[str, object]]:
+            _ = wav_path
+            words = [w for w in text.split() if w]
+            step_ms = raw_ms / max(1, len(words))
+            return [
+                {
+                    "word": w,
+                    "start_ms": round(i * step_ms, 2),
+                    "end_ms": round((i + 1) * step_ms, 2),
+                    "start_frame": int(i * step_ms * 30.0 / 1000.0),
+                    "end_frame": max(
+                        int(i * step_ms * 30.0 / 1000.0),
+                        int((i + 1) * step_ms * 30.0 / 1000.0),
+                    ),
+                }
+                for i, w in enumerate(words)
+            ]
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+
+            # 1. Edge fails -> Kokoro succeeds cleanly & writes failure report + scrubbed traceback
+            err_buf1 = io.StringIO()
+            engine1 = TrackBVoiceEngine(
+                cache=ContentAddressedCache(root=root / "c1"),
+                config=config,
+                models_dir=root / "m1",
+                kokoro_fn=ok_kokoro,
+                edge_fn=failing_edge,
+                align_fn=fake_align,
+            )
+            with patch.object(sys, "stderr", err_buf1):
+                res1 = engine1.compile_chapter_audio(chapter, out_dir=root / "out1")
+
+            self.assertTrue(Path(res1["chapter_wav"]).is_file())
+            self.assertTrue(Path(res1["envelope_path"]).is_file())
+            self.assertEqual(res1["engines_used"], ["kokoro"])
+            self.assertIn("Traceback", err_buf1.getvalue())
+            self.assertNotIn("secret-edge-token-999", err_buf1.getvalue())
+            self.assertIn("?key=[REDACTED]", err_buf1.getvalue())
+
+            rep1 = json.loads(Path(res1["ab_compare_report_path"]).read_text(encoding="utf-8"))
+            self.assertEqual(rep1["kokoro_status"], "ok")
+            self.assertEqual(rep1["edge_andrew_status"], "failed")
+            self.assertNotIn("secret-edge-token-999", rep1["edge_andrew_error"])
+            self.assertFalse((root / "out1" / "ab_compare" / "edge_andrew").exists())
+
+            # 2. Kokoro fails -> Edge succeeds cleanly as chapter output & writes failure report
+            err_buf2 = io.StringIO()
+            engine2 = TrackBVoiceEngine(
+                cache=ContentAddressedCache(root=root / "c2"),
+                config=config,
+                models_dir=root / "m2",
+                kokoro_fn=failing_kokoro,
+                edge_fn=ok_edge,
+                align_fn=fake_align,
+            )
+            with patch.object(sys, "stderr", err_buf2):
+                res2 = engine2.compile_chapter_audio(chapter, out_dir=root / "out2")
+
+            self.assertTrue(Path(res2["chapter_wav"]).is_file())
+            self.assertTrue(Path(res2["envelope_path"]).is_file())
+            self.assertEqual(res2["engines_used"], ["edge_andrew"])
+            self.assertIn("Traceback", err_buf2.getvalue())
+            self.assertNotIn("secret-kokoro-token-888", err_buf2.getvalue())
+            self.assertIn("Authorization: Bearer [REDACTED]", err_buf2.getvalue())
+
+            rep2 = json.loads(Path(res2["ab_compare_report_path"]).read_text(encoding="utf-8"))
+            self.assertEqual(rep2["kokoro_status"], "failed")
+            self.assertEqual(rep2["edge_andrew_status"], "ok")
+            self.assertNotIn("secret-kokoro-token-888", rep2["kokoro_error"])
+
+            # 3. Both engines fail -> VoiceSynthesisError raised
+            engine3 = TrackBVoiceEngine(
+                cache=ContentAddressedCache(root=root / "c3"),
+                config=config,
+                models_dir=root / "m3",
+                kokoro_fn=failing_kokoro,
+                edge_fn=failing_edge,
+                align_fn=fake_align,
+            )
+            with patch.object(sys, "stderr", io.StringIO()), self.assertRaises(VoiceSynthesisError):
+                engine3.compile_chapter_audio(chapter, out_dir=root / "out3")
+
+    def test_t8c2_llm_fence_stripping_literal_validation_and_cadence_prompts(self) -> None:
+        creds = [
+            ProviderCredential(
+                provider="gemini",
+                label="test_gemini",
+                api_key="AIza-t8c2-secret-key-000",
+                priority=10,
+            )
+        ]
+        valid_ast = {
+            "first_5s_promise_hook": "Sixty-five percent obeyed the final order. It's shocking.",
+            "hook_0_to_30s": "In 1961, ordinary people didn't walk away. That's the puzzle.",
+            "target_wpm": 155,
+            "chapters": [
+                {
+                    "chapter_index": 1,
+                    "title": "The Basement Switch",
+                    "re_hook_open_loop": "Why didn't they stop?",
+                    "estimated_words": 120,
+                    "key_claims": ["65 percent continued to 450 volts."],
+                }
+            ],
+        }
+
+        # 1. Prose + braces wrapping markdown JSON fence
+        fenced_body = json.dumps(
+            {
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {
+                                    "text": (
+                                        "Here is your plan {draft note}:\n```json\n"
+                                        + json.dumps(valid_ast)
+                                        + "\n```\nLet me know {if anything else}!"
+                                    )
+                                }
+                            ]
+                        }
+                    }
+                ]
+            }
+        )
+        client1 = TrackBLLMClient(
+            creds,
+            min_interval_sec=0.0,
+            sleep_fn=lambda _: None,
+            transport_fn=lambda _r, _t=None: (200, {}, fenced_body),
+        )
+        ast1 = client1.generate_structured("sys", "usr", NarrativeAST)
+        self.assertEqual(ast1.target_wpm, 155)
+        self.assertEqual(client1.repairs_used, 0)
+
+        # 2. ValidationError passes literal Pydantic ValidationError text into Auto-Repair (scrubbed)
+        prompts_seen: list[str] = []
+        attempts = {"n": 0}
+
+        def repair_transport(req: object, _t: float = 15.0) -> tuple[int, dict[str, str], str]:
+            attempts["n"] += 1
+            body = json.loads(req.data.decode("utf-8"))  # type: ignore[attr-defined]
+            prompts_seen.append(str(body["contents"][0]["parts"][0]["text"]))
+            if attempts["n"] == 1:
+                bad_ast = dict(valid_ast)
+                bad_ast["target_wpm"] = 250
+                bad_ast["first_5s_promise_hook"] = "Bad hook AIza-t8c2-secret-key-000"
+                return _gemini_response(bad_ast)
+            return _gemini_response(valid_ast)
+
+        client2 = TrackBLLMClient(
+            creds,
+            min_interval_sec=0.0,
+            sleep_fn=lambda _: None,
+            transport_fn=repair_transport,
+        )
+        ast2 = client2.generate_structured("sys", "usr", NarrativeAST, max_schema_repairs=2)
+        self.assertEqual(ast2.target_wpm, 155)
+        self.assertEqual(client2.repairs_used, 1)
+        repair_prompt = prompts_seen[1]
+        self.assertIn("Literal Pydantic ValidationError:", repair_prompt)
+        self.assertIn("validation error for NarrativeAST", repair_prompt)
+        self.assertIn("less_than_equal", repair_prompt)
+        self.assertNotIn("AIza-t8c2-secret-key-000", repair_prompt)
+
+        # 3. Spoken documentary cadence cues in Pass 2 & Pass 3 prompts
+        cfg = TrackBJobConfig(
+            episode_slug="cadence-check",
+            topic="Why ships sink faster than people expect",
+            target_duration_sec=105,
+        )
+        draft_prompt = _build_draft_prompt(cfg, ast1, ast1.chapters[0], "")
+        critic_prompt = _build_critic_prompt(
+            cfg,
+            ast1,
+            ast1.chapters[0],
+            ChapterScript(
+                chapter_index=1,
+                title="The Basement Switch",
+                beats=[
+                    SceneBeat(
+                        scene_id="ch01_sc01",
+                        chapter_index=1,
+                        narration_text="It's a simple test. Don't blink.",
+                        pause_after_ms=250,
+                    )
+                ],
+            ),
+        )
+        for text_block in (_DRAFT_SYSTEM_PROMPT, _CRITIC_SYSTEM_PROMPT, draft_prompt, critic_prompt):
+            self.assertIn("don't", text_block)
+            self.assertIn("10-16 words", text_block)
+            self.assertIn("spoken", text_block.lower())
 
     def test_cli_help(self) -> None:
         env = dict(os.environ)

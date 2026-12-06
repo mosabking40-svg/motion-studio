@@ -410,7 +410,7 @@ def prepare_episode(
 
     patch_track_b_episode_status(
         episode_id,
-        {"status": "preparing"},
+        {"status": "preparing", "stage": "preparing"},
         http_opener=http_opener,
         mask_stream=mask_stream,
         warn_stream=warn_stream,
@@ -551,7 +551,9 @@ def prepare_episode(
             episode_id,
             {
                 "status": final_prep_status,
+                "stage": final_prep_status,
                 "total_frames": visual_ir.total_frames,
+                "chapter_count": len(chapters),
             },
             http_opener=http_opener,
             mask_stream=mask_stream,
@@ -582,10 +584,15 @@ def prepare_episode(
         _atomic_write_json(summary_path, summary)
 
         if github_output_path is not None:
+            matrix_json = json.dumps(
+                matrix_plan, separators=(",", ":"), ensure_ascii=False
+            )
+            if "\n" in matrix_json or "\r" in matrix_json:
+                raise ValueError("GITHUB_OUTPUT value for 'matrix_json' must be single-line")
             write_github_output(
                 github_output_path,
                 {
-                    "matrix_json": matrix_plan,
+                    "matrix_json": matrix_json,
                     "episode_slug": config.episode_slug,
                     "dry_run_only": config.dry_run_only,
                     "total_frames": visual_ir.total_frames,
@@ -604,6 +611,7 @@ def prepare_episode(
             episode_id,
             {
                 "status": "failed",
+                "stage": "failed",
                 "error_log": scrub_text(f"prepare failed: {exc}", secret_values)[:4000],
             },
             http_opener=http_opener,
@@ -786,6 +794,8 @@ def master_episode(
     status_value = "dry_run_ready" if dry_run_only else "ready"
     patch_fields: dict[str, Any] = {
         "status": status_value,
+        "stage": status_value,
+        "total_frames": visual_ir.total_frames,
         "chapter_count": len(marks),
     }
     if release_url:
@@ -905,12 +915,26 @@ def _build_cli_parser() -> argparse.ArgumentParser:
     )
     p_patch.add_argument("--episode-id", default="", help="Supabase track_b_episodes UUID.")
     p_patch.add_argument("--status", default=None, help="Episode status value to patch.")
+    p_patch.add_argument("--stage", default=None, help="Episode stage value to patch.")
+    p_patch.add_argument("--total-frames", type=int, default=None, help="Total rendered frames.")
+    p_patch.add_argument("--chapter-count", type=int, default=None, help="Chapter count.")
     p_patch.add_argument("--video-url", default=None, help="Final video download URL.")
     p_patch.add_argument("--clear-video-url", action="store_true", help="Set video_url=null.")
     p_patch.add_argument("--release-url", default=None, help="GitHub Release URL.")
     p_patch.add_argument("--clear-release-url", action="store_true", help="Set release_url=null.")
     p_patch.add_argument("--release-tag", default=None, help="GitHub Release tag name.")
     p_patch.add_argument("--clear-release-tag", action="store_true", help="Set release_tag=null.")
+    p_patch.add_argument("--packaging-kit-file", default=None, help="Path to packaging_kit.json.")
+    p_patch.add_argument("--chapters-file", default=None, help="Path to chapters.txt.")
+    p_patch.add_argument("--master-manifest-file", default=None, help="Path to master_manifest.json.")
+    p_patch.add_argument("--preview-url", default=None, help="Public dry_run_preview.mp4 URL.")
+    p_patch.add_argument("--storyboard-url", default=None, help="Public storyboard_preview.html URL.")
+    p_patch.add_argument("--thumb-url", default=None, help="Public thumb_0.png URL.")
+    p_patch.add_argument(
+        "--ab-compare-urls-json",
+        default=None,
+        help="JSON object mapping A/B voice audition URLs (e.g. kokoro, edge_andrew).",
+    )
     p_patch.add_argument(
         "--storage-cleaned-at",
         default=None,
@@ -945,22 +969,107 @@ def _build_cli_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _read_optional_json_object(path_str: str | None, field_name: str) -> dict[str, Any] | None:
+    if not path_str or not str(path_str).strip():
+        return None
+    path = Path(str(path_str).strip())
+    if not path.is_file():
+        return None
+    try:
+        raw = path.read_text(encoding="utf-8")
+        if not raw.strip():
+            return None
+        parsed = json.loads(raw)
+    except (OSError, json.JSONDecodeError) as exc:
+        _emit_warning(f"Skipping unreadable {field_name} ({path}): {exc}", (), None)
+        return None
+    if not isinstance(parsed, dict):
+        _emit_warning(
+            f"Skipping {field_name} ({path}): expected JSON object, got {type(parsed).__name__}",
+            (),
+            None,
+        )
+        return None
+    return parsed
+
+
+def _read_optional_text_file(path_str: str | None, field_name: str) -> str | None:
+    if not path_str or not str(path_str).strip():
+        return None
+    path = Path(str(path_str).strip())
+    if not path.is_file():
+        return None
+    try:
+        content = path.read_text(encoding="utf-8").strip()
+    except OSError as exc:
+        _emit_warning(f"Skipping unreadable {field_name} ({path}): {exc}", (), None)
+        return None
+    return content or None
+
+
 def _build_status_patch_fields(args: argparse.Namespace) -> dict[str, Any]:
     fields: dict[str, Any] = {}
     if args.status is not None and args.status.strip():
         fields["status"] = args.status.strip()
+    if getattr(args, "stage", None) is not None and args.stage.strip():
+        fields["stage"] = args.stage.strip()
+    if getattr(args, "total_frames", None) is not None:
+        fields["total_frames"] = int(args.total_frames)
+    if getattr(args, "chapter_count", None) is not None:
+        fields["chapter_count"] = int(args.chapter_count)
     if args.clear_video_url:
         fields["video_url"] = None
-    elif args.video_url is not None:
-        fields["video_url"] = args.video_url.strip() or None
+    elif args.video_url is not None and args.video_url.strip():
+        fields["video_url"] = args.video_url.strip()
     if args.clear_release_url:
         fields["release_url"] = None
-    elif args.release_url is not None:
-        fields["release_url"] = args.release_url.strip() or None
+    elif args.release_url is not None and args.release_url.strip():
+        fields["release_url"] = args.release_url.strip()
     if args.clear_release_tag:
         fields["release_tag"] = None
-    elif args.release_tag is not None:
-        fields["release_tag"] = args.release_tag.strip() or None
+    elif args.release_tag is not None and args.release_tag.strip():
+        fields["release_tag"] = args.release_tag.strip()
+
+    for attr_name, col_name in (
+        ("preview_url", "preview_url"),
+        ("storyboard_url", "storyboard_url"),
+        ("thumb_url", "thumb_url"),
+    ):
+        raw_url = getattr(args, attr_name, None)
+        if raw_url is not None and str(raw_url).strip():
+            fields[col_name] = str(raw_url).strip()
+
+    pkg_data = _read_optional_json_object(
+        getattr(args, "packaging_kit_file", None), "packaging_kit"
+    )
+    if pkg_data is not None:
+        fields["packaging_kit"] = pkg_data
+
+    chapters_text = _read_optional_text_file(
+        getattr(args, "chapters_file", None), "chapters_txt"
+    )
+    if chapters_text is not None:
+        fields["chapters_txt"] = chapters_text
+
+    manifest_data = _read_optional_json_object(
+        getattr(args, "master_manifest_file", None), "master_manifest"
+    )
+    if manifest_data is not None:
+        fields["master_manifest"] = manifest_data
+        if "total_frames" not in fields and isinstance(manifest_data.get("total_frames"), int):
+            fields["total_frames"] = manifest_data["total_frames"]
+        if "chapter_count" not in fields and isinstance(manifest_data.get("chapter_count"), int):
+            fields["chapter_count"] = manifest_data["chapter_count"]
+
+    raw_ab_json = getattr(args, "ab_compare_urls_json", None)
+    if raw_ab_json is not None and str(raw_ab_json).strip():
+        try:
+            parsed_ab = json.loads(str(raw_ab_json).strip())
+            if isinstance(parsed_ab, (dict, list)) and parsed_ab:
+                fields["ab_compare_urls"] = parsed_ab
+        except json.JSONDecodeError as exc:
+            _emit_warning(f"Skipping invalid --ab-compare-urls-json: {exc}", (), None)
+
     if args.storage_cleaned_at is not None:
         raw_ts = args.storage_cleaned_at.strip()
         if raw_ts.lower() == "now":

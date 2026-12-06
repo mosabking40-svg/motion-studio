@@ -135,17 +135,15 @@ jobs:
           restore-keys: |
             track-b-stage-${{ env.EPISODE_SLUG }}-
 
-      - name: Install Python Track-B dependencies & ensure FFmpeg
+      - name: Install system ML/audio packages & Python Track-B dependencies
         shell: bash
         run: |
           set -euo pipefail
+          sudo apt-get update && sudo apt-get install -y espeak-ng libsndfile1 ffmpeg
           python -m pip install --upgrade pip
           pip install -r track_b/requirements.txt
-          if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v ffprobe >/dev/null 2>&1; then
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends ffmpeg
-          fi
           ffmpeg -version | head -n 1
+          espeak-ng --version | head -n 1 || true
 
       - name: Run Track-B prepare pipeline (T2 -> T3 -> T4 -> Linter -> Dry-Run)
         id: run_prepare
@@ -184,9 +182,22 @@ jobs:
         with:
           name: track-b-handoff-${{ github.run_id }}
           path: |
-            out/track_b_handoff/**
+            out/track_b_handoff/visual_ir.json
+            out/track_b_handoff/packaging_kit.json
+            out/track_b_handoff/chapters.json
+            out/track_b_handoff/matrix_plan.json
+            out/track_b_handoff/prepare_summary.json
+            out/track_b_handoff/dry_run_preview.mp4
+            out/track_b_handoff/storyboard_preview.html
+            out/track_b_handoff/chapter_*_voice.wav
+            out/track_b_handoff/chapter_*_envelope.json
+            out/track_b_handoff/assets/**
+            out/track_b_handoff/ab_compare/**
             !out/track_b_handoff/scenes/**
             !out/track_b_handoff/ab_compare/**/scenes/**
+            !**/.env
+            !**/.env.*
+            !**/.cache/**
           retention-days: 1
           if-no-files-found: error
 
@@ -244,13 +255,31 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p shard_out
-          python3 -m http.server 8765 --bind 127.0.0.1 --directory handoff_ws >/tmp/track_b_http.log 2>&1 &
+          python3 - <<'PY' >/tmp/track_b_http.log 2>&1 &
+          import functools
+          from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+
+          class CORSAssetHandler(SimpleHTTPRequestHandler):
+              def end_headers(self):
+                  self.send_header("Access-Control-Allow-Origin", "*")
+                  self.send_header("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
+                  self.send_header("Access-Control-Allow-Headers", "*")
+                  self.send_header("Cache-Control", "no-store")
+                  super().end_headers()
+
+              def do_OPTIONS(self):
+                  self.send_response(204)
+                  self.end_headers()
+
+          handler = functools.partial(CORSAssetHandler, directory="handoff_ws")
+          ThreadingHTTPServer(("127.0.0.1", 8765), handler).serve_forever()
+          PY
           HTTP_PID=$!
-          trap 'kill "$HTTP_PID" 2>/dev/null || true' EXIT
+          trap 'kill $HTTP_PID 2>/dev/null || true' EXIT
 
           READY="false"
           for _i in $(seq 1 30); do
-            if python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/visual_ir.json', timeout=1).read(1)" >/dev/null 2>&1; then
+            if python3 -c "import urllib.request; resp = urllib.request.urlopen('http://127.0.0.1:8765/visual_ir.json', timeout=1); resp.read(1); assert resp.headers.get('Access-Control-Allow-Origin') == '*'" >/dev/null 2>&1; then
               READY="true"
               break
             fi
@@ -548,23 +577,70 @@ jobs:
               page += 1
           PY
 
-      - name: Patch Supabase track_b_episodes status & release URL (graceful)
+      - name: Patch Supabase track_b_episodes status & metadata (graceful)
         shell: bash
         run: |
           set -euo pipefail
           RELEASE_TAG="track-b-${EPISODE_SLUG}"
           RELEASE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/tag/${RELEASE_TAG}"
+          RELEASE_DL_BASE="https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}"
+
           if [ "$DRY_RUN_ONLY" = "true" ]; then
             FINAL_STATUS="dry_run_ready"
-            VIDEO_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/dry_run_preview.mp4"
           else
             FINAL_STATUS="ready"
-            VIDEO_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/${EPISODE_SLUG}.mp4"
           fi
-          python -B -m track_b.pipeline_cli status-patch \
-            --episode-id "$EPISODE_ID" \
-            --status "$FINAL_STATUS" \
-            --release-url "$RELEASE_URL" \
-            --video-url "$VIDEO_URL" \
-            --release-tag "$RELEASE_TAG" \
+
+          PATCH_ARGS=(
+            --episode-id "$EPISODE_ID"
+            --status "$FINAL_STATUS"
+            --stage "$FINAL_STATUS"
+            --release-url "$RELEASE_URL"
+            --release-tag "$RELEASE_TAG"
             --clear-error
+          )
+
+          if [ "$DRY_RUN_ONLY" != "true" ] && [ -f "master_out/${EPISODE_SLUG}.mp4" ]; then
+            PATCH_ARGS+=(--video-url "${RELEASE_DL_BASE}/${EPISODE_SLUG}.mp4")
+          elif [ "$DRY_RUN_ONLY" = "true" ] && [ -f "master_out/dry_run_preview.mp4" ]; then
+            PATCH_ARGS+=(--video-url "${RELEASE_DL_BASE}/dry_run_preview.mp4")
+          fi
+
+          if [ -f "master_out/dry_run_preview.mp4" ]; then
+            PATCH_ARGS+=(--preview-url "${RELEASE_DL_BASE}/dry_run_preview.mp4")
+          fi
+          if [ -f "master_out/storyboard_preview.html" ]; then
+            PATCH_ARGS+=(--storyboard-url "${RELEASE_DL_BASE}/storyboard_preview.html")
+          fi
+          if [ -f "shards_ws/thumb_0.png" ]; then
+            PATCH_ARGS+=(--thumb-url "${RELEASE_DL_BASE}/thumb_0.png")
+          fi
+          if [ -f "master_out/packaging_kit.json" ]; then
+            PATCH_ARGS+=(--packaging-kit-file "master_out/packaging_kit.json")
+          fi
+          if [ -f "master_out/chapters.txt" ]; then
+            PATCH_ARGS+=(--chapters-file "master_out/chapters.txt")
+          fi
+          if [ -f "master_out/master_manifest.json" ]; then
+            PATCH_ARGS+=(--master-manifest-file "master_out/master_manifest.json")
+          fi
+
+          AB_JSON="$(python -B - <<'PY'
+          import json
+          import os
+
+          base = f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/releases/download/track-b-{os.environ['EPISODE_SLUG']}"
+          ab = {}
+          if os.path.isfile("master_out/ab_compare_kokoro.wav"):
+              ab["kokoro"] = f"{base}/ab_compare_kokoro.wav"
+          if os.path.isfile("master_out/ab_compare_edge_andrew.wav"):
+              ab["edge_andrew"] = f"{base}/ab_compare_edge_andrew.wav"
+          if ab:
+              print(json.dumps(ab, separators=(",", ":")))
+          PY
+          )"
+          if [ -n "$AB_JSON" ]; then
+            PATCH_ARGS+=(--ab-compare-urls-json "$AB_JSON")
+          fi
+
+          python -B -m track_b.pipeline_cli status-patch "${PATCH_ARGS[@]}"

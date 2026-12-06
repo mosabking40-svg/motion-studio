@@ -6,7 +6,7 @@ pydantic>=2.7,<3
 
 # CPU-only ONNX neural TTS and fallback voice synthesis
 kokoro-onnx>=0.4,<1
-edge-tts>=6.1,<8
+edge-tts>=7.0.0,<8
 soundfile>=0.12,<1
 numpy>=1.26,<3
 

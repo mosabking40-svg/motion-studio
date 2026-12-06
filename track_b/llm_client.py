@@ -76,14 +76,40 @@ def _strip_markdown_fences(raw_text: str) -> str:
     stripped = (raw_text or "").strip()
     if not stripped:
         return ""
-    match = _FENCED_JSON_RE.search(stripped)
-    if match and stripped.startswith("```"):
-        return match.group(1).strip()
     if stripped.startswith("```"):
+        match = _FENCED_JSON_RE.search(stripped)
+        if match:
+            return match.group(1).strip()
         cleaned = re.sub(r"^```(?:json)?\s*", "", stripped, flags=re.IGNORECASE)
         cleaned = re.sub(r"\s*```$", "", cleaned)
         return cleaned.strip()
+    if not stripped.startswith("{"):
+        match = _FENCED_JSON_RE.search(stripped)
+        if match:
+            return match.group(1).strip()
+        fence_idx = stripped.find("```")
+        if fence_idx != -1:
+            after_fence = stripped[fence_idx:]
+            cleaned = re.sub(r"^```(?:json)?\s*", "", after_fence, flags=re.IGNORECASE)
+            cleaned = re.sub(r"\s*```$", "", cleaned)
+            return cleaned.strip()
     return stripped
+
+
+def _extract_json_object_with_decoder(candidate: str) -> dict[str, Any] | None:
+    decoder = json.JSONDecoder()
+    search_from = 0
+    while True:
+        idx = candidate.find("{", search_from)
+        if idx == -1:
+            return None
+        try:
+            obj, _end_idx = decoder.raw_decode(candidate, idx)
+            if isinstance(obj, dict):
+                return obj
+        except json.JSONDecodeError:
+            pass
+        search_from = idx + 1
 
 
 def _parse_json_object(raw_text: str) -> dict[str, Any]:
@@ -94,13 +120,22 @@ def _parse_json_object(raw_text: str) -> dict[str, Any]:
     try:
         parsed = json.loads(cleaned)
     except json.JSONDecodeError:
-        fenced = _FENCED_JSON_RE.search(raw_text or "")
-        candidate = fenced.group(1).strip() if fenced else cleaned
-        start = candidate.find("{")
-        end = candidate.rfind("}")
-        if start != -1 and end > start:
-            parsed = json.loads(candidate[start : end + 1])
-        else:
+        candidates: list[str] = []
+        for match in _FENCED_JSON_RE.finditer(raw_text or ""):
+            inner = match.group(1).strip()
+            if inner:
+                candidates.append(inner)
+        candidates.append(cleaned)
+        if raw_text and raw_text.strip() != cleaned:
+            candidates.append(raw_text.strip())
+
+        parsed = None
+        for cand in candidates:
+            extracted = _extract_json_object_with_decoder(cand)
+            if extracted is not None:
+                parsed = extracted
+                break
+        if parsed is None:
             raise
 
     if not isinstance(parsed, dict):
@@ -119,7 +154,13 @@ def _format_validation_errors(exc: ValidationError, max_items: int = 8) -> str:
     total = len(exc.errors())
     if total > max_items:
         lines.append(f"- ... ({total - max_items} additional error(s) omitted)")
-    return "\n".join(lines)
+    summary = "\n".join(lines)
+    literal_detail = str(exc).strip()
+    if len(literal_detail) > 2000:
+        literal_detail = literal_detail[:2000] + "\n...[truncated]"
+    if literal_detail and literal_detail != summary:
+        return f"{summary}\n\nLiteral Pydantic ValidationError:\n{literal_detail}" if summary else literal_detail
+    return summary or literal_detail
 
 
 class TrackBLLMClient:
@@ -624,7 +665,7 @@ class TrackBLLMClient:
                 )
 
             raw_output = self._call_with_failover(system_prompt, active_user_prompt)
-            last_raw_output = raw_output
+            last_raw_output = self._scrub(raw_output)
 
             try:
                 parsed = _parse_json_object(raw_output)

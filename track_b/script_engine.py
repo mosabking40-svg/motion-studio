@@ -37,7 +37,7 @@ from track_b.schemas import (
 )
 from track_b.vault_reader import load_failover_credentials, scrub_text
 
-SCRIPT_ENGINE_PROMPT_VERSION = "track-b-script-engine-v1.0"
+SCRIPT_ENGINE_PROMPT_VERSION = "track-b-script-engine-v1.1"
 ROLLING_STATE_MAX_WORDS = 250
 
 _BANNED_CLICHES_TEXT = ", ".join(f'"{phrase}"' for phrase in BANNED_AI_CLICHES)
@@ -50,20 +50,29 @@ _AST_SYSTEM_PROMPT = (
 
 _DRAFT_SYSTEM_PROMPT = (
     "You are a documentary scriptwriter writing one self-contained ChapterScript "
-    "with spoken 145-165 WPM prose, concrete historical/scientific grounding, "
-    "and varied anti-metronomic pauses (250ms continuation, 450ms conceptual pivot, "
+    "with crisp spoken documentary cadence (145-165 WPM). Write short, punchy "
+    "sentences meant to be spoken aloud (target average 10-16 words; mix 5-word "
+    "beats with clear explanations). Use natural spoken contractions (don't, it's, "
+    "that's, you're, wasn't) and direct active voice instead of stiff academic "
+    "essay prose (avoid 'do not', 'it is', 'furthermore', 'moreover', 'consequently'). "
+    "Ground every beat in concrete scenes, numbers, and historical/scientific facts "
+    "with varied anti-metronomic pauses (250ms continuation, 450ms conceptual pivot, "
     "650ms high-impact reveal). Output strictly valid JSON matching ChapterScript. "
     "Never use banned AI clichés: " + _BANNED_CLICHES_TEXT + "."
 )
 
 _CRITIC_SYSTEM_PROMPT = (
     "You are an independent Documentary Critic & Fact-Grounding Editor. "
-    "Tighten narration to 145-165 WPM spoken cadence, strip filler, enforce "
-    "concept <-> concrete example alternation, strip unverified numeric claims "
-    "(recording any flagged claims in unverified_claims), eliminate every banned "
-    "AI cliché (" + _BANNED_CLICHES_TEXT + "), and enforce varied anti-metronomic "
-    "pause_after_ms values across scenes (never identical across >= 3 scenes). "
-    "Output strictly valid JSON matching ChapterScript."
+    "Rewrite narration into crisp spoken documentary cadence (145-165 WPM): cut "
+    "long essay-style sentences into short, punchy spoken beats (target average "
+    "10-16 words; mix 5-word hits with clear explanations), swap stiff academic "
+    "prose ('do not', 'it is', 'furthermore', 'moreover', 'consequently') for "
+    "natural spoken contractions (don't, it's, that's, you're, wasn't) and direct "
+    "active voice, strip filler, enforce concept <-> concrete example alternation, "
+    "strip unverified numeric claims (recording any flagged claims in "
+    "unverified_claims), eliminate every banned AI cliché (" + _BANNED_CLICHES_TEXT + "), "
+    "and enforce varied anti-metronomic pause_after_ms values across scenes (never "
+    "identical across >= 3 scenes). Output strictly valid JSON matching ChapterScript."
 )
 
 _PACKAGING_SYSTEM_PROMPT = (
@@ -328,6 +337,11 @@ def _build_draft_prompt(
         f"- Use scene_id format like ch{outline.chapter_index:02d}_sc01, ch{outline.chapter_index:02d}_sc02, ...\n"
         "- Every SceneBeat MUST set chapter_index equal to "
         f"{outline.chapter_index}.\n"
+        "- Spoken documentary cadence: write short, punchy sentences meant to be spoken aloud "
+        "(target average 10-16 words; mix crisp 5-word beats with clear explanations). "
+        "Use natural spoken contractions (don't, it's, that's, you're, wasn't) and active conversational rhythm — "
+        "zero stiff academic essay phrasing ('furthermore', 'moreover', 'consequently', 'it is', 'do not').\n"
+        "- Ground every beat in concrete scenes, real numbers, and verifiable actions.\n"
         "- Anti-metronomic pause directives (pause_after_ms in 200..750): use 250 for crisp sentence continuation, "
         "450 for conceptual pivot, and 650 for high-impact reveal (vary across scenes!).\n"
         "- Populate claims_grounded with specific factual claims used in each beat.\n"
@@ -350,8 +364,11 @@ def _build_critic_prompt(
         f"Expected open loop handoff: {outline.re_hook_open_loop}\n\n"
         f"Draft ChapterScript:\n{draft_json}\n\n"
         "Critic Checklist (enforce ALL items):\n"
-        "1. Strip filler phrases and tighten prose for crisp spoken documentary delivery.\n"
-        "2. Enforce cognitive-load alternation (abstract concept <-> concrete real-world example).\n"
+        "1. Enforce spoken documentary cadence: break up long academic sentences into short, punchy spoken beats "
+        "(target average 10-16 words; mix 5-word hits with clear explanations), swap stiff essay connectors "
+        "('furthermore', 'moreover', 'consequently', 'it is', 'do not') for natural spoken contractions "
+        "(don't, it's, that's, you're, wasn't), use direct active voice, and strip filler.\n"
+        "2. Enforce cognitive-load alternation (abstract concept <-> concrete real-world example with vivid scenes/numbers).\n"
         "3. Flag or remove unverified numeric claims (never invent unsupported statistics; record any flagged claims in unverified_claims).\n"
         "4. Zero banned AI clichés: " + _BANNED_CLICHES_TEXT + ".\n"
         "5. Anti-metronomic pause variance: if >= 3 scenes, pause_after_ms values MUST vary across scenes (e.g. 250, 450, 650).\n"
