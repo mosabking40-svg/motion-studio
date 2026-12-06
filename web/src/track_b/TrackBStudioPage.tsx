@@ -4,53 +4,76 @@ import {
   ArrowRight,
   CheckCircle2,
   Clapperboard,
-  Clock,
-  Cpu,
-  Film,
+  Eye,
+  EyeOff,
   KeyRound,
   Loader2,
-  Mic,
-  Play,
+  Lock,
+  Plus,
   RefreshCw,
+  Settings2,
   ShieldAlert,
-  Sparkles,
-  Wand2,
+  ShieldCheck,
+  Unlock,
 } from "lucide-react";
 import {
+  TRACK_B_MIN_PASSPHRASE_LENGTH,
   type TrackBActionsStateResponse,
+  type TrackBAnalyticsReview,
+  type TrackBChannelProfile,
+  type TrackBEpisode,
   type TrackBErrorSummary,
-  type TrackBVoiceEngine,
-  type TrackBWhisperModel,
+  type TrackBProducePayload,
+  type TrackBProposal,
   TrackBApiError,
+  fetchTrackBAnalyticsReviews,
+  fetchTrackBChannels,
+  fetchTrackBProposals,
   fetchTrackBState,
+  formatLockoutDurationAr,
   formatTrackBErrorAr,
+  getActiveLearnedRulesList,
   isTrackBEpisodeActive,
-  isValidTrackBSlug,
   produceTrackBEpisode,
-  slugifyTopicToEpisodeSlug,
+  proposeTrackBEpisode,
   verifyTrackBPassphrase,
 } from "./api";
+import { TrackBAnalyticsModal } from "./TrackBAnalyticsWidget";
+import {
+  TrackBChannelSettingsDrawer,
+  TrackBNewChannelModal,
+  TrackBVaultDrawer,
+} from "./TrackBChannelDrawers";
 import { TrackBEpisodeList } from "./TrackBEpisodeList";
-import { TrackBPassphrasePanel, TrackBVaultPanel } from "./TrackBVaultPanel";
+import { TrackBProposalCard } from "./TrackBProposalCard";
 
 interface TrackBStudioPageProps {
   onBackToTrackA: () => void;
 }
 
-type TrackBSubTab = "studio" | "vault";
+function pickDisplayReview(reviews: TrackBAnalyticsReview[]): TrackBAnalyticsReview | null {
+  if (!Array.isArray(reviews) || reviews.length === 0) return null;
+  return (
+    reviews.find((r) => r.status === "pending_review") ||
+    reviews.find((r) => r.status === "approved") ||
+    reviews[0] ||
+    null
+  );
+}
 
 export const TrackBStudioPage: React.FC<TrackBStudioPageProps> = ({
   onBackToTrackA,
 }) => {
-  const [subTab, setSubTab] = useState<TrackBSubTab>("studio");
-
   // Strictly in-memory passphrase state (NEVER persisted to storage/cookies/URL/logs)
   const [passphrase, setPassphrase] = useState<string>("");
+  const [pinDraft, setPinDraft] = useState<string>("");
+  const [showPin, setShowPin] = useState(false);
   const [unlocked, setUnlocked] = useState(false);
   const [unlockBusy, setUnlockBusy] = useState(false);
   const [authError, setAuthError] = useState<TrackBErrorSummary | null>(null);
   const [lockoutRemainingSec, setLockoutRemainingSec] = useState<number>(0);
 
+  // Studio & Channels state
   const [stateData, setStateData] = useState<TrackBActionsStateResponse>({
     ok: true,
     episodes: [],
@@ -58,19 +81,22 @@ export const TrackBStudioPage: React.FC<TrackBStudioPageProps> = ({
     admin_pin_ready: false,
     github_ready: false,
   });
+  const [channels, setChannels] = useState<TrackBChannelProfile[]>([]);
+  const [activeChannelId, setActiveChannelId] = useState<string>("");
+  const [viewingUnassigned, setViewingUnassigned] = useState(false);
   const [loadingState, setLoadingState] = useState(true);
   const [fetchError, setFetchError] = useState<string | null>(null);
 
-  // Production Form State
-  const [topic, setTopic] = useState("");
-  const [episodeSlug, setEpisodeSlug] = useState("");
-  const [slugManuallyEdited, setSlugManuallyEdited] = useState(false);
-  const [targetDurationSec, setTargetDurationSec] = useState<number>(105);
-  const [voiceEngine, setVoiceEngine] = useState<TrackBVoiceEngine>("ab_compare");
-  const [whisperModel, setWhisperModel] = useState<TrackBWhisperModel>("small.en");
-  const [dryRunOnly, setDryRunOnly] = useState(false);
+  // Per-channel proposals cache & generation state
+  const [proposalsByChannelId, setProposalsByChannelId] = useState<
+    Record<string, TrackBProposal | null>
+  >({});
+  const [loadingProposal, setLoadingProposal] = useState(false);
+  const [proposing, setProposing] = useState(false);
+  const [proposalError, setProposalError] = useState<string | null>(null);
 
-  const [submitting, setSubmitting] = useState(false);
+  // Episode production & cleanup state
+  const [launching, setLaunching] = useState(false);
   const [dispatchSuccess, setDispatchSuccess] = useState<string | null>(null);
   const [dispatchFailure, setDispatchFailure] = useState<{
     dispatchStatus: string;
@@ -78,7 +104,19 @@ export const TrackBStudioPage: React.FC<TrackBStudioPageProps> = ({
   } | null>(null);
   const [pendingCleanupSlugs, setPendingCleanupSlugs] = useState<string[]>([]);
 
-  const unlockSectionRef = useRef<HTMLDivElement | null>(null);
+  // Drawers & Modals
+  const [newChannelOpen, setNewChannelOpen] = useState(false);
+  const [channelSettingsOpen, setChannelSettingsOpen] = useState(false);
+  const [vaultDrawerOpen, setVaultDrawerOpen] = useState(false);
+  const [analyticsEpisode, setAnalyticsEpisode] = useState<TrackBEpisode | null>(null);
+
+  // Saved 48h analytics reviews cache keyed by episode_id
+  const [reviewsByEpisodeId, setReviewsByEpisodeId] = useState<
+    Record<string, TrackBAnalyticsReview | null>
+  >({});
+  const fetchedReviewIdsRef = useRef<Set<string>>(new Set());
+
+  const pinInputRef = useRef<HTMLInputElement | null>(null);
 
   // Live countdown ticker for 429 lockout
   useEffect(() => {
@@ -89,9 +127,23 @@ export const TrackBStudioPage: React.FC<TrackBStudioPageProps> = ({
     return () => window.clearInterval(timer);
   }, [lockoutRemainingSec]);
 
+  const loadChannels = useCallback(async () => {
+    try {
+      const list = await fetchTrackBChannels();
+      setChannels(list);
+      setActiveChannelId((prev) => {
+        if (prev && list.some((c) => c.id === prev)) return prev;
+        return list[0]?.id || "";
+      });
+    } catch (err) {
+      const summary = formatTrackBErrorAr(err, "تعذر جلب قائمة القنوات.");
+      setFetchError((prev) => prev || summary.detail);
+    }
+  }, []);
+
   const loadState = useCallback(async (silent = false) => {
     if (!silent) setLoadingState(true);
-    setFetchError(null);
+    if (!silent) setFetchError(null);
     try {
       const next = await fetchTrackBState();
       setStateData(next);
@@ -106,15 +158,107 @@ export const TrackBStudioPage: React.FC<TrackBStudioPageProps> = ({
       );
     } catch (err) {
       const summary = formatTrackBErrorAr(err, "تعذر جلب حالة استوديو Track-B.");
-      setFetchError(summary.detail);
+      if (!silent) setFetchError(summary.detail);
     } finally {
       if (!silent) setLoadingState(false);
     }
   }, []);
 
+  const refreshAll = useCallback(
+    async (silent = false) => {
+      if (!silent) {
+        setLoadingState(true);
+        setFetchError(null);
+        fetchedReviewIdsRef.current.clear();
+      }
+      await Promise.all([loadState(true), loadChannels()]);
+      if (!silent) setLoadingState(false);
+    },
+    [loadState, loadChannels],
+  );
+
   useEffect(() => {
-    void loadState(false);
-  }, [loadState]);
+    void refreshAll(false);
+  }, [refreshAll]);
+
+  const activeChannel = useMemo(
+    () => channels.find((c) => c.id === activeChannelId) || channels[0] || null,
+    [channels, activeChannelId],
+  );
+
+  // Load pending proposal for the active channel on channel switch
+  useEffect(() => {
+    if (!activeChannel) return;
+    const channelId = activeChannel.id;
+    setProposalError(null);
+
+    if (channelId in proposalsByChannelId) return;
+
+    let cancelled = false;
+    setLoadingProposal(true);
+    fetchTrackBProposals(channelId)
+      .then((list) => {
+        if (cancelled) return;
+        const latestPending =
+          list.find((p) => p.status === "pending_approval") || null;
+        setProposalsByChannelId((prev) => ({
+          ...prev,
+          [channelId]: latestPending,
+        }));
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setProposalsByChannelId((prev) => ({
+            ...prev,
+            [channelId]: null,
+          }));
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingProposal(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeChannel, proposalsByChannelId]);
+
+  const unassignedEpisodes = useMemo(
+    () => stateData.episodes.filter((ep) => !ep.channel_id),
+    [stateData.episodes],
+  );
+
+  const displayedEpisodes = useMemo(() => {
+    if (viewingUnassigned) return unassignedEpisodes;
+    if (!activeChannel) return stateData.episodes;
+    return stateData.episodes.filter((ep) => ep.channel_id === activeChannel.id);
+  }, [viewingUnassigned, unassignedEpisodes, activeChannel, stateData.episodes]);
+
+  // Fetch saved 48h analytics reviews via GET /api/track-b/analytics?episode_id=...
+  useEffect(() => {
+    const completedToFetch = displayedEpisodes.filter(
+      (ep) =>
+        (ep.status === "ready" || ep.status === "dry_run_ready") &&
+        ep.id &&
+        !fetchedReviewIdsRef.current.has(ep.id),
+    );
+    if (completedToFetch.length === 0) return;
+
+    for (const ep of completedToFetch) {
+      fetchedReviewIdsRef.current.add(ep.id);
+      void fetchTrackBAnalyticsReviews({ episodeId: ep.id })
+        .then((reviews) => {
+          const picked = pickDisplayReview(reviews);
+          setReviewsByEpisodeId((prev) => ({
+            ...prev,
+            [ep.id]: picked,
+          }));
+        })
+        .catch(() => {
+          // Leave unloaded softly if endpoint unavailable
+        });
+    }
+  }, [displayedEpisodes]);
 
   const hasActiveJobs = useMemo(
     () => stateData.episodes.some((ep) => isTrackBEpisodeActive(ep.status)),
@@ -157,6 +301,8 @@ export const TrackBStudioPage: React.FC<TrackBStudioPageProps> = ({
         setPassphrase(candidatePin);
         setUnlocked(true);
         setLockoutRemainingSec(0);
+        setPinDraft("");
+        setShowPin(false);
         return true;
       } catch (err) {
         handleAuthError(err);
@@ -168,70 +314,65 @@ export const TrackBStudioPage: React.FC<TrackBStudioPageProps> = ({
     [handleAuthError],
   );
 
-  const handleTopicChange = (nextTopic: string) => {
-    setTopic(nextTopic);
-    if (!slugManuallyEdited) {
-      setEpisodeSlug(slugifyTopicToEpisodeSlug(nextTopic));
-    }
-  };
+  const focusUnlockBar = useCallback(() => {
+    window.scrollTo({ top: 0, behavior: "smooth" });
+    window.setTimeout(() => {
+      pinInputRef.current?.focus();
+    }, 150);
+  }, []);
 
-  const handleSlugChange = (rawSlug: string) => {
-    setSlugManuallyEdited(true);
-    setEpisodeSlug(rawSlug.toLowerCase().replace(/\s+/g, "-"));
-  };
-
-  const handleAutoRegenerateSlug = () => {
-    setSlugManuallyEdited(false);
-    setEpisodeSlug(slugifyTopicToEpisodeSlug(topic));
-  };
-
-  const applyMvpPreset = () => {
-    setTargetDurationSec(105);
-    setVoiceEngine("ab_compare");
-  };
-
-  const applyFullDocPreset = () => {
-    setTargetDurationSec(600);
-    setVoiceEngine("kokoro");
-  };
-
-  const trimmedTopic = topic.replace(/\s+/g, " ").trim();
-  const topicValid =
-    trimmedTopic.length >= 5 &&
-    trimmedTopic.length <= 240 &&
-    !/[\x00-\x1f\x7f]/.test(trimmedTopic);
-  const slugValid = isValidTrackBSlug(episodeSlug);
-  const durationValid =
-    Number.isInteger(targetDurationSec) &&
-    targetDurationSec >= 60 &&
-    targetDurationSec <= 900;
-
-  const focusUnlockPanel = () => {
-    unlockSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
-  };
-
-  const handleProduceSubmit = async (e: React.FormEvent) => {
+  const handleHeaderUnlockSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setDispatchSuccess(null);
-    setDispatchFailure(null);
+    if (!pinDraft || unlockBusy || lockoutRemainingSec > 0) return;
+    await handleUnlock(pinDraft);
+  };
 
+  const handleGenerateProposal = async (optionalSeed: string) => {
+    if (!activeChannel) return;
     if (!unlocked || !passphrase) {
-      focusUnlockPanel();
+      focusUnlockBar();
       return;
     }
-    if (!topicValid || !slugValid || !durationValid) return;
 
-    setSubmitting(true);
+    setProposing(true);
+    setProposalError(null);
+    setDispatchSuccess(null);
+    setDispatchFailure(null);
     try {
-      const res = await produceTrackBEpisode(passphrase, {
-        topic: trimmedTopic,
-        episode_slug: episodeSlug,
-        target_duration_sec: targetDurationSec,
-        voice_engine: voiceEngine,
-        whisper_model: whisperModel,
-        dry_run_only: dryRunOnly,
+      const res = await proposeTrackBEpisode(passphrase, {
+        channel_id: activeChannel.id,
+        optional_seed: optionalSeed,
       });
+      if (res.proposal) {
+        setProposalsByChannelId((prev) => ({
+          ...prev,
+          [activeChannel.id]: res.proposal!,
+        }));
+      }
+    } catch (err) {
+      const summary = formatTrackBErrorAr(err, "تعذر توليد مقترح جديد عبر النقاد الثلاثة.");
+      if (summary.isAuthError || summary.isConfigError) {
+        handleAuthError(err);
+      } else {
+        setProposalError(summary.detail);
+      }
+    } finally {
+      setProposing(false);
+    }
+  };
 
+  const handleLaunchEpisode = async (payload: TrackBProducePayload): Promise<boolean> => {
+    if (!unlocked || !passphrase) {
+      focusUnlockBar();
+      return false;
+    }
+
+    setLaunching(true);
+    setDispatchSuccess(null);
+    setDispatchFailure(null);
+    setProposalError(null);
+    try {
+      const res = await produceTrackBEpisode(passphrase, payload);
       if (res.episode) {
         const created = res.episode;
         setStateData((prev) => ({
@@ -239,14 +380,18 @@ export const TrackBStudioPage: React.FC<TrackBStudioPageProps> = ({
           episodes: [created, ...prev.episodes.filter((item) => item.slug !== created.slug)],
         }));
       }
-
+      if (payload.channel_id && payload.proposal_id) {
+        setProposalsByChannelId((prev) => ({
+          ...prev,
+          [payload.channel_id!]: null,
+        }));
+      }
+      setViewingUnassigned(false);
       setDispatchSuccess(
-        `تم إرسال الحلقة «${episodeSlug}» إلى GitHub Actions (${res.workflow || "track-b-render.yml"}) بنجاح ✓`,
+        `تم إطلاق إنتاج الحلقة «${res.episode?.topic || payload.topic || payload.episode_slug}» بنجاح 🚀`,
       );
-      setTopic("");
-      setEpisodeSlug("");
-      setSlugManuallyEdited(false);
-      void loadState(true);
+      void refreshAll(true);
+      return true;
     } catch (err) {
       if (err instanceof TrackBApiError && err.episode) {
         const failedEp = err.episode;
@@ -256,7 +401,10 @@ export const TrackBStudioPage: React.FC<TrackBStudioPageProps> = ({
         }));
       }
       const summary = formatTrackBErrorAr(err, "فشل إرسال طلب الإنتاج إلى GitHub Actions.");
-      if (summary.isAuthError || (summary.isConfigError && /TRACK_B_ADMIN_PIN/i.test(summary.detail))) {
+      if (
+        summary.isAuthError ||
+        (summary.isConfigError && /TRACK_B_ADMIN_PIN/i.test(summary.detail))
+      ) {
         handleAuthError(err);
       } else {
         setDispatchFailure({
@@ -264,160 +412,292 @@ export const TrackBStudioPage: React.FC<TrackBStudioPageProps> = ({
           detail: summary.detail,
         });
       }
+      return false;
     } finally {
-      setSubmitting(false);
+      setLaunching(false);
     }
   };
 
   const handleCleanupDispatched = (slug: string) => {
     setPendingCleanupSlugs((prev) => (prev.includes(slug) ? prev : [...prev, slug]));
     setDispatchSuccess(
-      `تم إرسال أمر التنظيف للحلقة «${slug}» إلى track-b-cleanup.yml — اضغط "تحديث الحالات" بعد 30 ثانية لتأكيد الحذف.`,
+      `تم إرسال أمر حذف ملفات «${slug}» من GitHub — يتحدّث السجل خلال ثوانٍ.`,
     );
     void loadState(true);
   };
 
+  const handleReviewSaved = useCallback(
+    (
+      episodeId: string,
+      review: TrackBAnalyticsReview,
+      _learnedRulesCount?: number,
+      _channelId?: string | null,
+    ) => {
+      setReviewsByEpisodeId((prev) => ({
+        ...prev,
+        [episodeId]: review,
+      }));
+      if (review.status === "approved") {
+        void loadChannels();
+      }
+    },
+    [loadChannels],
+  );
+
+  const activeLearnedRulesCount = activeChannel
+    ? getActiveLearnedRulesList(activeChannel.learned_rules).length
+    : 0;
+
   return (
     <div dir="rtl" className="min-h-screen bg-[#0A0A0A] text-[#F3EFE6] pb-16">
-      {/* Top Sticky Track-B Header */}
-      <header className="sticky top-0 z-30 bg-[#0A0A0A]/95 backdrop-blur-md border-b border-[#C99A2E]/30">
-        <div className="max-w-6xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-[#C99A2E]/25 to-[#B91C1C]/20 border border-[#C99A2E]/45 flex items-center justify-center shrink-0">
-              <Clapperboard className="w-5 h-5 text-[#C99A2E]" />
-            </div>
-            <div>
-              <div className="flex flex-wrap items-center gap-2">
-                <h1 className="font-display text-lg sm:text-xl font-bold text-[#F3EFE6]">
-                  استوديو Track-B • الوثائقيات الإنجليزية 16:9
-                </h1>
-                <span
-                  dir="ltr"
-                  className="px-2 py-0.5 rounded-full bg-[#141311] border border-[#C99A2E]/40 text-[11px] font-mono text-[#C99A2E]"
-                >
-                  1920×1080 @ 30fps
-                </span>
+      {/* Top Studio Bar */}
+      <header className="sticky top-0 z-30 bg-[#0A0A0A]/95 backdrop-blur-md border-b border-[#C99A2E]/25">
+        <div className="max-w-6xl mx-auto px-4 py-3 space-y-2.5">
+          {/* Row 1: Brand + Isolated Track-A Switcher + Compact Utilities */}
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex flex-wrap items-center gap-3">
+              {/* Isolated Track-A Switcher */}
+              <button
+                type="button"
+                onClick={onBackToTrackA}
+                className="h-9 px-3.5 rounded-xl bg-[#141311] border border-[#C99A2E]/50 hover:bg-[#C99A2E]/15 text-xs font-extrabold text-[#C99A2E] inline-flex items-center gap-1.5 cursor-pointer transition shrink-0"
+              >
+                <ArrowRight className="w-3.5 h-3.5" />
+                <span>العودة للاستوديو العربي (Track A)</span>
+              </button>
+
+              <span className="hidden sm:inline-block h-5 w-px bg-white/15" />
+
+              <div className="flex items-center gap-2">
+                <div className="w-8 h-8 rounded-lg bg-[#C99A2E]/15 border border-[#C99A2E]/40 flex items-center justify-center shrink-0">
+                  <Clapperboard className="w-4 h-4 text-[#C99A2E]" />
+                </div>
+                <div>
+                  <h1 className="font-display text-base sm:text-lg font-bold text-[#F3EFE6] leading-tight">
+                    استوديو القنوات الإنجليزية
+                  </h1>
+                </div>
               </div>
-              <p className="text-xs text-[#A3A3A3]">
-                تحكم كامل بالإنتاج والتحميل والخزنة وحذف ذاكرة GitHub دون مغادرة الموقع
-              </p>
+            </div>
+
+            {/* Utility Controls & Compact Admin PIN Status */}
+            <div className="flex flex-wrap items-center gap-2">
+              {/* Compact PIN Status / Inline Unlock */}
+              {unlocked ? (
+                <div className="h-9 px-3 rounded-xl bg-emerald-950/50 border border-emerald-500/40 text-xs font-bold text-emerald-300 inline-flex items-center gap-2">
+                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
+                  <span className="hidden sm:inline">الجلسة مفتوحة</span>
+                  <button
+                    type="button"
+                    onClick={handleLockSession}
+                    className="text-[11px] text-[#F3EFE6]/80 hover:text-[#C99A2E] inline-flex items-center gap-1 cursor-pointer border-r border-emerald-500/30 pr-2"
+                  >
+                    <Lock className="w-3 h-3" />
+                    <span>قفل</span>
+                  </button>
+                </div>
+              ) : (
+                <form
+                  onSubmit={(e) => void handleHeaderUnlockSubmit(e)}
+                  className="flex items-center gap-1.5"
+                >
+                  <div className="relative">
+                    <input
+                      ref={pinInputRef}
+                      type={showPin ? "text" : "password"}
+                      dir="ltr"
+                      autoComplete="off"
+                      spellCheck={false}
+                      value={pinDraft}
+                      onChange={(e) => setPinDraft(e.target.value)}
+                      disabled={unlockBusy || lockoutRemainingSec > 0}
+                      placeholder="رمز الحماية (16+)"
+                      className="w-40 sm:w-48 h-9 pl-8 pr-2.5 rounded-xl bg-[#141311] border border-[#C99A2E]/40 focus:border-[#C99A2E] text-xs text-[#F3EFE6] font-mono outline-none disabled:opacity-50"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPin((v) => !v)}
+                      aria-label={showPin ? "إخفاء الرمز" : "إظهار الرمز"}
+                      className="absolute left-2 top-1/2 -translate-y-1/2 text-[#A3A3A3] hover:text-[#F3EFE6] cursor-pointer"
+                    >
+                      {showPin ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                    </button>
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={
+                      unlockBusy ||
+                      lockoutRemainingSec > 0 ||
+                      pinDraft.trim().length < TRACK_B_MIN_PASSPHRASE_LENGTH
+                    }
+                    className="h-9 px-3 rounded-xl bg-[#C99A2E] hover:bg-[#d8a735] disabled:opacity-50 text-[#0A0A0A] text-xs font-extrabold inline-flex items-center gap-1 cursor-pointer transition"
+                  >
+                    {unlockBusy ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Unlock className="w-3.5 h-3.5" />
+                    )}
+                    <span>فتح</span>
+                  </button>
+                </form>
+              )}
+
+              {/* Channel Settings Drawer Trigger */}
+              {activeChannel ? (
+                <button
+                  type="button"
+                  onClick={() => setChannelSettingsOpen(true)}
+                  className="h-9 px-3 rounded-xl bg-[#141311] border border-white/15 hover:border-[#C99A2E] text-xs font-bold text-[#F3EFE6] inline-flex items-center gap-1.5 cursor-pointer transition"
+                >
+                  <Settings2 className="w-3.5 h-3.5 text-[#C99A2E]" />
+                  <span>إعدادات القناة</span>
+                  {activeLearnedRulesCount > 0 ? (
+                    <span className="px-1.5 py-0.2 rounded-full bg-[#C99A2E]/20 text-[#C99A2E] text-[10px] font-mono font-extrabold">
+                      {activeLearnedRulesCount}
+                    </span>
+                  ) : null}
+                </button>
+              ) : null}
+
+              {/* Vault Drawer Trigger */}
+              <button
+                type="button"
+                onClick={() => setVaultDrawerOpen(true)}
+                className="h-9 px-3 rounded-xl bg-[#141311] border border-white/15 hover:border-[#C99A2E] text-xs font-bold text-[#F3EFE6] inline-flex items-center gap-1.5 cursor-pointer transition"
+              >
+                <span
+                  className={`w-2 h-2 rounded-full ${
+                    stateData.vault_configured ? "bg-emerald-400" : "bg-[#A3A3A3]/50"
+                  }`}
+                />
+                <KeyRound className="w-3.5 h-3.5 text-[#C99A2E]" />
+                <span className="hidden md:inline">خزنة المفاتيح البديلة</span>
+                <span className="md:hidden">الخزنة</span>
+              </button>
+
+              {/* Refresh */}
+              <button
+                type="button"
+                onClick={() => void refreshAll(false)}
+                disabled={loadingState}
+                aria-label="تحديث"
+                className="h-9 w-9 rounded-xl bg-[#141311] border border-white/15 hover:border-[#C99A2E] text-[#F3EFE6] inline-flex items-center justify-center cursor-pointer transition"
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 ${loadingState ? "animate-spin text-[#C99A2E]" : ""}`}
+                />
+              </button>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => void loadState(false)}
-              disabled={loadingState}
-              className="h-9 px-3 rounded-xl bg-[#141311] border border-white/15 hover:border-[#C99A2E] text-xs font-bold text-[#F3EFE6] inline-flex items-center gap-1.5 cursor-pointer"
-            >
-              <RefreshCw
-                className={`w-3.5 h-3.5 ${loadingState ? "animate-spin text-[#C99A2E]" : ""}`}
-              />
-              <span>تحديث</span>
-            </button>
+          {/* Compact Auth / Env Warning Line (shown only when relevant) */}
+          {!stateData.admin_pin_ready && !loadingState ? (
+            <div className="px-3 py-1.5 rounded-lg bg-[#B91C1C]/20 border border-[#B91C1C]/70 text-[11px] text-red-100 flex items-center gap-2">
+              <ShieldAlert className="w-3.5 h-3.5 text-red-300 shrink-0" />
+              <span>
+                تنبيه: متغير <code dir="ltr">TRACK_B_ADMIN_PIN</code> غير مضبوط على Cloudflare Pages (16+ حرفاً).
+              </span>
+            </div>
+          ) : lockoutRemainingSec > 0 ? (
+            <div className="px-3 py-1.5 rounded-lg bg-[#B91C1C]/25 border border-[#B91C1C] text-[11px] text-red-100 flex items-center gap-2">
+              <AlertTriangle className="w-3.5 h-3.5 text-red-300 shrink-0" />
+              <span>
+                تم قفل المصادقة مؤقتاً — المتبقي:{" "}
+                <strong className="text-[#C99A2E]">
+                  {formatLockoutDurationAr(lockoutRemainingSec)}
+                </strong>
+              </span>
+            </div>
+          ) : authError ? (
+            <div className="px-3 py-1.5 rounded-lg bg-[#B91C1C]/20 border border-[#B91C1C]/70 text-[11px] text-red-100 flex items-center justify-between gap-2">
+              <span>{authError.detail}</span>
+              <button
+                type="button"
+                onClick={() => setAuthError(null)}
+                className="text-[#C99A2E] font-bold cursor-pointer"
+              >
+                إخفاء
+              </button>
+            </div>
+          ) : null}
+
+          {/* Row 2: Horizontal Channel Studio Tabs + "+ قناة جديدة" */}
+          <div className="flex items-center gap-2 overflow-x-auto pb-0.5 pt-0.5">
+            {channels.map((ch) => {
+              const selected = !viewingUnassigned && activeChannel?.id === ch.id;
+              const accent = ch.color_palette?.primary || "#C99A2E";
+              const epCount =
+                typeof ch.episode_count === "number"
+                  ? ch.episode_count
+                  : stateData.episodes.filter((ep) => ep.channel_id === ch.id).length;
+
+              return (
+                <button
+                  key={ch.id}
+                  type="button"
+                  onClick={() => {
+                    setViewingUnassigned(false);
+                    setActiveChannelId(ch.id);
+                    setProposalError(null);
+                  }}
+                  className={`h-9 px-3.5 rounded-xl border text-xs font-bold inline-flex items-center gap-2 shrink-0 cursor-pointer transition ${
+                    selected
+                      ? "bg-[#141311] text-[#F3EFE6] shadow-md"
+                      : "bg-[#0A0A0A] border-white/10 text-[#A3A3A3] hover:text-[#F3EFE6] hover:border-white/25"
+                  }`}
+                  style={selected ? { borderColor: accent } : undefined}
+                >
+                  <span
+                    className="w-2.5 h-2.5 rounded-full shrink-0"
+                    style={{ backgroundColor: accent }}
+                  />
+                  <span dir="ltr">{ch.name}</span>
+                  <span
+                    dir="ltr"
+                    className={`px-1.5 py-0.5 rounded-md font-mono text-[10px] ${
+                      selected
+                        ? "bg-white/10 text-[#F3EFE6]"
+                        : "bg-white/5 text-[#A3A3A3]"
+                    }`}
+                  >
+                    {epCount}
+                  </span>
+                </button>
+              );
+            })}
+
+            {unassignedEpisodes.length > 0 ? (
+              <button
+                type="button"
+                onClick={() => setViewingUnassigned(true)}
+                className={`h-9 px-3 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 shrink-0 cursor-pointer transition ${
+                  viewingUnassigned
+                    ? "bg-[#141311] border-[#C99A2E] text-[#C99A2E]"
+                    : "bg-[#0A0A0A] border-white/10 text-[#A3A3A3] hover:text-[#F3EFE6]"
+                }`}
+              >
+                <span>حلقات سابقة ({unassignedEpisodes.length})</span>
+              </button>
+            ) : null}
 
             <button
               type="button"
-              onClick={onBackToTrackA}
-              className="h-9 px-3.5 rounded-xl bg-[#141311] border border-[#C99A2E]/45 hover:bg-[#C99A2E]/15 text-xs font-bold text-[#C99A2E] inline-flex items-center gap-1.5 cursor-pointer transition"
+              onClick={() => setNewChannelOpen(true)}
+              className="h-9 px-3.5 rounded-xl bg-[#141311] border border-dashed border-[#C99A2E]/45 hover:border-[#C99A2E] hover:bg-[#C99A2E]/10 text-xs font-extrabold text-[#C99A2E] inline-flex items-center gap-1.5 shrink-0 cursor-pointer transition"
             >
-              <ArrowRight className="w-3.5 h-3.5" />
-              <span>العودة للاستوديو العربي (Track A)</span>
+              <span>+ قناة جديدة</span>
             </button>
           </div>
         </div>
       </header>
 
-      <main className="max-w-6xl mx-auto px-4 pt-5 space-y-6">
-        {/* Environment Readiness Pills + Sub-Tabs */}
-        <section className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <span
-              className={`px-3 py-1 rounded-full border text-xs font-bold inline-flex items-center gap-1.5 ${
-                stateData.admin_pin_ready
-                  ? "bg-emerald-950/50 border-emerald-500/40 text-emerald-300"
-                  : "bg-[#B91C1C]/20 border-[#B91C1C] text-red-200"
-              }`}
-            >
-              {stateData.admin_pin_ready ? (
-                <CheckCircle2 className="w-3.5 h-3.5" />
-              ) : (
-                <ShieldAlert className="w-3.5 h-3.5" />
-              )}
-              <span>
-                {stateData.admin_pin_ready ? "رمز الحماية مهيأ" : "TRACK_B_ADMIN_PIN غير مهيأ"}
-              </span>
-            </span>
-
-            <span
-              className={`px-3 py-1 rounded-full border text-xs font-bold inline-flex items-center gap-1.5 ${
-                stateData.github_ready
-                  ? "bg-emerald-950/50 border-emerald-500/40 text-emerald-300"
-                  : "bg-[#B91C1C]/20 border-[#B91C1C] text-red-200"
-              }`}
-            >
-              {stateData.github_ready ? (
-                <CheckCircle2 className="w-3.5 h-3.5" />
-              ) : (
-                <AlertTriangle className="w-3.5 h-3.5" />
-              )}
-              <span>
-                {stateData.github_ready ? "GitHub Actions جاهز" : "GITHUB_TOKEN غير مهيأ"}
-              </span>
-            </span>
-
-            <span
-              className={`px-3 py-1 rounded-full border text-xs font-bold inline-flex items-center gap-1.5 ${
-                stateData.vault_configured
-                  ? "bg-emerald-950/50 border-emerald-500/40 text-emerald-300"
-                  : "bg-[#141311] border-white/15 text-[#A3A3A3]"
-              }`}
-            >
-              <KeyRound className="w-3.5 h-3.5" />
-              <span>
-                {stateData.vault_configured
-                  ? "خزنة المفاتيح البديلة مفعّلة"
-                  : "الخزنة البديلة فارغة/متوقفة"}
-              </span>
-            </span>
-          </div>
-
-          {/* Sub-Tabs */}
-          <div className="inline-flex p-1 rounded-xl bg-[#141311] border border-white/10 self-start">
-            <button
-              type="button"
-              onClick={() => setSubTab("studio")}
-              className={`h-9 px-4 rounded-lg text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition ${
-                subTab === "studio"
-                  ? "bg-[#C99A2E] text-[#0A0A0A]"
-                  : "text-[#F3EFE6]/80 hover:text-[#F3EFE6]"
-              }`}
-            >
-              <Film className="w-3.5 h-3.5" />
-              <span>الاستوديو والحلقات</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setSubTab("vault")}
-              className={`h-9 px-4 rounded-lg text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition ${
-                subTab === "vault"
-                  ? "bg-[#C99A2E] text-[#0A0A0A]"
-                  : "text-[#F3EFE6]/80 hover:text-[#F3EFE6]"
-              }`}
-            >
-              <KeyRound className="w-3.5 h-3.5" />
-              <span>خزنة المفاتيح البديلة</span>
-            </button>
-          </div>
-        </section>
-
+      <main className="max-w-6xl mx-auto px-4 pt-6 space-y-6">
         {fetchError ? (
           <div className="p-3.5 rounded-xl bg-[#B91C1C]/20 border border-[#B91C1C] text-xs text-red-100 flex items-center justify-between gap-2">
             <span>{fetchError}</span>
             <button
               type="button"
-              onClick={() => void loadState(false)}
+              onClick={() => void refreshAll(false)}
               className="text-[#C99A2E] font-bold cursor-pointer"
             >
               إعادة المحاولة
@@ -425,336 +705,175 @@ export const TrackBStudioPage: React.FC<TrackBStudioPageProps> = ({
           </div>
         ) : null}
 
-        {subTab === "vault" ? (
-          <TrackBVaultPanel
-            passphrase={passphrase}
-            unlocked={unlocked}
-            adminPinReady={stateData.admin_pin_ready}
-            vaultConfigured={stateData.vault_configured}
-            unlockBusy={unlockBusy}
-            authError={authError}
-            lockoutRemainingSec={lockoutRemainingSec}
-            onUnlock={handleUnlock}
-            onLockSession={handleLockSession}
-            onAuthError={handleAuthError}
-            onVaultChanged={() => void loadState(true)}
-          />
-        ) : (
-          <div className="space-y-6">
-            {/* Passphrase Session Unlock / Lock Bar */}
-            <div ref={unlockSectionRef}>
-              <TrackBPassphrasePanel
-                unlocked={unlocked}
-                adminPinReady={stateData.admin_pin_ready}
-                unlockBusy={unlockBusy}
-                authError={authError}
-                lockoutRemainingSec={lockoutRemainingSec}
-                onUnlock={handleUnlock}
-                onLockSession={handleLockSession}
-                compact
-              />
-            </div>
-
-            {/* Dispatch Success Notice */}
-            {dispatchSuccess ? (
-              <div className="p-3.5 rounded-xl bg-emerald-950/60 border border-emerald-500/45 text-sm text-emerald-100 flex items-center justify-between gap-3">
-                <span className="flex items-center gap-2">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                  <span>{dispatchSuccess}</span>
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setDispatchSuccess(null)}
-                  className="text-xs text-[#C99A2E] font-bold cursor-pointer shrink-0"
-                >
-                  إخفاء
-                </button>
-              </div>
-            ) : null}
-
-            {/* Dedicated Dispatch Failure Box (explicitly separated from pipeline render errors) */}
-            {dispatchFailure ? (
-              <div className="p-4 rounded-xl bg-amber-950/40 border border-amber-500/70 text-xs text-amber-100 space-y-1.5">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 font-extrabold text-sm">
-                    <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0" />
-                    <span>
-                      فشل إرسال أمر الإنتاج إلى GitHub Actions ({dispatchFailure.dispatchStatus})
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setDispatchFailure(null)}
-                    className="text-[#C99A2E] font-bold cursor-pointer"
-                  >
-                    إخفاء
-                  </button>
-                </div>
-                <p className="text-amber-100/90 leading-relaxed">{dispatchFailure.detail}</p>
-              </div>
-            ) : null}
-
-            {/* Track-B Production Form */}
-            <form
-              onSubmit={(e) => void handleProduceSubmit(e)}
-              className="rounded-2xl bg-[#141311] border border-[#C99A2E]/35 p-5 sm:p-6 space-y-5 shadow-2xl"
+        {dispatchSuccess ? (
+          <div className="p-3.5 rounded-xl bg-emerald-950/60 border border-emerald-500/45 text-sm text-emerald-100 flex items-center justify-between gap-3">
+            <span className="flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+              <span>{dispatchSuccess}</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => setDispatchSuccess(null)}
+              className="text-xs text-[#C99A2E] font-bold cursor-pointer shrink-0"
             >
-              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-4">
-                <div className="space-y-1">
-                  <div className="inline-flex items-center gap-1.5 text-xs font-bold text-[#C99A2E]">
-                    <Sparkles className="w-3.5 h-3.5" />
-                    <span>إطلاق حلقة جديدة عبر GitHub Actions</span>
-                  </div>
-                  <h2 className="font-display text-xl sm:text-2xl font-bold text-[#F3EFE6]">
-                    نموذج إنتاج وثائقي إنجليزي 16:9
-                  </h2>
-                </div>
-
-                {/* Quick Presets */}
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    onClick={applyMvpPreset}
-                    className={`h-10 px-3.5 rounded-xl border text-xs font-bold flex items-center gap-1.5 cursor-pointer transition ${
-                      targetDurationSec === 105 && voiceEngine === "ab_compare"
-                        ? "bg-[#C99A2E]/20 border-[#C99A2E] text-[#C99A2E]"
-                        : "bg-[#0A0A0A] border-white/15 text-[#F3EFE6]/85 hover:border-[#C99A2E]/50"
-                    }`}
-                  >
-                    <Wand2 className="w-3.5 h-3.5" />
-                    <span>اختبار MVP (90–120 ثانية)</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={applyFullDocPreset}
-                    className={`h-10 px-3.5 rounded-xl border text-xs font-bold flex items-center gap-1.5 cursor-pointer transition ${
-                      targetDurationSec === 600 && voiceEngine === "kokoro"
-                        ? "bg-[#C99A2E]/20 border-[#C99A2E] text-[#C99A2E]"
-                        : "bg-[#0A0A0A] border-white/15 text-[#F3EFE6]/85 hover:border-[#C99A2E]/50"
-                    }`}
-                  >
-                    <Clock className="w-3.5 h-3.5" />
-                    <span>وثائقي كامل (10 دقائق)</span>
-                  </button>
-                </div>
-              </div>
-
-              {/* Topic & Auto-Slugified Kebab-Case Slug */}
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-                <div className="lg:col-span-7 space-y-1.5">
-                  <label className="block text-xs font-bold text-[#F3EFE6]">
-                    موضوع الوثائقي بالإنجليزية (<span dir="ltr">topic</span>)
-                  </label>
-                  <textarea
-                    rows={3}
-                    dir="ltr"
-                    value={topic}
-                    onChange={(e) => handleTopicChange(e.target.value)}
-                    placeholder="e.g. Why Modern Stoicism Backfires Under High-Pressure Burnout"
-                    className={`w-full p-3.5 rounded-xl bg-[#0A0A0A] border text-sm text-[#F3EFE6] text-left placeholder:text-[#A3A3A3]/45 outline-none resize-y ${
-                      topic.length > 0 && !topicValid
-                        ? "border-[#B91C1C]"
-                        : "border-white/15 focus:border-[#C99A2E]"
-                    }`}
-                  />
-                  <div className="flex items-center justify-between text-[11px] text-[#A3A3A3]">
-                    <span>اكتب الفكرة أو العنوان التحليلي باللغة الإنجليزية (5–240 حرفاً).</span>
-                    <span dir="ltr" className="font-mono">
-                      {trimmedTopic.length}/240
-                    </span>
-                  </div>
-                </div>
-
-                <div className="lg:col-span-5 space-y-1.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <label className="block text-xs font-bold text-[#F3EFE6]">
-                      معرّف الحلقة (<span dir="ltr">episode_slug</span>)
-                    </label>
-                    <button
-                      type="button"
-                      onClick={handleAutoRegenerateSlug}
-                      className="text-[11px] font-bold text-[#C99A2E] hover:underline cursor-pointer"
-                    >
-                      توليد تلقائي من الموضوع
-                    </button>
-                  </div>
-                  <input
-                    type="text"
-                    dir="ltr"
-                    value={episodeSlug}
-                    onChange={(e) => handleSlugChange(e.target.value)}
-                    placeholder="why-modern-stoicism-backfires"
-                    className={`w-full h-11 px-3.5 rounded-xl bg-[#0A0A0A] border font-mono text-sm text-[#F3EFE6] text-left outline-none ${
-                      episodeSlug.length > 0 && !slugValid
-                        ? "border-[#B91C1C]"
-                        : "border-white/15 focus:border-[#C99A2E]"
-                    }`}
-                  />
-                  <p
-                    className={`text-[11px] ${
-                      episodeSlug.length > 0 && !slugValid
-                        ? "text-red-300 font-semibold"
-                        : "text-[#A3A3A3]"
-                    }`}
-                  >
-                    {episodeSlug.length > 0 && !slugValid
-                      ? "غير صالح: يجب أن يطابق ^[a-z0-9]+(?:-[a-z0-9]+)*$ بطول 2–80 حرفاً."
-                      : "kebab-case إنجليزي فريد — يُستخدم أيضاً لاسم ملف MP4 ووسم Release."}
-                  </p>
-                </div>
-              </div>
-
-              {/* Controls Grid */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                <div className="space-y-1.5">
-                  <label className="block text-xs font-bold text-[#F3EFE6]">
-                    المدة المستهدفة (60–900 ثانية)
-                  </label>
-                  <input
-                    type="number"
-                    dir="ltr"
-                    min={60}
-                    max={900}
-                    step={5}
-                    value={targetDurationSec}
-                    onChange={(e) => setTargetDurationSec(Number(e.target.value))}
-                    className={`w-full h-11 px-3.5 rounded-xl bg-[#0A0A0A] border font-mono text-sm text-[#F3EFE6] outline-none ${
-                      !durationValid
-                        ? "border-[#B91C1C]"
-                        : "border-white/15 focus:border-[#C99A2E]"
-                    }`}
-                  />
-                  <p className="text-[11px] text-[#A3A3A3]">
-                    {durationValid
-                      ? `${Math.floor(targetDurationSec / 60)} د ${targetDurationSec % 60} ث`
-                      : "يجب أن تكون المدة عدداً صحيحاً بين 60 و900."}
-                  </p>
-                </div>
-
-                <div className="space-y-1.5">
-                  <label className="block text-xs font-bold text-[#F3EFE6] flex items-center gap-1.5">
-                    <Mic className="w-3.5 h-3.5 text-[#C99A2E]" />
-                    <span>محرك الصوت (Voice Engine)</span>
-                  </label>
-                  <select
-                    dir="ltr"
-                    value={voiceEngine}
-                    onChange={(e) => setVoiceEngine(e.target.value as TrackBVoiceEngine)}
-                    className="w-full h-11 px-3 rounded-xl bg-[#0A0A0A] border border-white/15 focus:border-[#C99A2E] text-sm text-[#F3EFE6] outline-none"
-                  >
-                    <option value="ab_compare">ab_compare (Kokoro + Edge Andrew)</option>
-                    <option value="kokoro">kokoro (Kokoro-82M Default)</option>
-                    <option value="edge_andrew">edge_andrew (Edge Andrew Neural)</option>
-                  </select>
-                  <p className="text-[11px] text-[#A3A3A3]">
-                    وضع <code dir="ltr">ab_compare</code> يرفق ملفّي WAV للمقارنة.
-                  </p>
-                </div>
-
-                <div className="space-y-1.5">
-                  <label className="block text-xs font-bold text-[#F3EFE6] flex items-center gap-1.5">
-                    <Cpu className="w-3.5 h-3.5 text-[#C99A2E]" />
-                    <span>نموذج المزامنة (Whisper)</span>
-                  </label>
-                  <select
-                    dir="ltr"
-                    value={whisperModel}
-                    onChange={(e) => setWhisperModel(e.target.value as TrackBWhisperModel)}
-                    className="w-full h-11 px-3 rounded-xl bg-[#0A0A0A] border border-white/15 focus:border-[#C99A2E] text-sm text-[#F3EFE6] outline-none"
-                  >
-                    <option value="small.en">small.en (أدق مزامنة)</option>
-                    <option value="base.en">base.en (أسرع)</option>
-                  </select>
-                </div>
-
-                <div className="flex items-center">
-                  <label className="w-full p-3 rounded-xl bg-[#0A0A0A] border border-white/15 hover:border-[#C99A2E]/45 flex items-start gap-2.5 cursor-pointer select-none">
-                    <input
-                      type="checkbox"
-                      checked={dryRunOnly}
-                      onChange={(e) => setDryRunOnly(e.target.checked)}
-                      className="w-4 h-4 mt-0.5 accent-[#C99A2E] rounded cursor-pointer shrink-0"
-                    />
-                    <div className="space-y-0.5">
-                      <span className="block text-xs font-bold text-[#F3EFE6]">
-                        تشغيل تجريبي فقط (<span dir="ltr">dry_run_only</span>)
-                      </span>
-                      <span className="block text-[11px] text-[#A3A3A3]">
-                        يتخطى مصفوفة Remotion ويصدر معاينة 640×360 سريعاً.
-                      </span>
-                    </div>
-                  </label>
-                </div>
-              </div>
-
-              {/* Submit Bar */}
-              <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-white/10">
-                <div className="text-xs text-[#A3A3A3]">
-                  {!unlocked ? (
-                    <span className="text-amber-200 font-semibold">
-                      أدخل رمز الحماية في الأعلى لفتح الإرسال إلى GitHub Actions.
-                    </span>
-                  ) : !stateData.github_ready ? (
-                    <span className="text-red-300 font-semibold">
-                      تحذير: GITHUB_TOKEN غير مهيأ على Cloudflare Pages.
-                    </span>
-                  ) : (
-                    <span>جاهز للإرسال إلى workflow <code dir="ltr">track-b-render.yml</code></span>
-                  )}
-                </div>
-
-                {!unlocked ? (
-                  <button
-                    type="button"
-                    onClick={focusUnlockPanel}
-                    className="h-12 px-6 rounded-xl bg-[#0A0A0A] border border-[#C99A2E] text-[#C99A2E] text-sm font-extrabold flex items-center gap-2 cursor-pointer"
-                  >
-                    <KeyRound className="w-4 h-4" />
-                    <span>افتح الجلسة أولاً لإطلاق الإنتاج</span>
-                  </button>
-                ) : (
-                  <button
-                    type="submit"
-                    disabled={submitting || !topicValid || !slugValid || !durationValid}
-                    className="h-12 px-6 rounded-xl bg-gradient-to-l from-[#B91C1C] via-[#C99A2E] to-[#d9aa38] hover:brightness-110 disabled:opacity-50 text-[#0A0A0A] text-sm font-extrabold flex items-center gap-2 shadow-xl cursor-pointer transition"
-                  >
-                    {submitting ? (
-                      <>
-                        <Loader2 className="w-4 h-4 animate-spin" />
-                        <span>جاري إرسال الأمر إلى GitHub...</span>
-                      </>
-                    ) : (
-                      <>
-                        <Play className="w-4 h-4" />
-                        <span>
-                          {dryRunOnly
-                            ? "إطلاق المعاينة السريعة (Dry-Run)"
-                            : "بدء إنتاج الحلقة (16:9 Render)"}
-                        </span>
-                      </>
-                    )}
-                  </button>
-                )}
-              </div>
-            </form>
-
-            {/* Episode List */}
-            <TrackBEpisodeList
-              episodes={stateData.episodes}
-              loading={loadingState}
-              isPolling={hasActiveJobs}
-              passphrase={passphrase}
-              unlocked={unlocked}
-              pendingCleanupSlugs={pendingCleanupSlugs}
-              onRefresh={() => void loadState(false)}
-              onCleanupDispatched={handleCleanupDispatched}
-              onAuthError={handleAuthError}
-              onRequestUnlockFocus={focusUnlockPanel}
-            />
+              إخفاء
+            </button>
           </div>
-        )}
+        ) : null}
+
+        {dispatchFailure ? (
+          <div className="p-4 rounded-xl bg-amber-950/40 border border-amber-500/70 text-xs text-amber-100 space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 font-extrabold text-sm">
+                <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0" />
+                <span>فشل إرسال أمر الإنتاج إلى GitHub Actions</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDispatchFailure(null)}
+                className="text-[#C99A2E] font-bold cursor-pointer"
+              >
+                إخفاء
+              </button>
+            </div>
+            <p className="text-amber-100/90 leading-relaxed">{dispatchFailure.detail}</p>
+          </div>
+        ) : null}
+
+        {/* Active Channel 1-Click Guided Proposal Card */}
+        {!viewingUnassigned ? (
+          loadingState && channels.length === 0 ? (
+            <div className="rounded-2xl bg-[#141311] border border-white/10 py-12 flex items-center justify-center gap-2.5 text-sm text-[#A3A3A3]">
+              <Loader2 className="w-5 h-5 animate-spin text-[#C99A2E]" />
+              <span>جاري تحميل استوديو القنوات...</span>
+            </div>
+          ) : activeChannel ? (
+            <TrackBProposalCard
+              channel={activeChannel}
+              proposal={proposalsByChannelId[activeChannel.id] ?? null}
+              loadingProposal={loadingProposal}
+              proposing={proposing}
+              launching={launching}
+              unlocked={unlocked}
+              githubReady={stateData.github_ready}
+              proposalError={proposalError}
+              onGenerateProposal={(seed) => void handleGenerateProposal(seed)}
+              onLaunchEpisode={handleLaunchEpisode}
+              onOpenChannelSettings={() => setChannelSettingsOpen(true)}
+              onRequestUnlockFocus={focusUnlockBar}
+            />
+          ) : (
+            <div className="rounded-2xl bg-[#141311] border border-dashed border-[#C99A2E]/40 py-12 px-5 text-center space-y-3">
+              <p className="text-base font-bold text-[#F3EFE6]">
+                لا توجد قنوات مضافة بعد
+              </p>
+              <p className="text-xs text-[#A3A3A3]">
+                أنشئ أول قناة إنجليزية ليصبح لديك مساحة عمل مستقلة لاقتراح الأفكار ومتابعة الإنتاج.
+              </p>
+              <button
+                type="button"
+                onClick={() => setNewChannelOpen(true)}
+                className="h-10 px-5 rounded-xl bg-[#C99A2E] text-[#0A0A0A] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                <span>قناة جديدة</span>
+              </button>
+            </div>
+          )
+        ) : null}
+
+        {/* Filtered Episode List */}
+        <TrackBEpisodeList
+          episodes={displayedEpisodes}
+          loading={loadingState}
+          isPolling={hasActiveJobs}
+          passphrase={passphrase}
+          unlocked={unlocked}
+          pendingCleanupSlugs={pendingCleanupSlugs}
+          reviewsByEpisodeId={reviewsByEpisodeId}
+          onRefresh={() => void refreshAll(false)}
+          onCleanupDispatched={handleCleanupDispatched}
+          onAuthError={handleAuthError}
+          onRequestUnlockFocus={focusUnlockBar}
+          onOpenAnalytics={(ep) => setAnalyticsEpisode(ep)}
+        />
       </main>
+
+      {/* Modals & Slide-Over Drawers */}
+      <TrackBNewChannelModal
+        open={newChannelOpen}
+        onClose={() => setNewChannelOpen(false)}
+        onCreated={(created) => {
+          setChannels((prev) => [...prev, created]);
+          setActiveChannelId(created.id);
+          setViewingUnassigned(false);
+        }}
+        passphrase={passphrase}
+        unlocked={unlocked}
+        adminPinReady={stateData.admin_pin_ready}
+        unlockBusy={unlockBusy}
+        authError={authError}
+        lockoutRemainingSec={lockoutRemainingSec}
+        onUnlock={handleUnlock}
+        onLockSession={handleLockSession}
+        onAuthError={handleAuthError}
+      />
+
+      <TrackBChannelSettingsDrawer
+        open={channelSettingsOpen}
+        channel={activeChannel}
+        onClose={() => setChannelSettingsOpen(false)}
+        onUpdated={(updated) => {
+          setChannels((prev) =>
+            prev.map((c) => (c.id === updated.id ? { ...c, ...updated } : c)),
+          );
+        }}
+        passphrase={passphrase}
+        unlocked={unlocked}
+        adminPinReady={stateData.admin_pin_ready}
+        unlockBusy={unlockBusy}
+        authError={authError}
+        lockoutRemainingSec={lockoutRemainingSec}
+        onUnlock={handleUnlock}
+        onLockSession={handleLockSession}
+        onAuthError={handleAuthError}
+      />
+
+      <TrackBVaultDrawer
+        open={vaultDrawerOpen}
+        vaultConfigured={stateData.vault_configured}
+        onClose={() => setVaultDrawerOpen(false)}
+        onVaultChanged={() => void loadState(true)}
+        passphrase={passphrase}
+        unlocked={unlocked}
+        adminPinReady={stateData.admin_pin_ready}
+        unlockBusy={unlockBusy}
+        authError={authError}
+        lockoutRemainingSec={lockoutRemainingSec}
+        onUnlock={handleUnlock}
+        onLockSession={handleLockSession}
+        onAuthError={handleAuthError}
+      />
+
+      <TrackBAnalyticsModal
+        open={Boolean(analyticsEpisode)}
+        episode={analyticsEpisode}
+        fallbackChannelId={activeChannel?.id || null}
+        existingReview={
+          analyticsEpisode ? reviewsByEpisodeId[analyticsEpisode.id] || null : null
+        }
+        passphrase={passphrase}
+        unlocked={unlocked}
+        adminPinReady={stateData.admin_pin_ready}
+        unlockBusy={unlockBusy}
+        authError={authError}
+        lockoutRemainingSec={lockoutRemainingSec}
+        onUnlock={handleUnlock}
+        onLockSession={handleLockSession}
+        onAuthError={handleAuthError}
+        onClose={() => setAnalyticsEpisode(null)}
+        onReviewSaved={handleReviewSaved}
+      />
     </div>
   );
 };

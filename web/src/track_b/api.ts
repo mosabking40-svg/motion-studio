@@ -1,6 +1,12 @@
 export const TRACK_B_EPISODE_SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 export const TRACK_B_VAULT_KEY_NAME_RE = /^[a-z0-9_-]{3,40}$/;
 export const TRACK_B_MIN_PASSPHRASE_LENGTH = 16;
+export const TRACK_B_MAX_ANALYTICS_IMAGE_BYTES = 4 * 1024 * 1024;
+export const TRACK_B_VALID_ANALYTICS_MIMES = [
+  "image/png",
+  "image/jpeg",
+  "image/webp",
+] as const;
 
 export const TRACK_B_ACTIVE_STATUSES = new Set([
   "queued",
@@ -17,6 +23,8 @@ const ALLOWED_DOWNLOAD_PROXY_PREFIXES = [
 export type TrackBVoiceEngine = "kokoro" | "edge_andrew" | "ab_compare";
 export type TrackBWhisperModel = "small.en" | "base.en";
 export type TrackBVaultProvider = "gemini" | "groq";
+export type TrackBAnalyticsMimeType = (typeof TRACK_B_VALID_ANALYTICS_MIMES)[number];
+export type TrackBRuleCategory = "hook" | "pacing" | "visuals" | "packaging";
 
 export type TrackBEpisodeStatus =
   | "queued"
@@ -86,12 +94,15 @@ export interface TrackBEpisode {
   voice_engine: TrackBVoiceEngine | string;
   whisper_model: TrackBWhisperModel | string;
   dry_run_only: boolean;
+  channel_id?: string | null;
+  proposal_id?: string | null;
   status: TrackBEpisodeStatus;
   stage: string | null;
   total_frames: number | null;
   chapter_count: number | null;
   video_url: string | null;
   release_url: string | null;
+  release_video_url?: string | null;
   release_tag: string | null;
   storage_cleaned_at: string | null;
   packaging_kit: TrackBPackagingKit | null;
@@ -106,6 +117,204 @@ export interface TrackBEpisode {
   updated_at: string;
 }
 
+export interface TrackBChannelPalette {
+  bg?: string;
+  surface?: string;
+  primary?: string;
+  accent?: string;
+  text?: string;
+}
+
+export interface TrackBLearnedRuleObject {
+  rule_en?: string;
+  rule?: string;
+  text?: string;
+  description?: string;
+  summary?: string;
+  title_ar?: string;
+  category?: TrackBRuleCategory | string;
+  source_episode_id?: string;
+  approved_at?: string;
+  status?: string;
+  approved?: boolean;
+}
+
+export type TrackBLearnedRuleEntry = string | TrackBLearnedRuleObject;
+
+export interface NormalizedLearnedRule {
+  index: number;
+  titleAr: string;
+  ruleEn: string;
+  category: TrackBRuleCategory | null;
+  approvedAt: string | null;
+  raw: TrackBLearnedRuleEntry;
+}
+
+export interface TrackBChannelProfile {
+  id: string;
+  slug: string;
+  name: string;
+  niche: string;
+  tone_style: string;
+  pacing_profile: string;
+  color_palette: TrackBChannelPalette | null;
+  default_voice_engine: TrackBVoiceEngine | string;
+  default_target_duration_sec: number;
+  learned_rules: TrackBLearnedRuleEntry[];
+  is_active: boolean;
+  episode_count?: number;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface TrackBChannelsResponse {
+  ok: boolean;
+  channels?: TrackBChannelProfile[];
+  error?: string;
+}
+
+export interface TrackBChannelMutationResponse {
+  ok: boolean;
+  channel?: TrackBChannelProfile;
+  error?: string;
+}
+
+export interface TrackBCreateChannelPayload {
+  slug: string;
+  name: string;
+  niche: string;
+  tone_style: string;
+  pacing_profile?: string;
+  color_palette?: TrackBChannelPalette;
+  default_voice_engine?: TrackBVoiceEngine;
+  default_target_duration_sec?: number;
+}
+
+export interface TrackBPatchChannelPayload {
+  id: string;
+  name?: string;
+  niche?: string;
+  tone_style?: string;
+  pacing_profile?: string;
+  color_palette?: TrackBChannelPalette;
+  default_voice_engine?: TrackBVoiceEngine;
+  default_target_duration_sec?: number;
+  learned_rules?: TrackBLearnedRuleEntry[];
+  is_active?: boolean;
+}
+
+export interface TrackBProposalChapter {
+  chapter_index: number;
+  title: string;
+  beat_summary: string;
+  key_visual: string;
+}
+
+export interface TrackBCriticSummary {
+  hook_retention_critic?: string;
+  pacing_clarity_critic?: string;
+  ctr_packaging_critic?: string;
+  overall_score?: number;
+}
+
+export interface TrackBProposal {
+  id: string;
+  channel_id: string;
+  topic: string;
+  episode_slug: string;
+  hook_preview: string;
+  outline_chapters: TrackBProposalChapter[];
+  critic_summary: TrackBCriticSummary;
+  status: "pending_approval" | "approved" | "rejected" | "launched" | string;
+  created_at: string;
+}
+
+export interface TrackBProposalsResponse {
+  ok: boolean;
+  proposals?: TrackBProposal[];
+  error?: string;
+}
+
+export interface TrackBProposePayload {
+  channel_id: string;
+  optional_seed?: string;
+}
+
+export interface TrackBProposeResponse {
+  ok: boolean;
+  proposal?: TrackBProposal;
+  model_used?: string;
+  channel?: {
+    id: string;
+    slug: string;
+    name: string;
+  };
+  error?: string;
+}
+
+export interface TrackBAnalyticsMetrics {
+  ctr_percent: number | null;
+  avg_retention_percent: number | null;
+  avg_view_duration: string | null;
+  spike_moments?: string[];
+  drop_off_moments?: string[];
+}
+
+export interface TrackBProposedRule {
+  id: string;
+  title_ar: string;
+  rule_en: string;
+  category: TrackBRuleCategory;
+  confidence: "high" | "medium";
+}
+
+export interface TrackBAnalyticsReview {
+  id: string;
+  episode_id: string;
+  channel_id: string | null;
+  extracted_metrics: TrackBAnalyticsMetrics;
+  summary_ar: string;
+  proposed_rules: TrackBProposedRule[];
+  approved_rule_ids: string[];
+  status: "pending_review" | "approved" | "rejected" | string;
+  created_at: string;
+  reviewed_at: string | null;
+}
+
+export interface TrackBAnalyticsListResponse {
+  ok: boolean;
+  reviews?: TrackBAnalyticsReview[];
+  error?: string;
+}
+
+export interface TrackBAnalyzeScreenshotPayload {
+  episode_id: string;
+  channel_id?: string | null;
+  image_base64: string;
+  mime_type: TrackBAnalyticsMimeType;
+}
+
+export interface TrackBAnalyzeScreenshotResponse {
+  ok: boolean;
+  review?: TrackBAnalyticsReview;
+  model_used?: string;
+  error?: string;
+}
+
+export interface TrackBReviewDecisionPayload {
+  review_id: string;
+  decision: "approve" | "reject";
+  selected_rule_ids?: string[];
+}
+
+export interface TrackBReviewDecisionResponse {
+  ok: boolean;
+  review?: TrackBAnalyticsReview;
+  learned_rules_count?: number;
+  channel_id?: string | null;
+  error?: string;
+}
+
 export interface TrackBActionsStateResponse {
   ok: boolean;
   error?: string;
@@ -116,12 +325,15 @@ export interface TrackBActionsStateResponse {
 }
 
 export interface TrackBProducePayload {
-  topic: string;
-  episode_slug: string;
-  target_duration_sec: number;
-  voice_engine: TrackBVoiceEngine;
-  whisper_model: TrackBWhisperModel;
-  dry_run_only: boolean;
+  topic?: string;
+  episode_slug?: string;
+  target_duration_sec?: number;
+  voice_engine?: TrackBVoiceEngine | string;
+  whisper_model?: TrackBWhisperModel;
+  dry_run_only?: boolean;
+  channel_id?: string | null;
+  proposal_id?: string | null;
+  channel_slug?: string | null;
 }
 
 export interface TrackBProduceResponse {
@@ -129,6 +341,8 @@ export interface TrackBProduceResponse {
   episode?: TrackBEpisode | null;
   dispatch_status?: "dispatched" | "dispatch_failed" | "not_dispatched";
   workflow?: string;
+  channel_slug?: string | null;
+  proposal_status?: string | null;
   error?: string;
   retryAfterSec?: number;
   attemptsRemaining?: number;
@@ -292,6 +506,82 @@ export function formatLockoutDurationAr(totalSec: number): string {
   return `${mins} دقيقة و${secs} ثانية`;
 }
 
+export function formatDurationShortAr(totalSec: number): string {
+  if (!Number.isFinite(totalSec) || totalSec <= 0) return "—";
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  if (mins <= 0) return `${secs} ثانية`;
+  if (secs === 0) return mins === 1 ? "دقيقة واحدة" : mins === 2 ? "دقيقتان" : mins <= 10 ? `${mins} دقائق` : `${mins} دقيقة`;
+  return `${mins} د ${secs} ث`;
+}
+
+export function formatVoiceLabelAr(voice: string): string {
+  if (voice === "kokoro") return "Kokoro-82M";
+  if (voice === "edge_andrew") return "Edge Andrew";
+  if (voice === "ab_compare") return "مقارنة A/B";
+  return voice || "Kokoro-82M";
+}
+
+export function getActiveLearnedRulesList(
+  rawRules: unknown,
+): NormalizedLearnedRule[] {
+  if (!Array.isArray(rawRules)) return [];
+  const validCategories = new Set(["hook", "pacing", "visuals", "packaging"]);
+  const out: NormalizedLearnedRule[] = [];
+  const seen = new Set<string>();
+
+  rawRules.forEach((item, index) => {
+    let ruleEn = "";
+    let titleAr = "";
+    let category: TrackBRuleCategory | null = null;
+    let approvedAt: string | null = null;
+
+    if (typeof item === "string") {
+      ruleEn = item.replace(/\s+/g, " ").trim();
+      titleAr = ruleEn;
+    } else if (item && typeof item === "object" && !Array.isArray(item)) {
+      const rec = item as TrackBLearnedRuleObject;
+      const status = String(rec.status || "").trim().toLowerCase();
+      if (
+        rec.approved === false ||
+        status === "rejected" ||
+        status === "pending" ||
+        status === "archived" ||
+        status === "disabled"
+      ) {
+        return;
+      }
+      ruleEn = String(
+        rec.rule_en || rec.rule || rec.text || rec.description || rec.summary || "",
+      )
+        .replace(/\s+/g, " ")
+        .trim();
+      titleAr = String(rec.title_ar || "").replace(/\s+/g, " ").trim() || ruleEn;
+      const rawCat = String(rec.category || "").trim().toLowerCase();
+      if (validCategories.has(rawCat)) {
+        category = rawCat as TrackBRuleCategory;
+      }
+      if (typeof rec.approved_at === "string" && rec.approved_at.trim()) {
+        approvedAt = rec.approved_at.trim();
+      }
+    }
+
+    if (ruleEn && !seen.has(ruleEn.toLowerCase())) {
+      seen.add(ruleEn.toLowerCase());
+      out.push({
+        index,
+        titleAr,
+        ruleEn,
+        category,
+        approvedAt,
+        raw: item as TrackBLearnedRuleEntry,
+      });
+    }
+  });
+
+  return out;
+}
+
 export function formatTrackBErrorAr(
   err: unknown,
   fallback = "حدث خطأ غير متوقع في Track-B.",
@@ -300,21 +590,38 @@ export function formatTrackBErrorAr(
     if (err.status === 503) {
       const mentionsPin = /TRACK_B_ADMIN_PIN/i.test(err.message);
       const mentionsGh = /GITHUB_TOKEN|GH_TOKEN/i.test(err.message);
+      const mentionsGemini = /Gemini API credentials/i.test(err.message);
       return {
         status: 503,
         title: mentionsPin
           ? "خدمة الحماية غير مهيأة (HTTP 503)"
           : mentionsGh
             ? "إعدادات GitHub Actions غير مكتملة (HTTP 503)"
-            : "الخدمة غير مهيأة على Cloudflare Pages (HTTP 503)",
+            : mentionsGemini
+              ? "مفاتيح Gemini API غير مضبوطة (HTTP 503)"
+              : "الخدمة غير مهيأة على Cloudflare Pages (HTTP 503)",
         detail: mentionsPin
           ? "متغير البيئة TRACK_B_ADMIN_PIN غير مضبوط على Cloudflare Pages أو أقصر من 16 حرفاً."
           : mentionsGh
             ? "متغير البيئة GITHUB_TOKEN غير مضبوط على Cloudflare Pages لتشغيل Workflows."
-            : err.message || fallback,
+            : mentionsGemini
+              ? "أضف مفتاح Gemini صالحاً في إعدادات الخادم أو في خزنة المفاتيح البديلة."
+              : err.message || fallback,
         isAuthError: false,
         isLockout: false,
         isConfigError: true,
+        dispatchStatus: err.dispatchStatus,
+      };
+    }
+
+    if (err.status === 413) {
+      return {
+        status: 413,
+        title: "حجم الصورة كبير جداً (HTTP 413)",
+        detail: "يجب ألا يتجاوز حجم لقطة الشاشة 4 ميجابايت.",
+        isAuthError: false,
+        isLockout: false,
+        isConfigError: false,
         dispatchStatus: err.dispatchStatus,
       };
     }
@@ -396,13 +703,14 @@ async function parseJsonSafe<T>(res: Response): Promise<T | null> {
   }
 }
 
-async function postTrackBJson<TResponse>(
+async function sendTrackBJson<TResponse>(
+  method: "POST" | "PATCH",
   endpoint: string,
   passphrase: string,
   payload: Record<string, unknown>,
 ): Promise<TResponse> {
   const res = await fetch(endpoint, {
-    method: "POST",
+    method,
     headers: {
       "Content-Type": "application/json; charset=utf-8",
       "X-Track-B-Passphrase": passphrase,
@@ -427,6 +735,14 @@ async function postTrackBJson<TResponse>(
   }
 
   return data;
+}
+
+async function postTrackBJson<TResponse>(
+  endpoint: string,
+  passphrase: string,
+  payload: Record<string, unknown>,
+): Promise<TResponse> {
+  return sendTrackBJson<TResponse>("POST", endpoint, passphrase, payload);
 }
 
 export async function fetchTrackBState(): Promise<TrackBActionsStateResponse> {
@@ -462,15 +778,20 @@ export async function produceTrackBEpisode(
   passphrase: string,
   payload: TrackBProducePayload,
 ): Promise<TrackBProduceResponse> {
-  return postTrackBJson<TrackBProduceResponse>("/api/track-b/actions", passphrase, {
-    action: "produce",
-    topic: payload.topic,
-    episode_slug: payload.episode_slug,
-    target_duration_sec: payload.target_duration_sec,
-    voice_engine: payload.voice_engine,
-    whisper_model: payload.whisper_model,
-    dry_run_only: payload.dry_run_only,
-  });
+  const body: Record<string, unknown> = { action: "produce" };
+  if (payload.topic !== undefined) body.topic = payload.topic;
+  if (payload.episode_slug !== undefined) body.episode_slug = payload.episode_slug;
+  if (payload.target_duration_sec !== undefined) {
+    body.target_duration_sec = payload.target_duration_sec;
+  }
+  if (payload.voice_engine !== undefined) body.voice_engine = payload.voice_engine;
+  if (payload.whisper_model !== undefined) body.whisper_model = payload.whisper_model;
+  if (payload.dry_run_only !== undefined) body.dry_run_only = payload.dry_run_only;
+  if (payload.channel_id) body.channel_id = payload.channel_id;
+  if (payload.proposal_id) body.proposal_id = payload.proposal_id;
+  if (payload.channel_slug) body.channel_slug = payload.channel_slug;
+
+  return postTrackBJson<TrackBProduceResponse>("/api/track-b/actions", passphrase, body);
 }
 
 export async function cleanupTrackBEpisode(
@@ -483,6 +804,136 @@ export async function cleanupTrackBEpisode(
     ...(payload.episode_id ? { episode_id: payload.episode_id } : {}),
     delete_stage_caches: Boolean(payload.delete_stage_caches),
   });
+}
+
+export async function fetchTrackBChannels(): Promise<TrackBChannelProfile[]> {
+  const res = await fetch("/api/track-b/channels", {
+    method: "GET",
+    headers: { Accept: "application/json" },
+    cache: "no-store",
+  });
+  const data = await parseJsonSafe<TrackBChannelsResponse>(res);
+  if (!data) {
+    throw new TrackBApiError(`HTTP ${res.status}`, { status: res.status });
+  }
+  if (!res.ok || data.ok === false) {
+    throw new TrackBApiError(data.error || `HTTP ${res.status}`, { status: res.status });
+  }
+  return Array.isArray(data.channels) ? data.channels : [];
+}
+
+export async function createTrackBChannel(
+  passphrase: string,
+  payload: TrackBCreateChannelPayload,
+): Promise<TrackBChannelProfile> {
+  const data = await sendTrackBJson<TrackBChannelMutationResponse>(
+    "POST",
+    "/api/track-b/channels",
+    passphrase,
+    { ...payload },
+  );
+  if (!data.channel) {
+    throw new TrackBApiError("Invalid create channel response.", { status: 502 });
+  }
+  return data.channel;
+}
+
+export async function patchTrackBChannel(
+  passphrase: string,
+  payload: TrackBPatchChannelPayload,
+): Promise<TrackBChannelProfile> {
+  const data = await sendTrackBJson<TrackBChannelMutationResponse>(
+    "PATCH",
+    "/api/track-b/channels",
+    passphrase,
+    { ...payload },
+  );
+  if (!data.channel) {
+    throw new TrackBApiError("Invalid update channel response.", { status: 502 });
+  }
+  return data.channel;
+}
+
+export async function fetchTrackBProposals(channelId?: string): Promise<TrackBProposal[]> {
+  const params = new URLSearchParams();
+  if (channelId) params.set("channel_id", channelId);
+  const qs = params.toString();
+  const res = await fetch(`/api/track-b/propose${qs ? `?${qs}` : ""}`, {
+    method: "GET",
+    headers: { Accept: "application/json" },
+    cache: "no-store",
+  });
+  const data = await parseJsonSafe<TrackBProposalsResponse>(res);
+  if (!data) {
+    throw new TrackBApiError(`HTTP ${res.status}`, { status: res.status });
+  }
+  if (!res.ok || data.ok === false) {
+    throw new TrackBApiError(data.error || `HTTP ${res.status}`, { status: res.status });
+  }
+  return Array.isArray(data.proposals) ? data.proposals : [];
+}
+
+export async function proposeTrackBEpisode(
+  passphrase: string,
+  payload: TrackBProposePayload,
+): Promise<TrackBProposeResponse> {
+  return postTrackBJson<TrackBProposeResponse>("/api/track-b/propose", passphrase, {
+    channel_id: payload.channel_id,
+    ...(payload.optional_seed?.trim()
+      ? { optional_seed: payload.optional_seed.trim() }
+      : {}),
+  });
+}
+
+export async function fetchTrackBAnalyticsReviews(params: {
+  episodeId?: string;
+  channelId?: string;
+}): Promise<TrackBAnalyticsReview[]> {
+  const sp = new URLSearchParams();
+  if (params.episodeId) sp.set("episode_id", params.episodeId);
+  if (params.channelId) sp.set("channel_id", params.channelId);
+  const qs = sp.toString();
+  const res = await fetch(`/api/track-b/analytics${qs ? `?${qs}` : ""}`, {
+    method: "GET",
+    headers: { Accept: "application/json" },
+    cache: "no-store",
+  });
+  const data = await parseJsonSafe<TrackBAnalyticsListResponse>(res);
+  if (!data) {
+    throw new TrackBApiError(`HTTP ${res.status}`, { status: res.status });
+  }
+  if (!res.ok || data.ok === false) {
+    throw new TrackBApiError(data.error || `HTTP ${res.status}`, { status: res.status });
+  }
+  return Array.isArray(data.reviews) ? data.reviews : [];
+}
+
+export async function analyzeTrackBScreenshot(
+  passphrase: string,
+  payload: TrackBAnalyzeScreenshotPayload,
+): Promise<TrackBAnalyzeScreenshotResponse> {
+  return postTrackBJson<TrackBAnalyzeScreenshotResponse>("/api/track-b/analytics", passphrase, {
+    episode_id: payload.episode_id,
+    ...(payload.channel_id ? { channel_id: payload.channel_id } : {}),
+    image_base64: payload.image_base64,
+    mime_type: payload.mime_type,
+  });
+}
+
+export async function decideTrackBAnalyticsReview(
+  passphrase: string,
+  payload: TrackBReviewDecisionPayload,
+): Promise<TrackBReviewDecisionResponse> {
+  return sendTrackBJson<TrackBReviewDecisionResponse>(
+    "PATCH",
+    "/api/track-b/analytics",
+    passphrase,
+    {
+      review_id: payload.review_id,
+      decision: payload.decision,
+      ...(payload.selected_rule_ids ? { selected_rule_ids: payload.selected_rule_ids } : {}),
+    },
+  );
 }
 
 export async function listTrackBVaultKeys(passphrase: string): Promise<TrackBVaultKey[]> {
