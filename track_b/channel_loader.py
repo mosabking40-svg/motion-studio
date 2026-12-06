@@ -26,6 +26,10 @@ from track_b.vault_reader import emit_ci_mask, scrub_text
 
 CHANNEL_LOOKUP_TIMEOUT_SEC: float = 15.0
 _HEX_RE = re.compile(r"^#[0-9A-Fa-f]{6}(?:[0-9A-Fa-f]{2})?$")
+_CATEGORY_PREFIX_RE = re.compile(r"^\[([a-z0-9_-]{2,32})\]\s*(.+)$", re.IGNORECASE)
+_PREFERRED_CATEGORY_ORDER: tuple[str, ...] = ("hook", "pacing", "visuals", "packaging")
+_MAX_RULE_GROUP_CACHE_ENTRIES: int = 256
+_CHANNEL_RULE_GROUPS_CACHE: dict[tuple[str, tuple[str, ...]], dict[str, list[str]]] = {}
 
 BUILTIN_CHANNEL_PROFILES: dict[str, dict[str, Any]] = {
     "deep-psychology-en": {
@@ -87,33 +91,83 @@ BUILTIN_CHANNEL_PROFILES: dict[str, dict[str, Any]] = {
 }
 
 
-def extract_approved_learned_rules(raw_rules: Any) -> list[str]:
-    """Filter and normalize approved learned_rules entries from JSONB payloads."""
+def _iter_approved_rule_entries(raw_rules: Any) -> list[tuple[str, str]]:
+    """Extract normalized (category, rule_text) pairs from approved learned_rules entries."""
     if not isinstance(raw_rules, list):
         return []
-    approved_rules: list[str] = []
+    entries: list[tuple[str, str]] = []
     seen: set[str] = set()
     for item in raw_rules:
         text = ""
+        category = ""
         if isinstance(item, str):
             text = " ".join(item.split()).strip()
+            m_cat = _CATEGORY_PREFIX_RE.match(text)
+            if m_cat:
+                category = m_cat.group(1).strip().lower()
+                text = m_cat.group(2).strip()
         elif isinstance(item, dict):
             approved_flag = item.get("approved")
             status = str(item.get("status") or "").strip().lower()
             if approved_flag is False or status in ("rejected", "pending", "archived", "disabled"):
                 continue
             raw_text = (
-                item.get("rule")
+                item.get("rule_en")
+                or item.get("rule")
                 or item.get("text")
                 or item.get("description")
                 or item.get("summary")
                 or ""
             )
             text = " ".join(str(raw_text).split()).strip()
-        if text and text not in seen:
-            seen.add(text)
-            approved_rules.append(text)
-    return approved_rules
+            raw_cat = item.get("category")
+            if isinstance(raw_cat, str):
+                category = raw_cat.strip().lower()
+        dedup_key = text.casefold()
+        if text and dedup_key not in seen:
+            seen.add(dedup_key)
+            entries.append((category or "general", text))
+    return entries
+
+
+def extract_approved_learned_rules(raw_rules: Any) -> list[str]:
+    """Filter and normalize approved learned_rules entries from JSONB payloads."""
+    return [text for _category, text in _iter_approved_rule_entries(raw_rules)]
+
+
+def group_learned_rules_by_category(raw_rules: Any) -> dict[str, list[str]]:
+    """Group approved learned_rules by category in deterministic order."""
+    grouped: dict[str, list[str]] = {}
+    for category, text in _iter_approved_rule_entries(raw_rules):
+        grouped.setdefault(category, []).append(text)
+
+    if not grouped:
+        return {}
+
+    ordered: dict[str, list[str]] = {}
+    for cat in _PREFERRED_CATEGORY_ORDER:
+        if cat in grouped:
+            ordered[cat] = grouped[cat]
+    for cat, rules in grouped.items():
+        if cat not in ordered and cat != "general":
+            ordered[cat] = rules
+    if "general" in grouped:
+        ordered["general"] = grouped["general"]
+    return ordered
+
+
+def _remember_channel_rule_groups(
+    slug: str,
+    rules: list[str],
+    grouped: dict[str, list[str]],
+) -> None:
+    if not any(cat != "general" for cat in grouped):
+        return
+    key = (slug, tuple(rules))
+    if key not in _CHANNEL_RULE_GROUPS_CACHE and len(_CHANNEL_RULE_GROUPS_CACHE) >= _MAX_RULE_GROUP_CACHE_ENTRIES:
+        oldest_key = next(iter(_CHANNEL_RULE_GROUPS_CACHE))
+        _CHANNEL_RULE_GROUPS_CACHE.pop(oldest_key, None)
+    _CHANNEL_RULE_GROUPS_CACHE[key] = grouped
 
 
 def normalize_color_palette(raw_palette: Any) -> ChannelColorPalette:
@@ -183,7 +237,11 @@ def _emit_warning(msg: str, secrets: tuple[str, ...], stream: TextIO | None) -> 
 
 def _row_to_channel_config(row: dict[str, Any]) -> ChannelProfileConfig:
     palette = normalize_color_palette(row.get("color_palette"))
-    rules = extract_approved_learned_rules(row.get("learned_rules"))
+    raw_rules = row.get("learned_rules")
+    rules = extract_approved_learned_rules(raw_rules)
+    grouped = group_learned_rules_by_category(raw_rules)
+    slug_clean = str(row["slug"]).strip()
+    _remember_channel_rule_groups(slug_clean, rules, grouped)
     voice_raw = str(row.get("default_voice_engine") or "kokoro").strip()
     voice_lit = voice_raw if voice_raw in ("kokoro", "edge_andrew", "ab_compare") else "kokoro"
     raw_dur = row.get("default_target_duration_sec")
@@ -196,7 +254,7 @@ def _row_to_channel_config(row: dict[str, Any]) -> ChannelProfileConfig:
     raw_id = row.get("id")
     return ChannelProfileConfig(
         id=str(raw_id).strip() if raw_id else None,
-        slug=str(row["slug"]).strip(),
+        slug=slug_clean,
         name=str(row["name"]).strip(),
         niche=str(row["niche"]).strip(),
         tone_style=str(row["tone_style"]).strip(),
@@ -342,6 +400,15 @@ def resolve_channel_profile(
     return None
 
 
+def _resolve_grouped_rules_for_profile(profile: ChannelProfileConfig) -> dict[str, list[str]]:
+    if not profile.learned_rules:
+        return {}
+    cached = _CHANNEL_RULE_GROUPS_CACHE.get((profile.slug, tuple(profile.learned_rules)))
+    if cached:
+        return cached
+    return group_learned_rules_by_category(profile.learned_rules)
+
+
 def format_channel_prompt_block(config: TrackBJobConfig) -> str:
     """Build deterministic channel directive block for LLM script & visual prompts."""
     profile = config.channel_profile
@@ -354,11 +421,20 @@ def format_channel_prompt_block(config: TrackBJobConfig) -> str:
             f"- Channel slug: {config.channel_slug}\n"
         )
 
-    rules_lines = (
-        "\n".join(f"  * {rule}" for rule in profile.learned_rules)
-        if profile.learned_rules
-        else "  * (none)"
-    )
+    grouped = _resolve_grouped_rules_for_profile(profile)
+    has_categories = any(cat != "general" for cat in grouped)
+    if not profile.learned_rules:
+        rules_lines = "  * (none)"
+    elif has_categories:
+        grouped_lines: list[str] = []
+        for category, cat_rules in grouped.items():
+            grouped_lines.append(f"  [{category}]")
+            for rule in cat_rules:
+                grouped_lines.append(f"    * {rule}")
+        rules_lines = "\n".join(grouped_lines)
+    else:
+        rules_lines = "\n".join(f"  * {rule}" for rule in profile.learned_rules)
+
     palette = profile.color_palette
     return (
         f"\nChannel Profile Context (MANDATORY alignment):\n"
@@ -375,7 +451,11 @@ def format_channel_prompt_block(config: TrackBJobConfig) -> str:
 def channel_cache_signature(config: TrackBJobConfig) -> dict[str, Any] | None:
     """Return deterministic hashable channel context for cache keys when channel is active."""
     if config.channel_profile is not None:
-        return config.channel_profile.model_dump(mode="json")
+        dumped = config.channel_profile.model_dump(mode="json")
+        grouped = _resolve_grouped_rules_for_profile(config.channel_profile)
+        if any(cat != "general" for cat in grouped):
+            dumped["learned_rule_groups"] = grouped
+        return dumped
     if config.channel_slug:
         return {"slug": config.channel_slug}
     return None
@@ -387,6 +467,7 @@ __all__ = [
     "channel_cache_signature",
     "extract_approved_learned_rules",
     "format_channel_prompt_block",
+    "group_learned_rules_by_category",
     "load_channel_profile_from_supabase",
     "normalize_color_palette",
     "resolve_channel_profile",

@@ -102,7 +102,7 @@ function extractApprovedRules(rawRules: unknown): string[] {
         continue;
       }
       text = cleanSingleLine(
-        rec.rule || rec.text || rec.description || rec.summary || "",
+        rec.rule_en || rec.rule || rec.text || rec.description || rec.summary || "",
         280,
       );
     }

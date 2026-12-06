@@ -14,6 +14,12 @@ import { handleVaultRequest } from "../functions/api/track-b/vault.js";
 import { handleActionsRequest } from "../functions/api/track-b/actions.js";
 import { handleChannelsRequest } from "../functions/api/track-b/channels.ts";
 import { GEMINI_MODEL_WATERFALL, handleProposeRequest } from "../functions/api/track-b/propose.ts";
+import {
+  GEMINI_MODEL_WATERFALL as ANALYTICS_GEMINI_WATERFALL,
+  MAX_CHANNEL_LEARNED_RULES,
+  MAX_IMAGE_BYTES,
+  handleAnalyticsRequest,
+} from "../functions/api/track-b/analytics.ts";
 import { handleDownloadRequest } from "../functions/api/download.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -38,6 +44,7 @@ function createMockBackend({
   const episodes = [];
   const channels = [];
   const proposals = [];
+  const analyticsReviews = [];
   const githubCalls = [];
   const geminiCalls = [];
   let seqId = 1;
@@ -195,9 +202,14 @@ function createMockBackend({
 
       if (table === "track_b_episodes") {
         if (method === "GET") {
+          let rows = [...episodes];
+          const idParam = url.searchParams.get("id") || "";
+          if (idParam.startsWith("eq.")) {
+            rows = rows.filter((r) => r.id === idParam.slice(3));
+          }
           const limit = Number(url.searchParams.get("limit") || "30");
-          const ordered = [...episodes]
-            .sort((a, b) => b.created_at.localeCompare(a.created_at))
+          const ordered = rows
+            .sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")))
             .slice(0, limit);
           return jsonRes(ordered.map((r) => structuredClone(r)), 200);
         }
@@ -314,6 +326,47 @@ function createMockBackend({
           return jsonRes([structuredClone(proposals[idx])], 200);
         }
       }
+
+      if (table === "track_b_analytics_reviews") {
+        if (method === "GET") {
+          let rows = [...analyticsReviews];
+          const idParam = url.searchParams.get("id") || "";
+          if (idParam.startsWith("eq.")) {
+            rows = rows.filter((r) => r.id === idParam.slice(3));
+          }
+          const epParam = url.searchParams.get("episode_id") || "";
+          if (epParam.startsWith("eq.")) {
+            rows = rows.filter((r) => r.episode_id === epParam.slice(3));
+          }
+          const chParam = url.searchParams.get("channel_id") || "";
+          if (chParam.startsWith("eq.")) {
+            rows = rows.filter((r) => r.channel_id === chParam.slice(3));
+          }
+          rows.sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")));
+          const limit = Number(url.searchParams.get("limit") || "50");
+          return jsonRes(rows.slice(0, limit).map((r) => structuredClone(r)), 200);
+        }
+
+        if (method === "POST") {
+          const saved = {
+            id: makeUuid(),
+            created_at: new Date().toISOString(),
+            reviewed_at: null,
+            ...parsedBody,
+          };
+          analyticsReviews.push(saved);
+          return jsonRes([structuredClone(saved)], 201);
+        }
+
+        if (method === "PATCH") {
+          const idParam = url.searchParams.get("id") || "";
+          const targetId = idParam.startsWith("eq.") ? idParam.slice(3) : "";
+          const idx = analyticsReviews.findIndex((r) => r.id === targetId);
+          if (idx < 0) return jsonRes([], 200);
+          analyticsReviews[idx] = { ...analyticsReviews[idx], ...parsedBody };
+          return jsonRes([structuredClone(analyticsReviews[idx])], 200);
+        }
+      }
     }
 
     throw new Error(`Unexpected fetch URL in offline test: ${method} ${rawUrl}`);
@@ -326,6 +379,7 @@ function createMockBackend({
     episodes,
     channels,
     proposals,
+    analyticsReviews,
     githubCalls,
     geminiCalls,
   };
@@ -972,7 +1026,7 @@ test("workers_bundle_hygiene_zero_node_imports", async () => {
 
   // (b) _auth.js removed from web/functions/ and moved to web/_shared/track-b-auth.js
   const trackBEntries = (await readdir(trackBFunctionsDir)).sort();
-  assert.deepEqual(trackBEntries, ["actions.js", "channels.ts", "propose.ts", "vault.js"]);
+  assert.deepEqual(trackBEntries, ["actions.js", "analytics.ts", "channels.ts", "propose.ts", "vault.js"]);
   assert.ok(
     sharedFiles.some((f) => path.basename(f) === "track-b-auth.js"),
     "web/_shared/track-b-auth.js must exist",
@@ -1027,10 +1081,13 @@ test("workers_bundle_hygiene_zero_node_imports", async () => {
   // Verify shared auth import paths & zero-buffering contract in download.js
   const vaultSource = await readFile(path.join(trackBFunctionsDir, "vault.js"), "utf8");
   const actionsSource = await readFile(path.join(trackBFunctionsDir, "actions.js"), "utf8");
+  const analyticsSource = await readFile(path.join(trackBFunctionsDir, "analytics.ts"), "utf8");
   const downloadSource = await readFile(path.join(functionsDir, "api/download.js"), "utf8");
 
   assert.match(vaultSource, /from\s+"..\/..\/..\/_shared\/track-b-auth\.js"/);
   assert.match(actionsSource, /from\s+"..\/..\/..\/_shared\/track-b-auth\.js"/);
+  assert.match(analyticsSource, /from\s+"..\/..\/..\/_shared\/track-b-auth\.js"/);
+  assert.equal(/\bBuffer\b/.test(analyticsSource), false, "analytics.ts must NOT use Node Buffer");
   assert.equal(/\.(?:arrayBuffer|blob|text)\s*\(/.test(downloadSource), false);
 });
 
@@ -1589,4 +1646,512 @@ test("channels_propose_3_critic_and_launch_integration", async () => {
   assert.equal(ghDispatch.body.inputs.channel_slug, "deep-psychology-en");
   assert.equal(ghDispatch.body.inputs.voice_engine, "edge_andrew");
   assert.equal(ghDispatch.body.inputs.target_duration_sec, "540");
+});
+
+test("sql_20261206_analytics_learning_isolation_invariants", async () => {
+  const sql = await readFile(
+    path.join(REPO_ROOT, "supabase/migrations/20261206_track_b_analytics_learning.sql"),
+    "utf8",
+  );
+
+  // Zero modifications to Track-A tables
+  const trackATables = ["episodes", "episode_analytics", "channel_playbook", "studio_settings"];
+  for (const tbl of trackATables) {
+    assert.equal(
+      new RegExp(`\\b(?:ALTER|DROP)\\s+TABLE\\s+(?:IF\\s+EXISTS\\s+)?(?:public\\.)?${tbl}\\b`, "i").test(
+        sql,
+      ),
+      false,
+      `Must NEVER modify Track-A table ${tbl}`,
+    );
+    assert.equal(
+      new RegExp(`\\bON\\s+(?:public\\.)?${tbl}\\b`, "i").test(sql),
+      false,
+      `Must NEVER add triggers/policies on Track-A table ${tbl}`,
+    );
+  }
+
+  // Table, FKs, indexes, RLS & zero binary image blobs
+  assert.match(sql, /create\s+table\s+if\s+not\s+exists\s+public\.track_b_analytics_reviews/i);
+  assert.match(sql, /episode_id\s+uuid\s+not\s+null\s+references\s+public\.track_b_episodes\s*\(\s*id\s*\)\s+on\s+delete\s+cascade/i);
+  assert.match(sql, /channel_id\s+uuid\s+references\s+public\.track_b_channel_profiles\s*\(\s*id\s*\)\s+on\s+delete\s+set\s+null/i);
+  assert.match(sql, /check\s*\(\s*status\s+in\s*\(\s*'pending_review'\s*,\s*'approved'\s*,\s*'rejected'\s*\)\s*\)/i);
+  assert.match(sql, /create\s+index\s+if\s+not\s+exists\s+[a-z0-9_]+\s+on\s+public\.track_b_analytics_reviews\s*\(\s*episode_id\s*,\s*created_at\s+desc\s*\)/i);
+  assert.match(sql, /create\s+index\s+if\s+not\s+exists\s+[a-z0-9_]+\s+on\s+public\.track_b_analytics_reviews\s*\(\s*channel_id\s*,\s*status\s*\)/i);
+  assert.match(sql, /alter\s+table\s+public\.track_b_analytics_reviews\s+enable\s+row\s+level\s+security/i);
+  assert.match(sql, /revoke\s+insert,\s*update,\s*delete,\s*truncate\s+on\s+public\.track_b_analytics_reviews\s+from\s+public,\s*anon,\s*authenticated/i);
+  assert.match(sql, /grant\s+all\s+on\s+public\.track_b_analytics_reviews\s+to\s+service_role/i);
+  assert.equal(/\bbytea\b|image_base64|screenshot_url/i.test(sql), false, "No binary/image storage in DB");
+});
+
+test("analytics_48h_vision_waterfall_validation_approval_and_rejection", async () => {
+  assert.deepEqual(ANALYTICS_GEMINI_WATERFALL, [
+    "gemini-3.5-flash-lite",
+    "gemini-3.5-flash",
+    "gemini-3-flash-preview",
+  ]);
+  assert.equal(MAX_IMAGE_BYTES, 4 * 1024 * 1024);
+  assert.equal(MAX_CHANNEL_LEARNED_RULES, 20);
+
+  let geminiAttempt = 0;
+  const backend = createMockBackend({
+    geminiHandler: async (rawUrl, _init, parsedBody) => {
+      geminiAttempt += 1;
+      if (rawUrl.includes("gemini-3.5-flash-lite")) {
+        return new Response("Quota exceeded", { status: 429 });
+      }
+      if (rawUrl.includes("gemini-3.5-flash")) {
+        // Distinguish propose vs analytics call by schema or inline_data part
+        const parts = parsedBody?.contents?.[0]?.parts || [];
+        const hasInlineImage = parts.some((p) => Boolean(p?.inline_data));
+        if (!hasInlineImage) {
+          return new Response(
+            JSON.stringify({
+              candidates: [
+                {
+                  content: {
+                    parts: [
+                      {
+                        text: JSON.stringify({
+                          topic: "Why Anchoring Biases Salary Offers",
+                          episode_slug: "anchoring-biases-salary-offers",
+                          hook_preview: "The first number spoken shapes the whole deal.",
+                          outline_chapters: [
+                            {
+                              chapter_index: 1,
+                              title: "The Wheel Experiment",
+                              beat_summary: "UN estimates shifted with random wheel numbers.",
+                              key_visual: "DataBarChart",
+                            },
+                          ],
+                          critic_summary: {
+                            hook_retention_critic: "Tight opener.",
+                            pacing_clarity_critic: "Balanced.",
+                            ctr_packaging_critic: "Clear curiosity.",
+                            overall_score: 91,
+                          },
+                        }),
+                      },
+                    ],
+                  },
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        extracted_metrics: {
+                          ctr_percent: 6.4,
+                          avg_retention_percent: 48.2,
+                          avg_view_duration: "4:52",
+                          spike_moments: ["02:15 experiment reveal spike"],
+                          drop_off_moments: ["00:18 slow intro transition dip"],
+                        },
+                        summary_ar:
+                          "المقدمة كانت بطيئة قليلاً في أول 18 ثانية مما جعل بعض المشاهدين يغادرون قبل طرح اللغز الرئيسي. لكن بعد الدقيقة الثانية ارتفع التفاعل بوضوح عند عرض التجربة الواقعية.",
+                        proposed_rules: [
+                          {
+                            id: "rule-hook-1",
+                            title_ar: "ابدأ بالمفارقة فوراً في أول 5 ثوانٍ",
+                            rule_en: "State the core behavioral paradox within the first 5 seconds",
+                            category: "hook",
+                            confidence: "high",
+                          },
+                          {
+                            id: "rule-vis-2",
+                            title_ar: "أضف كارت بصري عند الدقيقة الأولى",
+                            rule_en: "Insert a visual pattern-interrupt comparison card before 00:45",
+                            category: "visuals",
+                            confidence: "high",
+                          },
+                          {
+                            id: "rule-pack-3",
+                            title_ar: "اختصر عنوان الصورة المصغرة",
+                            rule_en: "Limit thumbnail overlay text to 3 high-contrast words",
+                            category: "packaging",
+                            confidence: "medium",
+                          },
+                        ],
+                      }),
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      throw new Error(`Unexpected Gemini model URL: ${rawUrl}`);
+    },
+  });
+
+  const channelId = "aaaaaaaa-1111-4111-8111-111111111111";
+  const episodeId = "bbbbbbbb-2222-4222-8222-222222222222";
+  const episodeId2 = "cccccccc-3333-4333-8333-333333333333";
+
+  // Seed 19 existing rules so approving 2 new rules tests dedup + 20-rule cap!
+  const seededRules = [];
+  for (let i = 1; i <= 18; i += 1) {
+    seededRules.push(`Legacy seeded pacing rule ${i}`);
+  }
+  seededRules.push({
+    rule_en: "  STATE THE CORE BEHAVIORAL PARADOX WITHIN THE FIRST 5 SECONDS ",
+    title_ar: "قاعدة قديمة مكررة",
+    category: "hook",
+    source_episode_id: "00000000-0000-4000-8000-000000000001",
+    approved_at: "2026-12-01T00:00:00.000Z",
+  });
+
+  backend.channels.push({
+    id: channelId,
+    slug: "deep-psychology-en",
+    name: "Deep Psychology EN",
+    niche: "Behavioral psychology & cognitive biases",
+    tone_style: "Analytical documentary narration",
+    pacing_profile: "documentary_8_12m",
+    learned_rules: seededRules,
+    is_active: true,
+  });
+
+  backend.episodes.push({
+    id: episodeId,
+    slug: "sunk-cost-documentary",
+    topic: "Why Humans Refuse to Walk Away From Sunk Costs",
+    channel_id: channelId,
+    chapters_txt: "00:00 The Ticket Trap\n02:10 The Concorde Fallacy",
+    created_at: "2026-12-05T10:00:00.000Z",
+  });
+  backend.episodes.push({
+    id: episodeId2,
+    slug: "loss-aversion-documentary",
+    topic: "Why Losing Hurts Twice as Much as Winning",
+    channel_id: channelId,
+    chapters_txt: "00:00 The Coin Flip",
+    created_at: "2026-12-06T10:00:00.000Z",
+  });
+
+  backend.vaultRows.push({
+    id: "dddddddd-4444-4444-8444-444444444444",
+    provider: "gemini",
+    key_name: "gemini_vision_key",
+    secret_value: "AIzaMockVisionSecretKey99887766",
+    priority: 5,
+    is_active: true,
+  });
+
+  // 1. Auth protection: POST & PATCH without passphrase -> 401
+  const tinyPngRawBase64 = btoa("fake-png-header-bytes-for-vision-test");
+  const unauthPost = await handleAnalyticsRequest(
+    new Request("https://example.pages.dev/api/track-b/analytics", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        episode_id: episodeId,
+        image_base64: tinyPngRawBase64,
+        mime_type: "image/png",
+      }),
+    }),
+    TEST_ENV_BASE,
+    backend.fetchImpl,
+  );
+  assert.equal(unauthPost.status, 401);
+
+  const unauthPatch = await handleAnalyticsRequest(
+    new Request("https://example.pages.dev/api/track-b/analytics", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        review_id: "eeeeeeee-5555-4555-8555-555555555555",
+        decision: "approve",
+      }),
+    }),
+    TEST_ENV_BASE,
+    backend.fetchImpl,
+  );
+  assert.equal(unauthPatch.status, 401);
+  assert.equal(backend.geminiCalls.length, 0);
+
+  // 2. MIME & size validation
+  const badMimeRes = await handleAnalyticsRequest(
+    new Request("https://example.pages.dev/api/track-b/analytics", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Track-B-Passphrase": TEST_ENV_BASE.TRACK_B_ADMIN_PIN,
+      },
+      body: JSON.stringify({
+        episode_id: episodeId,
+        image_base64: tinyPngRawBase64,
+        mime_type: "image/gif",
+      }),
+    }),
+    TEST_ENV_BASE,
+    backend.fetchImpl,
+  );
+  assert.equal(badMimeRes.status, 400);
+
+  const badBase64Res = await handleAnalyticsRequest(
+    new Request("https://example.pages.dev/api/track-b/analytics", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Track-B-Passphrase": TEST_ENV_BASE.TRACK_B_ADMIN_PIN,
+      },
+      body: JSON.stringify({
+        episode_id: episodeId,
+        image_base64: "data:image/png;base64,not!valid*base64$$$",
+        mime_type: "image/png",
+      }),
+    }),
+    TEST_ENV_BASE,
+    backend.fetchImpl,
+  );
+  assert.equal(badBase64Res.status, 400);
+
+  // Oversized image (> 4 MB decoded): 4,194,306 bytes -> 5,592,408 base64 chars
+  const overLimitBase64 = "A".repeat(Math.ceil((MAX_IMAGE_BYTES + 3) / 3) * 4);
+  const oversizeRes = await handleAnalyticsRequest(
+    new Request("https://example.pages.dev/api/track-b/analytics", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Track-B-Passphrase": TEST_ENV_BASE.TRACK_B_ADMIN_PIN,
+      },
+      body: JSON.stringify({
+        episode_id: episodeId,
+        image_base64: overLimitBase64,
+        mime_type: "image/jpeg",
+      }),
+    }),
+    TEST_ENV_BASE,
+    backend.fetchImpl,
+  );
+  assert.equal(oversizeRes.status, 413);
+  assert.equal(backend.geminiCalls.length, 0);
+
+  // 3. Valid POST with data:image/png;base64, prefix -> stripped cleanly, waterfall 3.5-flash-lite -> 3.5-flash
+  const postRes = await handleAnalyticsRequest(
+    new Request("https://example.pages.dev/api/track-b/analytics", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Track-B-Passphrase": TEST_ENV_BASE.TRACK_B_ADMIN_PIN,
+      },
+      body: JSON.stringify({
+        episode_id: episodeId,
+        image_base64: `data:image/png;base64,${tinyPngRawBase64}`,
+        mime_type: "image/png",
+      }),
+    }),
+    TEST_ENV_BASE,
+    backend.fetchImpl,
+  );
+  assert.equal(postRes.status, 201);
+  const postText = await postRes.text();
+  assert.equal(postText.includes("AIzaMockVisionSecretKey99887766"), false);
+  const postData = JSON.parse(postText);
+  assert.equal(postData.ok, true);
+  assert.equal(postData.model_used, "gemini-3.5-flash");
+  assert.equal(postData.review.status, "pending_review");
+  assert.equal(postData.review.channel_id, channelId);
+  assert.equal(postData.review.extracted_metrics.ctr_percent, 6.4);
+  assert.equal(postData.review.proposed_rules.length, 3);
+
+  // Inspect Gemini Vision inline_data payload + x-goog-api-key header + episode context prompt
+  assert.equal(backend.geminiCalls.length, 2);
+  for (const gc of backend.geminiCalls) {
+    assert.equal(gc.url.includes("AIza"), false);
+    assert.equal(gc.headers["x-goog-api-key"], "AIzaMockVisionSecretKey99887766");
+    const parts = gc.body.contents[0].parts;
+    assert.match(parts[0].text, /Why Humans Refuse to Walk Away From Sunk Costs/);
+    assert.match(parts[0].text, /02:10 The Concorde Fallacy/);
+    assert.deepEqual(parts[1], {
+      inline_data: {
+        mime_type: "image/png",
+        data: tinyPngRawBase64,
+      },
+    });
+  }
+
+  // 4. Create a second review (image/webp) and test GET filtering + desc ordering
+  const postRes2 = await handleAnalyticsRequest(
+    new Request("https://example.pages.dev/api/track-b/analytics", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Track-B-Passphrase": TEST_ENV_BASE.TRACK_B_ADMIN_PIN,
+      },
+      body: JSON.stringify({
+        episode_id: episodeId2,
+        image_base64: `data:image/webp;base64,${tinyPngRawBase64}`,
+        mime_type: "image/webp",
+      }),
+    }),
+    TEST_ENV_BASE,
+    backend.fetchImpl,
+  );
+  assert.equal(postRes2.status, 201);
+  const postData2 = await postRes2.json();
+
+  // Make timestamps deterministically distinct for created_at desc assertion
+  backend.analyticsReviews[0].created_at = "2026-12-06T12:00:00.000Z";
+  backend.analyticsReviews[1].created_at = "2026-12-06T12:05:00.000Z";
+
+  const getByChannelRes = await handleAnalyticsRequest(
+    new Request(`https://example.pages.dev/api/track-b/analytics?channel_id=${channelId}`, {
+      method: "GET",
+    }),
+    TEST_ENV_BASE,
+    backend.fetchImpl,
+  );
+  assert.equal(getByChannelRes.status, 200);
+  const getByChannelData = await getByChannelRes.json();
+  assert.equal(getByChannelData.reviews.length, 2);
+  assert.equal(getByChannelData.reviews[0].id, postData2.review.id);
+  assert.equal(getByChannelData.reviews[1].id, postData.review.id);
+
+  const getByEpRes = await handleAnalyticsRequest(
+    new Request(`https://example.pages.dev/api/track-b/analytics?episode_id=${episodeId}`, {
+      method: "GET",
+    }),
+    TEST_ENV_BASE,
+    backend.fetchImpl,
+  );
+  assert.equal(getByEpRes.status, 200);
+  const getByEpData = await getByEpRes.json();
+  assert.equal(getByEpData.reviews.length, 1);
+  assert.equal(getByEpData.reviews[0].episode_id, episodeId);
+
+  // 5. PATCH reject on review #2: marks rejected, sets reviewed_at, leaves channel learned_rules untouched
+  const beforeRejectRules = structuredClone(backend.channels[0].learned_rules);
+  const rejectRes = await handleAnalyticsRequest(
+    new Request("https://example.pages.dev/api/track-b/analytics", {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Track-B-Passphrase": TEST_ENV_BASE.TRACK_B_ADMIN_PIN,
+      },
+      body: JSON.stringify({
+        review_id: postData2.review.id,
+        decision: "reject",
+      }),
+    }),
+    TEST_ENV_BASE,
+    backend.fetchImpl,
+  );
+  assert.equal(rejectRes.status, 200);
+  const rejectData = await rejectRes.json();
+  assert.equal(rejectData.ok, true);
+  assert.equal(rejectData.review.status, "rejected");
+  assert.ok(rejectData.review.reviewed_at);
+  assert.deepEqual(backend.channels[0].learned_rules, beforeRejectRules);
+
+  // 6. PATCH approve on review #1 (all 3 proposed rules -> 18 legacy + 1 deduped + 2 new = 21 -> capped at 20!)
+  const approveRes = await handleAnalyticsRequest(
+    new Request("https://example.pages.dev/api/track-b/analytics", {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Track-B-Passphrase": TEST_ENV_BASE.TRACK_B_ADMIN_PIN,
+      },
+      body: JSON.stringify({
+        review_id: postData.review.id,
+        decision: "approve",
+      }),
+    }),
+    TEST_ENV_BASE,
+    backend.fetchImpl,
+  );
+  assert.equal(approveRes.status, 200);
+  const approveData = await approveRes.json();
+  assert.equal(approveData.ok, true);
+  assert.equal(approveData.review.status, "approved");
+  assert.deepEqual(approveData.review.approved_rule_ids, [
+    "rule-hook-1",
+    "rule-vis-2",
+    "rule-pack-3",
+  ]);
+  assert.ok(approveData.review.reviewed_at);
+  assert.equal(approveData.learned_rules_count, 20);
+
+  const storedRules = backend.channels[0].learned_rules;
+  assert.equal(storedRules.length, 20);
+  // Oldest legacy rule ("Legacy seeded pacing rule 1") was evicted by the 20-rule cap
+  assert.equal(storedRules.includes("Legacy seeded pacing rule 1"), false);
+  assert.equal(storedRules.includes("Legacy seeded pacing rule 2"), true);
+
+  // All 3 newly approved structured rules are present at the tail with exact shape & zero duplicates
+  const tailThree = storedRules.slice(-3);
+  assert.deepEqual(
+    tailThree.map((r) => r.rule_en),
+    [
+      "State the core behavioral paradox within the first 5 seconds",
+      "Insert a visual pattern-interrupt comparison card before 00:45",
+      "Limit thumbnail overlay text to 3 high-contrast words",
+    ],
+  );
+  for (const r of tailThree) {
+    assert.equal(r.source_episode_id, episodeId);
+    assert.ok(r.title_ar);
+    assert.ok(["hook", "pacing", "visuals", "packaging"].includes(r.category));
+    assert.ok(r.approved_at);
+  }
+  // Duplicate old version of rule-hook-1 was removed
+  const matchingHookCount = storedRules.filter((entry) => {
+    const txt = typeof entry === "string" ? entry : entry.rule_en;
+    return txt.trim().toLowerCase() === "state the core behavioral paradox within the first 5 seconds";
+  }).length;
+  assert.equal(matchingHookCount, 1);
+
+  // 7. Verify selected_rule_ids subset approval + propose.ts consumes rule_en cleanly
+  const propRes = await handleProposeRequest(
+    new Request("https://example.pages.dev/api/track-b/propose", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Track-B-Passphrase": TEST_ENV_BASE.TRACK_B_ADMIN_PIN,
+      },
+      body: JSON.stringify({
+        channel_id: channelId,
+        optional_seed: "salary anchoring",
+      }),
+    }),
+    TEST_ENV_BASE,
+    backend.fetchImpl,
+  );
+  assert.equal(propRes.status, 201);
+  const lastPrompt = backend.geminiCalls[backend.geminiCalls.length - 1].body.contents[0].parts[0].text;
+  assert.match(lastPrompt, /Insert a visual pattern-interrupt comparison card before 00:45/);
+
+  // Test subset selection via selected_rule_ids on review #2
+  const subsetApproveRes = await handleAnalyticsRequest(
+    new Request("https://example.pages.dev/api/track-b/analytics", {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Track-B-Passphrase": TEST_ENV_BASE.TRACK_B_ADMIN_PIN,
+      },
+      body: JSON.stringify({
+        review_id: postData2.review.id,
+        decision: "approve",
+        selected_rule_ids: ["rule-vis-2"],
+      }),
+    }),
+    TEST_ENV_BASE,
+    backend.fetchImpl,
+  );
+  assert.equal(subsetApproveRes.status, 200);
+  const subsetData = await subsetApproveRes.json();
+  assert.deepEqual(subsetData.review.approved_rule_ids, ["rule-vis-2"]);
+  assert.equal(subsetData.learned_rules_count, 20);
+  assert.ok(geminiAttempt >= 4);
 });
