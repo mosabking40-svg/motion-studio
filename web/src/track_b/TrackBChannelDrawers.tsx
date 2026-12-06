@@ -400,6 +400,7 @@ interface TrackBChannelSettingsDrawerProps extends SharedUnlockProps {
   channel: TrackBChannelProfile | null;
   onClose: () => void;
   onUpdated: (channel: TrackBChannelProfile) => void;
+  onOpenBackupVault?: () => void;
 }
 
 export const TrackBChannelSettingsDrawer: React.FC<TrackBChannelSettingsDrawerProps> = ({
@@ -407,6 +408,7 @@ export const TrackBChannelSettingsDrawer: React.FC<TrackBChannelSettingsDrawerPr
   channel,
   onClose,
   onUpdated,
+  onOpenBackupVault,
   passphrase,
   unlocked,
   adminPinReady,
@@ -810,6 +812,32 @@ export const TrackBChannelSettingsDrawer: React.FC<TrackBChannelSettingsDrawerPr
             </div>
           )}
         </div>
+
+        {/* Optional Collapsed Backup Key Link (never on main screen) */}
+        {onOpenBackupVault ? (
+          <div className="pt-3 border-t border-white/10">
+            <details className="text-xs group">
+              <summary className="cursor-pointer select-none text-[11px] text-[#A3A3A3] hover:text-[#F3EFE6] list-none flex items-center justify-between">
+                <span>مفتاح احتياطي (اختياري)</span>
+                <span className="text-[10px] text-[#A3A3A3]/70 group-open:hidden">عرض</span>
+                <span className="text-[10px] text-[#A3A3A3]/70 hidden group-open:inline">إخفاء</span>
+              </summary>
+              <div className="mt-2.5 p-3 rounded-xl bg-[#0A0A0A] border border-white/10 space-y-2">
+                <p className="text-[11px] text-[#A3A3A3] leading-relaxed">
+                  يستخدم Track-B مفتاح Gemini الأساسي من إعدادات الخادم تلقائياً. يمكنك إضافة مفتاح احتياطي هنا فقط عند الحاجة.
+                </p>
+                <button
+                  type="button"
+                  onClick={onOpenBackupVault}
+                  className="text-[11px] font-bold text-[#C99A2E] hover:underline inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <KeyRound className="w-3.5 h-3.5" />
+                  <span>فتح إدارة المفاتيح الاحتياطية</span>
+                </button>
+              </div>
+            </details>
+          </div>
+        ) : null}
       </aside>
     </div>
   );

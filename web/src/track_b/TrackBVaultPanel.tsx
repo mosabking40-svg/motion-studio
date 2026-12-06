@@ -68,9 +68,9 @@ export const TrackBPassphrasePanel: React.FC<TrackBPassphrasePanelProps> = ({
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-emerald-950/35 border border-emerald-500/40 px-4 py-3">
         <div className="flex items-center gap-2.5 text-sm text-emerald-200">
           <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
-          <span className="font-bold">جلسة المسؤول مفتوحة في الذاكرة فقط</span>
+          <span className="font-bold">تم حفظ الدخول على هذا الجهاز</span>
           <span className="hidden sm:inline text-xs text-emerald-300/80">
-            (لن يتم حفظ الرمز في المتصفح أبداً)
+            (لن تحتاج لإعادة إدخال الرمز عند تحديث الصفحة)
           </span>
         </div>
         <button
@@ -101,7 +101,7 @@ export const TrackBPassphrasePanel: React.FC<TrackBPassphrasePanelProps> = ({
           </h3>
         </div>
         <span className="text-[11px] text-[#A3A3A3]">
-          يُحفظ في الذاكرة المؤقتة (RAM) فقط
+          يُحفظ على هذا الجهاز تلقائياً بعد التحقق
         </span>
       </div>
 
@@ -115,7 +115,7 @@ export const TrackBPassphrasePanel: React.FC<TrackBPassphrasePanelProps> = ({
               <code dir="ltr" className="text-[#C99A2E]">
                 TRACK_B_ADMIN_PIN
               </code>{" "}
-              بطول {TRACK_B_MIN_PASSPHRASE_LENGTH} حرفاً على الأقل لتفعيل التشغيل والخزنة.
+              بطول {TRACK_B_MIN_PASSPHRASE_LENGTH} حرفاً على الأقل لتفعيل التشغيل والإعدادات.
             </p>
           </div>
         </div>

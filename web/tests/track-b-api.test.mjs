@@ -13,13 +13,25 @@ import {
 import { handleVaultRequest } from "../functions/api/track-b/vault.js";
 import { handleActionsRequest } from "../functions/api/track-b/actions.js";
 import { handleChannelsRequest } from "../functions/api/track-b/channels.ts";
-import { GEMINI_MODEL_WATERFALL, handleProposeRequest } from "../functions/api/track-b/propose.ts";
+import {
+  GEMINI_MODEL_WATERFALL,
+  handleProposeRequest,
+  resolveTrackBGeminiKeys,
+} from "../functions/api/track-b/propose.ts";
 import {
   GEMINI_MODEL_WATERFALL as ANALYTICS_GEMINI_WATERFALL,
   MAX_CHANNEL_LEARNED_RULES,
   MAX_IMAGE_BYTES,
   handleAnalyticsRequest,
 } from "../functions/api/track-b/analytics.ts";
+import {
+  TRACK_B_SAVED_PIN_STORAGE_KEY,
+  TrackBApiError,
+  clearSavedTrackBPin,
+  formatTrackBErrorAr,
+  loadSavedTrackBPin,
+  saveTrackBPin,
+} from "../src/track_b/api.ts";
 import { handleDownloadRequest } from "../functions/api/download.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -1078,15 +1090,19 @@ test("workers_bundle_hygiene_zero_node_imports", async () => {
     }
   }
 
-  // Verify shared auth import paths & zero-buffering contract in download.js
+  // Verify shared auth import paths, shared Gemini key resolver, & zero-buffering contract
   const vaultSource = await readFile(path.join(trackBFunctionsDir, "vault.js"), "utf8");
   const actionsSource = await readFile(path.join(trackBFunctionsDir, "actions.js"), "utf8");
+  const proposeSource = await readFile(path.join(trackBFunctionsDir, "propose.ts"), "utf8");
   const analyticsSource = await readFile(path.join(trackBFunctionsDir, "analytics.ts"), "utf8");
   const downloadSource = await readFile(path.join(functionsDir, "api/download.js"), "utf8");
 
   assert.match(vaultSource, /from\s+"..\/..\/..\/_shared\/track-b-auth\.js"/);
   assert.match(actionsSource, /from\s+"..\/..\/..\/_shared\/track-b-auth\.js"/);
+  assert.match(proposeSource, /from\s+"..\/..\/..\/_shared\/track-b-auth\.js"/);
   assert.match(analyticsSource, /from\s+"..\/..\/..\/_shared\/track-b-auth\.js"/);
+  assert.match(analyticsSource, /resolveTrackBGeminiKeys[\s\S]*from\s+"\.\/propose\.ts"/);
+  assert.equal(/function\s+collectGeminiApiKeys/.test(analyticsSource), false);
   assert.equal(/\bBuffer\b/.test(analyticsSource), false, "analytics.ts must NOT use Node Buffer");
   assert.equal(/\.(?:arrayBuffer|blob|text)\s*\(/.test(downloadSource), false);
 });
@@ -2154,4 +2170,360 @@ test("analytics_48h_vision_waterfall_validation_approval_and_rejection", async (
   assert.deepEqual(subsetData.review.approved_rule_ids, ["rule-vis-2"]);
   assert.equal(subsetData.learned_rules_count, 20);
   assert.ok(geminiAttempt >= 4);
+});
+
+test("unified_gemini_key_resolution_and_device_pin_persistence", async () => {
+  const trackAGeminiKey = "AIzaTrackAServerEnvPrimaryKey001";
+  const envFallbackKey2 = "AIzaTrackBEnvFallbackKey000002";
+  const envGoogleKey = "AIzaTrackBGoogleApiEnvKey000003";
+  const headerGeminiKey = "AIzaClientHeaderOptionalKey0004";
+  const vaultBackupKey = "AIzaVaultLastResortBackupKey005";
+
+  // 1. Direct resolver order: env (GEMINI_API_KEY -> GEMINI_API_KEY_2 -> GOOGLE_API_KEY) -> X-Track-B-Gemini-Key -> track_b_vault
+  const backend = createMockBackend();
+  backend.vaultRows.push(
+    {
+      id: "v-1",
+      provider: "gemini",
+      key_name: "vault_backup_1",
+      secret_value: vaultBackupKey,
+      priority: 20,
+      is_active: true,
+    },
+    {
+      id: "v-dup",
+      provider: "gemini",
+      key_name: "vault_dup_of_env",
+      secret_value: trackAGeminiKey,
+      priority: 5,
+      is_active: true,
+    },
+  );
+
+  const orderedKeys = await resolveTrackBGeminiKeys({
+    supa: {
+      url: TEST_ENV_BASE.SUPABASE_URL,
+      serviceRoleKey: TEST_ENV_BASE.SUPABASE_SERVICE_ROLE_KEY,
+      anonKey: "",
+      configured: true,
+    },
+    env: {
+      ...TEST_ENV_BASE,
+      GEMINI_API_KEY: trackAGeminiKey,
+      GEMINI_API_KEY_2: envFallbackKey2,
+      GOOGLE_API_KEY: envGoogleKey,
+    },
+    request: new Request("https://example.pages.dev/api/track-b/propose", {
+      method: "POST",
+      headers: {
+        "X-Track-B-Gemini-Key": headerGeminiKey,
+      },
+    }),
+    fetchImpl: backend.fetchImpl,
+  });
+
+  assert.deepEqual(orderedKeys, [
+    trackAGeminiKey,
+    envFallbackKey2,
+    envGoogleKey,
+    headerGeminiKey,
+    vaultBackupKey,
+  ]);
+
+  // Invalid multiline header must be ignored safely
+  const sanitizedKeys = await resolveTrackBGeminiKeys({
+    supa: { url: "", serviceRoleKey: "", anonKey: "", configured: false },
+    env: {},
+    request: {
+      headers: new Map([["x-track-b-gemini-key", "AIzaInjected\r\nEvilHeader"]]),
+    },
+    fetchImpl: backend.fetchImpl,
+  });
+  assert.deepEqual(sanitizedKeys, []);
+
+  // 2. End-to-end propose.ts & analytics.ts work with ONLY Track-A's env.GEMINI_API_KEY and an empty track_b_vault
+  const emptyVaultBackend = createMockBackend({
+    geminiHandler: async (_rawUrl, _init, parsedBody) => {
+      const parts = parsedBody?.contents?.[0]?.parts || [];
+      const isVision = parts.some((p) => Boolean(p?.inline_data));
+      if (isVision) {
+        return new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        extracted_metrics: {
+                          ctr_percent: 7.1,
+                          avg_retention_percent: 51.4,
+                          avg_view_duration: "5:10",
+                          spike_moments: ["01:20 paradox payoff"],
+                          drop_off_moments: [],
+                        },
+                        summary_ar: "أداء ممتاز في الهوك الأول مع احتفاظ مستقر.",
+                        proposed_rules: [
+                          {
+                            id: "rule-1",
+                            title_ar: "استمر على افتتاحية المفارقة",
+                            rule_en: "Keep leading with a sharp empirical paradox in 5 seconds",
+                            category: "hook",
+                            confidence: "high",
+                          },
+                        ],
+                      }),
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      topic: "Why Choice Overload Paralyzes Decisions",
+                      episode_slug: "choice-overload-decisions",
+                      hook_preview: "Twenty-four jams sold fewer jars than six.",
+                      outline_chapters: [
+                        {
+                          chapter_index: 1,
+                          title: "The Jam Study",
+                          beat_summary: "Iyengar & Lepper grocery booth test.",
+                          key_visual: "SplitComparison",
+                        },
+                      ],
+                      critic_summary: {
+                        hook_retention_critic: "Crisp hook.",
+                        pacing_clarity_critic: "Clean pacing.",
+                        ctr_packaging_critic: "High curiosity.",
+                        overall_score: 93,
+                      },
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    },
+  });
+
+  const chId = "11111111-aaaa-4aaa-8aaa-111111111111";
+  const epId = "22222222-bbbb-4bbb-8bbb-222222222222";
+  emptyVaultBackend.channels.push({
+    id: chId,
+    slug: "deep-psychology-en",
+    name: "Deep Psychology EN",
+    niche: "Behavioral psychology",
+    tone_style: "Analytical documentary",
+    pacing_profile: "documentary_8_12m",
+    learned_rules: [],
+    is_active: true,
+  });
+  emptyVaultBackend.episodes.push({
+    id: epId,
+    slug: "choice-overload-decisions",
+    topic: "Why Choice Overload Paralyzes Decisions",
+    channel_id: chId,
+    chapters_txt: "00:00 The Jam Study",
+    created_at: new Date().toISOString(),
+  });
+
+  const envWithTrackAKey = {
+    ...TEST_ENV_BASE,
+    GEMINI_API_KEY: trackAGeminiKey,
+  };
+
+  const proposeRes = await handleProposeRequest(
+    new Request("https://example.pages.dev/api/track-b/propose", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Track-B-Passphrase": TEST_ENV_BASE.TRACK_B_ADMIN_PIN,
+      },
+      body: JSON.stringify({ channel_id: chId }),
+    }),
+    envWithTrackAKey,
+    emptyVaultBackend.fetchImpl,
+  );
+  assert.equal(proposeRes.status, 201);
+  assert.equal((await proposeRes.text()).includes(trackAGeminiKey), false);
+  assert.equal(emptyVaultBackend.geminiCalls[0].headers["x-goog-api-key"], trackAGeminiKey);
+
+  const tinyPngBase64 = btoa("fake-png-bytes-for-track-a-key-test");
+  const analyticsRes = await handleAnalyticsRequest(
+    new Request("https://example.pages.dev/api/track-b/analytics", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Track-B-Passphrase": TEST_ENV_BASE.TRACK_B_ADMIN_PIN,
+      },
+      body: JSON.stringify({
+        episode_id: epId,
+        image_base64: tinyPngBase64,
+        mime_type: "image/png",
+      }),
+    }),
+    envWithTrackAKey,
+    emptyVaultBackend.fetchImpl,
+  );
+  assert.equal(analyticsRes.status, 201);
+  assert.equal((await analyticsRes.text()).includes(trackAGeminiKey), false);
+  assert.equal(emptyVaultBackend.geminiCalls[1].headers["x-goog-api-key"], trackAGeminiKey);
+
+  // 3. Failover test: if Track-A env key hits 429, seamlessly falls back to X-Track-B-Gemini-Key and scrubs both keys on error
+  const failoverBackend = createMockBackend({
+    geminiHandler: async (_rawUrl, init) => {
+      const usedKey = init?.headers?.["x-goog-api-key"];
+      if (usedKey === trackAGeminiKey) {
+        return new Response(`Rate limit on ${trackAGeminiKey}`, { status: 429 });
+      }
+      if (usedKey === headerGeminiKey) {
+        return new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        topic: "Fallback Header Success Topic",
+                        episode_slug: "fallback-header-success",
+                        hook_preview: "Header key recovered seamlessly.",
+                        outline_chapters: [
+                          {
+                            chapter_index: 1,
+                            title: "Chapter One",
+                            beat_summary: "Summary",
+                            key_visual: "KineticTitleCard",
+                          },
+                        ],
+                        critic_summary: {
+                          hook_retention_critic: "Good",
+                          pacing_clarity_critic: "Good",
+                          ctr_packaging_critic: "Good",
+                          overall_score: 90,
+                        },
+                      }),
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("Unexpected key", { status: 500 });
+    },
+  });
+  failoverBackend.channels.push({
+    id: chId,
+    slug: "deep-psychology-en",
+    name: "Deep Psychology EN",
+    niche: "Behavioral psychology",
+    tone_style: "Analytical documentary",
+    pacing_profile: "documentary_8_12m",
+    learned_rules: [],
+    is_active: true,
+  });
+
+  const failoverRes = await handleProposeRequest(
+    new Request("https://example.pages.dev/api/track-b/propose", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Track-B-Passphrase": TEST_ENV_BASE.TRACK_B_ADMIN_PIN,
+        "X-Track-B-Gemini-Key": headerGeminiKey,
+      },
+      body: JSON.stringify({ channel_id: chId }),
+    }),
+    envWithTrackAKey,
+    failoverBackend.fetchImpl,
+  );
+  assert.equal(failoverRes.status, 201);
+  assert.equal(failoverBackend.geminiCalls[0].headers["x-goog-api-key"], trackAGeminiKey);
+  assert.equal(failoverBackend.geminiCalls[1].headers["x-goog-api-key"], headerGeminiKey);
+
+  // 4. Missing Gemini credentials across all tiers returns 503
+  const missingKeyPropose = await handleProposeRequest(
+    new Request("https://example.pages.dev/api/track-b/propose", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Track-B-Passphrase": TEST_ENV_BASE.TRACK_B_ADMIN_PIN,
+      },
+      body: JSON.stringify({ channel_id: chId }),
+    }),
+    TEST_ENV_BASE,
+    failoverBackend.fetchImpl,
+  );
+  assert.equal(missingKeyPropose.status, 503);
+
+  // 5. Device PIN persistence helpers & 401/403 auth error classification
+  const store = new Map();
+  const prevWindow = globalThis.window;
+  globalThis.window = {
+    localStorage: {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => {
+        store.set(k, String(v));
+      },
+      removeItem: (k) => {
+        store.delete(k);
+      },
+    },
+  };
+  try {
+    assert.equal(TRACK_B_SAVED_PIN_STORAGE_KEY, "track_b_saved_pin");
+    assert.equal(loadSavedTrackBPin(), "");
+    saveTrackBPin("my-saved-admin-pin-2026");
+    assert.equal(store.get("track_b_saved_pin"), "my-saved-admin-pin-2026");
+    assert.equal(loadSavedTrackBPin(), "my-saved-admin-pin-2026");
+    clearSavedTrackBPin();
+    assert.equal(loadSavedTrackBPin(), "");
+  } finally {
+    globalThis.window = prevWindow;
+  }
+
+  const err401 = formatTrackBErrorAr(new TrackBApiError("Unauthorized", { status: 401 }));
+  const err403 = formatTrackBErrorAr(new TrackBApiError("Forbidden", { status: 403 }));
+  assert.equal(err401.isAuthError, true);
+  assert.equal(err403.isAuthError, true);
+
+  // 6. Track-B UI clutter removal & device PIN copy verification
+  const studioPageSrc = await readFile(
+    path.join(REPO_ROOT, "web/src/track_b/TrackBStudioPage.tsx"),
+    "utf8",
+  );
+  const drawersSrc = await readFile(
+    path.join(REPO_ROOT, "web/src/track_b/TrackBChannelDrawers.tsx"),
+    "utf8",
+  );
+  const vaultPanelSrc = await readFile(
+    path.join(REPO_ROOT, "web/src/track_b/TrackBVaultPanel.tsx"),
+    "utf8",
+  );
+
+  assert.equal(studioPageSrc.includes("خزنة المفاتيح البديلة"), false);
+  assert.match(studioPageSrc, /loadSavedTrackBPin/);
+  assert.match(studioPageSrc, /saveTrackBPin/);
+  assert.match(studioPageSrc, /clearSavedTrackBPin/);
+  assert.match(studioPageSrc, /تم حفظ الدخول على هذا الجهاز/);
+  assert.match(studioPageSrc, /قفل الجلسة/);
+  assert.match(drawersSrc, /مفتاح احتياطي \(اختياري\)/);
+  assert.equal(vaultPanelSrc.includes("في الذاكرة فقط"), false);
+  assert.equal(vaultPanelSrc.includes("لن يتم حفظ الرمز في المتصفح أبداً"), false);
+  assert.match(vaultPanelSrc, /تم حفظ الدخول على هذا الجهاز/);
 });

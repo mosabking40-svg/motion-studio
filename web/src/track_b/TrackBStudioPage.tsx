@@ -6,7 +6,6 @@ import {
   Clapperboard,
   Eye,
   EyeOff,
-  KeyRound,
   Loader2,
   Lock,
   Plus,
@@ -26,6 +25,7 @@ import {
   type TrackBProducePayload,
   type TrackBProposal,
   TrackBApiError,
+  clearSavedTrackBPin,
   fetchTrackBAnalyticsReviews,
   fetchTrackBChannels,
   fetchTrackBProposals,
@@ -34,8 +34,10 @@ import {
   formatTrackBErrorAr,
   getActiveLearnedRulesList,
   isTrackBEpisodeActive,
+  loadSavedTrackBPin,
   produceTrackBEpisode,
   proposeTrackBEpisode,
+  saveTrackBPin,
   verifyTrackBPassphrase,
 } from "./api";
 import { TrackBAnalyticsModal } from "./TrackBAnalyticsWidget";
@@ -64,11 +66,15 @@ function pickDisplayReview(reviews: TrackBAnalyticsReview[]): TrackBAnalyticsRev
 export const TrackBStudioPage: React.FC<TrackBStudioPageProps> = ({
   onBackToTrackA,
 }) => {
-  // Strictly in-memory passphrase state (NEVER persisted to storage/cookies/URL/logs)
+  // Persisted per-device PIN unlock (stored in localStorage under track_b_saved_pin)
   const [passphrase, setPassphrase] = useState<string>("");
   const [pinDraft, setPinDraft] = useState<string>("");
   const [showPin, setShowPin] = useState(false);
   const [unlocked, setUnlocked] = useState(false);
+  const [autoUnlocking, setAutoUnlocking] = useState<boolean>(() => {
+    const saved = loadSavedTrackBPin();
+    return saved.trim().length >= TRACK_B_MIN_PASSPHRASE_LENGTH;
+  });
   const [unlockBusy, setUnlockBusy] = useState(false);
   const [authError, setAuthError] = useState<TrackBErrorSummary | null>(null);
   const [lockoutRemainingSec, setLockoutRemainingSec] = useState<number>(0);
@@ -275,6 +281,7 @@ export const TrackBStudioPage: React.FC<TrackBStudioPageProps> = ({
   }, [hasActiveJobs, loadState]);
 
   const handleLockSession = useCallback(() => {
+    clearSavedTrackBPin();
     setPassphrase("");
     setUnlocked(false);
     setAuthError(null);
@@ -283,6 +290,9 @@ export const TrackBStudioPage: React.FC<TrackBStudioPageProps> = ({
   const handleAuthError = useCallback((err: unknown) => {
     const summary = formatTrackBErrorAr(err, "فشل التحقق من رمز الحماية.");
     setAuthError(summary);
+    if (summary.status === 401 || summary.status === 403) {
+      clearSavedTrackBPin();
+    }
     if (summary.isAuthError || summary.isConfigError) {
       setPassphrase("");
       setUnlocked(false);
@@ -298,6 +308,7 @@ export const TrackBStudioPage: React.FC<TrackBStudioPageProps> = ({
       setAuthError(null);
       try {
         await verifyTrackBPassphrase(candidatePin);
+        saveTrackBPin(candidatePin);
         setPassphrase(candidatePin);
         setUnlocked(true);
         setLockoutRemainingSec(0);
@@ -313,6 +324,38 @@ export const TrackBStudioPage: React.FC<TrackBStudioPageProps> = ({
     },
     [handleAuthError],
   );
+
+  // Automatically restore and silently validate saved device PIN on mount/reload
+  useEffect(() => {
+    const savedPin = loadSavedTrackBPin();
+    if (!savedPin || savedPin.trim().length < TRACK_B_MIN_PASSPHRASE_LENGTH) {
+      if (savedPin) clearSavedTrackBPin();
+      setAutoUnlocking(false);
+      return;
+    }
+
+    let cancelled = false;
+    setAutoUnlocking(true);
+    verifyTrackBPassphrase(savedPin)
+      .then(() => {
+        if (cancelled) return;
+        setPassphrase(savedPin);
+        setUnlocked(true);
+        setAuthError(null);
+        setLockoutRemainingSec(0);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        handleAuthError(err);
+      })
+      .finally(() => {
+        if (!cancelled) setAutoUnlocking(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [handleAuthError]);
 
   const focusUnlockBar = useCallback(() => {
     window.scrollTo({ top: 0, behavior: "smooth" });
@@ -485,16 +528,22 @@ export const TrackBStudioPage: React.FC<TrackBStudioPageProps> = ({
               {/* Compact PIN Status / Inline Unlock */}
               {unlocked ? (
                 <div className="h-9 px-3 rounded-xl bg-emerald-950/50 border border-emerald-500/40 text-xs font-bold text-emerald-300 inline-flex items-center gap-2">
-                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-                  <span className="hidden sm:inline">الجلسة مفتوحة</span>
+                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                  <span className="hidden sm:inline">تم حفظ الدخول على هذا الجهاز</span>
+                  <span className="sm:hidden">تم حفظ الدخول</span>
                   <button
                     type="button"
                     onClick={handleLockSession}
-                    className="text-[11px] text-[#F3EFE6]/80 hover:text-[#C99A2E] inline-flex items-center gap-1 cursor-pointer border-r border-emerald-500/30 pr-2"
+                    className="text-[11px] text-[#F3EFE6]/85 hover:text-[#C99A2E] inline-flex items-center gap-1 cursor-pointer border-r border-emerald-500/30 pr-2"
                   >
                     <Lock className="w-3 h-3" />
-                    <span>قفل</span>
+                    <span>قفل الجلسة</span>
                   </button>
+                </div>
+              ) : autoUnlocking ? (
+                <div className="h-9 px-3 rounded-xl bg-[#141311] border border-[#C99A2E]/30 text-xs font-bold text-[#C99A2E] inline-flex items-center gap-2">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  <span>جاري التحقق...</span>
                 </div>
               ) : (
                 <form
@@ -558,22 +607,6 @@ export const TrackBStudioPage: React.FC<TrackBStudioPageProps> = ({
                   ) : null}
                 </button>
               ) : null}
-
-              {/* Vault Drawer Trigger */}
-              <button
-                type="button"
-                onClick={() => setVaultDrawerOpen(true)}
-                className="h-9 px-3 rounded-xl bg-[#141311] border border-white/15 hover:border-[#C99A2E] text-xs font-bold text-[#F3EFE6] inline-flex items-center gap-1.5 cursor-pointer transition"
-              >
-                <span
-                  className={`w-2 h-2 rounded-full ${
-                    stateData.vault_configured ? "bg-emerald-400" : "bg-[#A3A3A3]/50"
-                  }`}
-                />
-                <KeyRound className="w-3.5 h-3.5 text-[#C99A2E]" />
-                <span className="hidden md:inline">خزنة المفاتيح البديلة</span>
-                <span className="md:hidden">الخزنة</span>
-              </button>
 
               {/* Refresh */}
               <button
@@ -827,6 +860,10 @@ export const TrackBStudioPage: React.FC<TrackBStudioPageProps> = ({
           setChannels((prev) =>
             prev.map((c) => (c.id === updated.id ? { ...c, ...updated } : c)),
           );
+        }}
+        onOpenBackupVault={() => {
+          setChannelSettingsOpen(false);
+          setVaultDrawerOpen(true);
         }}
         passphrase={passphrase}
         unlocked={unlocked}

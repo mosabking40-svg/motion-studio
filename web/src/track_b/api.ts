@@ -2,6 +2,8 @@ export const TRACK_B_EPISODE_SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 export const TRACK_B_VAULT_KEY_NAME_RE = /^[a-z0-9_-]{3,40}$/;
 export const TRACK_B_MIN_PASSPHRASE_LENGTH = 16;
 export const TRACK_B_MAX_ANALYTICS_IMAGE_BYTES = 4 * 1024 * 1024;
+export const TRACK_B_SAVED_PIN_STORAGE_KEY = "track_b_saved_pin";
+export const TRACK_B_GEMINI_KEY_HEADER = "X-Track-B-Gemini-Key";
 export const TRACK_B_VALID_ANALYTICS_MIMES = [
   "image/png",
   "image/jpeg",
@@ -238,6 +240,7 @@ export interface TrackBProposalsResponse {
 export interface TrackBProposePayload {
   channel_id: string;
   optional_seed?: string;
+  gemini_key?: string;
 }
 
 export interface TrackBProposeResponse {
@@ -292,6 +295,7 @@ export interface TrackBAnalyzeScreenshotPayload {
   channel_id?: string | null;
   image_base64: string;
   mime_type: TrackBAnalyticsMimeType;
+  gemini_key?: string;
 }
 
 export interface TrackBAnalyzeScreenshotResponse {
@@ -445,6 +449,37 @@ export class TrackBApiError extends Error {
     this.attemptsRemaining = options.attemptsRemaining;
     this.dispatchStatus = options.dispatchStatus;
     this.episode = options.episode;
+  }
+}
+
+export function loadSavedTrackBPin(): string {
+  try {
+    if (typeof window === "undefined" || !window.localStorage) return "";
+    return window.localStorage.getItem(TRACK_B_SAVED_PIN_STORAGE_KEY) || "";
+  } catch {
+    return "";
+  }
+}
+
+export function saveTrackBPin(pin: string): void {
+  try {
+    if (typeof window === "undefined" || !window.localStorage) return;
+    if (pin) {
+      window.localStorage.setItem(TRACK_B_SAVED_PIN_STORAGE_KEY, pin);
+    } else {
+      window.localStorage.removeItem(TRACK_B_SAVED_PIN_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage quota or privacy-mode failures
+  }
+}
+
+export function clearSavedTrackBPin(): void {
+  try {
+    if (typeof window === "undefined" || !window.localStorage) return;
+    window.localStorage.removeItem(TRACK_B_SAVED_PIN_STORAGE_KEY);
+  } catch {
+    // Ignore storage failures
   }
 }
 
@@ -605,7 +640,7 @@ export function formatTrackBErrorAr(
           : mentionsGh
             ? "متغير البيئة GITHUB_TOKEN غير مضبوط على Cloudflare Pages لتشغيل Workflows."
             : mentionsGemini
-              ? "أضف مفتاح Gemini صالحاً في إعدادات الخادم أو في خزنة المفاتيح البديلة."
+              ? "تأكد من ضبط GEMINI_API_KEY في إعدادات الخادم (مشترك تلقائياً مع Track-A)، أو أضف مفتاحاً احتياطياً من إعدادات القناة."
               : err.message || fallback,
         isAuthError: false,
         isLockout: false,
@@ -643,11 +678,11 @@ export function formatTrackBErrorAr(
       };
     }
 
-    if (err.status === 401) {
+    if (err.status === 401 || err.status === 403) {
       const rem = err.attemptsRemaining;
       return {
-        status: 401,
-        title: "رمز الحماية غير صحيح (HTTP 401)",
+        status: err.status,
+        title: `رمز الحماية غير صحيح (HTTP ${err.status})`,
         detail:
           rem !== undefined
             ? `رمز الحماية الإداري غير مطابق. المحاولات المتبقية قبل القفل المؤقت: ${rem}.`
@@ -708,12 +743,14 @@ async function sendTrackBJson<TResponse>(
   endpoint: string,
   passphrase: string,
   payload: Record<string, unknown>,
+  extraHeaders?: Record<string, string>,
 ): Promise<TResponse> {
   const res = await fetch(endpoint, {
     method,
     headers: {
       "Content-Type": "application/json; charset=utf-8",
       "X-Track-B-Passphrase": passphrase,
+      ...(extraHeaders || {}),
     },
     body: JSON.stringify(payload),
   });
@@ -741,8 +778,9 @@ async function postTrackBJson<TResponse>(
   endpoint: string,
   passphrase: string,
   payload: Record<string, unknown>,
+  extraHeaders?: Record<string, string>,
 ): Promise<TResponse> {
-  return sendTrackBJson<TResponse>("POST", endpoint, passphrase, payload);
+  return sendTrackBJson<TResponse>("POST", endpoint, passphrase, payload, extraHeaders);
 }
 
 export async function fetchTrackBState(): Promise<TrackBActionsStateResponse> {
@@ -873,16 +911,27 @@ export async function fetchTrackBProposals(channelId?: string): Promise<TrackBPr
   return Array.isArray(data.proposals) ? data.proposals : [];
 }
 
+function buildGeminiExtraHeaders(geminiKey?: string): Record<string, string> | undefined {
+  const clean = typeof geminiKey === "string" ? geminiKey.trim() : "";
+  if (!clean || /[\r\n]/.test(clean)) return undefined;
+  return { [TRACK_B_GEMINI_KEY_HEADER]: clean };
+}
+
 export async function proposeTrackBEpisode(
   passphrase: string,
   payload: TrackBProposePayload,
 ): Promise<TrackBProposeResponse> {
-  return postTrackBJson<TrackBProposeResponse>("/api/track-b/propose", passphrase, {
-    channel_id: payload.channel_id,
-    ...(payload.optional_seed?.trim()
-      ? { optional_seed: payload.optional_seed.trim() }
-      : {}),
-  });
+  return postTrackBJson<TrackBProposeResponse>(
+    "/api/track-b/propose",
+    passphrase,
+    {
+      channel_id: payload.channel_id,
+      ...(payload.optional_seed?.trim()
+        ? { optional_seed: payload.optional_seed.trim() }
+        : {}),
+    },
+    buildGeminiExtraHeaders(payload.gemini_key),
+  );
 }
 
 export async function fetchTrackBAnalyticsReviews(params: {
@@ -912,12 +961,17 @@ export async function analyzeTrackBScreenshot(
   passphrase: string,
   payload: TrackBAnalyzeScreenshotPayload,
 ): Promise<TrackBAnalyzeScreenshotResponse> {
-  return postTrackBJson<TrackBAnalyzeScreenshotResponse>("/api/track-b/analytics", passphrase, {
-    episode_id: payload.episode_id,
-    ...(payload.channel_id ? { channel_id: payload.channel_id } : {}),
-    image_base64: payload.image_base64,
-    mime_type: payload.mime_type,
-  });
+  return postTrackBJson<TrackBAnalyzeScreenshotResponse>(
+    "/api/track-b/analytics",
+    passphrase,
+    {
+      episode_id: payload.episode_id,
+      ...(payload.channel_id ? { channel_id: payload.channel_id } : {}),
+      image_base64: payload.image_base64,
+      mime_type: payload.mime_type,
+    },
+    buildGeminiExtraHeaders(payload.gemini_key),
+  );
 }
 
 export async function decideTrackBAnalyticsReview(

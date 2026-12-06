@@ -9,6 +9,7 @@ import {
   supabaseRestRequest,
   verifyPassphraseWithDbLockout,
 } from "../../../_shared/track-b-auth.js";
+import { resolveTrackBGeminiKeys } from "./propose.ts";
 
 type SupaRequestFn = (
   supa: ReturnType<typeof resolveSupabaseServiceEnv>,
@@ -255,47 +256,6 @@ function parseAndValidateBase64Image(
   }
 
   return { ok: true, cleanBase64, decodedBytes };
-}
-
-async function collectGeminiApiKeys(
-  supa: ReturnType<typeof resolveSupabaseServiceEnv>,
-  env: unknown,
-  fetchImpl: typeof fetch,
-  extraSecrets: string[],
-): Promise<string[]> {
-  const keys: string[] = [];
-  const seen = new Set<string>();
-  const addKey = (val: unknown) => {
-    if (typeof val !== "string") return;
-    const trimmed = val.trim();
-    if (trimmed.length >= 10 && !seen.has(trimmed)) {
-      seen.add(trimmed);
-      keys.push(trimmed);
-    }
-  };
-
-  if (env && typeof env === "object") {
-    const rec = env as Record<string, unknown>;
-    addKey(rec.GEMINI_API_KEY);
-    addKey(rec.GEMINI_API_KEY_2);
-    addKey(rec.GEMINI_API_KEY_3);
-    addKey(rec.GOOGLE_API_KEY);
-  }
-
-  if (supa.configured) {
-    const vaultRes = await callSupabaseRest(
-      supa,
-      "track_b_vault?select=secret_value,priority,is_active&provider=eq.gemini&is_active=eq.true&order=priority.asc",
-      { method: "GET", fetchImpl, extraSecrets },
-    );
-    if (vaultRes.ok && Array.isArray(vaultRes.data)) {
-      for (const row of vaultRes.data as Array<Record<string, unknown>>) {
-        addKey(row.secret_value);
-      }
-    }
-  }
-
-  return keys;
 }
 
 function buildEpisodeChaptersSummary(episode: Record<string, unknown>): string {
@@ -671,6 +631,7 @@ async function handleGetReviews(
 }
 
 async function handlePostScreenshotAnalysis(
+  request: Request,
   body: Record<string, unknown>,
   env: unknown,
   fetchImpl: typeof fetch,
@@ -749,11 +710,21 @@ async function handlePostScreenshotAnalysis(
     }
   }
 
-  // 3. Collect Gemini keys (env + track_b_vault) and analyze screenshot via Gemini Vision
-  const geminiKeys = await collectGeminiApiKeys(supa, env, fetchImpl, baseSecrets);
+  // 3. Resolve Gemini keys (server env -> optional header -> track_b_vault) and analyze screenshot via Gemini Vision
+  const geminiKeys = await resolveTrackBGeminiKeys({
+    supa,
+    env,
+    request,
+    fetchImpl,
+    extraSecrets: baseSecrets,
+  });
   if (geminiKeys.length === 0) {
     return jsonResponse(
-      { ok: false, error: "No Gemini API credentials configured in env or track_b_vault." },
+      {
+        ok: false,
+        error:
+          "No Gemini API credentials configured in server env (GEMINI_API_KEY), request header, or track_b_vault.",
+      },
       503,
     );
   }
@@ -1124,6 +1095,7 @@ export async function handleAnalyticsRequest(
   }
 
   const providedPassphrase = getRequestHeader(request, "X-Track-B-Passphrase") || "";
+  const headerGeminiKey = getRequestHeader(request, "X-Track-B-Gemini-Key") || "";
   const auth = await verifyPassphraseWithDbLockout(request, env, fetchImpl);
   if (!auth.ok) {
     return authFailureResponse(auth);
@@ -1138,10 +1110,10 @@ export async function handleAnalyticsRequest(
     env && typeof env === "object" && "TRACK_B_ADMIN_PIN" in env
       ? String((env as Record<string, unknown>).TRACK_B_ADMIN_PIN || "")
       : "";
-  const extraSecrets = [adminPin, providedPassphrase].filter(Boolean);
+  const extraSecrets = [adminPin, providedPassphrase, headerGeminiKey].filter(Boolean);
 
   if (request.method === "POST") {
-    return handlePostScreenshotAnalysis(parsed.body, env, fetchImpl, extraSecrets);
+    return handlePostScreenshotAnalysis(request, parsed.body, env, fetchImpl, extraSecrets);
   }
   return handlePatchDecision(parsed.body, env, fetchImpl, extraSecrets);
 }

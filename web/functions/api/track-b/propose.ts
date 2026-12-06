@@ -137,18 +137,33 @@ function sanitizeEpisodeSlug(rawSlug: string, fallbackTopic: string, takenSlugs:
   return `${base.slice(0, 62)}-${Date.now() % 10000}`;
 }
 
-async function collectGeminiApiKeys(
-  supa: ReturnType<typeof resolveSupabaseServiceEnv>,
-  env: unknown,
-  fetchImpl: typeof fetch,
-  extraSecrets: string[],
-): Promise<string[]> {
+const HEADER_GEMINI_KEY_NAME = "X-Track-B-Gemini-Key";
+
+/**
+ * Resolve Gemini API credentials in deterministic fallback order:
+ * 1. Server environment vars (Track-A's GEMINI_API_KEY first, then fallbacks)
+ * 2. Optional client-forwarded X-Track-B-Gemini-Key request header
+ * 3. Active Gemini entries in Track-B backup vault (last-resort fallback)
+ */
+export async function resolveTrackBGeminiKeys(params: {
+  supa: ReturnType<typeof resolveSupabaseServiceEnv>;
+  env: unknown;
+  request?: Request;
+  fetchImpl: typeof fetch;
+  extraSecrets?: string[];
+}): Promise<string[]> {
+  const { supa, env, request, fetchImpl, extraSecrets = [] } = params;
   const keys: string[] = [];
   const seen = new Set<string>();
   const addKey = (val: unknown) => {
     if (typeof val !== "string") return;
     const trimmed = val.trim();
-    if (trimmed.length >= 10 && !seen.has(trimmed)) {
+    if (
+      trimmed.length >= 10 &&
+      trimmed.length <= 512 &&
+      !/[\r\n]/.test(trimmed) &&
+      !seen.has(trimmed)
+    ) {
       seen.add(trimmed);
       keys.push(trimmed);
     }
@@ -160,18 +175,27 @@ async function collectGeminiApiKeys(
     addKey(rec.GEMINI_API_KEY_2);
     addKey(rec.GEMINI_API_KEY_3);
     addKey(rec.GOOGLE_API_KEY);
+    addKey(rec.VITE_GEMINI_API_KEY);
+  }
+
+  if (request) {
+    addKey(getRequestHeader(request, HEADER_GEMINI_KEY_NAME));
   }
 
   if (supa.configured) {
-    const vaultRes = await callSupabaseRest(
-      supa,
-      "track_b_vault?select=secret_value,priority,is_active&provider=eq.gemini&is_active=eq.true&order=priority.asc",
-      { method: "GET", fetchImpl, extraSecrets },
-    );
-    if (vaultRes.ok && Array.isArray(vaultRes.data)) {
-      for (const row of vaultRes.data as Array<Record<string, unknown>>) {
-        addKey(row.secret_value);
+    try {
+      const vaultRes = await callSupabaseRest(
+        supa,
+        "track_b_vault?select=secret_value,priority,is_active&provider=eq.gemini&is_active=eq.true&order=priority.asc",
+        { method: "GET", fetchImpl, extraSecrets: [...extraSecrets, ...keys] },
+      );
+      if (vaultRes.ok && Array.isArray(vaultRes.data)) {
+        for (const row of vaultRes.data as Array<Record<string, unknown>>) {
+          addKey(row.secret_value);
+        }
       }
+    } catch {
+      // Preserve any already-resolved server env or header keys if vault is unavailable
     }
   }
 
@@ -386,6 +410,7 @@ export async function handleProposeRequest(
   }
 
   const providedPassphrase = getRequestHeader(request, "X-Track-B-Passphrase") || "";
+  const headerGeminiKey = getRequestHeader(request, HEADER_GEMINI_KEY_NAME) || "";
   const auth = await verifyPassphraseWithDbLockout(request, env, fetchImpl);
   if (!auth.ok) {
     return authFailureResponse(auth);
@@ -408,7 +433,7 @@ export async function handleProposeRequest(
     env && typeof env === "object" && "TRACK_B_ADMIN_PIN" in env
       ? String((env as Record<string, unknown>).TRACK_B_ADMIN_PIN || "")
       : "";
-  const baseSecrets = [adminPin, providedPassphrase].filter(Boolean);
+  const baseSecrets = [adminPin, providedPassphrase, headerGeminiKey].filter(Boolean);
 
   // 1. Load target channel profile
   const chRes = await callSupabaseRest(
@@ -467,11 +492,21 @@ export async function handleProposeRequest(
     }
   }
 
-  // 3. Collect Gemini keys (env + track_b_vault) & run 3-Critic waterfall
-  const geminiKeys = await collectGeminiApiKeys(supa, env, fetchImpl, baseSecrets);
+  // 3. Resolve Gemini keys (server env -> optional header -> track_b_vault) & run 3-Critic waterfall
+  const geminiKeys = await resolveTrackBGeminiKeys({
+    supa,
+    env,
+    request,
+    fetchImpl,
+    extraSecrets: baseSecrets,
+  });
   if (geminiKeys.length === 0) {
     return jsonResponse(
-      { ok: false, error: "No Gemini API credentials configured in env or track_b_vault." },
+      {
+        ok: false,
+        error:
+          "No Gemini API credentials configured in server env (GEMINI_API_KEY), request header, or track_b_vault.",
+      },
       503,
     );
   }
