@@ -1,0 +1,663 @@
+"""Deterministic multi-provider failover LLM client for Track-B (stdlib HTTP + Pydantic v2).
+
+Implements automatic credential & model waterfall failover
+(GH Gemini -> Vault Gemini #2 -> Vault Groq), mandatory per-credential pacing,
+bounded exponential backoff, call/token circuit breakers, strict Pydantic v2
+validation with bounded schema auto-repair, and secret-scrubbed error reporting.
+"""
+
+from __future__ import annotations
+
+import inspect
+import json
+import re
+import time
+from typing import Any, Callable, Iterable, Sequence, TypeVar
+import urllib.error
+import urllib.request
+
+from pydantic import BaseModel, ValidationError
+
+from track_b.vault_reader import ProviderCredential, scrub_text
+
+T = TypeVar("T", bound=BaseModel)
+
+GEMINI_MODELS: tuple[str, ...] = (
+    "gemini-2.5-flash",
+    "gemini-2.0-flash",
+    "gemini-flash-latest",
+)
+GROQ_MODELS: tuple[str, ...] = (
+    "llama-3.3-70b-versatile",
+    "llama-3.1-8b-instant",
+)
+GROQ_CHAT_COMPLETIONS_URL = "https://api.groq.com/openai/v1/chat/completions"
+
+_TRANSIENT_HTTP_CODES = frozenset({429, 500, 502, 503, 504})
+_AUTH_HTTP_CODES = frozenset({401, 403})
+_FENCED_JSON_RE = re.compile(r"```(?:json)?\s*(.*?)\s*```", re.IGNORECASE | re.DOTALL)
+
+
+class LLMClientError(Exception):
+    """Base error for TrackBLLMClient with automatic secret/header scrubbing."""
+
+    def __init__(self, message: str, *, secrets: Iterable[str] = ()) -> None:
+        super().__init__(scrub_text(message, secrets))
+
+
+class RateLimitExhaustedError(LLMClientError):
+    """Raised when all provider credentials and model waterfalls are exhausted."""
+
+
+class SchemaRepairExhaustedError(LLMClientError):
+    """Raised when structured output fails validation past max_schema_repairs."""
+
+
+class CircuitBreakerTrippedError(LLMClientError):
+    """Raised immediately when per-run call count or token budget is exceeded."""
+
+
+class _HTTPStatusError(Exception):
+    def __init__(self, status: int, detail: str) -> None:
+        super().__init__(detail)
+        self.status = status
+        self.detail = detail
+
+
+def _models_for_provider(provider: str) -> tuple[str, ...]:
+    if provider == "gemini":
+        return GEMINI_MODELS
+    if provider == "groq":
+        return GROQ_MODELS
+    raise ValueError(f"Unsupported LLM provider: {provider!r}")
+
+
+def _strip_markdown_fences(raw_text: str) -> str:
+    stripped = (raw_text or "").strip()
+    if not stripped:
+        return ""
+    match = _FENCED_JSON_RE.search(stripped)
+    if match and stripped.startswith("```"):
+        return match.group(1).strip()
+    if stripped.startswith("```"):
+        cleaned = re.sub(r"^```(?:json)?\s*", "", stripped, flags=re.IGNORECASE)
+        cleaned = re.sub(r"\s*```$", "", cleaned)
+        return cleaned.strip()
+    return stripped
+
+
+def _parse_json_object(raw_text: str) -> dict[str, Any]:
+    cleaned = _strip_markdown_fences(raw_text)
+    if not cleaned:
+        raise ValueError("LLM returned empty response instead of JSON object")
+
+    try:
+        parsed = json.loads(cleaned)
+    except json.JSONDecodeError:
+        fenced = _FENCED_JSON_RE.search(raw_text or "")
+        candidate = fenced.group(1).strip() if fenced else cleaned
+        start = candidate.find("{")
+        end = candidate.rfind("}")
+        if start != -1 and end > start:
+            parsed = json.loads(candidate[start : end + 1])
+        else:
+            raise
+
+    if not isinstance(parsed, dict):
+        raise ValueError(f"Expected JSON object, got {type(parsed).__name__}")
+    return parsed
+
+
+def _format_validation_errors(exc: ValidationError, max_items: int = 8) -> str:
+    lines: list[str] = []
+    for err in exc.errors()[:max_items]:
+        loc = ".".join(str(part) for part in err.get("loc", ())) or "<root>"
+        msg = str(err.get("msg") or "validation error")
+        err_type = str(err.get("type") or "")
+        suffix = f" [{err_type}]" if err_type else ""
+        lines.append(f"- {loc}: {msg}{suffix}")
+    total = len(exc.errors())
+    if total > max_items:
+        lines.append(f"- ... ({total - max_items} additional error(s) omitted)")
+    return "\n".join(lines)
+
+
+class TrackBLLMClient:
+    """Multi-provider JSON-structured LLM client with failover and strict Pydantic validation."""
+
+    def __init__(
+        self,
+        credentials: Sequence[ProviderCredential],
+        *,
+        min_interval_sec: float = 6.0,
+        backoff_schedule: tuple[float, ...] = (15.0, 30.0, 60.0),
+        max_total_calls: int = 40,
+        max_token_budget: int = 250_000,
+        request_timeout_sec: float = 90.0,
+        sleep_fn: Callable[[float], None] = time.sleep,
+        clock_fn: Callable[[], float] = time.monotonic,
+        transport_fn: Callable[..., Any] | None = None,
+    ) -> None:
+        self.credentials: list[ProviderCredential] = list(credentials)
+        self.min_interval_sec = float(min_interval_sec)
+        self.backoff_schedule = tuple(float(s) for s in backoff_schedule)
+        self.max_total_calls = int(max_total_calls)
+        self.max_token_budget = int(max_token_budget)
+        self.request_timeout_sec = float(request_timeout_sec)
+        self._sleep_fn = sleep_fn
+        self._clock_fn = clock_fn
+        self._transport_fn = transport_fn
+
+        self.calls_made: int = 0
+        self.failovers_triggered: int = 0
+        self.repairs_used: int = 0
+        self.estimated_tokens: int = 0
+        self.last_provider: str | None = None
+        self.last_model: str | None = None
+        self.last_credential_label: str | None = None
+
+        self._last_call_ts_by_cred: dict[int, float] = {}
+        self._disabled_cred_indices: set[int] = set()
+        self._secret_values: tuple[str, ...] = tuple(
+            cred.api_key for cred in self.credentials if cred.api_key
+        )
+
+    def __repr__(self) -> str:
+        return (
+            f"TrackBLLMClient(credentials={len(self.credentials)}, "
+            f"calls_made={self.calls_made}, estimated_tokens={self.estimated_tokens})"
+        )
+
+    def get_telemetry(self) -> dict[str, Any]:
+        """Return secret-free execution counters for logging and manifests."""
+        return {
+            "calls_made": self.calls_made,
+            "failovers_triggered": self.failovers_triggered,
+            "repairs_used": self.repairs_used,
+            "estimated_tokens": self.estimated_tokens,
+            "last_provider": self.last_provider,
+            "last_model": self.last_model,
+            "last_credential_label": self.last_credential_label,
+        }
+
+    def _scrub(self, text: str) -> str:
+        return scrub_text(text, self._secret_values)
+
+    def _check_circuit_breakers(self, prompt_tokens_est: int) -> None:
+        if self.calls_made >= self.max_total_calls:
+            raise CircuitBreakerTrippedError(
+                f"Circuit breaker tripped: total_calls ({self.calls_made}) "
+                f"reached max_total_calls ({self.max_total_calls}).",
+                secrets=self._secret_values,
+            )
+        if self.estimated_tokens >= self.max_token_budget or (
+            self.estimated_tokens + prompt_tokens_est > self.max_token_budget
+        ):
+            raise CircuitBreakerTrippedError(
+                f"Circuit breaker tripped: estimated_tokens ({self.estimated_tokens}, "
+                f"upcoming ~{prompt_tokens_est}) exceeds max_token_budget ({self.max_token_budget}).",
+                secrets=self._secret_values,
+            )
+
+    def _enforce_pacing(self, cred_idx: int, backoff_credited_sec: float = 0.0) -> None:
+        if self.min_interval_sec <= 0.0 or cred_idx not in self._last_call_ts_by_cred:
+            return
+        elapsed = max(0.0, self._clock_fn() - self._last_call_ts_by_cred[cred_idx])
+        effective_elapsed = max(elapsed, backoff_credited_sec)
+        wait_sec = self.min_interval_sec - effective_elapsed
+        if wait_sec > 0.0:
+            self._sleep_fn(wait_sec)
+
+    def _build_request(
+        self,
+        cred: ProviderCredential,
+        model_name: str,
+        system_prompt: str,
+        user_prompt: str,
+    ) -> urllib.request.Request:
+        if cred.provider == "gemini":
+            url = (
+                "https://generativelanguage.googleapis.com/v1beta/models/"
+                f"{model_name}:generateContent"
+            )
+            payload = {
+                "systemInstruction": {"parts": [{"text": system_prompt}]},
+                "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
+                "generationConfig": {
+                    "temperature": 0.4,
+                    "responseMimeType": "application/json",
+                },
+            }
+            headers = {
+                "Content-Type": "application/json; charset=utf-8",
+                "User-Agent": "TrackB-MediaCompiler/1.2",
+                "x-goog-api-key": cred.api_key,
+            }
+        elif cred.provider == "groq":
+            url = GROQ_CHAT_COMPLETIONS_URL
+            payload = {
+                "model": model_name,
+                "messages": [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt},
+                ],
+                "temperature": 0.4,
+                "response_format": {"type": "json_object"},
+            }
+            headers = {
+                "Content-Type": "application/json; charset=utf-8",
+                "User-Agent": "TrackB-MediaCompiler/1.2",
+                "Authorization": f"Bearer {cred.api_key}",
+            }
+        else:
+            raise LLMClientError(
+                f"Unsupported provider {cred.provider!r}",
+                secrets=self._secret_values,
+            )
+
+        encoded_body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        return urllib.request.Request(
+            url,
+            data=encoded_body,
+            headers=headers,
+            method="POST",
+        )
+
+    def _invoke_transport(self, req: urllib.request.Request) -> tuple[int, str]:
+        if self._transport_fn is None:
+            try:
+                with urllib.request.urlopen(req, timeout=self.request_timeout_sec) as resp:
+                    status = int(getattr(resp, "status", None) or resp.getcode() or 200)
+                    raw_bytes = resp.read()
+                    body = (
+                        raw_bytes.decode("utf-8", errors="replace")
+                        if isinstance(raw_bytes, (bytes, bytearray))
+                        else str(raw_bytes)
+                    )
+                    return status, body
+            except urllib.error.HTTPError as exc:
+                err_body = ""
+                try:
+                    raw_err = exc.read()
+                    if isinstance(raw_err, (bytes, bytearray)):
+                        err_body = raw_err.decode("utf-8", errors="replace")[:500]
+                except Exception:
+                    err_body = ""
+                finally:
+                    try:
+                        exc.close()
+                    except Exception:
+                        pass
+                raise _HTTPStatusError(
+                    int(exc.code),
+                    self._scrub(f"HTTP {exc.code}: {err_body or exc.reason}"),
+                ) from exc
+
+        try:
+            sig = inspect.signature(self._transport_fn)
+            params = sig.parameters
+            accepts_timeout = "timeout" in params or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+            )
+            positional_count = sum(
+                1
+                for p in params.values()
+                if p.kind
+                in (
+                    inspect.Parameter.POSITIONAL_ONLY,
+                    inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                )
+            )
+            has_varargs = any(
+                p.kind == inspect.Parameter.VAR_POSITIONAL for p in params.values()
+            )
+        except (TypeError, ValueError):
+            accepts_timeout = True
+            positional_count = 2
+            has_varargs = False
+
+        try:
+            if accepts_timeout or positional_count >= 2 or has_varargs:
+                result = self._transport_fn(req, self.request_timeout_sec)
+            else:
+                result = self._transport_fn(req)
+        except urllib.error.HTTPError as exc:
+            err_body = ""
+            try:
+                raw_err = exc.read()
+                if isinstance(raw_err, (bytes, bytearray)):
+                    err_body = raw_err.decode("utf-8", errors="replace")[:500]
+            except Exception:
+                err_body = ""
+            finally:
+                try:
+                    exc.close()
+                except Exception:
+                    pass
+            raise _HTTPStatusError(
+                int(exc.code),
+                self._scrub(f"HTTP {exc.code}: {err_body or exc.reason}"),
+            ) from exc
+
+        if isinstance(result, tuple) and len(result) == 3:
+            status_raw, _headers, body_raw = result
+            status = int(status_raw)
+            body = (
+                body_raw.decode("utf-8", errors="replace")
+                if isinstance(body_raw, (bytes, bytearray))
+                else str(body_raw)
+            )
+            if status >= 400:
+                raise _HTTPStatusError(
+                    status, self._scrub(f"HTTP {status}: {body[:500]}")
+                )
+            return status, body
+
+        if isinstance(result, (str, bytes, bytearray)):
+            body = (
+                result.decode("utf-8", errors="replace")
+                if isinstance(result, (bytes, bytearray))
+                else result
+            )
+            return 200, body
+
+        if hasattr(result, "read") and callable(result.read):
+            status = int(getattr(result, "status", None) or 200)
+            raw_data = result.read()
+            body = (
+                raw_data.decode("utf-8", errors="replace")
+                if isinstance(raw_data, (bytes, bytearray))
+                else str(raw_data)
+            )
+            if status >= 400:
+                raise _HTTPStatusError(
+                    status, self._scrub(f"HTTP {status}: {body[:500]}")
+                )
+            return status, body
+
+        raise LLMClientError(
+            f"Unsupported transport return type: {type(result).__name__}",
+            secrets=self._secret_values,
+        )
+
+    def _extract_provider_content(
+        self,
+        provider: str,
+        raw_response_body: str,
+        prompt_chars: int,
+    ) -> tuple[str, int]:
+        parsed = json.loads(raw_response_body)
+        if not isinstance(parsed, dict):
+            raise ValueError(
+                f"Expected JSON object from {provider} API, got {type(parsed).__name__}"
+            )
+
+        if provider == "gemini":
+            candidates = parsed.get("candidates") or []
+            if not candidates or not isinstance(candidates, list):
+                raise ValueError("Gemini API response contained no candidates")
+            content = candidates[0].get("content") or {}
+            parts = content.get("parts") or []
+            non_thought = [
+                str(part.get("text") or "")
+                for part in parts
+                if isinstance(part, dict) and not part.get("thought") and part.get("text")
+            ]
+            if non_thought:
+                text = "\n".join(non_thought).strip()
+            else:
+                all_texts = [
+                    str(part.get("text") or "")
+                    for part in parts
+                    if isinstance(part, dict) and part.get("text")
+                ]
+                text = "\n".join(all_texts).strip()
+            usage = parsed.get("usageMetadata") or {}
+            total_tokens = usage.get("totalTokenCount")
+            if isinstance(total_tokens, int) and total_tokens > 0:
+                tokens_used = total_tokens
+            else:
+                prompt_tok = int(usage.get("promptTokenCount") or 0)
+                cand_tok = int(usage.get("candidatesTokenCount") or 0)
+                tokens_used = (
+                    prompt_tok + cand_tok
+                    if (prompt_tok + cand_tok) > 0
+                    else max(1, (prompt_chars + len(text)) // 4)
+                )
+            return text, tokens_used
+
+        if provider == "groq":
+            choices = parsed.get("choices") or []
+            if not choices or not isinstance(choices, list):
+                raise ValueError("Groq API response contained no choices")
+            message = choices[0].get("message") or {}
+            text = str(message.get("content") or "").strip()
+            usage = parsed.get("usage") or {}
+            total_tokens = usage.get("total_tokens")
+            if isinstance(total_tokens, int) and total_tokens > 0:
+                tokens_used = total_tokens
+            else:
+                tokens_used = max(1, (prompt_chars + len(text)) // 4)
+            return text, tokens_used
+
+        raise ValueError(f"Unsupported provider {provider!r}")
+
+    def _call_with_failover(self, system_prompt: str, user_prompt: str) -> str:
+        if not self.credentials:
+            raise LLMClientError(
+                "No LLM provider credentials configured for TrackBLLMClient.",
+                secrets=self._secret_values,
+            )
+
+        prompt_chars = len(system_prompt) + len(user_prompt)
+        prompt_tokens_est = max(1, prompt_chars // 4)
+        errors: list[str] = []
+        had_failure = False
+
+        for cred_idx, cred in enumerate(self.credentials):
+            if cred_idx in self._disabled_cred_indices:
+                continue
+
+            models = _models_for_provider(cred.provider)
+            cred_backoff_idx = 0
+            cred_auth_failed = False
+
+            for model_idx, model_name in enumerate(models):
+                if had_failure:
+                    self.failovers_triggered += 1
+                    had_failure = False
+
+                is_last_model = model_idx == len(models) - 1
+                model_retries_used = 0
+                backoff_credited = 0.0
+
+                while True:
+                    self._check_circuit_breakers(prompt_tokens_est)
+                    self._enforce_pacing(cred_idx, backoff_credited_sec=backoff_credited)
+                    backoff_credited = 0.0
+
+                    req = self._build_request(
+                        cred, model_name, system_prompt, user_prompt
+                    )
+                    self.calls_made += 1
+                    self._last_call_ts_by_cred[cred_idx] = self._clock_fn()
+
+                    try:
+                        _status, raw_body = self._invoke_transport(req)
+                        text, tokens_used = self._extract_provider_content(
+                            cred.provider, raw_body, prompt_chars
+                        )
+                        self.estimated_tokens += tokens_used
+                        self.last_provider = cred.provider
+                        self.last_model = model_name
+                        self.last_credential_label = cred.label
+                        return text
+                    except _HTTPStatusError as exc:
+                        self.estimated_tokens += prompt_tokens_est
+                        safe_err = self._scrub(
+                            f"{cred.label}/{model_name}: {exc.detail}"
+                        )
+                        errors.append(safe_err)
+                        had_failure = True
+
+                        if exc.status in _AUTH_HTTP_CODES or (
+                            exc.status == 400 and "api_key_invalid" in exc.detail.lower()
+                        ):
+                            self._disabled_cred_indices.add(cred_idx)
+                            cred_auth_failed = True
+                            break
+
+                        if exc.status in _TRANSIENT_HTTP_CODES:
+                            can_retry_model = (
+                                cred_backoff_idx < len(self.backoff_schedule)
+                                and (is_last_model or model_retries_used < 1)
+                            )
+                            if can_retry_model:
+                                delay = self.backoff_schedule[cred_backoff_idx]
+                                cred_backoff_idx += 1
+                                model_retries_used += 1
+                                if delay > 0.0:
+                                    self._sleep_fn(delay)
+                                    backoff_credited = delay
+                                continue
+                            break
+
+                        # Non-retriable 400/404/etc.: fail over to next model.
+                        break
+                    except (
+                        urllib.error.URLError,
+                        TimeoutError,
+                        OSError,
+                        json.JSONDecodeError,
+                        ValueError,
+                    ) as exc:
+                        self.estimated_tokens += prompt_tokens_est
+                        safe_err = self._scrub(
+                            f"{cred.label}/{model_name} ({type(exc).__name__}): {exc}"
+                        )
+                        errors.append(safe_err)
+                        had_failure = True
+
+                        can_retry_model = (
+                            cred_backoff_idx < len(self.backoff_schedule)
+                            and (is_last_model or model_retries_used < 1)
+                        )
+                        if can_retry_model:
+                            delay = self.backoff_schedule[cred_backoff_idx]
+                            cred_backoff_idx += 1
+                            model_retries_used += 1
+                            if delay > 0.0:
+                                self._sleep_fn(delay)
+                                backoff_credited = delay
+                            continue
+                        break
+
+                if cred_auth_failed:
+                    break
+
+        summary = "; ".join(errors[-6:]) if errors else "no active credentials"
+        raise RateLimitExhaustedError(
+            f"All LLM credentials and model waterfalls exhausted: {summary}",
+            secrets=self._secret_values,
+        )
+
+    @staticmethod
+    def _validate_payload(parsed: dict[str, Any], response_model: type[T]) -> T:
+        try:
+            return response_model.model_validate(parsed)
+        except ValidationError as outer_exc:
+            if isinstance(parsed, dict) and len(parsed) == 1:
+                sole_value = next(iter(parsed.values()))
+                if isinstance(sole_value, dict):
+                    try:
+                        return response_model.model_validate(sole_value)
+                    except ValidationError as inner_exc:
+                        raise inner_exc from outer_exc
+            raise
+
+    @staticmethod
+    def _build_repair_prompt(
+        *,
+        base_prompt: str,
+        invalid_output: str,
+        error_summary: str,
+        attempt: int,
+        max_repairs: int,
+    ) -> str:
+        snippet = (invalid_output or "").strip()
+        if len(snippet) > 1200:
+            snippet = snippet[:1200] + "...[truncated]"
+        return (
+            f"{base_prompt}\n\n"
+            f"SCHEMA REPAIR PASS ({attempt}/{max_repairs}): Your previous JSON output "
+            f"failed strict validation.\n"
+            f"Validation error(s):\n{error_summary}\n\n"
+            f"Previous invalid output snippet:\n{snippet}\n\n"
+            "Return ONLY a single valid JSON object fixing every listed error. "
+            "Do not include markdown code fences, commentary, or banned AI clichés."
+        )
+
+    def generate_structured(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        response_model: type[T],
+        max_schema_repairs: int = 2,
+        validator_fn: Callable[[T], None] | None = None,
+    ) -> T:
+        """Generate and validate a Pydantic v2 model with bounded surgical repair."""
+        repairs_limit = max(0, int(max_schema_repairs))
+        total_attempts = 1 + repairs_limit
+        active_user_prompt = user_prompt
+        last_raw_output = ""
+        last_error_text = ""
+
+        for attempt in range(total_attempts):
+            if attempt > 0:
+                self.repairs_used += 1
+                active_user_prompt = self._build_repair_prompt(
+                    base_prompt=user_prompt,
+                    invalid_output=last_raw_output,
+                    error_summary=last_error_text,
+                    attempt=attempt,
+                    max_repairs=repairs_limit,
+                )
+
+            raw_output = self._call_with_failover(system_prompt, active_user_prompt)
+            last_raw_output = raw_output
+
+            try:
+                parsed = _parse_json_object(raw_output)
+                validated = self._validate_payload(parsed, response_model)
+                if validator_fn is not None:
+                    validator_fn(validated)
+                return validated
+            except ValidationError as exc:
+                last_error_text = self._scrub(_format_validation_errors(exc))
+            except (ValueError, json.JSONDecodeError) as exc:
+                last_error_text = self._scrub(str(exc))
+
+            if attempt + 1 >= total_attempts:
+                raise SchemaRepairExhaustedError(
+                    f"Structured output for {response_model.__name__} failed validation "
+                    f"after {total_attempts} attempt(s) (max_schema_repairs={repairs_limit}): "
+                    f"{last_error_text}",
+                    secrets=self._secret_values,
+                )
+
+        raise SchemaRepairExhaustedError(
+            f"Structured output for {response_model.__name__} exhausted repair attempts.",
+            secrets=self._secret_values,
+        )
+
+
+__all__ = [
+    "CircuitBreakerTrippedError",
+    "GEMINI_MODELS",
+    "GROQ_CHAT_COMPLETIONS_URL",
+    "GROQ_MODELS",
+    "LLMClientError",
+    "RateLimitExhaustedError",
+    "SchemaRepairExhaustedError",
+    "TrackBLLMClient",
+]
