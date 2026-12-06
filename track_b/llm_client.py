@@ -23,9 +23,9 @@ from track_b.vault_reader import ProviderCredential, scrub_text
 T = TypeVar("T", bound=BaseModel)
 
 GEMINI_MODELS: tuple[str, ...] = (
-    "gemini-2.5-flash",
-    "gemini-2.0-flash",
-    "gemini-flash-latest",
+    "gemini-3.5-flash-lite",
+    "gemini-3.5-flash",
+    "gemini-3-flash-preview",
 )
 GROQ_MODELS: tuple[str, ...] = (
     "llama-3.3-70b-versatile",

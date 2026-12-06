@@ -419,6 +419,14 @@ class TestTrackBT2ScriptEngine(unittest.TestCase):
         self.assertEqual(client.last_model, GROQ_MODELS[0])
 
         # Verify Gemini #1 waterfall -> Gemini #2 waterfall -> Groq order.
+        self.assertEqual(
+            GEMINI_MODELS,
+            (
+                "gemini-3.5-flash-lite",
+                "gemini-3.5-flash",
+                "gemini-3-flash-preview",
+            ),
+        )
         gemini1_models = [m for p, k, m in observed_calls if p == "gemini" and k == "AIza-primary-secret-111"]
         gemini2_models = [m for p, k, m in observed_calls if p == "gemini" and k == "AIza-secondary-secret-222"]
         groq_models = [m for p, _, m in observed_calls if p == "groq"]
@@ -469,6 +477,61 @@ class TestTrackBT2ScriptEngine(unittest.TestCase):
         for cred in creds:
             self.assertNotIn(cred.api_key, err_text)
         self.assertNotIn("?key=AIza", err_text)
+
+    def test_gemini_404_waterfall_fallback(self) -> None:
+        creds = [
+            ProviderCredential("gemini", "env_gemini_primary", "AIza-primary-404-111", 10),
+        ]
+        observed_models: list[str] = []
+        sleeps: list[float] = []
+        virtual_clock = [1000.0]
+
+        def fake_sleep(sec: float) -> None:
+            sleeps.append(sec)
+            virtual_clock[0] += sec
+
+        def fake_transport(req: object, timeout: float) -> tuple[int, dict[str, str], str]:
+            url = str(req.full_url)  # type: ignore[attr-defined]
+            model_match = re.search(r"/models/([^:]+):generateContent", url)
+            model_name = model_match.group(1) if model_match else "unknown"
+            observed_models.append(model_name)
+            if model_name in ("gemini-3.5-flash-lite", "gemini-3.5-flash"):
+                return (
+                    404,
+                    {},
+                    json.dumps(
+                        {
+                            "error": {
+                                "code": 404,
+                                "status": "NOT_FOUND",
+                                "message": f"{model_name} not found",
+                            }
+                        }
+                    ),
+                )
+            return (200, {}, _gemini_envelope(_sample_ast_dict(2)))
+
+        client = TrackBLLMClient(
+            creds,
+            min_interval_sec=6.0,
+            backoff_schedule=(15.0, 30.0, 60.0),
+            sleep_fn=fake_sleep,
+            clock_fn=lambda: virtual_clock[0],
+            transport_fn=fake_transport,
+        )
+        ast = client.generate_structured("sys", "usr", NarrativeAST)
+        self.assertEqual(len(ast.chapters), 2)
+        self.assertEqual(
+            observed_models,
+            [
+                "gemini-3.5-flash-lite",
+                "gemini-3.5-flash",
+                "gemini-3-flash-preview",
+            ],
+        )
+        self.assertEqual(client.last_model, "gemini-3-flash-preview")
+        self.assertEqual(client.failovers_triggered, 2)
+        self.assertEqual(sleeps, [6.0, 6.0])
 
     def test_circuit_breaker_and_schema_repair_cliche_recovery(self) -> None:
         creds = [ProviderCredential("gemini", "env_gemini_primary", "AIza-repair-key-777", 10)]
