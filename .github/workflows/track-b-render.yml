@@ -1,0 +1,570 @@
+name: Track-B 16:9 Documentary Render
+
+on:
+  workflow_dispatch:
+    inputs:
+      topic:
+        description: "Documentary topic or thesis statement"
+        required: true
+        type: string
+      episode_slug:
+        description: "URL-safe episode slug (^[a-z0-9]+(?:-[a-z0-9]+)*$)"
+        required: true
+        type: string
+      target_duration_sec:
+        description: "Target duration in seconds (60-900)"
+        required: false
+        default: "105"
+        type: string
+      voice_engine:
+        description: "Voice synthesis engine"
+        required: true
+        default: "kokoro"
+        type: choice
+        options:
+          - kokoro
+          - edge_andrew
+          - ab_compare
+      whisper_model:
+        description: "faster-whisper forced alignment model"
+        required: true
+        default: "small.en"
+        type: choice
+        options:
+          - small.en
+          - base.en
+      dry_run_only:
+        description: "Run Stages 1-4 + 640x360 preview only (skip Remotion matrix)"
+        required: false
+        default: false
+        type: boolean
+      episode_id:
+        description: "Optional Supabase track_b_episodes UUID"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    name: Prepare Script, Voice, Visual IR & Matrix Plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      EPISODE_TOPIC: ${{ inputs.topic }}
+      EPISODE_SLUG: ${{ inputs.episode_slug }}
+      TARGET_DURATION_SEC: ${{ inputs.target_duration_sec }}
+      VOICE_ENGINE: ${{ inputs.voice_engine }}
+      WHISPER_MODEL: ${{ inputs.whisper_model }}
+      DRY_RUN_ONLY: ${{ inputs.dry_run_only }}
+      EPISODE_ID: ${{ inputs.episode_id }}
+    outputs:
+      matrix_json: ${{ steps.run_prepare.outputs.matrix_json }}
+      episode_slug: ${{ steps.run_prepare.outputs.episode_slug }}
+      dry_run_only: ${{ steps.run_prepare.outputs.dry_run_only }}
+      total_frames: ${{ steps.run_prepare.outputs.total_frames }}
+      shard_count: ${{ steps.run_prepare.outputs.shard_count }}
+
+    steps:
+      - name: Validate workflow inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! "$EPISODE_SLUG" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]] || [ "${#EPISODE_SLUG}" -lt 2 ] || [ "${#EPISODE_SLUG}" -gt 80 ]; then
+            echo "Invalid episode_slug: must match ^[a-z0-9]+(?:-[a-z0-9]+)*$ (length 2-80)." >&2
+            exit 1
+          fi
+          if [ -z "${EPISODE_TOPIC// /}" ] || [ "${#EPISODE_TOPIC}" -lt 3 ] || [ "${#EPISODE_TOPIC}" -gt 300 ]; then
+            echo "Invalid topic: length must be 3-300 non-whitespace characters." >&2
+            exit 1
+          fi
+          if [[ ! "$TARGET_DURATION_SEC" =~ ^[0-9]+$ ]] || [ "$TARGET_DURATION_SEC" -lt 60 ] || [ "$TARGET_DURATION_SEC" -gt 900 ]; then
+            echo "Invalid target_duration_sec: must be integer in [60, 900]." >&2
+            exit 1
+          fi
+          case "$VOICE_ENGINE" in
+            kokoro|edge_andrew|ab_compare) ;;
+            *) echo "Invalid voice_engine" >&2; exit 1 ;;
+          esac
+          case "$WHISPER_MODEL" in
+            small.en|base.en) ;;
+            *) echo "Invalid whisper_model" >&2; exit 1 ;;
+          esac
+          case "$DRY_RUN_ONLY" in
+            true|false) ;;
+            *) echo "Invalid dry_run_only" >&2; exit 1 ;;
+          esac
+          if [ -n "$EPISODE_ID" ] && [[ ! "$EPISODE_ID" =~ ^[0-9a-fA-F-]+$ ]]; then
+            echo "Invalid episode_id format." >&2
+            exit 1
+          fi
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Cache Python pip packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: track-b-pip-v1-${{ runner.os }}-py311-${{ hashFiles('track_b/requirements.txt') }}
+          restore-keys: |
+            track-b-pip-v1-${{ runner.os }}-py311-
+
+      - name: Cache static ML models (isolated from shards)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/track_b_models
+            ~/.cache/huggingface
+          key: track-b-models-v1-${{ runner.os }}-py311
+
+      - name: Cache episode stage artifacts
+        uses: actions/cache@v4
+        with:
+          path: .cache/track_b
+          key: track-b-stage-${{ env.EPISODE_SLUG }}-${{ github.run_id }}
+          restore-keys: |
+            track-b-stage-${{ env.EPISODE_SLUG }}-
+
+      - name: Install Python Track-B dependencies & ensure FFmpeg
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          pip install -r track_b/requirements.txt
+          if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v ffprobe >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
+          ffmpeg -version | head -n 1
+
+      - name: Run Track-B prepare pipeline (T2 -> T3 -> T4 -> Linter -> Dry-Run)
+        id: run_prepare
+        shell: bash
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_API_KEY_2: ${{ secrets.GEMINI_API_KEY_2 }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          UNSPLASH_ACCESS_KEY: ${{ secrets.UNSPLASH_ACCESS_KEY }}
+          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
+          PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
+        run: |
+          set -euo pipefail
+          WORKSPACE_DIR="out/track_b_handoff"
+          mkdir -p "$WORKSPACE_DIR"
+          ARGS=(
+            --topic "$EPISODE_TOPIC"
+            --slug "$EPISODE_SLUG"
+            --duration "$TARGET_DURATION_SEC"
+            --voice-engine "$VOICE_ENGINE"
+            --whisper-model "$WHISPER_MODEL"
+            --episode-id "$EPISODE_ID"
+            --out-dir "$WORKSPACE_DIR"
+            --cache-dir ".cache/track_b"
+            --github-output "$GITHUB_OUTPUT"
+          )
+          if [ "$DRY_RUN_ONLY" = "true" ]; then
+            ARGS+=(--dry-run-only)
+          fi
+          python -B -m track_b.pipeline_cli prepare "${ARGS[@]}"
+
+      - name: Upload compact prepare handoff artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: track-b-handoff-${{ github.run_id }}
+          path: |
+            out/track_b_handoff/**
+            !out/track_b_handoff/scenes/**
+            !out/track_b_handoff/ab_compare/**/scenes/**
+          retention-days: 1
+          if-no-files-found: error
+
+  render-matrix:
+    name: Render Shard ch${{ matrix.shard.chapter_index }}
+    needs: prepare
+    if: needs.prepare.outputs.dry_run_only != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        shard: ${{ fromJson(needs.prepare.outputs.matrix_json) }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+
+      - name: Install Node & Remotion dependencies
+        env:
+          npm_config_onnxruntime_node_install_cuda: skip
+        run: npm ci --onnxruntime-node-install-cuda=skip
+
+      - name: Ensure Remotion headless browser
+        run: npx remotion browser ensure
+
+      - name: Download prepare handoff artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: track-b-handoff-${{ github.run_id }}
+          path: handoff_ws
+
+      - name: Restore SHA-256 chapter shard cache
+        id: shard_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: shard_out
+          key: ${{ matrix.shard.shard_cache_key }}
+
+      - name: Render video-only Remotion chapter shard
+        if: steps.shard_cache.outputs.cache-hit != 'true'
+        shell: bash
+        env:
+          SHARD_CHAPTER_INDEX: ${{ matrix.shard.chapter_index }}
+          SHARD_ENVELOPE_RELPATH: ${{ matrix.shard.envelope_relpath }}
+        run: |
+          set -euo pipefail
+          mkdir -p shard_out
+          python3 -m http.server 8765 --bind 127.0.0.1 --directory handoff_ws >/tmp/track_b_http.log 2>&1 &
+          HTTP_PID=$!
+          trap 'kill "$HTTP_PID" 2>/dev/null || true' EXIT
+
+          READY="false"
+          for _i in $(seq 1 30); do
+            if python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/visual_ir.json', timeout=1).read(1)" >/dev/null 2>&1; then
+              READY="true"
+              break
+            fi
+            sleep 0.2
+          done
+          if [ "$READY" != "true" ]; then
+            echo "Local HTTP asset server on 127.0.0.1:8765 failed to become ready." >&2
+            cat /tmp/track_b_http.log >&2 || true
+            exit 1
+          fi
+
+          python3 - <<'PY'
+          import json
+          import os
+
+          ch_idx = int(os.environ["SHARD_CHAPTER_INDEX"])
+          env_rel = os.environ["SHARD_ENVELOPE_RELPATH"]
+          with open("handoff_ws/visual_ir.json", "r", encoding="utf-8") as fh:
+              visual_ir = json.load(fh)
+          with open(os.path.join("handoff_ws", env_rel), "r", encoding="utf-8") as fh:
+              env_data = json.load(fh)
+          envelope = env_data.get("envelope", env_data) if isinstance(env_data, dict) else env_data
+          props = {
+              "visualIr": visual_ir,
+              "chapterIndex": ch_idx,
+              "amplitudeEnvelope": envelope,
+              "assetBaseUrl": "http://127.0.0.1:8765",
+          }
+          with open("/tmp/track-b-shard-props.json", "w", encoding="utf-8") as fh:
+              json.dump(props, fh)
+          PY
+
+          CH_PAD="$(printf "%02d" "$SHARD_CHAPTER_INDEX")"
+          npx remotion render src/track_b/index.ts TrackBDocumentary "shard_out/shard_${CH_PAD}.mp4" \
+            --props="/tmp/track-b-shard-props.json" \
+            --muted --codec=h264 --crf=20 --pixel-format=yuv420p --concurrency=2
+
+      - name: Save rendered chapter shard cache (preserve completed shards)
+        if: always() && steps.shard_cache.outputs.cache-hit != 'true' && hashFiles('shard_out/shard_*.mp4') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: shard_out/shard_*.mp4
+          key: ${{ matrix.shard.shard_cache_key }}
+
+      - name: Render Track-B thumbnail still from PackagingKit blueprint
+        if: matrix.shard.start_frame == 0 || (matrix.shard.chapter_index == 1 && matrix.shard.start_frame == 0)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p shard_out
+          python3 - <<'PY'
+          import json
+
+          with open("handoff_ws/packaging_kit.json", "r", encoding="utf-8") as fh:
+              pkg = json.load(fh)
+          with open("handoff_ws/visual_ir.json", "r", encoding="utf-8") as fh:
+              visual_ir = json.load(fh)
+          blueprints = pkg.get("thumbnail_blueprints") or []
+          if not blueprints:
+              raise RuntimeError("packaging_kit.json missing thumbnail_blueprints")
+          thumb_props = {
+              "blueprint": blueprints[0],
+              "topic": (visual_ir.get("config") or {}).get("topic") or "",
+              "episodeSlug": visual_ir.get("episode_slug") or "",
+          }
+          with open("/tmp/track-b-thumb-props.json", "w", encoding="utf-8") as fh:
+              json.dump(thumb_props, fh)
+          PY
+          npx remotion still src/track_b/index.ts TrackBThumbnail "shard_out/thumb_0.png" \
+            --props="/tmp/track-b-thumb-props.json"
+
+      - name: Upload rendered shard output
+        uses: actions/upload-artifact@v4
+        with:
+          name: track-b-shard-out-${{ github.run_id }}-ch${{ matrix.shard.chapter_index }}
+          path: shard_out/*
+          retention-days: 1
+          if-no-files-found: error
+
+  master:
+    name: Master Audio (-14 LUFS), Concat, Release & Cache Cap
+    needs: [prepare, render-matrix]
+    if: always() && needs.prepare.result == 'success' && (needs.prepare.outputs.dry_run_only == 'true' || needs.render-matrix.result == 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      actions: write
+    env:
+      EPISODE_SLUG: ${{ needs.prepare.outputs.episode_slug }}
+      DRY_RUN_ONLY: ${{ needs.prepare.outputs.dry_run_only }}
+      EPISODE_ID: ${{ inputs.episode_id }}
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      GH_TOKEN: ${{ github.token }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install lightweight Pydantic & ensure FFmpeg (zero ML models)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          pip install "pydantic>=2.7,<3"
+          if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v ffprobe >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
+          ffmpeg -version | head -n 1
+
+      - name: Download prepare handoff artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: track-b-handoff-${{ github.run_id }}
+          path: handoff_ws
+
+      - name: Download rendered shard outputs
+        if: needs.prepare.outputs.dry_run_only != 'true'
+        uses: actions/download-artifact@v4
+        with:
+          pattern: track-b-shard-out-${{ github.run_id }}-*
+          merge-multiple: true
+          path: shards_ws
+
+      - name: Run Track-B master (T6 stitch/mix/-14 LUFS/concat/mux/chapters)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p master_out
+          ARGS=(
+            --workspace-dir "handoff_ws"
+            --out-dir "master_out"
+            --episode-id "$EPISODE_ID"
+          )
+          if [ "$DRY_RUN_ONLY" = "true" ]; then
+            ARGS+=(--dry-run-only)
+          else
+            ARGS+=(--shards-dir "shards_ws")
+          fi
+          python -B -m track_b.pipeline_cli master "${ARGS[@]}"
+
+      - name: Publish idempotent GitHub Release
+        shell: bash
+        run: |
+          set -euo pipefail
+          RELEASE_TAG="track-b-${EPISODE_SLUG}"
+          FILES=()
+          for candidate in \
+            "master_out/${EPISODE_SLUG}.mp4" \
+            "master_out/chapters.txt" \
+            "master_out/packaging_kit.json" \
+            "master_out/storyboard_preview.html" \
+            "master_out/dry_run_preview.mp4" \
+            "shards_ws/thumb_0.png" \
+            "master_out/master_manifest.json" \
+            "master_out/ab_compare_kokoro.wav" \
+            "master_out/ab_compare_edge_andrew.wav"; do
+            if [ -f "$candidate" ]; then
+              FILES+=("$candidate")
+            fi
+          done
+          if [ "${#FILES[@]}" -eq 0 ]; then
+            echo "No Track-B release deliverables found." >&2
+            exit 1
+          fi
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "${FILES[@]}" --clobber
+          else
+            gh release create "$RELEASE_TAG" "${FILES[@]}" \
+              --target "$GITHUB_SHA" \
+              --title "Track-B Documentary: ${EPISODE_SLUG}" \
+              --notes "Track-B isolated 16:9 documentary artifact for ${EPISODE_SLUG}"
+          fi
+
+      - name: Enforce 10GB Actions cache cap (protect models, pip & Track-A athar-)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+          import sys
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          caches = []
+          page = 1
+          while True:
+              proc = subprocess.run(
+                  ["gh", "api", f"repos/{repo}/actions/caches?per_page=100&page={page}"],
+                  capture_output=True,
+                  text=True,
+                  check=False,
+              )
+              if proc.returncode != 0:
+                  print(f"[cache-cap] Warning: unable to list caches: {proc.stderr.strip()}", file=sys.stderr)
+                  sys.exit(0)
+              data = json.loads(proc.stdout or "{}")
+              batch = data.get("actions_caches") or []
+              if not batch:
+                  break
+              caches.extend(batch)
+              if len(batch) < 100:
+                  break
+              page += 1
+
+          total_bytes = sum(int(c.get("size_in_bytes") or 0) for c in caches)
+          threshold_bytes = 7_500_000_000
+          target_bytes = 6_500_000_000
+          print(f"[cache-cap] Total repo Actions cache bytes: {total_bytes}")
+          if total_bytes <= threshold_bytes:
+              sys.exit(0)
+
+          eligible = []
+          for entry in caches:
+              key = str(entry.get("key") or "")
+              if key.startswith(("track-b-models-", "track-b-pip-", "athar-")):
+                  continue
+              if not key.startswith(("track-b-shard-", "track-b-stage-")):
+                  continue
+              eligible.append(entry)
+
+          eligible.sort(
+              key=lambda c: (
+                  str(c.get("last_accessed_at") or c.get("created_at") or ""),
+                  int(c.get("id") or 0),
+              )
+          )
+          for entry in eligible:
+              if total_bytes < target_bytes:
+                  break
+              cid = entry.get("id")
+              key = str(entry.get("key") or "")
+              size_b = int(entry.get("size_in_bytes") or 0)
+              del_proc = subprocess.run(
+                  ["gh", "api", "-X", "DELETE", f"repos/{repo}/actions/caches/{cid}"],
+                  capture_output=True,
+                  text=True,
+                  check=False,
+              )
+              if del_proc.returncode == 0:
+                  total_bytes = max(0, total_bytes - size_b)
+                  print(f"[cache-cap] Evicted cache id={cid} key={key} freed={size_b}")
+          PY
+
+      - name: Delete ephemeral Track-B workflow artifacts for this run
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+          import sys
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          run_id = os.environ["GITHUB_RUN_ID"]
+          handoff_name = f"track-b-handoff-{run_id}"
+          shard_prefix = f"track-b-shard-out-{run_id}-"
+
+          page = 1
+          while True:
+              proc = subprocess.run(
+                  ["gh", "api", f"repos/{repo}/actions/runs/{run_id}/artifacts?per_page=100&page={page}"],
+                  capture_output=True,
+                  text=True,
+                  check=False,
+              )
+              if proc.returncode != 0:
+                  print(f"[artifact-cleanup] Warning: unable to list run artifacts: {proc.stderr.strip()}", file=sys.stderr)
+                  break
+              data = json.loads(proc.stdout or "{}")
+              batch = data.get("artifacts") or []
+              if not batch:
+                  break
+              for art in batch:
+                  name = str(art.get("name") or "")
+                  if name == handoff_name or name.startswith(shard_prefix):
+                      art_id = art.get("id")
+                      subprocess.run(
+                          ["gh", "api", "-X", "DELETE", f"repos/{repo}/actions/artifacts/{art_id}"],
+                          capture_output=True,
+                          text=True,
+                          check=False,
+                      )
+              if len(batch) < 100:
+                  break
+              page += 1
+          PY
+
+      - name: Patch Supabase track_b_episodes status & release URL (graceful)
+        shell: bash
+        run: |
+          set -euo pipefail
+          RELEASE_TAG="track-b-${EPISODE_SLUG}"
+          RELEASE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/tag/${RELEASE_TAG}"
+          if [ "$DRY_RUN_ONLY" = "true" ]; then
+            FINAL_STATUS="dry_run_ready"
+            VIDEO_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/dry_run_preview.mp4"
+          else
+            FINAL_STATUS="ready"
+            VIDEO_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/${EPISODE_SLUG}.mp4"
+          fi
+          python -B -m track_b.pipeline_cli status-patch \
+            --episode-id "$EPISODE_ID" \
+            --status "$FINAL_STATUS" \
+            --release-url "$RELEASE_URL" \
+            --video-url "$VIDEO_URL" \
+            --release-tag "$RELEASE_TAG" \
+            --clear-error

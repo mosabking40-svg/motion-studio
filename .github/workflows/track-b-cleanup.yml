@@ -1,0 +1,130 @@
+name: Track-B Ephemeral Release Cleanup
+
+on:
+  workflow_dispatch:
+    inputs:
+      episode_slug:
+        description: "Episode slug whose Track-B release (track-b-<slug>) should be deleted"
+        required: true
+        type: string
+      episode_id:
+        description: "Optional Supabase track_b_episodes UUID"
+        required: false
+        default: ""
+        type: string
+      delete_stage_caches:
+        description: "Also delete per-episode track-b-stage-<slug>-* Actions caches"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  cleanup:
+    name: Delete Track-B Release, Tag & Optional Stage Caches
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      actions: write
+    env:
+      EPISODE_SLUG: ${{ inputs.episode_slug }}
+      EPISODE_ID: ${{ inputs.episode_id }}
+      DELETE_STAGE_CACHES: ${{ inputs.delete_stage_caches }}
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      GH_TOKEN: ${{ github.token }}
+
+    steps:
+      - name: Validate episode slug & inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! "$EPISODE_SLUG" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]] || [ "${#EPISODE_SLUG}" -lt 2 ] || [ "${#EPISODE_SLUG}" -gt 80 ]; then
+            echo "Invalid episode_slug: must match ^[a-z0-9]+(?:-[a-z0-9]+)*$ (length 2-80)." >&2
+            exit 1
+          fi
+          if [ -n "$EPISODE_ID" ] && [[ ! "$EPISODE_ID" =~ ^[0-9a-fA-F-]+$ ]]; then
+            echo "Invalid episode_id format." >&2
+            exit 1
+          fi
+          case "$DELETE_STAGE_CACHES" in
+            true|false) ;;
+            *) echo "Invalid delete_stage_caches flag." >&2; exit 1 ;;
+          esac
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Delete GitHub Release and tag for Track-B episode
+        shell: bash
+        run: |
+          set -euo pipefail
+          RELEASE_TAG="track-b-${EPISODE_SLUG}"
+          gh release delete "$RELEASE_TAG" --yes --cleanup-tag || true
+          git push origin ":refs/tags/${RELEASE_TAG}" || true
+
+      - name: Delete per-episode stage caches (if requested, protecting models/pip/Track-A)
+        if: env.DELETE_STAGE_CACHES == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+          import sys
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          slug = os.environ["EPISODE_SLUG"]
+          target_prefix = f"track-b-stage-{slug}-"
+
+          page = 1
+          while True:
+              proc = subprocess.run(
+                  ["gh", "api", f"repos/{repo}/actions/caches?per_page=100&page={page}"],
+                  capture_output=True,
+                  text=True,
+                  check=False,
+              )
+              if proc.returncode != 0:
+                  print(f"[stage-cache-cleanup] Warning: unable to list caches: {proc.stderr.strip()}", file=sys.stderr)
+                  break
+              data = json.loads(proc.stdout or "{}")
+              batch = data.get("actions_caches") or []
+              if not batch:
+                  break
+              for entry in batch:
+                  key = str(entry.get("key") or "")
+                  if key.startswith(("track-b-models-", "track-b-pip-", "athar-")):
+                      continue
+                  if key.startswith(target_prefix):
+                      cid = entry.get("id")
+                      subprocess.run(
+                          ["gh", "api", "-X", "DELETE", f"repos/{repo}/actions/caches/{cid}"],
+                          capture_output=True,
+                          text=True,
+                          check=False,
+                      )
+              if len(batch) < 100:
+                  break
+              page += 1
+          PY
+
+      - name: Setup Python 3.11 (pure-stdlib status-patch, zero external packages)
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Patch Supabase episode cleanup timestamp (pure-stdlib graceful hook)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -B -m track_b.pipeline_cli status-patch \
+            --episode-id "$EPISODE_ID" \
+            --clear-video-url \
+            --clear-release-tag \
+            --storage-cleaned-at now
