@@ -3,6 +3,7 @@ import type { Session } from "@supabase/supabase-js";
 import {
   AlertTriangle,
   BarChart3,
+  Film,
   FolderOpen,
   Loader2,
   Settings,
@@ -14,6 +15,7 @@ import { EpisodeFolderWorkspace } from "./components/EpisodeFolderWorkspace";
 import { FactoryLibraryView } from "./components/FactoryLibraryView";
 import { LoginScreen } from "./components/LoginScreen";
 import { SettingsView } from "./components/SettingsView";
+import { TrackBStudioPage } from "./track_b/TrackBStudioPage";
 import { buildEpisodeSlug, formatNetworkErrorAr } from "./lib/arabic";
 import {
   computeNextFileNumber,
@@ -55,6 +57,9 @@ type TopView = "home" | "archive" | "analytics" | "settings" | "workspace";
 export const App: React.FC = () => {
   const [session, setSession] = useState<Session | null>(null);
   const [authReady, setAuthReady] = useState(false);
+  const [activeTrack, setActiveTrack] = useState<"track_a" | "track_b">(() =>
+    typeof window !== "undefined" && window.location.hash === "#track-b" ? "track_b" : "track_a",
+  );
 
   const [githubSettings, setGithubSettings] = useState<GitHubSettings>(() =>
     loadGitHubSettings(),
@@ -150,6 +155,28 @@ export const App: React.FC = () => {
     return () => window.clearInterval(id);
   }, [session, hasInProgress, fetchEpisodes]);
 
+  useEffect(() => {
+    const sync = () => setActiveTrack(window.location.hash === "#track-b" ? "track_b" : "track_a");
+    window.addEventListener("hashchange", sync);
+    return () => window.removeEventListener("hashchange", sync);
+  }, []);
+
+  const switchTrack = (next: "track_a" | "track_b") => {
+    setActiveTrack(next);
+    if (typeof window !== "undefined") {
+      window.history.replaceState(null, "", next === "track_b" ? "#track-b" : `${window.location.pathname}${window.location.search}`);
+    }
+  };
+
+  if (activeTrack === "track_b") return <TrackBStudioPage onBackToTrackA={() => switchTrack("track_a")} />;
+
+  const trackBSwitcher = (
+    <button type="button" onClick={() => switchTrack("track_b")} className="fixed bottom-4 left-4 z-40 h-10 px-3.5 rounded-full bg-[#141311]/95 backdrop-blur-md border border-[#C99A2E]/60 hover:border-[#C99A2E] text-xs font-extrabold text-[#F3EFE6] shadow-xl flex items-center gap-2 cursor-pointer transition">
+      <Film className="w-3.5 h-3.5 text-[#C99A2E]" />
+      <span>Track B • الإنجليزية 16:9</span>
+    </button>
+  );
+
   if (!isSupabaseConfigured) {
     return (
       <div className="min-h-screen bg-[#0A0A0A] text-[#F3EFE6] flex items-center justify-center p-5">
@@ -181,7 +208,7 @@ export const App: React.FC = () => {
   }
 
   if (!session) {
-    return <LoginScreen onSuccess={() => void fetchEpisodes()} />;
+    return <><LoginScreen onSuccess={() => void fetchEpisodes()} />{trackBSwitcher}</>;
   }
 
   const githubReady = isGitHubConfigured(githubSettings);
@@ -1165,6 +1192,7 @@ export const App: React.FC = () => {
           />
         )}
       </main>
+      {trackBSwitcher}
     </div>
   );
 };
