@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -9,12 +9,13 @@ import {
   maskSecretValue,
   scrubSecretText,
   sha256Hex,
-} from "./_auth.js";
-import { handleVaultRequest } from "./vault.js";
-import { handleActionsRequest } from "./actions.js";
+} from "../_shared/track-b-auth.js";
+import { handleVaultRequest } from "../functions/api/track-b/vault.js";
+import { handleActionsRequest } from "../functions/api/track-b/actions.js";
+import { handleDownloadRequest } from "../functions/api/download.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const REPO_ROOT = path.resolve(__dirname, "../../../..");
+const REPO_ROOT = path.resolve(__dirname, "../..");
 
 const TEST_ENV_BASE = {
   SUPABASE_URL: "https://mock-project.supabase.co",
@@ -232,7 +233,19 @@ test("sql_migration_invariants", async () => {
   assert.equal(/create\s+policy[^;]*?\bon\s+public\.track_b_vault\b/i.test(sql), false);
   assert.equal(/create\s+policy[^;]*?\bon\s+public\.track_b_admin_lockout\b/i.test(sql), false);
 
-  // 4. Read-only SELECT policy on track_b_episodes for anon/authenticated (zero write policies)
+  // 4. Anon write-lock + read-only SELECT policy on track_b_episodes (zero write policies)
+  assert.match(
+    sql,
+    /revoke\s+all\s+on\s+public\.track_b_episodes\s+from\s+public,\s*anon,\s*authenticated\s*;/i,
+  );
+  assert.match(
+    sql,
+    /revoke\s+insert,\s*update,\s*delete,\s*truncate\s+on\s+public\.track_b_episodes\s+from\s+public,\s*anon,\s*authenticated\s*;/i,
+  );
+  assert.match(
+    sql,
+    /grant\s+select\s+on\s+public\.track_b_episodes\s+to\s+anon,\s*authenticated\s*;/i,
+  );
   assert.match(
     sql,
     /create\s+policy\s+"Public read track_b_episodes"\s+on\s+public\.track_b_episodes\s+for\s+select\s+to\s+anon,\s*authenticated\s+using\s*\(\s*true\s*\)/i,
@@ -767,4 +780,428 @@ test("actions_produce_cleanup_and_slug_shield", async () => {
   assert.equal(failData.episode.status, "failed");
   assert.match(failData.episode.error_log, /\[REDACTED\]/);
   assert.equal(scrubSecretText("Bearer xyz", ["xyz"]), "Bearer [REDACTED]");
+});
+
+async function collectFilesRecursive(dirPath) {
+  const entries = await readdir(dirPath, { withFileTypes: true });
+  const files = [];
+  for (const entry of entries) {
+    const fullPath = path.join(dirPath, entry.name);
+    if (entry.isDirectory()) {
+      files.push(...(await collectFilesRecursive(fullPath)));
+    } else if (entry.isFile()) {
+      files.push(fullPath);
+    }
+  }
+  return files;
+}
+
+function extractModuleSpecifiers(source) {
+  const specs = [];
+  const patterns = [
+    /(?:^|\n)\s*(?:import|export)\b[^;\n]*?\bfrom\s*["']([^"']+)["']/g,
+    /(?:^|\n)\s*import\s*["']([^"']+)["']/g,
+    /\bimport\s*\(\s*["']([^"']+)["']\s*\)/g,
+    /\brequire\s*\(\s*["']([^"']+)["']\s*\)/g,
+  ];
+  for (const re of patterns) {
+    for (const match of source.matchAll(re)) {
+      specs.push(match[1]);
+    }
+  }
+  return specs;
+}
+
+test("workers_bundle_hygiene_zero_node_imports", async () => {
+  const functionsDir = path.join(REPO_ROOT, "web/functions");
+  const sharedDir = path.join(REPO_ROOT, "web/_shared");
+  const trackBFunctionsDir = path.join(functionsDir, "api/track-b");
+
+  const functionFiles = await collectFilesRecursive(functionsDir);
+  const sharedFiles = await collectFilesRecursive(sharedDir);
+
+  // (a) ZERO test files inside web/functions/
+  const testFilesInFunctions = functionFiles.filter((f) => /\.test\./i.test(path.basename(f)));
+  assert.deepEqual(testFilesInFunctions, [], "No test files may reside inside web/functions/");
+
+  // (b) _auth.js removed from web/functions/ and moved to web/_shared/track-b-auth.js
+  const trackBEntries = (await readdir(trackBFunctionsDir)).sort();
+  assert.deepEqual(trackBEntries, ["actions.js", "vault.js"]);
+  assert.ok(
+    sharedFiles.some((f) => path.basename(f) === "track-b-auth.js"),
+    "web/_shared/track-b-auth.js must exist",
+  );
+
+  // (c) ZERO node:* or Node-only module imports in web/functions/ or web/_shared/
+  const NODE_ONLY_MODULES = new Set([
+    "fs",
+    "path",
+    "crypto",
+    "buffer",
+    "os",
+    "child_process",
+    "http",
+    "https",
+    "url",
+    "stream",
+    "net",
+    "tls",
+    "zlib",
+    "util",
+    "events",
+    "assert",
+    "test",
+    "worker_threads",
+    "vm",
+  ]);
+
+  const codeFiles = [...functionFiles, ...sharedFiles].filter((f) =>
+    /\.(?:js|mjs|ts)$/i.test(f),
+  );
+  assert.ok(codeFiles.length >= 4);
+
+  for (const filePath of codeFiles) {
+    const source = await readFile(filePath, "utf8");
+    const specs = extractModuleSpecifiers(source);
+    for (const spec of specs) {
+      assert.equal(
+        spec.startsWith("node:"),
+        false,
+        `Forbidden node:* import ${spec} in ${filePath}`,
+      );
+      const rootPkg = spec.split("/")[0];
+      assert.equal(
+        NODE_ONLY_MODULES.has(spec) || NODE_ONLY_MODULES.has(rootPkg),
+        false,
+        `Forbidden Node built-in import ${spec} in ${filePath}`,
+      );
+    }
+  }
+
+  // Verify shared auth import paths & zero-buffering contract in download.js
+  const vaultSource = await readFile(path.join(trackBFunctionsDir, "vault.js"), "utf8");
+  const actionsSource = await readFile(path.join(trackBFunctionsDir, "actions.js"), "utf8");
+  const downloadSource = await readFile(path.join(functionsDir, "api/download.js"), "utf8");
+
+  assert.match(vaultSource, /from\s+"..\/..\/..\/_shared\/track-b-auth\.js"/);
+  assert.match(actionsSource, /from\s+"..\/..\/..\/_shared\/track-b-auth\.js"/);
+  assert.equal(/\.(?:arrayBuffer|blob|text)\s*\(/.test(downloadSource), false);
+});
+
+test("download_streaming_extensions_and_ssrf_shield", async () => {
+  const makeChunkStream = (chunks) =>
+    new ReadableStream({
+      start(controller) {
+        const encoder = new TextEncoder();
+        for (const chunk of chunks) {
+          controller.enqueue(typeof chunk === "string" ? encoder.encode(chunk) : chunk);
+        }
+        controller.close();
+      },
+    });
+
+  const makeNonBufferingResponse = ({
+    status = 200,
+    headers = {},
+    chunks = ["stream-ok"],
+  } = {}) => ({
+    ok: status >= 200 && status < 300,
+    status,
+    headers: new Headers(headers),
+    body: makeChunkStream(chunks),
+    arrayBuffer() {
+      throw new Error("download.js MUST NOT call .arrayBuffer()");
+    },
+    blob() {
+      throw new Error("download.js MUST NOT call .blob()");
+    },
+    text() {
+      throw new Error("download.js MUST NOT call .text()");
+    },
+  });
+
+  // 1. Track-B allowed extensions via GitHub Release 302 -> objects.githubusercontent.com + zero buffering
+  const trackBCases = [
+    {
+      ext: "mp4",
+      file: "bronze-age.mp4",
+      expectedType: "video/mp4",
+      redirectTo: "https://objects.githubusercontent.com/github-production-release-asset/bronze.mp4",
+    },
+    {
+      ext: "wav",
+      file: "kokoro_sample.wav",
+      expectedType: "audio/wav",
+      redirectTo: "https://release-assets.githubusercontent.com/kokoro_sample.wav",
+    },
+    {
+      ext: "html",
+      file: "storyboard_preview.html",
+      expectedType: "text/html; charset=utf-8",
+      redirectTo: "https://myrelease.blob.core.windows.net/assets/storyboard_preview.html",
+    },
+    {
+      ext: "png",
+      file: "thumb_0.png",
+      expectedType: "image/png",
+      redirectTo: "https://objects.githubusercontent.com/github-production-release-asset/thumb_0.png",
+    },
+    {
+      ext: "json",
+      file: "master_manifest.json",
+      expectedType: "application/json",
+      redirectTo: "https://objects.githubusercontent.com/github-production-release-asset/manifest.json",
+    },
+  ];
+
+  for (const tc of trackBCases) {
+    const seenCalls = [];
+    const upstreamUrl = `https://github.com/mosabking40-svg/motion-studio/releases/download/track-b-demo/${tc.file}`;
+    const fetchMock = async (url, init = {}) => {
+      seenCalls.push({ url, init });
+      if (url === upstreamUrl) {
+        return {
+          ok: false,
+          status: 302,
+          headers: new Headers({ Location: tc.redirectTo }),
+          body: null,
+          arrayBuffer() {
+            throw new Error("Must not buffer redirect");
+          },
+          blob() {
+            throw new Error("Must not buffer redirect");
+          },
+          text() {
+            throw new Error("Must not buffer redirect");
+          },
+        };
+      }
+      if (url === tc.redirectTo) {
+        return makeNonBufferingResponse({
+          status: 200,
+          headers: {
+            "Content-Type": "application/octet-stream",
+            "Content-Length": "13",
+            "Accept-Ranges": "bytes",
+          },
+          chunks: ["chunk-1|", tc.ext],
+        });
+      }
+      throw new Error(`Unexpected fetch target: ${url}`);
+    };
+
+    const proxyReqUrl = new URL("https://example.pages.dev/api/download");
+    proxyReqUrl.searchParams.set("url", upstreamUrl);
+    proxyReqUrl.searchParams.set("name", `demo-${tc.file}`);
+    proxyReqUrl.searchParams.set("ext", tc.ext);
+
+    const res = await handleDownloadRequest(
+      new Request(proxyReqUrl.toString(), { method: "GET" }),
+      {},
+      fetchMock,
+    );
+    assert.equal(res.status, 200, `Expected 200 for .${tc.ext}`);
+    assert.equal(seenCalls.length, 2);
+    assert.equal(seenCalls[0].init.redirect, "manual");
+    assert.equal(seenCalls[1].init.redirect, "manual");
+    assert.equal(res.headers.get("Content-Type"), tc.expectedType);
+    assert.equal(res.headers.get("X-Content-Type-Options"), "nosniff");
+    const disp = res.headers.get("Content-Disposition") || "";
+    assert.ok(disp.startsWith("attachment;"), `Expected attachment disposition, got: ${disp}`);
+    assert.ok(disp.includes("filename="));
+    assert.ok(disp.includes("filename*=UTF-8''"));
+    assert.equal(await res.text(), `chunk-1|${tc.ext}`);
+  }
+
+  // 2. Range forwarding & 206 Partial Content preservation across redirect hops
+  const rangeCalls = [];
+  const rangeRes = await handleDownloadRequest(
+    new Request(
+      "https://example.pages.dev/api/download?url=" +
+        encodeURIComponent(
+          "https://github.com/mosabking40-svg/motion-studio/releases/download/track-b-demo/full.mp4",
+        ) +
+        "&name=full-video&ext=mp4",
+      { method: "GET", headers: { Range: "bytes=0-1023" } },
+    ),
+    {},
+    async (url, init = {}) => {
+      rangeCalls.push({ url, range: new Headers(init.headers).get("range") });
+      if (url.startsWith("https://github.com/")) {
+        return {
+          ok: false,
+          status: 302,
+          headers: new Headers({
+            Location: "https://objects.githubusercontent.com/assets/full.mp4",
+          }),
+          body: null,
+        };
+      }
+      return makeNonBufferingResponse({
+        status: 206,
+        headers: {
+          "Content-Length": "1024",
+          "Content-Range": "bytes 0-1023/262144000",
+          "Accept-Ranges": "bytes",
+        },
+        chunks: ["partial-bytes"],
+      });
+    },
+  );
+  assert.equal(rangeRes.status, 206);
+  assert.equal(rangeCalls[1].range, "bytes=0-1023");
+  assert.equal(rangeRes.headers.get("Content-Range"), "bytes 0-1023/262144000");
+  assert.equal(rangeRes.headers.get("Accept-Ranges"), "bytes");
+  assert.equal(rangeRes.headers.get("Content-Length"), "1024");
+  assert.equal(await rangeRes.text(), "partial-bytes");
+
+  // 3. Track-A Supabase Storage download preserves UTF-8 Arabic filename & video/mp4 / image/png
+  const trackAVideoUrl =
+    "https://vssfuwvagfmhozoyqmxw.supabase.co/storage/v1/object/public/athar-outputs/sample-episode.mp4";
+  const trackARes = await handleDownloadRequest(
+    new Request(
+      `https://example.pages.dev/api/download?url=${encodeURIComponent(trackAVideoUrl)}&name=${encodeURIComponent("تجربة-أثر")}&ext=mp4`,
+      { method: "GET" },
+    ),
+    {},
+    async (url) => {
+      assert.equal(url, trackAVideoUrl);
+      return makeNonBufferingResponse({
+        status: 200,
+        headers: { "Content-Length": "9" },
+        chunks: ["mp4-bytes"],
+      });
+    },
+  );
+  assert.equal(trackARes.status, 200);
+  assert.equal(trackARes.headers.get("Content-Type"), "video/mp4");
+  assert.equal(trackARes.headers.get("X-Content-Type-Options"), "nosniff");
+  assert.match(
+    trackARes.headers.get("Content-Disposition") || "",
+    /^attachment; filename="athar-video\.mp4"; filename\*=UTF-8''/,
+  );
+  assert.equal(await trackARes.text(), "mp4-bytes");
+
+  // 4. SSRF, userinfo, path-traversal, and disallowed-extension blocks (must never fetch upstream)
+  const blockedInputs = [
+    {
+      label: "other GitHub repo",
+      url: "https://github.com/attacker/repo/releases/download/x/a.mp4",
+      expectedStatuses: [403],
+    },
+    {
+      label: "non-release GitHub path",
+      url: "https://github.com/mosabking40-svg/motion-studio/raw/main/a.mp4",
+      expectedStatuses: [403],
+    },
+    {
+      label: "AWS metadata HTTP SSRF",
+      url: "http://169.254.169.254/latest/meta-data/",
+      expectedStatuses: [400, 403],
+    },
+    {
+      label: "HTTPS IP SSRF",
+      url: "https://127.0.0.1/a.mp4",
+      expectedStatuses: [403],
+    },
+    {
+      label: "HTTPS IPv6 loopback SSRF",
+      url: "https://[::1]/a.mp4",
+      expectedStatuses: [403],
+    },
+    {
+      label: "userinfo @ trap",
+      url: "https://github.com@evil.com/mosabking40-svg/motion-studio/releases/download/x/a.mp4",
+      expectedStatuses: [403],
+    },
+    {
+      label: "empty-username @ trap",
+      url: "https://@github.com/mosabking40-svg/motion-studio/releases/download/x/a.mp4",
+      expectedStatuses: [403],
+    },
+    {
+      label: "raw path traversal",
+      url: "https://github.com/mosabking40-svg/motion-studio/releases/download/../../evil.mp4",
+      expectedStatuses: [403],
+    },
+    {
+      label: "encoded path traversal",
+      url: "https://github.com/mosabking40-svg/motion-studio/releases/download/v1/%2e%2e/%2e%2e/evil.mp4",
+      expectedStatuses: [403],
+    },
+    {
+      label: "backslash traversal",
+      url: "https://github.com/mosabking40-svg/motion-studio/releases/download/v1/a%5c..%5cevil.mp4",
+      expectedStatuses: [403],
+    },
+    {
+      label: "disallowed .exe extension",
+      url: "https://github.com/mosabking40-svg/motion-studio/releases/download/v1/payload.exe",
+      expectedStatuses: [400],
+    },
+    {
+      label: "disallowed .sh extension",
+      url: "https://github.com/mosabking40-svg/motion-studio/releases/download/v1/install.sh",
+      expectedStatuses: [400],
+    },
+    {
+      label: "disallowed .exe masked by ?ext=mp4",
+      url: "https://github.com/mosabking40-svg/motion-studio/releases/download/v1/payload.exe",
+      extParam: "mp4",
+      expectedStatuses: [400],
+    },
+  ];
+
+  for (const item of blockedInputs) {
+    let fetchCalled = false;
+    const reqUrl = new URL("https://example.pages.dev/api/download");
+    reqUrl.searchParams.set("url", item.url);
+    if (item.extParam) reqUrl.searchParams.set("ext", item.extParam);
+
+    const res = await handleDownloadRequest(
+      new Request(reqUrl.toString(), { method: "GET" }),
+      {},
+      async () => {
+        fetchCalled = true;
+        return makeNonBufferingResponse();
+      },
+    );
+    assert.equal(fetchCalled, false, `Must reject ${item.label} before fetching upstream`);
+    assert.ok(
+      item.expectedStatuses.includes(res.status),
+      `Expected ${item.expectedStatuses.join("/")} for ${item.label}, got ${res.status}`,
+    );
+  }
+
+  // 5. Evil redirect targets must be blocked with 403
+  for (const evilTarget of [
+    "https://evil.example.com/a.mp4",
+    "http://objects.githubusercontent.com/a.mp4",
+    "https://169.254.169.254/latest/meta-data/a.mp4",
+    "https://objects.githubusercontent.com@evil.com/a.mp4",
+  ]) {
+    const redirRes = await handleDownloadRequest(
+      new Request(
+        "https://example.pages.dev/api/download?url=" +
+          encodeURIComponent(
+            "https://github.com/mosabking40-svg/motion-studio/releases/download/track-b-demo/a.mp4",
+          ) +
+          "&ext=mp4",
+        { method: "GET" },
+      ),
+      {},
+      async (url) => {
+        if (url.startsWith("https://github.com/")) {
+          return {
+            ok: false,
+            status: 302,
+            headers: new Headers({ Location: evilTarget }),
+            body: null,
+          };
+        }
+        throw new Error(`Must NEVER follow evil redirect to ${url}`);
+      },
+    );
+    assert.equal(redirRes.status, 403, `Evil redirect ${evilTarget} must return 403`);
+  }
 });

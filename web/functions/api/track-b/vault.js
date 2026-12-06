@@ -9,7 +9,7 @@ import {
   scrubSecretText,
   supabaseRestRequest,
   verifyPassphraseWithDbLockout,
-} from "./_auth.js";
+} from "../../../_shared/track-b-auth.js";
 
 const VALID_PROVIDERS = new Set(["gemini", "groq"]);
 const KEY_NAME_RE = /^[a-z0-9_-]{3,40}$/;

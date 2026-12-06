@@ -47,7 +47,8 @@ create index if not exists idx_track_b_episodes_status
 
 alter table public.track_b_episodes enable row level security;
 
-revoke insert, update, delete, truncate on public.track_b_episodes from anon, authenticated;
+revoke all on public.track_b_episodes from public, anon, authenticated;
+revoke insert, update, delete, truncate on public.track_b_episodes from public, anon, authenticated;
 grant select on public.track_b_episodes to anon, authenticated;
 grant all on public.track_b_episodes to service_role;
 

@@ -11,7 +11,7 @@ import {
   scrubSecretText,
   supabaseRestRequest,
   verifyPassphraseWithDbLockout,
-} from "./_auth.js";
+} from "../../../_shared/track-b-auth.js";
 
 const VALID_VOICE_ENGINES = new Set(["kokoro", "edge_andrew", "ab_compare"]);
 const VALID_WHISPER_MODELS = new Set(["small.en", "base.en"]);
