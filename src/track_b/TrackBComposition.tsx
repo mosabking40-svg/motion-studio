@@ -1,0 +1,198 @@
+import React from "react";
+import { AbsoluteFill, Sequence, interpolate, useCurrentFrame } from "remotion";
+import {
+  AnimatedDataChart,
+  BookCitationCard,
+  ColdOpenHook,
+  EditorialFallbackScene,
+  KineticQuoteReveal,
+  SplitComparison,
+  ThumbnailStill,
+} from "./components/MvpScenes";
+import {
+  EDITORIAL_TOKENS,
+  type TrackBDocumentaryProps,
+  type TrackBThumbnailProps,
+  type VisualSceneNode,
+  clampNum,
+  loadEditorialFonts,
+} from "./types";
+
+const SceneRenderer: React.FC<{
+  scene: VisualSceneNode;
+  chapterOriginFrame: number;
+  amplitudeEnvelope: number[];
+  assetBaseUrl?: string;
+}> = ({ scene, chapterOriginFrame, amplitudeEnvelope, assetBaseUrl }) => {
+  const localFrame = useCurrentFrame();
+  const fonts = loadEditorialFonts();
+  const shardLocalFrame = scene.start_frame - chapterOriginFrame + localFrame;
+  const rawAmplitude =
+    amplitudeEnvelope[shardLocalFrame] ??
+    amplitudeEnvelope[scene.start_frame + localFrame] ??
+    0;
+  const amplitude = clampNum(rawAmplitude, 0, 1);
+
+  const zoomScale = scene.pattern_interrupt
+    ? interpolate(localFrame, [0, 6], [1.035, 1.0], {
+        extrapolateLeft: "clamp",
+        extrapolateRight: "clamp",
+      })
+    : 1.0;
+
+  const flashOpacity = scene.pattern_interrupt
+    ? interpolate(localFrame, [0, 3, 12], [0, 0.95, 0], {
+        extrapolateLeft: "clamp",
+        extrapolateRight: "clamp",
+      })
+    : 0;
+
+  let content: React.ReactNode;
+  switch (scene.component) {
+    case "ColdOpenHook":
+      content = (
+        <ColdOpenHook scene={scene} amplitude={amplitude} assetBaseUrl={assetBaseUrl} />
+      );
+      break;
+    case "KineticQuoteReveal":
+      content = (
+        <KineticQuoteReveal scene={scene} amplitude={amplitude} assetBaseUrl={assetBaseUrl} />
+      );
+      break;
+    case "AnimatedDataChart":
+      content = (
+        <AnimatedDataChart scene={scene} amplitude={amplitude} assetBaseUrl={assetBaseUrl} />
+      );
+      break;
+    case "SplitComparison":
+      content = (
+        <SplitComparison scene={scene} amplitude={amplitude} assetBaseUrl={assetBaseUrl} />
+      );
+      break;
+    case "BookCitationCard":
+      content = (
+        <BookCitationCard scene={scene} amplitude={amplitude} assetBaseUrl={assetBaseUrl} />
+      );
+      break;
+    default:
+      content = (
+        <EditorialFallbackScene
+          scene={scene}
+          amplitude={amplitude}
+          assetBaseUrl={assetBaseUrl}
+        />
+      );
+      break;
+  }
+
+  return (
+    <AbsoluteFill
+      dir="ltr"
+      style={{
+        overflow: "hidden",
+        transform: scene.pattern_interrupt ? `scale(${zoomScale})` : undefined,
+      }}
+    >
+      {content}
+
+      {scene.pattern_interrupt ? (
+        <>
+          <div
+            style={{
+              position: "absolute",
+              top: 0,
+              left: 0,
+              right: 0,
+              height: 6,
+              backgroundColor: EDITORIAL_TOKENS.gold,
+              opacity: flashOpacity,
+              pointerEvents: "none",
+            }}
+          />
+          <div
+            style={{
+              position: "absolute",
+              top: 26,
+              right: 48,
+              padding: "6px 14px",
+              borderRadius: 999,
+              backgroundColor: EDITORIAL_TOKENS.crimson,
+              color: "#FFFFFF",
+              fontFamily: fonts.mono,
+              fontSize: 12,
+              fontWeight: 700,
+              letterSpacing: 1.5,
+              pointerEvents: "none",
+            }}
+          >
+            KEY INSIGHT PIVOT
+          </div>
+        </>
+      ) : null}
+    </AbsoluteFill>
+  );
+};
+
+export const TrackBComposition: React.FC<TrackBDocumentaryProps> = ({
+  visualIr,
+  chapterIndex,
+  amplitudeEnvelope = [],
+  assetBaseUrl,
+}) => {
+  const fonts = loadEditorialFonts();
+  const allScenes = visualIr?.scenes ?? [];
+  const activeScenes =
+    chapterIndex !== null && chapterIndex !== undefined
+      ? allScenes.filter((s) => s.chapter_index === chapterIndex)
+      : allScenes;
+
+  const chapterOriginFrame = activeScenes.length > 0 ? activeScenes[0].start_frame : 0;
+
+  if (activeScenes.length === 0) {
+    return (
+      <AbsoluteFill
+        dir="ltr"
+        style={{
+          backgroundColor: EDITORIAL_TOKENS.bg,
+          color: EDITORIAL_TOKENS.textPrimary,
+          fontFamily: fonts.sans,
+          alignItems: "center",
+          justifyContent: "center",
+          fontSize: 32,
+        }}
+      >
+        Track-B: No active scenes for chapter {String(chapterIndex ?? "all")}
+      </AbsoluteFill>
+    );
+  }
+
+  return (
+    <AbsoluteFill
+      dir="ltr"
+      style={{
+        backgroundColor: EDITORIAL_TOKENS.bg,
+        fontFamily: fonts.sans,
+        overflow: "hidden",
+      }}
+    >
+      {activeScenes.map((scene) => (
+        <Sequence
+          key={scene.scene_id}
+          from={Math.max(0, scene.start_frame - chapterOriginFrame)}
+          durationInFrames={Math.max(1, scene.duration_frames)}
+        >
+          <SceneRenderer
+            scene={scene}
+            chapterOriginFrame={chapterOriginFrame}
+            amplitudeEnvelope={amplitudeEnvelope}
+            assetBaseUrl={assetBaseUrl}
+          />
+        </Sequence>
+      ))}
+    </AbsoluteFill>
+  );
+};
+
+export const TrackBThumbnail: React.FC<TrackBThumbnailProps> = ({ blueprint, topic }) => {
+  return <ThumbnailStill blueprint={blueprint} topic={topic} />;
+};
