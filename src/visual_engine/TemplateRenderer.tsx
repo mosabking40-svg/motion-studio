@@ -7,6 +7,12 @@ import {
   useVideoConfig,
 } from "remotion";
 import {
+  AtmosphereStage,
+  type EmotionTone,
+  SpatialContiguityCallout,
+} from "./atmosphere";
+import { getExitChoreographyStyle, getMicroStaggerFrames } from "./choreography";
+import {
   CameraRig25D,
   ParallaxStage,
   SceneTransitionShell,
@@ -39,6 +45,12 @@ export interface TemplateRendererProps {
   totalChapters?: number;
   showFilmTexture?: boolean;
   accentColorOverride?: string;
+  triggerFrame?: number;
+  emotionTone?: EmotionTone;
+  isStoryMoment?: boolean;
+  showLightLeak?: boolean;
+  editorialCallout?: string;
+  embeddedInAtmosphere?: boolean;
 }
 
 const GoalGradientProgressStrip: React.FC<{
@@ -207,7 +219,15 @@ export const TemplateRenderer: React.FC<TemplateRendererProps> = ({
   totalChapters = 1,
   showFilmTexture = true,
   accentColorOverride,
+  triggerFrame,
+  emotionTone,
+  isStoryMoment,
+  showLightLeak,
+  editorialCallout,
+  embeddedInAtmosphere = false,
 }) => {
+  const frame = useCurrentFrame();
+  const { fps } = useVideoConfig();
   const normalizedId = String(templateId || "").trim().toUpperCase();
   const template =
     TEMPLATE_BY_ID[normalizedId] ??
@@ -220,8 +240,18 @@ export const TemplateRenderer: React.FC<TemplateRendererProps> = ({
   const tokens = getChannelVisualTokens(dna, template.accentRole);
   const resolvedAccent = accentColorOverride?.trim() || tokens.accent;
   const seedKey = `${template.id}-${payload.seed?.trim() || payload.headline?.trim() || "scene"}`;
+  const stagger = getMicroStaggerFrames(fps);
+  const resolvedCalloutDelay = triggerFrame ?? stagger.annotation;
+  const shouldWrapAtmosphere =
+    !embeddedInAtmosphere &&
+    (emotionTone !== undefined ||
+      isStoryMoment !== undefined ||
+      showLightLeak !== undefined);
+  const exitStyle = embeddedInAtmosphere
+    ? undefined
+    : getExitChoreographyStyle(frame, durationInFrames);
 
-  return (
+  const stageContent = (
     <AbsoluteFill
       dir={direction}
       style={{
@@ -229,6 +259,7 @@ export const TemplateRenderer: React.FC<TemplateRendererProps> = ({
         color: tokens.ivory,
         fontFamily: fonts.bodySans,
         overflow: "hidden",
+        ...exitStyle,
       }}
     >
       <SceneTransitionShell
@@ -305,6 +336,15 @@ export const TemplateRenderer: React.FC<TemplateRendererProps> = ({
               durationInFrames={durationInFrames}
               embeddedInRenderer
             />
+
+            {editorialCallout && editorialCallout.trim() ? (
+              <SpatialContiguityCallout
+                label={editorialCallout.trim()}
+                direction={direction}
+                accentColor={resolvedAccent}
+                delayFrames={resolvedCalloutDelay}
+              />
+            ) : null}
           </ParallaxStage>
         </CameraRig25D>
 
@@ -314,4 +354,21 @@ export const TemplateRenderer: React.FC<TemplateRendererProps> = ({
       </SceneTransitionShell>
     </AbsoluteFill>
   );
+
+  if (shouldWrapAtmosphere) {
+    return (
+      <AtmosphereStage
+        emotionTone={emotionTone}
+        isStoryMoment={isStoryMoment}
+        showLightLeak={showLightLeak}
+        viewportMode={viewportMode}
+        direction={direction}
+        seedKey={seedKey}
+      >
+        {stageContent}
+      </AtmosphereStage>
+    );
+  }
+
+  return stageContent;
 };

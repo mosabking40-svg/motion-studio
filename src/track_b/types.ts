@@ -1,6 +1,8 @@
 import { loadFont as loadInterFont } from "@remotion/google-fonts/Inter";
 import { loadFont as loadJetBrainsMonoFont } from "@remotion/google-fonts/JetBrainsMono";
 import { loadFont as loadPlayfairFont } from "@remotion/google-fonts/PlayfairDisplay";
+import type { EmotionTone } from "../visual_engine/atmosphere";
+import type { VisualScenePayload } from "../visual_engine/types";
 
 export type VisualComponentType =
   | "KineticTitleCard"
@@ -112,6 +114,15 @@ export interface VisualSceneNode {
   pattern_interrupt: boolean;
   max_headline_chars: number;
   max_subtext_chars: number;
+  template_id?: string;
+  visual_payload?: Partial<VisualScenePayload>;
+  emotion_tone?: EmotionTone;
+  is_story_moment?: boolean;
+  is_breather?: boolean;
+  show_light_leak?: boolean;
+  emphasis_keyword?: string;
+  editorial_callout?: string;
+  word_timestamps?: Array<{ word: string; startSec: number; endSec: number }>;
 }
 
 export interface ChapterManifestEntry {
@@ -142,18 +153,31 @@ export interface ThumbnailBlueprint {
   overlay_text: string;
 }
 
+export interface TrackBThumbnailEpisodeMeta {
+  title: string;
+  badge?: string;
+  mediaUrl?: string;
+  accentStat?: string;
+}
+
 export type TrackBDocumentaryProps = {
   visualIr: VisualIR;
   chapterIndex: number | null;
   amplitudeEnvelope?: number[];
   assetBaseUrl?: string;
   themePalette?: Partial<ChannelColorPalette>;
+  thumbnail?: TrackBThumbnailEpisodeMeta;
 };
 
 export type TrackBThumbnailProps = {
-  blueprint: ThumbnailBlueprint;
+  blueprint?: ThumbnailBlueprint;
   topic?: string;
   episodeSlug?: string;
+  title?: string;
+  badge?: string;
+  mediaUrl?: string;
+  accentStat?: string;
+  thumbnail?: TrackBThumbnailEpisodeMeta;
 };
 
 export interface EditorialFonts {

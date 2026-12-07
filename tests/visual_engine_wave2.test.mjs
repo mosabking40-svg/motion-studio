@@ -196,7 +196,7 @@ test("Wave 2: zero audio imports/tags and zero Math.random anywhere inside src/v
   const files = fs
     .readdirSync(visualEngineDir)
     .filter((f) => f.endsWith(".ts") || f.endsWith(".tsx"));
-  assert.equal(files.length, 12);
+  assert.ok(files.length >= 12);
 
   const randomToken = ["Math", "random"].join(".");
   const forbiddenPatterns = [

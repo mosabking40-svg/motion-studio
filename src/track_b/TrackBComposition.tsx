@@ -1,5 +1,24 @@
 import React from "react";
-import { AbsoluteFill, Sequence, interpolate, useCurrentFrame } from "remotion";
+import { AbsoluteFill, Sequence, interpolate, staticFile, useCurrentFrame } from "remotion";
+import {
+  AtmosphereStage,
+  EditorialLowerThird,
+  FullBleedBreatherScene,
+} from "../visual_engine/atmosphere";
+import {
+  enforceSpatialBalanceSlot,
+  getExitChoreographyStyle,
+  getMicroStaggerFrames,
+  resolveKeywordTriggerFrame,
+} from "../visual_engine/choreography";
+import { getTemplateById, isValidTemplateId } from "../visual_engine/registry";
+import { TemplateRenderer } from "../visual_engine/TemplateRenderer";
+import { ThumbnailComposition } from "../visual_engine/ThumbnailComposition";
+import type {
+  ChannelVisualDNA,
+  TemplateLayoutSlot,
+  VisualScenePayload,
+} from "../visual_engine/types";
 import {
   AnimatedStatCounter,
   ChapterDivider,
@@ -16,7 +35,7 @@ import {
   SummaryTakeawayCard,
   TimelineFlow,
 } from "./components/BroadcastScenes";
-import { EditorialFallbackScene, ThumbnailStill } from "./components/MvpScenes";
+import { EditorialFallbackScene } from "./components/MvpScenes";
 import { TrackBThemeProvider, useTrackBTheme } from "./theme";
 import {
   type TrackBDocumentaryProps,
@@ -28,12 +47,130 @@ import {
   resolveTrackBTheme,
 } from "./types";
 
+const resolveChannelVisualDna = (slug?: string | null): ChannelVisualDNA => {
+  const clean = String(slug || "").toLowerCase();
+  if (clean.indexOf("curious") !== -1) {
+    return "curious_minds";
+  }
+  if (clean.indexOf("athar") !== -1) {
+    return "athar_dossier";
+  }
+  return "deep_psychology";
+};
+
+const resolveSceneMediaUrl = (
+  assetRef: string | null,
+  assetBaseUrl?: string,
+): string | undefined => {
+  if (!assetRef || !assetRef.trim()) {
+    return undefined;
+  }
+  const clean = assetRef.trim();
+  if (
+    clean.indexOf("http://") === 0 ||
+    clean.indexOf("https://") === 0 ||
+    clean.indexOf("data:") === 0 ||
+    clean.indexOf("blob:") === 0 ||
+    clean.indexOf("file://") === 0 ||
+    clean.indexOf("/") === 0
+  ) {
+    return clean;
+  }
+  const normalizedRel = clean.replace(/^\/+/, "");
+  if (assetBaseUrl && assetBaseUrl.trim()) {
+    const base = assetBaseUrl.trim().replace(/\/+$/, "");
+    return `${base}/${normalizedRel}`;
+  }
+  try {
+    return staticFile(normalizedRel);
+  } catch {
+    return `/${normalizedRel}`;
+  }
+};
+
+const buildTemplatePayload = (
+  scene: VisualSceneNode,
+  assetBaseUrl?: string,
+): VisualScenePayload => {
+  const dp = scene.data_payload || {};
+  const override = scene.visual_payload || {};
+  const rawSeries = Array.isArray(dp.series)
+    ? dp.series
+        .filter(
+          (item): item is { label?: string; value: number; alert?: boolean } =>
+            Boolean(item && typeof item === "object" && typeof (item as { value?: unknown }).value === "number"),
+        )
+        .map((item, idx) => ({
+          label: typeof item.label === "string" && item.label.trim() ? item.label : `T${idx + 1}`,
+          value: item.value,
+          alert: Boolean(item.alert),
+        }))
+    : undefined;
+  const rawItems = Array.isArray(dp.items)
+    ? dp.items.filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+    : undefined;
+
+  return {
+    headline: scene.headline,
+    subheadline: scene.subtext,
+    body:
+      typeof dp.excerpt === "string" && dp.excerpt.trim()
+        ? dp.excerpt.trim()
+        : scene.subtext,
+    eyebrow:
+      typeof dp.promise_label === "string" && dp.promise_label.trim()
+        ? dp.promise_label.trim()
+        : undefined,
+    quote:
+      typeof dp.quote_text === "string" && dp.quote_text.trim()
+        ? dp.quote_text.trim()
+        : undefined,
+    author:
+      typeof dp.author === "string" && dp.author.trim()
+        ? dp.author.trim()
+        : typeof dp.attribution === "string" && dp.attribution.trim()
+          ? dp.attribution.trim()
+          : undefined,
+    bookTitle:
+      typeof dp.book_title === "string" && dp.book_title.trim()
+        ? dp.book_title.trim()
+        : undefined,
+    sourceLabel:
+      typeof dp.source_title === "string" && dp.source_title.trim()
+        ? dp.source_title.trim()
+        : undefined,
+    mediaUrl: resolveSceneMediaUrl(scene.asset_ref, assetBaseUrl),
+    items: rawItems,
+    series: rawSeries,
+    emphasisWord: scene.emphasis_keyword,
+    chapterLabel: `CHAPTER ${String(scene.chapter_index).padStart(2, "0")}`,
+    caseNumber: scene.scene_id.toUpperCase(),
+    seed: scene.scene_id,
+    ...override,
+  };
+};
+
 const SceneRenderer: React.FC<{
   scene: VisualSceneNode;
   chapterOriginFrame: number;
   amplitudeEnvelope: number[];
   assetBaseUrl?: string;
-}> = ({ scene, chapterOriginFrame, amplitudeEnvelope, assetBaseUrl }) => {
+  fps: number;
+  channelDna: ChannelVisualDNA;
+  chapterOrdinal: number;
+  totalChapters: number;
+  balancedLayoutSlot: TemplateLayoutSlot;
+}> = ({
+  scene,
+  chapterOriginFrame,
+  amplitudeEnvelope,
+  assetBaseUrl,
+  fps,
+  channelDna,
+  chapterOrdinal,
+  totalChapters,
+  balancedLayoutSlot,
+}) => {
   const localFrame = useCurrentFrame();
   const fonts = loadEditorialFonts();
   const theme = useTrackBTheme();
@@ -43,6 +180,100 @@ const SceneRenderer: React.FC<{
     amplitudeEnvelope[scene.start_frame + localFrame] ??
     0;
   const amplitude = clampNum(rawAmplitude, 0, 1);
+
+  if (scene.is_breather === true) {
+    const dp = scene.data_payload || {};
+    const breatherQuote =
+      scene.visual_payload?.quote ||
+      (typeof dp.quote_text === "string" ? dp.quote_text : "") ||
+      scene.headline;
+    const breatherAttribution =
+      scene.visual_payload?.author ||
+      (typeof dp.attribution === "string" ? dp.attribution : "") ||
+      scene.subtext;
+
+    return (
+      <AtmosphereStage
+        emotionTone={scene.emotion_tone ?? "story"}
+        isStoryMoment={scene.is_story_moment}
+        showLightLeak={scene.show_light_leak}
+        viewportMode="16:9"
+        direction="ltr"
+        seedKey={scene.scene_id}
+      >
+        <FullBleedBreatherScene
+          quote={breatherQuote}
+          attribution={breatherAttribution}
+          chapterLabel={`CHAPTER ${String(scene.chapter_index).padStart(2, "0")}`}
+          mediaUrl={
+            scene.visual_payload?.mediaUrl ??
+            resolveSceneMediaUrl(scene.asset_ref, assetBaseUrl)
+          }
+          viewportMode="16:9"
+          direction="ltr"
+          emotionTone={scene.emotion_tone ?? "story"}
+          durationInFrames={Math.max(1, scene.duration_frames)}
+        />
+      </AtmosphereStage>
+    );
+  }
+
+  if (scene.template_id && isValidTemplateId(scene.template_id)) {
+    const payload = buildTemplatePayload(scene, assetBaseUrl);
+    const sceneDuration = Math.max(1, scene.duration_frames);
+    const stagger = getMicroStaggerFrames(fps);
+    const sceneStartSec = scene.start_frame / Math.max(1, fps);
+    const triggerFrame = resolveKeywordTriggerFrame(
+      scene.word_timestamps,
+      scene.emphasis_keyword || payload.emphasisWord,
+      sceneStartSec,
+      fps,
+      stagger.stamp,
+    );
+    const exitStyle = getExitChoreographyStyle(localFrame, sceneDuration);
+
+    return (
+      <AtmosphereStage
+        emotionTone={scene.emotion_tone}
+        isStoryMoment={scene.is_story_moment}
+        showLightLeak={scene.show_light_leak}
+        viewportMode="16:9"
+        direction="ltr"
+        seedKey={scene.scene_id}
+      >
+        <AbsoluteFill style={exitStyle} data-layout-slot={balancedLayoutSlot}>
+          <TemplateRenderer
+            templateId={scene.template_id}
+            payload={payload}
+            viewportMode="16:9"
+            direction="ltr"
+            dna={channelDna}
+            durationInFrames={sceneDuration}
+            showGoalGradientBar
+            chapterIndex={chapterOrdinal}
+            totalChapters={totalChapters}
+            triggerFrame={triggerFrame}
+            emotionTone={scene.emotion_tone}
+            isStoryMoment={scene.is_story_moment}
+            showLightLeak={scene.show_light_leak}
+            editorialCallout={scene.editorial_callout}
+            embeddedInAtmosphere
+          />
+          <EditorialLowerThird
+            phrase={
+              scene.emphasis_keyword ||
+              scene.editorial_callout ||
+              payload.emphasisWord
+            }
+            label={`CH ${String(scene.chapter_index).padStart(2, "0")}`}
+            triggerFrame={triggerFrame}
+            direction="ltr"
+            viewportMode="16:9"
+          />
+        </AbsoluteFill>
+      </AtmosphereStage>
+    );
+  }
 
   const zoomScale = scene.pattern_interrupt
     ? interpolate(localFrame, [0, 6], [1.035, 1.0], {
@@ -178,6 +409,30 @@ export const TrackBComposition: React.FC<TrackBDocumentaryProps> = ({
       : allScenes;
 
   const chapterOriginFrame = activeScenes.length > 0 ? activeScenes[0].start_frame : 0;
+  const fps = visualIr?.config?.fps ?? 30;
+  const channelDna = resolveChannelVisualDna(visualIr?.config?.channel_slug);
+
+  const uniqueChapters: number[] = [];
+  for (let i = 0; i < allScenes.length; i += 1) {
+    if (uniqueChapters.indexOf(allScenes[i].chapter_index) === -1) {
+      uniqueChapters.push(allScenes[i].chapter_index);
+    }
+  }
+  const totalChapters = Math.max(
+    1,
+    visualIr?.chapters_manifest?.length ?? uniqueChapters.length,
+  );
+
+  const slotHistory: TemplateLayoutSlot[] = [];
+  const balancedSlots = activeScenes.map((scene) => {
+    const tpl =
+      scene.template_id && isValidTemplateId(scene.template_id)
+        ? getTemplateById(scene.template_id)
+        : undefined;
+    const chosen = enforceSpatialBalanceSlot(slotHistory, tpl?.layoutSlot);
+    slotHistory.push(chosen);
+    return chosen;
+  });
 
   if (activeScenes.length === 0) {
     return (
@@ -209,25 +464,33 @@ export const TrackBComposition: React.FC<TrackBDocumentaryProps> = ({
           overflow: "hidden",
         }}
       >
-        {activeScenes.map((scene) => (
-          <Sequence
-            key={scene.scene_id}
-            from={Math.max(0, scene.start_frame - chapterOriginFrame)}
-            durationInFrames={Math.max(1, scene.duration_frames)}
-          >
-            <SceneRenderer
-              scene={scene}
-              chapterOriginFrame={chapterOriginFrame}
-              amplitudeEnvelope={amplitudeEnvelope}
-              assetBaseUrl={assetBaseUrl}
-            />
-          </Sequence>
-        ))}
+        {activeScenes.map((scene, idx) => {
+          const chOrd = Math.max(0, uniqueChapters.indexOf(scene.chapter_index));
+          return (
+            <Sequence
+              key={scene.scene_id}
+              from={Math.max(0, scene.start_frame - chapterOriginFrame)}
+              durationInFrames={Math.max(1, scene.duration_frames)}
+            >
+              <SceneRenderer
+                scene={scene}
+                chapterOriginFrame={chapterOriginFrame}
+                amplitudeEnvelope={amplitudeEnvelope}
+                assetBaseUrl={assetBaseUrl}
+                fps={fps}
+                channelDna={channelDna}
+                chapterOrdinal={chOrd}
+                totalChapters={totalChapters}
+                balancedLayoutSlot={balancedSlots[idx] ?? "center"}
+              />
+            </Sequence>
+          );
+        })}
       </AbsoluteFill>
     </TrackBThemeProvider>
   );
 };
 
-export const TrackBThumbnail: React.FC<TrackBThumbnailProps> = ({ blueprint, topic }) => {
-  return <ThumbnailStill blueprint={blueprint} topic={topic} />;
+export const TrackBThumbnail: React.FC<TrackBThumbnailProps> = (props) => {
+  return <ThumbnailComposition {...props} />;
 };

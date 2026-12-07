@@ -1,6 +1,7 @@
 import React from "react";
 import { type CalculateMetadataFunction, Composition, Still } from "remotion";
-import { TrackBComposition, TrackBThumbnail } from "./TrackBComposition";
+import { ThumbnailComposition } from "../visual_engine/ThumbnailComposition";
+import { TrackBComposition } from "./TrackBComposition";
 import {
   EDITORIAL_TOKENS,
   type TrackBDocumentaryProps,
@@ -148,6 +149,9 @@ export const DEFAULT_TRACK_B_PROPS: TrackBDocumentaryProps = {
 export const DEFAULT_THUMBNAIL_PROPS: TrackBThumbnailProps = {
   episodeSlug: "loss-aversion-mvp-preview",
   topic: "Why losing $100 hurts twice as much as winning $100",
+  title: "2X LOSS PAIN",
+  badge: "ASYMMETRIC LOSS",
+  accentStat: "-200%",
   blueprint: {
     concept_name: "Asymmetric Loss Contrast",
     focal_subject: "Steep negative red curve dropping below zero reference line",
@@ -193,7 +197,7 @@ export const TrackBRoot: React.FC = () => {
       />
       <Still
         id="TrackBThumbnail"
-        component={TrackBThumbnail}
+        component={ThumbnailComposition}
         width={1280}
         height={720}
         defaultProps={DEFAULT_THUMBNAIL_PROPS}
