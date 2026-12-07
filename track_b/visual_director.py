@@ -65,7 +65,7 @@ from track_b.schemas import (
 )
 from track_b.vault_reader import load_failover_credentials, scrub_text
 
-VISUAL_DIRECTOR_PROMPT_VERSION = "track-b-visual-director-v1.0"
+VISUAL_DIRECTOR_PROMPT_VERSION = "track-b-visual-director-v1.1"
 _BANNED_CLICHES_TEXT = ", ".join(f'"{phrase}"' for phrase in BANNED_AI_CLICHES)
 
 _VISUAL_SYSTEM_PROMPT = (
@@ -78,6 +78,21 @@ _VISUAL_SYSTEM_PROMPT = (
     "NEVER include start_frame or duration_frames; timing is locked deterministically by audio quantization. "
     "Never use banned AI clichés: " + _BANNED_CLICHES_TEXT + "."
 )
+
+
+def _promote_scene_key_alias(
+    payload: dict[str, Any], target: str, aliases: tuple[str, ...]
+) -> None:
+    """Promote the first present alias into target and strip it when target is missing/None."""
+    if target not in payload or payload.get(target) is None:
+        for alias in aliases:
+            if alias in payload and payload[alias] is not None:
+                payload[target] = payload.pop(alias)
+                return
+        for alias in aliases:
+            if alias in payload:
+                payload[target] = payload.pop(alias)
+                return
 
 
 class SceneVisualPlanItem(TrackBBaseModel):
@@ -103,13 +118,12 @@ class SceneVisualPlanItem(TrackBBaseModel):
         if not isinstance(data, dict):
             return data
         normalized = dict(data)
-        if ("scene_id" not in normalized or normalized.get("scene_id") is None) and "id" in normalized:
-            normalized["scene_id"] = normalized.pop("id")
-        if "component" not in normalized or normalized.get("component") is None:
-            for alias in ("visual_component", "component_name", "component_type"):
-                if alias in normalized:
-                    normalized["component"] = normalized.pop(alias)
-                    break
+        _promote_scene_key_alias(normalized, "scene_id", ("id", "sceneId"))
+        _promote_scene_key_alias(
+            normalized,
+            "component",
+            ("visual_component", "component_name", "component_type", "type"),
+        )
         return normalized
 
     @field_validator("component", mode="before")
@@ -252,7 +266,16 @@ def _build_visual_prompt(
             "Each scene object in 'scenes' MUST use exact keys 'scene_id' and 'component' "
             "(along with 'headline', 'subtext', 'data_payload', 'fallback_motif', 'pattern_interrupt', "
             "and optional 'media_query', 'book_title', 'book_author'). "
+            'Use EXACT keys "scene_id" and "component" for every scene. '
+            'NEVER use "id", "sceneId", "visual_component", "component_name", or "type". '
             "Preserve exact scene_id order from Beats. NEVER emit start_frame or duration_frames."
+        ),
+        "Required JSON shape snippet:",
+        (
+            f'{{"chapter_index": {chapter.chapter_index}, "scenes": ['
+            '{"scene_id": "ch01_sc01", "component": "KineticTitleCard", '
+            '"headline": "...", "subtext": "...", "data_payload": {"promise_label": "..."}, '
+            '"fallback_motif": "grid_radar", "pattern_interrupt": false}]}}'
         ),
         "2. Keep headlines crisp (<= 55 chars, max 2 wrapped lines) and subtext <= 110 chars.",
         "3. Never repeat the same component > 2 times consecutively; use varied components across chapters.",

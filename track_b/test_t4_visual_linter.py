@@ -1131,7 +1131,7 @@ class TestTrackBT4VisualLinter(unittest.TestCase):
             ["KineticTitleCard", "SplitComparison"],
         )
 
-        # 2. LLM alias payload (id + visual_component / component_name / component_type)
+        # 2. LLM alias payload (id / sceneId + visual_component / component_name / component_type / type)
         alias_payload = {
             "chapter_index": 1,
             "scenes": [
@@ -1145,7 +1145,7 @@ class TestTrackBT4VisualLinter(unittest.TestCase):
                     "pattern_interrupt": False,
                 },
                 {
-                    "id": "ch01_sc02",
+                    "sceneId": "ch01_sc02",
                     "component_name": "SplitComparison",
                     "headline": "Gain vs Loss Framing",
                     "subtext": "Identical stakes trigger opposite choices",
@@ -1159,8 +1159,8 @@ class TestTrackBT4VisualLinter(unittest.TestCase):
                     "pattern_interrupt": True,
                 },
                 {
-                    "id": "ch01_sc03",
-                    "component_type": "QuoteSpotlight",
+                    "sceneId": "ch01_sc03",
+                    "type": "QuoteSpotlight",
                     "headline": "Losses Loom Larger",
                     "subtext": "Kahneman & Tversky, 1979",
                     "data_payload": {
@@ -1173,6 +1173,23 @@ class TestTrackBT4VisualLinter(unittest.TestCase):
                 },
                 {
                     "id": "ch01_sc04",
+                    "component_type": "DataBarChart",
+                    "headline": "Pain vs Gain Magnitude",
+                    "subtext": "Empirical 2:1 asymmetry ratio",
+                    "data_payload": {
+                        "series": [
+                            {"label": "Gain", "value": 10},
+                            {"label": "Loss", "value": 20},
+                        ],
+                        "unit": "pts",
+                    },
+                    "fallback_motif": "compound_curve",
+                    "pattern_interrupt": False,
+                },
+                {
+                    "scene_id": None,
+                    "id": "ch01_sc05",
+                    "component": None,
                     "visual_component": "ColdOpenHook",
                     "headline": "Legacy Alias Coerced",
                     "subtext": "Coerces cleanly after key normalization",
@@ -1187,22 +1204,28 @@ class TestTrackBT4VisualLinter(unittest.TestCase):
         self.assertEqual(alias_payload, snapshot_before)
         self.assertEqual(
             [s.scene_id for s in aliased.scenes],
-            ["ch01_sc01", "ch01_sc02", "ch01_sc03", "ch01_sc04"],
+            ["ch01_sc01", "ch01_sc02", "ch01_sc03", "ch01_sc04", "ch01_sc05"],
         )
         self.assertEqual(
             [s.component for s in aliased.scenes],
-            ["KineticTitleCard", "SplitComparison", "QuoteSpotlight", "KineticTitleCard"],
+            [
+                "KineticTitleCard",
+                "SplitComparison",
+                "QuoteSpotlight",
+                "DataBarChart",
+                "KineticTitleCard",
+            ],
         )
 
         # JSON string validation also normalizes cleanly
         aliased_from_json = ChapterVisualPlanDraft.model_validate_json(json.dumps(alias_payload))
         self.assertEqual(
             [s.scene_id for s in aliased_from_json.scenes],
-            ["ch01_sc01", "ch01_sc02", "ch01_sc03", "ch01_sc04"],
+            ["ch01_sc01", "ch01_sc02", "ch01_sc03", "ch01_sc04", "ch01_sc05"],
         )
 
         # 3. extra="forbid" remains intact for truly unknown fields & forbidden timing fields
-        with self.assertRaises(ValidationError):
+        with self.assertRaises(ValidationError) as extra_ctx:
             ChapterVisualPlanDraft.model_validate(
                 {
                     "chapter_index": 1,
@@ -1216,20 +1239,26 @@ class TestTrackBT4VisualLinter(unittest.TestCase):
                     ],
                 }
             )
-        with self.assertRaises(ValidationError):
+        self.assertTrue(
+            any(err["type"] == "extra_forbidden" for err in extra_ctx.exception.errors())
+        )
+        with self.assertRaises(ValidationError) as timing_ctx:
             ChapterVisualPlanDraft.model_validate(
                 {
                     "chapter_index": 1,
                     "scenes": [
                         {
-                            "id": "ch01_sc01",
-                            "visual_component": "KineticTitleCard",
+                            "sceneId": "ch01_sc01",
+                            "type": "KineticTitleCard",
                             "headline": "Timing Math Must Fail",
                             "start_frame": 0,
                         }
                     ],
                 }
             )
+        self.assertTrue(
+            any(err["type"] == "extra_forbidden" for err in timing_ctx.exception.errors())
+        )
 
         # 4. End-to-end compile via TrackBLLMClient requires zero schema repair retries
         cfg = TrackBJobConfig(
@@ -1303,11 +1332,18 @@ class TestTrackBT4VisualLinter(unittest.TestCase):
         built_prompt = _build_visual_prompt(
             cfg, ast, ch, tl, mvp_only=False, is_first_chapter=True
         )
-        for text_block in (_VISUAL_SYSTEM_PROMPT, built_prompt):
-            self.assertIn("scene_id", text_block)
-            self.assertIn("component", text_block)
-            self.assertNotIn("visual_component", text_block)
-            self.assertIsNone(re.search(r"\bid\b", text_block))
+        self.assertIn("scene_id", _VISUAL_SYSTEM_PROMPT)
+        self.assertIn("component", _VISUAL_SYSTEM_PROMPT)
+        self.assertNotIn("visual_component", _VISUAL_SYSTEM_PROMPT)
+        self.assertIsNone(re.search(r"\bid\b", _VISUAL_SYSTEM_PROMPT))
+
+        self.assertIn('"scene_id":', built_prompt)
+        self.assertIn('"component":', built_prompt)
+        self.assertIn(
+            'Use EXACT keys "scene_id" and "component" for every scene. '
+            'NEVER use "id", "sceneId", "visual_component", "component_name", or "type".',
+            built_prompt,
+        )
 
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
