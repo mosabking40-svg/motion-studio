@@ -23,7 +23,7 @@ import sys
 import tempfile
 from typing import Any
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 
 if __package__ is None or __package__ == "":
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -70,7 +70,10 @@ _BANNED_CLICHES_TEXT = ", ".join(f'"{phrase}"' for phrase in BANNED_AI_CLICHES)
 
 _VISUAL_SYSTEM_PROMPT = (
     "You are the Lead 16:9 Motion Graphics Director for a crisp English editorial documentary. "
-    "Output strictly valid JSON matching ChapterVisualPlanDraft. "
+    "Output strictly valid JSON matching ChapterVisualPlanDraft with top-level keys "
+    "'chapter_index' and 'scenes'. Each scene object in 'scenes' MUST use the exact keys "
+    "'scene_id', 'component', 'headline', 'subtext', 'data_payload', 'media_query', "
+    "'book_title', 'book_author', 'fallback_motif', and 'pattern_interrupt'. "
     "Design strictly for native 16:9 (1920x1080) dark editorial layouts—never vertical/9:16 cards. "
     "NEVER include start_frame or duration_frames; timing is locked deterministically by audio quantization. "
     "Never use banned AI clichés: " + _BANNED_CLICHES_TEXT + "."
@@ -92,6 +95,22 @@ class SceneVisualPlanItem(TrackBBaseModel):
     pattern_interrupt: bool = False
     max_headline_chars: int = Field(default=68, ge=1, le=120)
     max_subtext_chars: int = Field(default=140, ge=0, le=200)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _normalize_llm_key_aliases(cls, data: Any) -> Any:
+        """Normalize common LLM scene key aliases before strict extra='forbid' validation."""
+        if not isinstance(data, dict):
+            return data
+        normalized = dict(data)
+        if ("scene_id" not in normalized or normalized.get("scene_id") is None) and "id" in normalized:
+            normalized["scene_id"] = normalized.pop("id")
+        if "component" not in normalized or normalized.get("component") is None:
+            for alias in ("visual_component", "component_name", "component_type"):
+                if alias in normalized:
+                    normalized["component"] = normalized.pop(alias)
+                    break
+        return normalized
 
     @field_validator("component", mode="before")
     @classmethod
@@ -228,7 +247,13 @@ def _build_visual_prompt(
         f"Beats (audio-locked durations in seconds):\n{json.dumps(beat_specs, ensure_ascii=False, indent=2)}",
         "",
         "Strict Director Rules:",
-        "1. Preserve exact scene_id order from Beats. NEVER emit start_frame or duration_frames.",
+        (
+            f"1. Output top-level JSON keys 'chapter_index' ({chapter.chapter_index}) and 'scenes'. "
+            "Each scene object in 'scenes' MUST use exact keys 'scene_id' and 'component' "
+            "(along with 'headline', 'subtext', 'data_payload', 'fallback_motif', 'pattern_interrupt', "
+            "and optional 'media_query', 'book_title', 'book_author'). "
+            "Preserve exact scene_id order from Beats. NEVER emit start_frame or duration_frames."
+        ),
         "2. Keep headlines crisp (<= 55 chars, max 2 wrapped lines) and subtext <= 110 chars.",
         "3. Never repeat the same component > 2 times consecutively; use varied components across chapters.",
         "4. Mark pattern_interrupt=true at least every 45-60 seconds across long chapters.",
@@ -252,7 +277,7 @@ def _build_visual_prompt(
     ])
     if is_first_chapter:
         prompt_parts.append(
-            f"8. MANDATORY: Scene 0 ({chapter.beats[0].scene_id}) MUST be component='KineticTitleCard' directly visualizing {ast.first_5s_promise_hook!r}."
+            f"8. MANDATORY: Scene 0 (scene_id={chapter.beats[0].scene_id!r}) MUST use exact key component='KineticTitleCard' directly visualizing {ast.first_5s_promise_hook!r}."
         )
     if repair_feedback:
         prompt_parts.extend(
@@ -262,7 +287,9 @@ def _build_visual_prompt(
                 repair_feedback,
             ]
         )
-    prompt_parts.append("\nReturn ONLY valid JSON matching ChapterVisualPlanDraft.")
+    prompt_parts.append(
+        "\nReturn ONLY valid JSON matching ChapterVisualPlanDraft using exact keys 'chapter_index', 'scenes', 'scene_id', and 'component'."
+    )
     return "\n".join(prompt_parts)
 
 

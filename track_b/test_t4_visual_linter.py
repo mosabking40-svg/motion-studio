@@ -7,6 +7,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import struct
 import subprocess
 import sys
@@ -17,6 +18,8 @@ import zlib
 
 if __package__ is None or __package__ == "":
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from pydantic import ValidationError
 
 from track_b.cache import ContentAddressedCache, sha256_file
 from track_b.linter import (
@@ -46,7 +49,13 @@ from track_b.schemas import (
     WordTimestamp,
 )
 from track_b.vault_reader import ProviderCredential
-from track_b.visual_director import SceneVisualPlanItem, build_visual_ir
+from track_b.visual_director import (
+    _VISUAL_SYSTEM_PROMPT,
+    ChapterVisualPlanDraft,
+    SceneVisualPlanItem,
+    _build_visual_prompt,
+    build_visual_ir,
+)
 
 
 def _make_png_bytes(width: int, height: int) -> bytes:
@@ -1083,6 +1092,285 @@ class TestTrackBT4VisualLinter(unittest.TestCase):
             self.assertEqual(
                 sha256_file(Path(book_res["asset_ref"])),
                 book_res["sha256"],
+            )
+
+    def test_chapter_visual_plan_draft_normalizes_llm_key_aliases(self) -> None:
+        # 1. Canonical scene_id + component payload validates cleanly
+        canonical_payload = {
+            "chapter_index": 1,
+            "scenes": [
+                {
+                    "scene_id": "ch01_sc01",
+                    "component": "KineticTitleCard",
+                    "headline": "Why $100 Losses Sting Twice",
+                    "subtext": "Asymmetric risk curves around zero",
+                    "data_payload": {"promise_label": "2:1 Pain Ratio"},
+                    "fallback_motif": "grid_radar",
+                    "pattern_interrupt": False,
+                },
+                {
+                    "scene_id": "ch01_sc02",
+                    "component": "SplitComparison",
+                    "headline": "Gain vs Loss Framing",
+                    "subtext": "Identical stakes trigger opposite choices",
+                    "data_payload": {
+                        "left_title": "Gain",
+                        "right_title": "Loss",
+                        "left_points": ["+$100 joy"],
+                        "right_points": ["-$100 pain"],
+                    },
+                    "fallback_motif": "balance_scale",
+                    "pattern_interrupt": True,
+                },
+            ],
+        }
+        canonical = ChapterVisualPlanDraft.model_validate(canonical_payload)
+        self.assertEqual([s.scene_id for s in canonical.scenes], ["ch01_sc01", "ch01_sc02"])
+        self.assertEqual(
+            [s.component for s in canonical.scenes],
+            ["KineticTitleCard", "SplitComparison"],
+        )
+
+        # 2. LLM alias payload (id + visual_component / component_name / component_type)
+        alias_payload = {
+            "chapter_index": 1,
+            "scenes": [
+                {
+                    "id": "ch01_sc01",
+                    "visual_component": "KineticTitleCard",
+                    "headline": "Why $100 Losses Sting Twice",
+                    "subtext": "Asymmetric risk curves around zero",
+                    "data_payload": {"promise_label": "2:1 Pain Ratio"},
+                    "fallback_motif": "grid_radar",
+                    "pattern_interrupt": False,
+                },
+                {
+                    "id": "ch01_sc02",
+                    "component_name": "SplitComparison",
+                    "headline": "Gain vs Loss Framing",
+                    "subtext": "Identical stakes trigger opposite choices",
+                    "data_payload": {
+                        "left_title": "Gain",
+                        "right_title": "Loss",
+                        "left_points": ["+$100 joy"],
+                        "right_points": ["-$100 pain"],
+                    },
+                    "fallback_motif": "balance_scale",
+                    "pattern_interrupt": True,
+                },
+                {
+                    "id": "ch01_sc03",
+                    "component_type": "QuoteSpotlight",
+                    "headline": "Losses Loom Larger",
+                    "subtext": "Kahneman & Tversky, 1979",
+                    "data_payload": {
+                        "quote_text": "Losses loom larger than gains.",
+                        "attribution": "Kahneman & Tversky",
+                        "emphasis_words": ["Losses"],
+                    },
+                    "fallback_motif": "dossier_frame",
+                    "pattern_interrupt": False,
+                },
+                {
+                    "id": "ch01_sc04",
+                    "visual_component": "ColdOpenHook",
+                    "headline": "Legacy Alias Coerced",
+                    "subtext": "Coerces cleanly after key normalization",
+                    "data_payload": {"promise_label": "Legacy Coercion"},
+                    "fallback_motif": "grid_radar",
+                    "pattern_interrupt": False,
+                },
+            ],
+        }
+        snapshot_before = json.loads(json.dumps(alias_payload))
+        aliased = ChapterVisualPlanDraft.model_validate(alias_payload)
+        self.assertEqual(alias_payload, snapshot_before)
+        self.assertEqual(
+            [s.scene_id for s in aliased.scenes],
+            ["ch01_sc01", "ch01_sc02", "ch01_sc03", "ch01_sc04"],
+        )
+        self.assertEqual(
+            [s.component for s in aliased.scenes],
+            ["KineticTitleCard", "SplitComparison", "QuoteSpotlight", "KineticTitleCard"],
+        )
+
+        # JSON string validation also normalizes cleanly
+        aliased_from_json = ChapterVisualPlanDraft.model_validate_json(json.dumps(alias_payload))
+        self.assertEqual(
+            [s.scene_id for s in aliased_from_json.scenes],
+            ["ch01_sc01", "ch01_sc02", "ch01_sc03", "ch01_sc04"],
+        )
+
+        # 3. extra="forbid" remains intact for truly unknown fields & forbidden timing fields
+        with self.assertRaises(ValidationError):
+            ChapterVisualPlanDraft.model_validate(
+                {
+                    "chapter_index": 1,
+                    "scenes": [
+                        {
+                            "id": "ch01_sc01",
+                            "visual_component": "KineticTitleCard",
+                            "headline": "Extra Field Must Fail",
+                            "unexpected_llm_key": "should_fail",
+                        }
+                    ],
+                }
+            )
+        with self.assertRaises(ValidationError):
+            ChapterVisualPlanDraft.model_validate(
+                {
+                    "chapter_index": 1,
+                    "scenes": [
+                        {
+                            "id": "ch01_sc01",
+                            "visual_component": "KineticTitleCard",
+                            "headline": "Timing Math Must Fail",
+                            "start_frame": 0,
+                        }
+                    ],
+                }
+            )
+
+        # 4. End-to-end compile via TrackBLLMClient requires zero schema repair retries
+        cfg = TrackBJobConfig(
+            episode_slug="alias-normalization-e2e",
+            topic="Testing LLM scene alias normalization in Pass-4 visual director",
+            target_duration_sec=105,
+        )
+        ast = NarrativeAST(
+            first_5s_promise_hook="Why losses feel twice as sharp as equivalent gains.",
+            hook_0_to_30s="Behavioral economics proved risk asymmetry in controlled lab trials.",
+            target_wpm=155,
+            chapters=[
+                ChapterOutline(
+                    chapter_index=1,
+                    title="Asymmetry",
+                    re_hook_open_loop="Why do coin flips stall rational bets?",
+                    estimated_words=60,
+                    key_claims=["Loss aversion sits near 2:1."],
+                )
+            ],
+        )
+        ch = ChapterScript(
+            chapter_index=1,
+            title="Asymmetry",
+            beats=[
+                SceneBeat(
+                    scene_id="ch01_sc01",
+                    chapter_index=1,
+                    narration_text="Losing one hundred dollars hurts twice as much as winning one hundred.",
+                    pause_after_ms=250,
+                ),
+                SceneBeat(
+                    scene_id="ch01_sc02",
+                    chapter_index=1,
+                    narration_text="Experimental choices flip sharply between gain framing and loss framing.",
+                    pause_after_ms=450,
+                ),
+            ],
+        )
+        tl = QuantizedChapterTimeline(
+            chapter_index=1,
+            fps=30,
+            cumulative_drift_ms=0.0,
+            scenes=[
+                QuantizedSceneTiming(
+                    scene_id="ch01_sc01",
+                    chapter_index=1,
+                    audio_sha256=_sample_sha("alias_1"),
+                    raw_audio_ms=4000.0,
+                    tail_buffer_ms=160.0,
+                    pause_after_ms=250,
+                    start_frame=0,
+                    duration_frames=150,
+                    end_frame=150,
+                ),
+                QuantizedSceneTiming(
+                    scene_id="ch01_sc02",
+                    chapter_index=1,
+                    audio_sha256=_sample_sha("alias_2"),
+                    raw_audio_ms=4000.0,
+                    tail_buffer_ms=160.0,
+                    pause_after_ms=450,
+                    start_frame=150,
+                    duration_frames=150,
+                    end_frame=300,
+                ),
+            ],
+        )
+
+        # Verify visual director prompt explicitly requires exact keys scene_id & component
+        built_prompt = _build_visual_prompt(
+            cfg, ast, ch, tl, mvp_only=False, is_first_chapter=True
+        )
+        for text_block in (_VISUAL_SYSTEM_PROMPT, built_prompt):
+            self.assertIn("scene_id", text_block)
+            self.assertIn("component", text_block)
+            self.assertNotIn("visual_component", text_block)
+            self.assertIsNone(re.search(r"\bid\b", text_block))
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            creds = [ProviderCredential("gemini", "env_gemini_primary", "AIza-alias-test-333", 10)]
+            llm = TrackBLLMClient(
+                creds,
+                min_interval_sec=0.0,
+                sleep_fn=lambda _: None,
+                transport_fn=lambda _req, _timeout: _gemini_json_response(
+                    {
+                        "chapter_index": 1,
+                        "scenes": [
+                            {
+                                "id": "ch01_sc01",
+                                "visual_component": "KineticTitleCard",
+                                "headline": "Why $100 Losses Sting Twice",
+                                "subtext": "Asymmetric risk curves around zero",
+                                "data_payload": {"promise_label": "2:1 Pain Ratio"},
+                                "fallback_motif": "grid_radar",
+                                "pattern_interrupt": False,
+                            },
+                            {
+                                "id": "ch01_sc02",
+                                "visual_component": "SplitComparison",
+                                "headline": "Gain vs Loss Framing",
+                                "subtext": "Opposite choices from identical math",
+                                "data_payload": {
+                                    "left_title": "Gain Frame",
+                                    "right_title": "Loss Frame",
+                                    "left_points": ["Risk-averse"],
+                                    "right_points": ["Risk-seeking"],
+                                },
+                                "fallback_motif": "balance_scale",
+                                "pattern_interrupt": True,
+                            },
+                        ],
+                    }
+                ),
+            )
+            res = build_visual_ir(
+                config=cfg,
+                ast=ast,
+                chapters=[ch],
+                timelines=[tl],
+                llm=llm,
+                cache=ContentAddressedCache(root=root / "cache"),
+                out_dir=root / "out",
+                media_resolver=TrackBMediaResolver(
+                    cache=ContentAddressedCache(root=root / "cache"),
+                    assets_dir=root / "out" / "assets",
+                    http_opener=lambda req, timeout=15.0: (_ for _ in ()).throw(OSError("offline")),
+                ),
+            )
+            self.assertTrue(res["lint_report"].passed)
+            self.assertEqual(llm.calls_made, 1)
+            self.assertEqual(llm.repairs_used, 0)
+            self.assertEqual(
+                [s.scene_id for s in res["visual_ir"].scenes],
+                ["ch01_sc01", "ch01_sc02"],
+            )
+            self.assertEqual(
+                [s.component for s in res["visual_ir"].scenes],
+                ["KineticTitleCard", "SplitComparison"],
             )
 
 
