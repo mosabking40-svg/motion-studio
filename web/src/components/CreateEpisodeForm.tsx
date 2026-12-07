@@ -210,31 +210,31 @@ export const CreateEpisodeForm: React.FC<CreateEpisodeFormProps> = ({
   return (
     <form
       onSubmit={handleSubmit}
-      className="bg-[#141311] border border-[#C99A2E]/30 rounded-2xl p-4 sm:p-6 space-y-5 shadow-xl"
+      className="bg-[#111114] border border-white/[0.06] rounded-xl p-6 sm:p-7 space-y-6"
     >
-      <div className="flex items-center justify-between gap-3">
+      <div className="flex items-center justify-between gap-3 border-b border-white/[0.06] pb-4">
         <div className="flex items-center gap-2.5">
-          <div className="w-9 h-9 rounded-xl bg-[#B91C1C]/20 border border-[#B91C1C]/50 flex items-center justify-center text-[#C99A2E]">
-            <Clapperboard className="w-5 h-5" />
-          </div>
+          <Clapperboard className="w-4 h-4 text-[#8A8A93]" />
           <div>
-            <h2 className="font-display text-xl font-bold text-[#F3EFE6]">إنشاء حلقة جديدة</h2>
-            <p className="text-xs text-[#A3A3A3]">
-              أنتج حلقة كاملة بصوت وثائقي احترافي ومونتاج الأرشيف مباشرة من هاتفك
+            <h2 className="text-base font-semibold tracking-tight text-[#F4F4F5]">
+              إنشاء حلقة جديدة
+            </h2>
+            <p className="text-xs text-[#8A8A93]">
+              أنتج حلقة كاملة بصوت وثائقي ومونتاج الأرشيف مباشرة
             </p>
           </div>
         </div>
       </div>
 
       {!githubReady ? (
-        <div className="p-3.5 rounded-xl bg-[#B91C1C]/15 border border-[#B91C1C]/50 flex flex-wrap items-center justify-between gap-3 text-sm">
-          <span className="text-[#F3EFE6]">
+        <div className="p-3.5 rounded-lg bg-red-500/[0.08] border border-red-500/20 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <span className="text-red-200/90">
             مطلوب ضبط مفتاح <span dir="ltr">GITHUB_PAT</span> مرة واحدة لتشغيل المحرك السحابي.
           </span>
           <button
             type="button"
             onClick={onOpenSettings}
-            className="px-3.5 py-1.5 rounded-lg bg-[#C99A2E] text-[#0A0A0A] font-bold text-xs cursor-pointer"
+            className="px-3 py-1.5 rounded-lg bg-[#F4F4F5] hover:bg-white text-[#09090B] font-semibold text-xs cursor-pointer transition-colors"
           >
             فتح الإعدادات الآن
           </button>
@@ -242,42 +242,38 @@ export const CreateEpisodeForm: React.FC<CreateEpisodeFormProps> = ({
       ) : null}
 
       {/* Production Mode & Platform Selector */}
-      <div className="space-y-2">
-        <label className="block text-sm font-semibold text-[#F3EFE6]/90">نمط الإنتاج والأبعاد</label>
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+      <div className="space-y-2.5">
+        <label className="block text-xs font-medium text-[#F4F4F5]">نمط الإنتاج والأبعاد</label>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
           <button
             type="button"
             onClick={() => selectProductionMode("loop_shock_15s")}
-            className={`p-3.5 rounded-xl border text-right transition flex items-center gap-3 cursor-pointer ${
+            className={`p-3.5 rounded-lg border text-right transition-colors flex items-center gap-3 cursor-pointer ${
               productionMode === "loop_shock_15s"
-                ? "bg-[#B91C1C]/20 border-[#C99A2E] text-[#F3EFE6] shadow-[0_0_24px_rgba(185,28,28,0.2)]"
-                : "bg-[#0A0A0A] border-white/10 text-[#A3A3A3] hover:border-[#C99A2E]/45"
+                ? "bg-white/[0.06] border-white/[0.16] text-[#F4F4F5]"
+                : "bg-[#09090B]/70 border-white/[0.06] text-[#8A8A93] hover:bg-[#16161A] hover:text-[#F4F4F5]"
             }`}
           >
-            <InfinityIcon
-              className={`w-5 h-5 shrink-0 ${productionMode === "loop_shock_15s" ? "text-[#C99A2E]" : ""}`}
-            />
+            <InfinityIcon className="w-4 h-4 shrink-0" />
             <div>
-              <div className="font-bold text-sm">صدمة 15 ثانية (حلقة لانهائية)</div>
-              <div className="text-[11px] opacity-85">9:16 • 36–46 كلمة • 150 WPM • إعادة مشاهدة &gt; 100%</div>
+              <div className="font-medium text-xs sm:text-sm">صدمة 15 ثانية (حلقة لانهائية)</div>
+              <div className="text-[11px] opacity-80">9:16 • 36–46 كلمة • 150 WPM • إعادة مشاهدة &gt; 100%</div>
             </div>
           </button>
 
           <button
             type="button"
             onClick={() => selectProductionMode("standard_30s")}
-            className={`p-3.5 rounded-xl border text-right transition flex items-center gap-3 cursor-pointer ${
+            className={`p-3.5 rounded-lg border text-right transition-colors flex items-center gap-3 cursor-pointer ${
               productionMode === "standard_30s"
-                ? "bg-[#C99A2E]/15 border-[#C99A2E] text-[#F3EFE6] shadow-[0_0_20px_rgba(201,154,46,0.12)]"
-                : "bg-[#0A0A0A] border-white/10 text-[#A3A3A3] hover:border-[#C99A2E]/40"
+                ? "bg-white/[0.06] border-white/[0.16] text-[#F4F4F5]"
+                : "bg-[#09090B]/70 border-white/[0.06] text-[#8A8A93] hover:bg-[#16161A] hover:text-[#F4F4F5]"
             }`}
           >
-            <Smartphone
-              className={`w-5 h-5 shrink-0 ${productionMode === "standard_30s" ? "text-[#C99A2E]" : ""}`}
-            />
+            <Smartphone className="w-4 h-4 shrink-0" />
             <div>
-              <div className="font-bold text-sm">تيك توك / ريلز (30ث سريع)</div>
-              <div className="text-xs opacity-80" dir="ltr">
+              <div className="font-medium text-xs sm:text-sm">تيك توك / ريلز (30ث سريع)</div>
+              <div className="text-[11px] opacity-80" dir="ltr">
                 9:16 • 58–74w • 150 WPM • Loop
               </div>
             </div>
@@ -286,18 +282,16 @@ export const CreateEpisodeForm: React.FC<CreateEpisodeFormProps> = ({
           <button
             type="button"
             onClick={() => selectProductionMode("youtube_long")}
-            className={`p-3.5 rounded-xl border text-right transition flex items-center gap-3 cursor-pointer ${
+            className={`p-3.5 rounded-lg border text-right transition-colors flex items-center gap-3 cursor-pointer ${
               productionMode === "youtube_long"
-                ? "bg-[#C99A2E]/15 border-[#C99A2E] text-[#F3EFE6] shadow-[0_0_20px_rgba(201,154,46,0.12)]"
-                : "bg-[#0A0A0A] border-white/10 text-[#A3A3A3] hover:border-[#C99A2E]/40"
+                ? "bg-white/[0.06] border-white/[0.16] text-[#F4F4F5]"
+                : "bg-[#09090B]/70 border-white/[0.06] text-[#8A8A93] hover:bg-[#16161A] hover:text-[#F4F4F5]"
             }`}
           >
-            <MonitorPlay
-              className={`w-5 h-5 shrink-0 ${productionMode === "youtube_long" ? "text-[#C99A2E]" : ""}`}
-            />
+            <MonitorPlay className="w-4 h-4 shrink-0" />
             <div>
-              <div className="font-bold text-sm">يوتيوب طويل (16:9)</div>
-              <div className="text-xs opacity-80" dir="ltr">
+              <div className="font-medium text-xs sm:text-sm">يوتيوب طويل (16:9)</div>
+              <div className="text-[11px] opacity-80" dir="ltr">
                 16:9 • 1920×1080
               </div>
             </div>
@@ -306,13 +300,13 @@ export const CreateEpisodeForm: React.FC<CreateEpisodeFormProps> = ({
       </div>
 
       {/* Duration Pills */}
-      <div className="space-y-2">
+      <div className="space-y-2.5">
         <div className="flex items-center justify-between">
-          <label className="text-sm font-semibold text-[#F3EFE6]/90 flex items-center gap-1.5">
-            <Clock className="w-4 h-4 text-[#C99A2E]" />
+          <label className="text-xs font-medium text-[#F4F4F5] flex items-center gap-1.5">
+            <Clock className="w-3.5 h-3.5 text-[#8A8A93]" />
             <span>المدة المستهدفة</span>
           </label>
-          <span className="text-xs text-[#C99A2E] font-medium">{resolvedDuration} ثانية</span>
+          <span className="text-xs text-[#8A8A93]">{resolvedDuration} ثانية</span>
         </div>
 
         <div className="flex flex-wrap gap-2">
@@ -329,10 +323,10 @@ export const CreateEpisodeForm: React.FC<CreateEpisodeFormProps> = ({
                   else if (p.value >= 180) selectProductionMode("youtube_long");
                   else if (productionMode === "loop_shock_15s") selectProductionMode("standard_30s");
                 }}
-                className={`px-3.5 py-2 rounded-xl text-sm font-semibold border transition cursor-pointer ${
+                className={`px-3.5 py-2 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
                   active
-                    ? "bg-[#C99A2E] text-[#0A0A0A] border-[#C99A2E]"
-                    : "bg-[#0A0A0A] text-[#F3EFE6]/80 border-white/10 hover:border-[#C99A2E]/45"
+                    ? "bg-[#F4F4F5] text-[#09090B] border-[#F4F4F5]"
+                    : "bg-[#09090B]/70 text-[#8A8A93] border-white/[0.06] hover:bg-[#16161A] hover:text-[#F4F4F5]"
                 }`}
               >
                 {p.label}
@@ -343,10 +337,10 @@ export const CreateEpisodeForm: React.FC<CreateEpisodeFormProps> = ({
             <button
               type="button"
               onClick={() => setDurationPreset("custom")}
-              className={`px-3.5 py-2 rounded-xl text-sm font-semibold border transition cursor-pointer ${
+              className={`px-3.5 py-2 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
                 durationPreset === "custom"
-                  ? "bg-[#C99A2E] text-[#0A0A0A] border-[#C99A2E]"
-                  : "bg-[#0A0A0A] text-[#F3EFE6]/80 border-white/10 hover:border-[#C99A2E]/45"
+                  ? "bg-[#F4F4F5] text-[#09090B] border-[#F4F4F5]"
+                  : "bg-[#09090B]/70 text-[#8A8A93] border-white/[0.06] hover:bg-[#16161A] hover:text-[#F4F4F5]"
               }`}
             >
               مخصص
@@ -363,16 +357,16 @@ export const CreateEpisodeForm: React.FC<CreateEpisodeFormProps> = ({
               dir="ltr"
               value={customSeconds}
               onChange={(e) => setCustomSeconds(Number(e.target.value))}
-              className="w-32 h-11 px-3 rounded-xl bg-[#0A0A0A] border border-[#C99A2E]/45 text-[#F3EFE6] text-center font-bold focus:outline-none focus:border-[#C99A2E]"
+              className="w-28 h-10 px-3 rounded-lg bg-[#09090B] border border-white/[0.08] text-[#F4F4F5] text-center text-sm font-medium focus:outline-none focus:border-white/25"
             />
-            <span className="text-xs text-[#A3A3A3]">أدخل المدة بالثواني (من 15 إلى 600 ثانية)</span>
+            <span className="text-xs text-[#8A8A93]">أدخل المدة بالثواني (من 15 إلى 600 ثانية)</span>
           </div>
         ) : null}
       </div>
 
       {/* Prompt / Book / Idea */}
-      <div className="space-y-2">
-        <label className="block text-sm font-semibold text-[#F3EFE6]/90">
+      <div className="space-y-2.5">
+        <label className="block text-xs font-medium text-[#F4F4F5]">
           فكرة الحلقة أو اسم الكتاب
         </label>
         <textarea
@@ -381,7 +375,7 @@ export const CreateEpisodeForm: React.FC<CreateEpisodeFormProps> = ({
           value={userPrompt}
           onChange={(e) => setUserPrompt(e.target.value)}
           placeholder="مثال: اشرح ظاهرة التسويف النفسي ولماذا نؤجل مهامنا المهمة حسب كتاب أمة الدوبامين..."
-          className="w-full p-3.5 rounded-xl bg-[#0A0A0A] border border-[#C99A2E]/30 text-[#F3EFE6] placeholder:text-[#A3A3A3]/55 leading-relaxed focus:outline-none focus:border-[#C99A2E]"
+          className="w-full p-3.5 rounded-lg bg-[#09090B] border border-white/[0.08] text-sm text-[#F4F4F5] placeholder:text-[#8A8A93]/55 leading-relaxed focus:outline-none focus:border-white/25 transition-colors"
         />
         <div className="flex flex-wrap gap-1.5 pt-0.5">
           {IDEA_CHIPS.map((chip) => (
@@ -389,7 +383,7 @@ export const CreateEpisodeForm: React.FC<CreateEpisodeFormProps> = ({
               key={chip}
               type="button"
               onClick={() => setUserPrompt(chip)}
-              className="text-xs px-2.5 py-1 rounded-lg bg-[#0A0A0A] border border-white/10 text-[#A3A3A3] hover:text-[#C99A2E] hover:border-[#C99A2E]/40 transition cursor-pointer"
+              className="text-xs px-2.5 py-1 rounded-lg bg-[#09090B]/70 border border-white/[0.06] text-[#8A8A93] hover:text-[#F4F4F5] hover:border-white/[0.14] transition-colors cursor-pointer"
             >
               + {chip}
             </button>
@@ -398,10 +392,10 @@ export const CreateEpisodeForm: React.FC<CreateEpisodeFormProps> = ({
       </div>
 
       {/* Mood Theme Selector */}
-      <div className="space-y-2">
-        <label className="text-sm font-semibold text-[#F3EFE6]/90 flex items-center gap-1.5">
-          <Palette className="w-4 h-4 text-[#C99A2E]" />
-          <span>مزاج الألوان (Theme)</span>
+      <div className="space-y-2.5">
+        <label className="text-xs font-medium text-[#F4F4F5] flex items-center gap-1.5">
+          <Palette className="w-3.5 h-3.5 text-[#8A8A93]" />
+          <span>مزاج الألوان</span>
         </label>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
           {THEME_PRESETS.map((preset) => {
@@ -411,20 +405,20 @@ export const CreateEpisodeForm: React.FC<CreateEpisodeFormProps> = ({
                 key={preset.id}
                 type="button"
                 onClick={() => setTheme(preset.id)}
-                className={`p-3 rounded-xl border text-right transition flex items-center gap-2.5 cursor-pointer ${
+                className={`p-3 rounded-lg border text-right transition-colors flex items-center gap-2.5 cursor-pointer ${
                   active
-                    ? "bg-[#C99A2E]/15 border-[#C99A2E] text-[#F3EFE6]"
-                    : "bg-[#0A0A0A] border-white/10 text-[#A3A3A3] hover:border-[#C99A2E]/40"
+                    ? "bg-white/[0.06] border-white/[0.16] text-[#F4F4F5]"
+                    : "bg-[#09090B]/70 border-white/[0.06] text-[#8A8A93] hover:bg-[#16161A] hover:text-[#F4F4F5]"
                 }`}
               >
                 <span
-                  className="w-6 h-6 rounded-full shrink-0 border border-white/20"
+                  className="w-5 h-5 rounded-full shrink-0 border border-white/15"
                   style={{
                     background: `linear-gradient(135deg, ${preset.swatchPrimary} 55%, ${preset.swatchSecondary} 55%)`,
                   }}
                 />
                 <div>
-                  <div className="font-bold text-xs sm:text-sm">{preset.label}</div>
+                  <div className="font-medium text-xs">{preset.label}</div>
                   <div className="text-[11px] opacity-80">{preset.desc}</div>
                 </div>
               </button>
@@ -434,60 +428,60 @@ export const CreateEpisodeForm: React.FC<CreateEpisodeFormProps> = ({
       </div>
 
       {/* Growth Weapons: Tone Intensity + Seamless Loop + Cliffhanger */}
-      <div className="p-3.5 rounded-xl bg-[#0A0A0A] border border-white/10 space-y-3.5">
+      <div className="p-4 rounded-lg bg-[#09090B]/60 border border-white/[0.06] space-y-4">
         <div className="space-y-2">
-          <label className="text-xs sm:text-sm font-semibold text-[#F3EFE6]/90 flex items-center gap-1.5">
-            <Flame className="w-4 h-4 text-[#B91C1C]" />
-            <span>أسلوب الطرح النفسي (النخبة والجدل)</span>
+          <label className="text-xs font-medium text-[#F4F4F5] flex items-center gap-1.5">
+            <Flame className="w-3.5 h-3.5 text-[#8A8A93]" />
+            <span>أسلوب الطرح النفسي</span>
           </label>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <button
               type="button"
               onClick={() => setToneIntensity("sharp")}
-              className={`p-3 rounded-xl border text-right transition cursor-pointer ${
+              className={`p-3 rounded-lg border text-right transition-colors cursor-pointer ${
                 toneIntensity === "sharp"
-                  ? "bg-[#B91C1C]/20 border-[#C99A2E] text-[#F3EFE6]"
-                  : "bg-[#141311] border-white/10 text-[#A3A3A3] hover:border-[#C99A2E]/40"
+                  ? "bg-white/[0.06] border-white/[0.16] text-[#F4F4F5]"
+                  : "bg-[#111114] border-white/[0.06] text-[#8A8A93] hover:bg-[#16161A] hover:text-[#F4F4F5]"
               }`}
             >
-              <div className="font-bold text-xs sm:text-sm">حاد ومستفز فكرياً — موصى به للشورتس</div>
+              <div className="font-medium text-xs sm:text-sm">حاد ومستفز فكرياً — موصى به للشورتس</div>
               <div className="text-[11px] opacity-80">نخبة واعية ضد القطيع + قانون كانينغهام للتعليقات</div>
             </button>
 
             <button
               type="button"
               onClick={() => setToneIntensity("balanced")}
-              className={`p-3 rounded-xl border text-right transition cursor-pointer ${
+              className={`p-3 rounded-lg border text-right transition-colors cursor-pointer ${
                 toneIntensity === "balanced"
-                  ? "bg-[#C99A2E]/15 border-[#C99A2E] text-[#F3EFE6]"
-                  : "bg-[#141311] border-white/10 text-[#A3A3A3] hover:border-[#C99A2E]/40"
+                  ? "bg-white/[0.06] border-white/[0.16] text-[#F4F4F5]"
+                  : "bg-[#111114] border-white/[0.06] text-[#8A8A93] hover:bg-[#16161A] hover:text-[#F4F4F5]"
               }`}
             >
-              <div className="font-bold text-xs sm:text-sm">متزن ووثائقي هادئ</div>
+              <div className="font-medium text-xs sm:text-sm">متزن ووثائقي هادئ</div>
               <div className="text-[11px] opacity-80">طرح تحليلي رصين مناسب للحلقات الطويلة</div>
             </button>
           </div>
         </div>
 
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1 border-t border-white/10">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-3 border-t border-white/[0.06]">
           {platform === "tiktok" ? (
-            <label className="flex items-center gap-2 text-xs font-semibold text-[#F3EFE6]/90 cursor-pointer">
+            <label className="flex items-center gap-2 text-xs font-medium text-[#F4F4F5] cursor-pointer">
               <input
                 type="checkbox"
                 checked={seamlessLoop}
                 onChange={(e) => setSeamlessLoop(e.target.checked)}
-                className="accent-[#C99A2E] w-4 h-4"
+                className="accent-[#F4F4F5] w-4 h-4 rounded"
               />
               <span>
-                حلقة لانهائية بلا توقف (Seamless Loop — مفعّل تلقائياً في 9:16)
+                حلقة لانهائية بلا توقف (مفعّل تلقائياً في 9:16)
               </span>
             </label>
           ) : (
-            <span className="text-[11px] text-[#A3A3A3]">يدعم نظام الفصول والختام الوثائقي (16:9)</span>
+            <span className="text-[11px] text-[#8A8A93]">يدعم نظام الفصول والختام الوثائقي (16:9)</span>
           )}
 
           <div className="flex flex-wrap items-center gap-2">
-            <label className="flex items-center gap-2 text-xs font-semibold text-[#F3EFE6]/90 cursor-pointer">
+            <label className="flex items-center gap-2 text-xs font-medium text-[#F4F4F5] cursor-pointer">
               <input
                 type="checkbox"
                 checked={cliffhangerEnabled}
@@ -499,17 +493,17 @@ export const CreateEpisodeForm: React.FC<CreateEpisodeFormProps> = ({
                     setCliffhangerRefFile(priorNumberedDossiers[0].fileNumber);
                   }
                 }}
-                className="accent-[#C99A2E] w-4 h-4"
+                className="accent-[#F4F4F5] w-4 h-4 rounded"
               />
-              <Link2 className="w-3.5 h-3.5 text-[#C99A2E]" />
-              <span>ربط متسلسل (Cliffhanger)</span>
+              <Link2 className="w-3.5 h-3.5 text-[#8A8A93]" />
+              <span>ربط متسلسل</span>
             </label>
 
             {cliffhangerEnabled && priorNumberedDossiers.length > 0 ? (
               <select
                 value={cliffhangerRefFile ?? ""}
                 onChange={(e) => setCliffhangerRefFile(e.target.value ? Number(e.target.value) : null)}
-                className="h-8 px-2 rounded-lg bg-[#141311] border border-[#C99A2E]/40 text-xs text-[#C99A2E] focus:outline-none"
+                className="h-8 px-2.5 rounded-lg bg-[#111114] border border-white/[0.08] text-xs text-[#F4F4F5] focus:outline-none"
               >
                 <option value="">اختيار تلقائي لملف مرتبط</option>
                 {priorNumberedDossiers.slice(0, 12).map((d) => (
@@ -524,44 +518,38 @@ export const CreateEpisodeForm: React.FC<CreateEpisodeFormProps> = ({
       </div>
 
       {/* Mode Toggle */}
-      <div className="space-y-2">
-        <label className="block text-sm font-semibold text-[#F3EFE6]/90">أسلوب التنفيذ</label>
+      <div className="space-y-2.5">
+        <label className="block text-xs font-medium text-[#F4F4F5]">أسلوب التنفيذ</label>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
           <button
             type="button"
             onClick={() => setMode("generate_script_only")}
-            className={`p-3.5 rounded-xl border text-right flex items-center gap-3 transition cursor-pointer ${
+            className={`p-3.5 rounded-lg border text-right flex items-center gap-3 transition-colors cursor-pointer ${
               mode === "generate_script_only"
-                ? "bg-[#C99A2E]/15 border-[#C99A2E] text-[#F3EFE6]"
-                : "bg-[#0A0A0A] border-white/10 text-[#A3A3A3] hover:border-[#C99A2E]/35"
+                ? "bg-white/[0.06] border-white/[0.16] text-[#F4F4F5]"
+                : "bg-[#09090B]/70 border-white/[0.06] text-[#8A8A93] hover:bg-[#16161A] hover:text-[#F4F4F5]"
             }`}
           >
-            <FileText
-              className={`w-5 h-5 shrink-0 ${
-                mode === "generate_script_only" ? "text-[#C99A2E]" : ""
-              }`}
-            />
+            <FileText className="w-4 h-4 shrink-0" />
             <div>
-              <div className="font-bold text-sm">مراجعة السكربت أولاً (5 ثوانٍ)</div>
-              <div className="text-xs opacity-80">تعديل العنوان والمشاهد قبل الرندر</div>
+              <div className="font-medium text-xs sm:text-sm">مراجعة السكربت أولاً (5 ثوانٍ)</div>
+              <div className="text-[11px] opacity-80">تعديل العنوان والمشاهد قبل الرندر</div>
             </div>
           </button>
 
           <button
             type="button"
             onClick={() => setMode("full_auto")}
-            className={`p-3.5 rounded-xl border text-right flex items-center gap-3 transition cursor-pointer ${
+            className={`p-3.5 rounded-lg border text-right flex items-center gap-3 transition-colors cursor-pointer ${
               mode === "full_auto"
-                ? "bg-[#B91C1C]/20 border-[#B91C1C] text-[#F3EFE6]"
-                : "bg-[#0A0A0A] border-white/10 text-[#A3A3A3] hover:border-[#B91C1C]/45"
+                ? "bg-white/[0.06] border-white/[0.16] text-[#F4F4F5]"
+                : "bg-[#09090B]/70 border-white/[0.06] text-[#8A8A93] hover:bg-[#16161A] hover:text-[#F4F4F5]"
             }`}
           >
-            <Zap
-              className={`w-5 h-5 shrink-0 ${mode === "full_auto" ? "text-[#C99A2E]" : ""}`}
-            />
+            <Zap className="w-4 h-4 shrink-0" />
             <div>
-              <div className="font-bold text-sm">إنتاج تلقائي كامل</div>
-              <div className="text-xs opacity-80">سكربت + صوت + رندر مباشر</div>
+              <div className="font-medium text-xs sm:text-sm">إنتاج تلقائي كامل</div>
+              <div className="text-[11px] opacity-80">سكربت + صوت + رندر مباشر</div>
             </div>
           </button>
         </div>
@@ -570,9 +558,9 @@ export const CreateEpisodeForm: React.FC<CreateEpisodeFormProps> = ({
       <button
         type="submit"
         disabled={submitting || !userPrompt.trim()}
-        className="w-full h-12 rounded-xl bg-gradient-to-l from-[#B91C1C] via-[#C99A2E] to-[#C99A2E] text-[#0A0A0A] font-extrabold text-base flex items-center justify-center gap-2 shadow-lg hover:brightness-110 active:scale-[0.99] transition disabled:opacity-50 cursor-pointer"
+        className="w-full h-11 rounded-lg bg-[#F4F4F5] hover:bg-white text-[#09090B] font-semibold text-sm flex items-center justify-center gap-2 transition-colors disabled:opacity-40 cursor-pointer"
       >
-        <Sparkles className="w-5 h-5" />
+        <Sparkles className="w-4 h-4 stroke-[1.75]" />
         <span>
           {submitting
             ? "جاري الإرسال للسحابة..."

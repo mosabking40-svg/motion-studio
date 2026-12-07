@@ -1,15 +1,10 @@
 import React, { useMemo, useState } from "react";
 import {
-  ChevronDown,
-  ChevronUp,
-  FolderOpen,
   Infinity as InfinityIcon,
   Loader2,
   MonitorPlay,
-  PenTool,
   ShieldCheck,
   Smartphone,
-  Sparkles,
   Zap,
 } from "lucide-react";
 import { formatDurationAr } from "../lib/arabic";
@@ -91,83 +86,74 @@ export const CommandCenterHome: React.FC<CommandCenterHomeProps> = ({
   );
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-8">
       {/* 1. Primary 1-Click Full Autopilot Hero Card */}
-      <section className="relative overflow-hidden rounded-3xl bg-gradient-to-bl from-[#191613] via-[#12100E] to-[#0B0A09] border border-[#C99A2E]/45 p-5 sm:p-8 shadow-2xl">
-        <div
-          className="pointer-events-none absolute -top-24 -left-24 w-72 h-72 rounded-full opacity-25 blur-3xl"
-          style={{ background: "radial-gradient(circle, #B91C1C 0%, transparent 70%)" }}
-        />
+      <section className="rounded-xl bg-[#111114] border border-white/[0.06] p-6 sm:p-10 space-y-6">
+        <div className="flex items-center gap-2 text-xs text-[#8A8A93]">
+          <span
+            className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+              studioSettings.autopilot_auto_render ? "bg-emerald-400/80" : "bg-[#8A8A93]/70"
+            }`}
+          />
+          <span>
+            <span dir="ltr">{studioSettings.channel_handle}</span>
+            {" • "}
+            {studioSettings.autopilot_auto_render
+              ? "الرندر الآلي جاهز"
+              : "مراجعة يدوية قبل الرندر"}
+          </span>
+        </div>
 
-        <div className="relative space-y-5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#0A0A0A] border border-[#C99A2E]/40 text-xs font-bold text-[#C99A2E]">
-              <Sparkles className="w-3.5 h-3.5" />
-              <span>غرفة القيادة • طيار أثر الذكي</span>
-            </div>
+        <div className="space-y-2.5 max-w-2xl">
+          <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-[#F4F4F5] leading-snug">
+            أنتج الحلقة القادمة بضغطة واحدة
+          </h1>
+          <p className="text-sm text-[#8A8A93] leading-relaxed">
+            تختار لجنة المحللين الموضوع والغلاف الأنسب وفق دستور القناة وترسل الفيديو للرندر السحابي.
+          </p>
+        </div>
 
-            <div className="flex items-center gap-2 text-xs text-[#A3A3A3]">
-              <span dir="ltr" className="px-2.5 py-1 rounded-lg bg-[#0A0A0A] border border-white/10 text-[#F3EFE6] font-mono">
-                {studioSettings.channel_handle}
-              </span>
-              <span className="px-2.5 py-1 rounded-lg bg-[#0A0A0A] border border-emerald-500/35 text-emerald-300 font-semibold">
-                {studioSettings.autopilot_auto_render ? "رندر آلي مفعّل ✓" : "مراجعة يدوية قبل الرندر"}
-              </span>
-            </div>
-          </div>
+        <div className="flex flex-wrap items-center gap-3 pt-1">
+          <button
+            type="button"
+            disabled={autopilotBusy || customSubmitting}
+            onClick={() => void onRunAutopilot()}
+            className="h-11 px-6 rounded-lg bg-[#F4F4F5] hover:bg-white disabled:opacity-50 text-[#09090B] font-semibold text-sm inline-flex items-center justify-center gap-2 cursor-pointer transition-colors"
+          >
+            {autopilotBusy ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin stroke-[1.75]" />
+                <span>{autopilotStageText || "جاري تشغيل الطيار الآلي..."}</span>
+              </>
+            ) : (
+              <>
+                <Zap className="w-4 h-4 stroke-[1.75]" />
+                <span>أنتج الحلقة القادمة</span>
+              </>
+            )}
+          </button>
 
-          <div className="space-y-2 max-w-2xl">
-            <h1 className="font-display text-2xl sm:text-3xl font-bold text-[#F3EFE6] leading-snug">
-              أنتج الحلقة القادمة بضغطة واحدة — دون كتابة برومبت أو مفاضلة يدوية
-            </h1>
-            <p className="text-sm text-[#A3A3A3] leading-relaxed">
-              يقرأ الطيار الآلي <span className="text-[#C99A2E] font-semibold">دستور القناة</span> وتاريخ الكتب غير المكررة، ثم تجتمع{" "}
-              <span className="text-[#F3EFE6] font-semibold">لجنة المحللين</span> لاختيار أقوى خطاف وغلاف ويرسل الفيديو للرندر السحابي مباشرة.
-            </p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-3 pt-1">
+          {!githubReady ? (
             <button
               type="button"
-              disabled={autopilotBusy || customSubmitting}
-              onClick={() => void onRunAutopilot()}
-              className="h-14 px-7 rounded-2xl bg-gradient-to-l from-[#B91C1C] via-[#C99A2E] to-[#d9aa38] hover:brightness-110 disabled:opacity-60 text-[#0A0A0A] font-extrabold text-base sm:text-lg flex items-center justify-center gap-2.5 shadow-xl cursor-pointer transition"
+              onClick={onOpenSettings}
+              className="h-11 px-4 rounded-lg bg-red-500/[0.08] border border-red-500/20 hover:border-red-500/35 text-xs font-medium text-red-200/90 cursor-pointer transition-colors"
             >
-              {autopilotBusy ? (
-                <>
-                  <Loader2 className="w-5 h-5 animate-spin" />
-                  <span>{autopilotStageText || "جاري تشغيل الطيار الآلي..."}</span>
-                </>
-              ) : (
-                <>
-                  <Zap className="w-5 h-5" />
-                  <span>⚡ أنتج الحلقة القادمة تلقائياً (طيار آلي)</span>
-                </>
-              )}
+              أضف GITHUB_PAT من الإعدادات لتشغيل الرندر السحابي
             </button>
-
-            {!githubReady ? (
-              <button
-                type="button"
-                onClick={onOpenSettings}
-                className="h-12 px-4 rounded-xl bg-[#B91C1C]/20 border border-[#B91C1C] text-xs font-bold text-red-200 cursor-pointer"
-              >
-                أضف GITHUB_PAT من الإعدادات لتشغيل الرندر السحابي
-              </button>
-            ) : null}
-          </div>
+          ) : null}
         </div>
       </section>
 
       {/* 2. Active / In-Progress Render Status Card (only when a job is active) */}
       {activeJobs.length > 0 ? (
-        <section className="bg-[#141311] border border-sky-500/45 rounded-2xl p-4 sm:p-5 space-y-3">
+        <section className="bg-[#111114] border border-white/[0.06] rounded-xl p-6 space-y-4">
           <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2 text-sm font-bold text-sky-300">
-              <Loader2 className="w-4 h-4 animate-spin" />
+            <div className="flex items-center gap-2 text-xs font-medium text-[#F4F4F5]">
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-[#8A8A93]" />
               <span>قيد التنفيذ الآن ({activeJobs.length})</span>
             </div>
-            <span className="text-xs text-[#A3A3A3]">يتحدّث تلقائياً كل 4 ثوانٍ</span>
+            <span className="text-xs text-[#8A8A93]">يتحدّث تلقائياً كل 4 ثوانٍ</span>
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             {activeJobs.map((job) => {
@@ -177,21 +163,21 @@ export const CommandCenterHome: React.FC<CommandCenterHomeProps> = ({
                   key={job.id}
                   type="button"
                   onClick={() => onSelectEpisode(job)}
-                  className="p-3.5 rounded-xl bg-[#0A0A0A] border border-sky-500/30 hover:border-[#C99A2E] text-right space-y-1.5 cursor-pointer transition"
+                  className="p-4 rounded-lg bg-[#09090B]/60 border border-white/[0.06] hover:bg-[#16161A] hover:border-white/[0.12] text-right space-y-1.5 cursor-pointer transition-colors"
                 >
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="text-sky-300 font-bold">
+                  <div className="flex items-center justify-between text-xs text-[#8A8A93]">
+                    <span className="font-medium text-[#F4F4F5]">
                       {job.status === "rendering" ? "جاري الرندر السحابي..." : "جاري الكتابة والتحليل..."}
                     </span>
-                    <span className="text-[#A3A3A3]">
+                    <span>
                       {job.platform === "youtube" ? "يوتيوب 16:9" : "تيك توك 9:16"}
                     </span>
                   </div>
-                  <div className="text-sm font-bold text-[#F3EFE6] line-clamp-1">
+                  <div className="text-sm font-medium text-[#F4F4F5] line-clamp-1 leading-relaxed">
                     {job.title || job.user_prompt}
                   </div>
                   {jury ? (
-                    <div className="text-[11px] text-[#C99A2E] flex items-center gap-1">
+                    <div className="text-[11px] text-[#8A8A93] flex items-center gap-1.5">
                       <ShieldCheck className="w-3.5 h-3.5" />
                       <span>قرار لجنة المحللين جاهز (ثقة {jury.confidence_score}%)</span>
                     </div>
@@ -203,44 +189,41 @@ export const CommandCenterHome: React.FC<CommandCenterHomeProps> = ({
         </section>
       ) : null}
 
-      {/* 3. Quick Compact Summary Bar (Streak + Latest 1-2 Renders) */}
-      <section className="bg-[#141311] border border-white/10 rounded-2xl p-4 sm:p-5 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            <span className="px-3 py-1.5 rounded-xl bg-[#0A0A0A] border border-white/10 font-bold text-[#F3EFE6]">
-              الحلقات المكتملة: <span className="text-[#C99A2E]">{completedCount}</span>
-            </span>
-            <span className="px-3 py-1.5 rounded-xl bg-[#0A0A0A] border border-white/10 font-bold text-[#F3EFE6]">
-              الحلقات المحللة بالدستور: <span className="text-[#C99A2E]">{playbook?.diagnosed_count || 0}</span>
-            </span>
-            <span
-              className={`px-3 py-1.5 rounded-xl bg-[#0A0A0A] border font-bold inline-flex items-center gap-1.5 ${
-                nudge.show
-                  ? "border-[#C99A2E] text-[#C99A2E]"
-                  : "border-white/10 text-[#A3A3A3]"
-              }`}
-            >
-              <InfinityIcon className="w-3.5 h-3.5" />
-              <span>
+      {/* 3. Clean Stats & Recent Episodes */}
+      <section className="bg-[#111114] border border-white/[0.06] rounded-xl p-6 sm:p-7 space-y-6">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="flex flex-wrap items-center divide-x divide-x-reverse divide-white/[0.06] text-xs">
+            <div className="pl-4 sm:pl-5 py-0.5 flex items-center gap-2">
+              <span className="text-[#8A8A93]">الحلقات المكتملة</span>
+              <span className="font-semibold text-[#F4F4F5] tabular-nums">{completedCount}</span>
+            </div>
+            <div className="px-4 sm:px-5 py-0.5 flex items-center gap-2">
+              <span className="text-[#8A8A93]">المحللة بالدستور</span>
+              <span className="font-semibold text-[#F4F4F5] tabular-nums">
+                {playbook?.diagnosed_count || 0}
+              </span>
+            </div>
+            <div className="pr-4 sm:pr-5 py-0.5 flex items-center gap-1.5 text-[#8A8A93]">
+              <InfinityIcon className="w-3.5 h-3.5 shrink-0" />
+              <span className={nudge.show ? "text-[#F4F4F5] font-medium" : ""}>
                 {nudge.show
                   ? `الدفعة القادمة: صدمة 15ث تلقائياً (بعد ${nudge.streakCount} مقاطع)`
                   : `تسلسل المقاطع القصيرة: ${nudge.streakCount}/4 قبل حلقة ∞`}
               </span>
-            </span>
+            </div>
           </div>
 
           <button
             type="button"
             onClick={onOpenArchive}
-            className="h-9 px-3.5 rounded-xl bg-[#0A0A0A] border border-[#C99A2E]/35 text-xs font-bold text-[#C99A2E] hover:bg-[#C99A2E]/10 inline-flex items-center gap-1.5 cursor-pointer"
+            className="text-xs font-medium text-[#8A8A93] hover:text-[#F4F4F5] transition-colors cursor-pointer shrink-0"
           >
-            <FolderOpen className="w-3.5 h-3.5" />
-            <span>المجلدات والأرشيف ({episodes.length})</span>
+            عرض الأرشيف ←
           </button>
         </div>
 
         {latestRenders.length > 0 ? (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1 border-t border-white/10">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-5 border-t border-white/[0.06]">
             {latestRenders.map((ep) => {
               const badge = formatDossierBadge(resolveFileNumber(ep));
               const jury = resolveJuryDecision(ep);
@@ -250,26 +233,24 @@ export const CommandCenterHome: React.FC<CommandCenterHomeProps> = ({
                   key={ep.id}
                   type="button"
                   onClick={() => onSelectEpisode(ep)}
-                  className="p-3 rounded-xl bg-[#0A0A0A] border border-white/10 hover:border-[#C99A2E]/60 text-right flex items-center justify-between gap-3 cursor-pointer transition"
+                  className="p-4 rounded-lg bg-[#09090B]/60 border border-white/[0.06] hover:bg-[#16161A] hover:border-white/[0.12] text-right flex items-center justify-between gap-4 cursor-pointer transition-colors"
                 >
-                  <div className="min-w-0 space-y-1">
-                    <div className="flex items-center gap-1.5 text-[11px] text-[#A3A3A3]">
+                  <div className="min-w-0 space-y-1.5">
+                    <div className="flex items-center gap-1.5 text-xs text-[#8A8A93]">
                       {ep.platform === "youtube" ? (
-                        <MonitorPlay className="w-3.5 h-3.5 text-[#C99A2E]" />
+                        <MonitorPlay className="w-3.5 h-3.5 text-[#8A8A93]" />
                       ) : (
-                        <Smartphone className="w-3.5 h-3.5 text-[#C99A2E]" />
+                        <Smartphone className="w-3.5 h-3.5 text-[#8A8A93]" />
                       )}
                       <span>{mode === "loop_shock_15s" ? "صدمة 15ث" : ep.platform === "youtube" ? "يوتيوب" : "شورت"}</span>
-                      {badge ? <span className="text-[#C99A2E] font-bold">• {badge}</span> : null}
-                      {jury ? (
-                        <span className="text-emerald-300 font-semibold">• ثقة {jury.confidence_score}%</span>
-                      ) : null}
+                      {badge ? <span>• {badge}</span> : null}
+                      {jury ? <span>• ثقة {jury.confidence_score}%</span> : null}
                     </div>
-                    <div className="text-sm font-bold text-[#F3EFE6] line-clamp-1">
+                    <div className="text-sm font-medium text-[#F4F4F5] line-clamp-1 leading-relaxed">
                       {ep.title || ep.user_prompt}
                     </div>
                   </div>
-                  <span className="text-[11px] text-[#C99A2E] shrink-0 font-bold">
+                  <span className="text-xs text-[#8A8A93] shrink-0">
                     {formatDurationAr(ep.actual_duration_sec || ep.target_duration_sec)} ←
                   </span>
                 </button>
@@ -279,36 +260,26 @@ export const CommandCenterHome: React.FC<CommandCenterHomeProps> = ({
         ) : null}
       </section>
 
-      {/* 4. Secondary Collapsed Custom Topic Drawer */}
-      <section className="bg-[#141311] border border-white/10 rounded-2xl overflow-hidden">
+      {/* 4. Quiet Collapsed Custom Topic Toggle */}
+      <div className="space-y-4">
         <button
           type="button"
           onClick={() => setCustomOpen((v) => !v)}
-          className="w-full px-5 py-4 flex items-center justify-between text-right hover:bg-white/[0.02] cursor-pointer"
+          className="text-xs font-medium text-[#8A8A93] hover:text-[#F4F4F5] inline-flex items-center gap-1.5 cursor-pointer transition-colors"
         >
-          <div className="flex items-center gap-2 text-sm font-bold text-[#F3EFE6]">
-            <PenTool className="w-4 h-4 text-[#C99A2E]" />
-            <span>موضوع مخصص (تحكم يدوي متقدم)</span>
-          </div>
-          {customOpen ? (
-            <ChevronUp className="w-4 h-4 text-[#C99A2E]" />
-          ) : (
-            <ChevronDown className="w-4 h-4 text-[#A3A3A3]" />
-          )}
+          <span>{customOpen ? "− إخفاء الموضوع المخصص" : "+ كتابة موضوع مخصص يدوياً"}</span>
         </button>
 
         {customOpen ? (
-          <div className="p-4 sm:p-5 border-t border-white/10">
-            <CreateEpisodeForm
-              submitting={customSubmitting || autopilotBusy}
-              githubReady={githubReady}
-              priorEpisodes={episodes}
-              onOpenSettings={onOpenSettings}
-              onSubmit={onSubmitCustomEpisode}
-            />
-          </div>
+          <CreateEpisodeForm
+            submitting={customSubmitting || autopilotBusy}
+            githubReady={githubReady}
+            priorEpisodes={episodes}
+            onOpenSettings={onOpenSettings}
+            onSubmit={onSubmitCustomEpisode}
+          />
         ) : null}
-      </section>
+      </div>
     </div>
   );
 };

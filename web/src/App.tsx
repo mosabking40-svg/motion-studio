@@ -171,25 +171,33 @@ export const App: React.FC = () => {
   if (activeTrack === "track_b") return <TrackBStudioPage onBackToTrackA={() => switchTrack("track_a")} />;
 
   const trackBSwitcher = (
-    <button type="button" onClick={() => switchTrack("track_b")} className="fixed bottom-4 left-4 z-40 h-10 px-3.5 rounded-full bg-[#141311]/95 backdrop-blur-md border border-[#C99A2E]/60 hover:border-[#C99A2E] text-xs font-extrabold text-[#F3EFE6] shadow-xl flex items-center gap-2 cursor-pointer transition">
-      <Film className="w-3.5 h-3.5 text-[#C99A2E]" />
+    <button
+      type="button"
+      onClick={() => switchTrack("track_b")}
+      className="fixed bottom-4 left-4 z-40 h-9 px-3.5 rounded-full bg-[#111114]/95 backdrop-blur-md border border-white/[0.08] hover:border-white/[0.16] text-xs font-medium text-[#F4F4F5] shadow-xl flex items-center gap-2 cursor-pointer transition-colors"
+    >
+      <Film className="w-3.5 h-3.5 text-[#8A8A93]" />
       <span>Track B • الإنجليزية 16:9</span>
     </button>
   );
 
   if (!isSupabaseConfigured) {
     return (
-      <div className="min-h-screen bg-[#0A0A0A] text-[#F3EFE6] flex items-center justify-center p-5">
-        <div className="max-w-lg w-full bg-[#141311] border border-[#C99A2E]/40 rounded-2xl p-6 space-y-3 text-center">
-          <AlertTriangle className="w-10 h-10 text-[#C99A2E] mx-auto" />
-          <h1 className="font-display text-2xl font-bold">إعدادات Supabase غير مكتملة</h1>
-          <p className="text-sm text-[#A3A3A3] leading-relaxed">
+      <div
+        dir="rtl"
+        style={{ fontFamily: "'IBM Plex Sans Arabic', system-ui, sans-serif" }}
+        className="min-h-screen bg-[#09090B] text-[#F4F4F5] font-sans antialiased flex items-center justify-center p-5"
+      >
+        <div className="max-w-lg w-full bg-[#111114] border border-white/[0.06] rounded-xl p-6 space-y-3 text-center">
+          <AlertTriangle className="w-9 h-9 text-[#8A8A93] mx-auto" />
+          <h1 className="text-xl font-semibold tracking-tight">إعدادات Supabase غير مكتملة</h1>
+          <p className="text-sm text-[#8A8A93] leading-relaxed">
             أضف متغيرات البيئة{" "}
-            <code dir="ltr" className="text-[#C99A2E]">
+            <code dir="ltr" className="text-[#F4F4F5]">
               VITE_SUPABASE_URL
             </code>{" "}
             و{" "}
-            <code dir="ltr" className="text-[#C99A2E]">
+            <code dir="ltr" className="text-[#F4F4F5]">
               VITE_SUPABASE_ANON_KEY
             </code>{" "}
             في Cloudflare Pages (أو ملف <code dir="ltr">.env</code> محلياً).
@@ -201,8 +209,8 @@ export const App: React.FC = () => {
 
   if (!authReady) {
     return (
-      <div className="min-h-screen bg-[#0A0A0A] flex items-center justify-center">
-        <Loader2 className="w-8 h-8 text-[#C99A2E] animate-spin" />
+      <div className="min-h-screen bg-[#09090B] flex items-center justify-center">
+        <Loader2 className="w-7 h-7 text-[#F4F4F5] animate-spin" />
       </div>
     );
   }
@@ -1018,35 +1026,49 @@ export const App: React.FC = () => {
   };
 
   const navItems: Array<{ id: Exclude<TopView, "workspace">; label: string; icon: React.ReactNode; alert?: boolean }> = [
-    { id: "home", label: "غرفة القيادة", icon: <Zap className="w-4 h-4" /> },
-    { id: "archive", label: `المجلدات والأرشيف (${episodes.length})`, icon: <FolderOpen className="w-4 h-4" /> },
-    { id: "analytics", label: "التحليلات ودستور القناة", icon: <BarChart3 className="w-4 h-4" /> },
-    { id: "settings", label: githubReady ? "الإعدادات" : "أضف PAT", icon: <Settings className="w-4 h-4" />, alert: !githubReady },
+    { id: "home", label: "غرفة القيادة", icon: <Zap className="w-3.5 h-3.5" /> },
+    { id: "archive", label: `المجلدات والأرشيف (${episodes.length})`, icon: <FolderOpen className="w-3.5 h-3.5" /> },
+    { id: "analytics", label: "التحليلات ودستور القناة", icon: <BarChart3 className="w-3.5 h-3.5" /> },
+    { id: "settings", label: githubReady ? "الإعدادات" : "أضف PAT", icon: <Settings className="w-3.5 h-3.5" />, alert: !githubReady },
   ];
 
   return (
-    <div className="min-h-screen bg-[#0A0A0A] text-[#F3EFE6] pb-16">
-      {/* Clean 4-View Studio OS Top Navigation */}
-      <header className="sticky top-0 z-30 bg-[#0A0A0A]/90 backdrop-blur-md border-b border-[#C99A2E]/25">
-        <div className="max-w-6xl mx-auto px-4 h-16 flex items-center justify-between gap-2 sm:gap-3">
-          <button
-            type="button"
-            onClick={() => {
-              setTopView("home");
-              setSelectedId(null);
-            }}
-            className="flex items-center gap-3 cursor-pointer"
-          >
-            <span className="font-accent text-3xl font-bold text-[#F3EFE6] leading-none">
-              أَثَر
-            </span>
-            <span className="hidden md:inline-block h-5 w-px bg-[#C99A2E]/35" />
-            <span className="hidden md:inline-block text-xs text-[#C99A2E] font-semibold">
-              Autonomous Studio OS
-            </span>
-          </button>
+    <div
+      dir="rtl"
+      style={{ fontFamily: "'IBM Plex Sans Arabic', system-ui, sans-serif" }}
+      className="min-h-screen bg-[#09090B] text-[#F4F4F5] font-sans antialiased pb-20"
+    >
+      {/* Unified Minimalist Studio Top Navigation */}
+      <header className="sticky top-0 z-30 bg-[#09090B]/90 backdrop-blur-md border-b border-white/[0.06]">
+        <div className="max-w-5xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setTopView("home");
+                setSelectedId(null);
+              }}
+              className="flex items-center cursor-pointer"
+            >
+              <span className="font-accent text-2xl font-bold text-[#F4F4F5] leading-none">
+                أَثَر
+              </span>
+            </button>
 
-          <div className="flex items-center gap-1.5 sm:gap-2 overflow-x-auto">
+            <span className="hidden sm:inline-block h-4 w-px bg-white/[0.08]" />
+
+            <button
+              type="button"
+              onClick={() => switchTrack("track_b")}
+              className="h-7 px-2.5 rounded-full bg-white/[0.04] border border-white/[0.06] hover:bg-white/[0.08] hover:border-white/[0.14] text-[11px] font-medium text-[#8A8A93] hover:text-[#F4F4F5] inline-flex items-center gap-1.5 shrink-0 cursor-pointer transition-colors"
+            >
+              <Film className="w-3 h-3" />
+              <span className="hidden sm:inline">Track B • الإنجليزية 16:9</span>
+              <span className="sm:hidden">Track B</span>
+            </button>
+          </div>
+
+          <nav className="flex items-center gap-1 sm:gap-2 overflow-x-auto h-full">
             {navItems.map((nav) => {
               const isActive =
                 topView === nav.id || (nav.id === "archive" && topView === "workspace");
@@ -1058,33 +1080,39 @@ export const App: React.FC = () => {
                     setTopView(nav.id);
                     setSelectedId(null);
                   }}
-                  className={`h-9 sm:h-10 px-3 rounded-xl border text-xs font-bold flex items-center gap-1.5 shrink-0 cursor-pointer transition ${
+                  className={`relative h-14 px-2.5 text-xs font-medium inline-flex items-center gap-1.5 shrink-0 cursor-pointer transition-colors ${
                     nav.alert && !isActive
-                      ? "bg-[#B91C1C]/20 border-[#B91C1C] text-red-200 animate-pulse"
+                      ? "text-red-300/90 hover:text-red-200"
                       : isActive
-                        ? "bg-[#C99A2E]/20 border-[#C99A2E] text-[#C99A2E]"
-                        : "bg-[#141311] border-white/10 text-[#F3EFE6]/85 hover:border-[#C99A2E]/45"
+                        ? "text-[#F4F4F5]"
+                        : "text-[#8A8A93] hover:text-[#F4F4F5]"
                   }`}
                 >
-                  {nav.icon}
+                  <span className="opacity-80">{nav.icon}</span>
                   <span className={nav.id === "home" ? "inline" : "hidden sm:inline"}>
                     {nav.label}
                   </span>
+                  {nav.alert && !isActive ? (
+                    <span className="w-1.5 h-1.5 rounded-full bg-red-400/90 shrink-0" />
+                  ) : null}
+                  {isActive ? (
+                    <span className="absolute bottom-0 inset-x-1.5 h-[1.5px] rounded-full bg-[#F4F4F5]" />
+                  ) : null}
                 </button>
               );
             })}
-          </div>
+          </nav>
         </div>
       </header>
 
-      <main className="max-w-6xl mx-auto px-4 pt-5 space-y-6">
+      <main className="max-w-5xl mx-auto px-4 sm:px-6 pt-8 sm:pt-10 space-y-8">
         {bannerNotice ? (
-          <div className="p-3.5 rounded-xl bg-emerald-950/60 border border-emerald-500/45 text-sm text-emerald-100 flex items-center justify-between gap-3">
+          <div className="p-3.5 rounded-xl bg-emerald-500/[0.08] border border-emerald-500/20 text-xs sm:text-sm text-emerald-200/90 flex items-center justify-between gap-3">
             <span>{bannerNotice}</span>
             <button
               type="button"
               onClick={() => setBannerNotice(null)}
-              className="text-xs text-[#C99A2E] font-bold cursor-pointer"
+              className="text-xs text-[#8A8A93] hover:text-[#F4F4F5] font-medium cursor-pointer shrink-0 transition-colors"
             >
               إخفاء
             </button>
@@ -1092,12 +1120,12 @@ export const App: React.FC = () => {
         ) : null}
 
         {bannerError ? (
-          <div className="p-3.5 rounded-xl bg-[#B91C1C]/20 border border-[#B91C1C] text-sm text-[#F3EFE6] flex items-center justify-between gap-3">
+          <div className="p-3.5 rounded-xl bg-red-500/[0.08] border border-red-500/20 text-xs sm:text-sm text-red-200/90 flex items-center justify-between gap-3">
             <span>{bannerError}</span>
             <button
               type="button"
               onClick={() => setBannerError(null)}
-              className="text-xs text-[#C99A2E] font-bold cursor-pointer"
+              className="text-xs text-[#8A8A93] hover:text-[#F4F4F5] font-medium cursor-pointer shrink-0 transition-colors"
             >
               إخفاء
             </button>
@@ -1192,7 +1220,6 @@ export const App: React.FC = () => {
           />
         )}
       </main>
-      {trackBSwitcher}
     </div>
   );
 };
