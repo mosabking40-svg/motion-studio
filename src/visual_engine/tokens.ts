@@ -1,0 +1,516 @@
+import { loadFont as loadAmiri } from "@remotion/google-fonts/Amiri";
+import { loadFont as loadIbmPlexSansArabic } from "@remotion/google-fonts/IBMPlexSansArabic";
+import { loadFont as loadInter } from "@remotion/google-fonts/Inter";
+import { loadFont as loadJetBrainsMono } from "@remotion/google-fonts/JetBrainsMono";
+import { loadFont as loadPlayfairDisplay } from "@remotion/google-fonts/PlayfairDisplay";
+import type {
+  AccentRole,
+  ChannelVisualDNA,
+  ResolvedVisualScenePayload,
+  SpringMood,
+  TextDirection,
+  ViewportMode,
+  VisualScenePayload,
+} from "./types";
+
+/**
+ * Dark Tactile Dossier Cinema Palette (Enhancements #28-#30, #41).
+ */
+export const DOSSIER_PALETTE = {
+  canvas: "#0B0907",
+  canvasWarmEdge: "#14100C",
+  elevatedSurface: "rgba(21, 17, 14, 0.92)",
+  elevatedSurfaceSolid: "#15110E",
+  nestedSurface: "rgba(29, 23, 19, 0.94)",
+  archivalPaper: "#EAE2D3",
+  archivalPaperEdge: "#D5C8B2",
+  archivalInk: "#191511",
+  warmIvory: "#F4EFE6",
+  mutedInk: "#A89F91",
+  editorialGold: "#D4A44C",
+  editorialGoldSoft: "rgba(212, 164, 76, 0.18)",
+  editorialGoldHairline: "rgba(212, 164, 76, 0.28)",
+  investigationRed: "#C83228",
+  investigationRedSoft: "rgba(200, 50, 40, 0.18)",
+  maskingTape: "#C8B898",
+  maskingTapeOpacity: 0.72,
+  subtleBorder: "rgba(244, 239, 230, 0.14)",
+  deskGrid: "rgba(244, 239, 230, 0.045)",
+} as const;
+
+export interface ChannelPaletteTokens {
+  dna: ChannelVisualDNA;
+  canvas: string;
+  ambientGlowPrimary: string;
+  ambientGlowSecondary: string;
+  surface: string;
+  ivory: string;
+  muted: string;
+  gold: string;
+  red: string;
+  accent: string;
+  accentSoft: string;
+  hairline: string;
+}
+
+export const getChannelVisualTokens = (
+  dna: ChannelVisualDNA = "deep_psychology",
+  accentRole: AccentRole = "gold",
+): ChannelPaletteTokens => {
+  const dnaProfile =
+    dna === "curious_minds"
+      ? {
+          ambientGlowPrimary: "rgba(212, 164, 76, 0.16)",
+          ambientGlowSecondary: "rgba(168, 159, 145, 0.10)",
+          surface: "rgba(23, 19, 15, 0.92)",
+        }
+      : dna === "athar_dossier"
+        ? {
+            ambientGlowPrimary: "rgba(200, 50, 40, 0.14)",
+            ambientGlowSecondary: "rgba(212, 164, 76, 0.15)",
+            surface: "rgba(20, 16, 14, 0.92)",
+          }
+        : {
+            ambientGlowPrimary: "rgba(212, 164, 76, 0.13)",
+            ambientGlowSecondary: "rgba(200, 50, 40, 0.13)",
+            surface: DOSSIER_PALETTE.elevatedSurface,
+          };
+
+  const accent =
+    accentRole === "red"
+      ? DOSSIER_PALETTE.investigationRed
+      : accentRole === "neutral"
+        ? DOSSIER_PALETTE.warmIvory
+        : DOSSIER_PALETTE.editorialGold;
+
+  const accentSoft =
+    accentRole === "red"
+      ? DOSSIER_PALETTE.investigationRedSoft
+      : accentRole === "neutral"
+        ? "rgba(244, 239, 230, 0.12)"
+        : DOSSIER_PALETTE.editorialGoldSoft;
+
+  return {
+    dna,
+    canvas: DOSSIER_PALETTE.canvas,
+    ambientGlowPrimary: dnaProfile.ambientGlowPrimary,
+    ambientGlowSecondary: dnaProfile.ambientGlowSecondary,
+    surface: dnaProfile.surface,
+    ivory: DOSSIER_PALETTE.warmIvory,
+    muted: DOSSIER_PALETTE.mutedInk,
+    gold: DOSSIER_PALETTE.editorialGold,
+    red: DOSSIER_PALETTE.investigationRed,
+    accent,
+    accentSoft,
+    hairline:
+      accentRole === "red"
+        ? "rgba(200, 50, 40, 0.34)"
+        : DOSSIER_PALETTE.editorialGoldHairline,
+  };
+};
+
+/**
+ * Adaptive Spring Physics Profiles (#55) — never linear robotic entrances.
+ */
+export const SPRING_MOOD_CONFIGS: Record<
+  SpringMood,
+  { stiffness: number; damping: number; mass: number }
+> = {
+  impact: { stiffness: 180, damping: 14, mass: 0.85 },
+  editorial: { stiffness: 120, damping: 18, mass: 1 },
+  contemplative: { stiffness: 85, damping: 20, mass: 1.15 },
+};
+
+export interface TypographicHierarchy {
+  displaySerif: string;
+  bodySans: string;
+  dataMono: string;
+}
+
+let cachedTypographicLtr: TypographicHierarchy | null = null;
+let cachedTypographicRtl: TypographicHierarchy | null = null;
+
+/**
+ * 3-Level Typographic Hierarchy (#28): Display Serif, calm Sans-Serif, Monospace data.
+ * Loads Google Fonts lazily with safe offline fallbacks.
+ */
+export const getTypographicHierarchy = (
+  direction: TextDirection,
+): TypographicHierarchy => {
+  if (direction === "rtl" && cachedTypographicRtl) {
+    return cachedTypographicRtl;
+  }
+  if (direction === "ltr" && cachedTypographicLtr) {
+    return cachedTypographicLtr;
+  }
+
+  let monoFamily = "JetBrains Mono";
+  try {
+    const mono = loadJetBrainsMono("normal", {
+      weights: ["400", "500", "700"],
+      subsets: ["latin"],
+      ignoreTooManyRequestsWarning: true,
+    });
+    monoFamily = mono.fontFamily;
+  } catch {
+    monoFamily = "JetBrains Mono";
+  }
+
+  if (direction === "rtl") {
+    let amiriFamily = "Amiri";
+    let plexArabicFamily = "IBM Plex Sans Arabic";
+
+    try {
+      const amiri = loadAmiri("normal", {
+        weights: ["400", "700"],
+        subsets: ["arabic", "latin"],
+        ignoreTooManyRequestsWarning: true,
+      });
+      amiriFamily = amiri.fontFamily;
+    } catch {
+      amiriFamily = "Amiri";
+    }
+
+    try {
+      const plex = loadIbmPlexSansArabic("normal", {
+        weights: ["400", "500", "600", "700"],
+        subsets: ["arabic", "latin"],
+        ignoreTooManyRequestsWarning: true,
+      });
+      plexArabicFamily = plex.fontFamily;
+    } catch {
+      plexArabicFamily = "IBM Plex Sans Arabic";
+    }
+
+    cachedTypographicRtl = {
+      displaySerif: `"${amiriFamily}", Amiri, "Noto Naskh Arabic", Georgia, serif`,
+      bodySans: `"${plexArabicFamily}", "IBM Plex Sans Arabic", "Noto Sans Arabic", sans-serif`,
+      dataMono: `"${monoFamily}", "JetBrains Mono", ui-monospace, monospace`,
+    };
+    return cachedTypographicRtl;
+  }
+
+  let playfairFamily = "Playfair Display";
+  let interFamily = "Inter";
+
+  try {
+    const playfair = loadPlayfairDisplay("normal", {
+      weights: ["600", "700", "800"],
+      subsets: ["latin"],
+      ignoreTooManyRequestsWarning: true,
+    });
+    playfairFamily = playfair.fontFamily;
+  } catch {
+    playfairFamily = "Playfair Display";
+  }
+
+  try {
+    const inter = loadInter("normal", {
+      weights: ["400", "500", "600", "700"],
+      subsets: ["latin"],
+      ignoreTooManyRequestsWarning: true,
+    });
+    interFamily = inter.fontFamily;
+  } catch {
+    interFamily = "Inter";
+  }
+
+  cachedTypographicLtr = {
+    displaySerif: `"${playfairFamily}", "Playfair Display", Georgia, serif`,
+    bodySans: `"${interFamily}", Inter, -apple-system, BlinkMacSystemFont, sans-serif`,
+    dataMono: `"${monoFamily}", "JetBrains Mono", ui-monospace, monospace`,
+  };
+  return cachedTypographicLtr;
+};
+
+export interface EyeFixationAnchor {
+  xPct: number;
+  yPct: number;
+}
+
+export interface ViewportSafeZone {
+  top: number;
+  bottom: number;
+  left: number;
+  right: number;
+}
+
+export interface ViewportTypographyScale {
+  displayPx: number;
+  heroPx: number;
+  subheadlinePx: number;
+  bodyPx: number;
+  monoPx: number;
+  statPx: number;
+  lineHeightDisplay: number;
+  lineHeightBody: number;
+}
+
+export interface ViewportLayoutSpec {
+  mode: ViewportMode;
+  direction: TextDirection;
+  isVertical: boolean;
+  isRtl: boolean;
+  width: number;
+  height: number;
+  safeZone: ViewportSafeZone;
+  contentBounds: {
+    width: number;
+    height: number;
+  };
+  /** Enforces >= 30% cognitive breathing whitespace around primary surfaces (#30) */
+  minWhitespaceRatio: number;
+  maxCardWidth: number;
+  maxCardHeight: number;
+  /** Mirrored layout semantics */
+  startEdge: "left" | "right";
+  endEdge: "left" | "right";
+  textAlign: "left" | "right";
+  rowDirection: "row" | "row-reverse";
+  /** F-Pattern & Z-Pattern fixation coordinates + Hick's Law focal anchor (#2, #29) */
+  eyeAnchors: {
+    fTopOrigin: EyeFixationAnchor;
+    fTopHorizon: EyeFixationAnchor;
+    fMidScan: EyeFixationAnchor;
+    zTopStart: EyeFixationAnchor;
+    zTopEnd: EyeFixationAnchor;
+    zBottomStart: EyeFixationAnchor;
+    zBottomEnd: EyeFixationAnchor;
+    focalAnchor: EyeFixationAnchor;
+  };
+  typography: ViewportTypographyScale;
+}
+
+/**
+ * Dual-Viewport Layout Engine (#2, #28, #29, #30).
+ * Mirrors F-Pattern / Z-Pattern anchors cleanly between 16:9 LTR and 9:16 RTL,
+ * protects vertical TikTok/Shorts overlays, and maintains >= 30% cognitive whitespace.
+ */
+export const getViewportLayout = (
+  mode: ViewportMode,
+  dir: TextDirection,
+): ViewportLayoutSpec => {
+  const isVertical = mode === "9:16";
+  const isRtl = dir === "rtl";
+  const width = isVertical ? 1080 : 1920;
+  const height = isVertical ? 1920 : 1080;
+
+  const safeZone: ViewportSafeZone = isVertical
+    ? {
+        top: 168,
+        bottom: 336,
+        left: 64,
+        right: 144,
+      }
+    : {
+        top: 92,
+        bottom: 92,
+        left: 116,
+        right: 116,
+      };
+
+  const innerW = width - safeZone.left - safeZone.right;
+  const innerH = height - safeZone.top - safeZone.bottom;
+
+  // Guarantees >= 32% breathing canvas area outside focal card surfaces
+  const maxCardWidth = Math.round(innerW * (isVertical ? 0.94 : 0.88));
+  const maxCardHeight = Math.round(innerH * (isVertical ? 0.78 : 0.82));
+
+  const startX = isRtl ? 0.86 : 0.14;
+  const endX = isRtl ? 0.14 : 0.86;
+
+  return {
+    mode,
+    direction: dir,
+    isVertical,
+    isRtl,
+    width,
+    height,
+    safeZone,
+    contentBounds: {
+      width: innerW,
+      height: innerH,
+    },
+    minWhitespaceRatio: 0.32,
+    maxCardWidth,
+    maxCardHeight,
+    startEdge: isRtl ? "right" : "left",
+    endEdge: isRtl ? "left" : "right",
+    textAlign: isRtl ? "right" : "left",
+    rowDirection: isRtl ? "row-reverse" : "row",
+    eyeAnchors: {
+      fTopOrigin: { xPct: startX, yPct: isVertical ? 0.14 : 0.16 },
+      fTopHorizon: { xPct: endX, yPct: isVertical ? 0.14 : 0.16 },
+      fMidScan: { xPct: startX, yPct: isVertical ? 0.44 : 0.46 },
+      zTopStart: { xPct: startX, yPct: isVertical ? 0.16 : 0.18 },
+      zTopEnd: { xPct: endX, yPct: isVertical ? 0.16 : 0.18 },
+      zBottomStart: { xPct: startX, yPct: isVertical ? 0.72 : 0.8 },
+      zBottomEnd: { xPct: endX, yPct: isVertical ? 0.72 : 0.8 },
+      focalAnchor: { xPct: 0.5, yPct: isVertical ? 0.46 : 0.5 },
+    },
+    typography: isVertical
+      ? {
+          displayPx: isRtl ? 56 : 54,
+          heroPx: isRtl ? 68 : 66,
+          subheadlinePx: isRtl ? 30 : 28,
+          bodyPx: isRtl ? 26 : 24,
+          monoPx: 19,
+          statPx: 108,
+          lineHeightDisplay: isRtl ? 1.32 : 1.12,
+          lineHeightBody: isRtl ? 1.56 : 1.44,
+        }
+      : {
+          displayPx: isRtl ? 58 : 56,
+          heroPx: isRtl ? 74 : 72,
+          subheadlinePx: isRtl ? 30 : 28,
+          bodyPx: isRtl ? 25 : 23,
+          monoPx: 18,
+          statPx: 122,
+          lineHeightDisplay: isRtl ? 1.28 : 1.08,
+          lineHeightBody: isRtl ? 1.52 : 1.42,
+        },
+  };
+};
+
+/**
+ * Deterministic PRNG helper returning [0, 1) from any string seed.
+ * Guarantees shard-consistent motion across Remotion render workers.
+ */
+export const seededUnit = (seedStr: string): number => {
+  let h = 2166136261;
+  for (let i = 0; i < seedStr.length; i += 1) {
+    h ^= seedStr.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  h ^= h >>> 16;
+  h = Math.imul(h, 0x85ebca6b);
+  h ^= h >>> 13;
+  h = Math.imul(h, 0xc2b2ae35);
+  h ^= h >>> 16;
+  return (h >>> 0) / 4294967296;
+};
+
+export const seededSigned = (seedStr: string): number =>
+  seededUnit(seedStr) * 2 - 1;
+
+export const seededRange = (
+  seedStr: string,
+  min: number,
+  max: number,
+): number => min + seededUnit(seedStr) * (max - min);
+
+export const clampMicroTilt = (deg: number): number =>
+  Math.max(-1.4, Math.min(1.4, deg));
+
+export const containsArabicScript = (text: string): boolean =>
+  /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/.test(text);
+
+export const resolveScenePayload = (
+  payload: VisualScenePayload | undefined,
+  direction: TextDirection,
+): ResolvedVisualScenePayload => {
+  const isRtl = direction === "rtl";
+  const raw = payload ?? {};
+
+  const fallbackItems = isRtl
+    ? [
+        "تحليل الإشارة الأولى في السجل الوثائقي",
+        "مقارنة الفجوة الإدراكية تحت الضغط الزمني",
+        "استخلاص القاعدة الحاكمة للسلوك البشري",
+      ]
+    : [
+        "Verify primary archival record and behavioral baseline",
+        "Cross-reference cognitive distortion under pressure",
+        "Extract operational principle from field observation",
+      ];
+
+  const fallbackTimeline = isRtl
+    ? [
+        { date: "1954", label: "بداية الرصد الميداني", detail: "الملاحظة التأسيسية" },
+        { date: "1979", label: "التحول المعرفي", detail: "توثيق الانحياز الإدراكي", highlighted: true },
+        { date: "2024", label: "الأثر المعاصر", detail: "تطبيق النموذج التحليلي" },
+      ]
+    : [
+        { date: "1954", label: "Baseline Study", detail: "Initial observation" },
+        { date: "1979", label: "Cognitive Shift", detail: "Bias documented", highlighted: true },
+        { date: "2024", label: "Modern Dossier", detail: "Applied pattern" },
+      ];
+
+  const fallbackComparison = isRtl
+    ? {
+        leftTitle: "النمط الظاهر",
+        leftItems: ["انطباع سريع", "تفاعل عاطفي", "تشتت الانتباه"],
+        rightTitle: "الآلية الخفية",
+        rightItems: ["تحيز إدراكي", "ثبات مرجعي", "تركيز انتقائي"],
+        badge: "مقابل",
+      }
+    : {
+        leftTitle: "Surface Signal",
+        leftItems: ["Immediate reaction", "Emotional framing", "Attention drift"],
+        rightTitle: "Hidden Mechanism",
+        rightItems: ["Cognitive anchor", "Structural bias", "Selective focus"],
+        badge: "VS",
+      };
+
+  const headline =
+    raw.headline?.trim() ||
+    (isRtl ? "القانون الخفي وراء القرار" : "The Hidden Architecture of Choice");
+
+  return {
+    headline,
+    subheadline:
+      raw.subheadline?.trim() ||
+      (isRtl
+        ? "ملف تحليلي موثق يكشف كيف يعيد العقل صياغة الإدراك في اللحظات الحاسمة"
+        : "Documented behavioral evidence revealing how perception reshapes judgment under pressure."),
+    body:
+      raw.body?.trim() ||
+      (isRtl
+        ? "تشير السجلات الميدانية إلى أن التفاصيل الهامشية غالباً ما توجه الانتباه قبل تشكل القرار الواعي بوقت طويل."
+        : "Field dossiers consistently show peripheral cues steering attention long before conscious reasoning catches up."),
+    eyebrow:
+      raw.eyebrow?.trim() ||
+      (isRtl ? "ملف تحقيقي" : "BEHAVIORAL DOSSIER"),
+    statValue: raw.statValue?.trim() || "74%",
+    statLabel:
+      raw.statLabel?.trim() ||
+      (isRtl ? "نسبة التأثير الإدراكي غير الواعي" : "Unconscious Framing Variance"),
+    items:
+      Array.isArray(raw.items) && raw.items.length > 0
+        ? raw.items.filter((entry) => entry.trim().length > 0)
+        : fallbackItems,
+    quote:
+      raw.quote?.trim() ||
+      (isRtl
+        ? "ما تظنه اختياراً حراً هو في الغالب استجابةٌ لتصميمٍ لم تنتبه لوجوده."
+        : "What feels like spontaneous choice is often an architecture you never noticed."),
+    author:
+      raw.author?.trim() ||
+      (isRtl ? "أرشيف علم النفس السلوكي" : "Behavioral Archive Monograph"),
+    sourceLabel:
+      raw.sourceLabel?.trim() ||
+      (isRtl ? "وثيقة مرجعية • سجل رقم 04" : "ARCHIVAL RECORD • FOLIO 04"),
+    mediaUrl: raw.mediaUrl?.trim() ? raw.mediaUrl.trim() : undefined,
+    comparison: raw.comparison ?? fallbackComparison,
+    timeline:
+      Array.isArray(raw.timeline) && raw.timeline.length >= 2
+        ? raw.timeline
+        : fallbackTimeline,
+    emphasisWord: raw.emphasisWord?.trim() || "",
+    chapterLabel:
+      raw.chapterLabel?.trim() ||
+      (isRtl ? "الفصل الأول" : "CHAPTER 01"),
+    caseNumber: raw.caseNumber?.trim() || "CASE-104B",
+    coordinates: raw.coordinates?.trim() || "51.5074° N / 0.1278° W",
+    locationLabel:
+      raw.locationLabel?.trim() ||
+      (isRtl ? "الأرشيف المركزي" : "CENTRAL ARCHIVE"),
+    bookTitle:
+      raw.bookTitle?.trim() ||
+      (isRtl ? "تشريح الإدراك الصامت" : "THE QUIET ARCHITECTURE"),
+    bookSubtitle:
+      raw.bookSubtitle?.trim() ||
+      (isRtl ? "دراسات في السلوك البشري" : "Field Notes on Human Judgment"),
+    seed: raw.seed?.trim() || headline,
+  };
+};
