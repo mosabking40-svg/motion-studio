@@ -3,17 +3,14 @@ import {
   AlertTriangle,
   ArrowRight,
   CheckCircle2,
-  Clapperboard,
   Eye,
   EyeOff,
   Loader2,
   Lock,
   Plus,
-  RefreshCw,
   Settings2,
-  ShieldAlert,
-  ShieldCheck,
   Unlock,
+  X,
 } from "lucide-react";
 import {
   TRACK_B_MIN_PASSPHRASE_LENGTH,
@@ -32,7 +29,6 @@ import {
   fetchTrackBState,
   formatLockoutDurationAr,
   formatTrackBErrorAr,
-  getActiveLearnedRulesList,
   isTrackBEpisodeActive,
   loadSavedTrackBPin,
   produceTrackBEpisode,
@@ -44,7 +40,6 @@ import { TrackBAnalyticsModal } from "./TrackBAnalyticsWidget";
 import {
   TrackBChannelSettingsDrawer,
   TrackBNewChannelModal,
-  TrackBVaultDrawer,
 } from "./TrackBChannelDrawers";
 import { TrackBEpisodeList } from "./TrackBEpisodeList";
 import { TrackBProposalCard } from "./TrackBProposalCard";
@@ -78,6 +73,7 @@ export const TrackBStudioPage: React.FC<TrackBStudioPageProps> = ({
   const [unlockBusy, setUnlockBusy] = useState(false);
   const [authError, setAuthError] = useState<TrackBErrorSummary | null>(null);
   const [lockoutRemainingSec, setLockoutRemainingSec] = useState<number>(0);
+  const [pinModalOpen, setPinModalOpen] = useState(false);
 
   // Studio & Channels state
   const [stateData, setStateData] = useState<TrackBActionsStateResponse>({
@@ -113,7 +109,6 @@ export const TrackBStudioPage: React.FC<TrackBStudioPageProps> = ({
   // Drawers & Modals
   const [newChannelOpen, setNewChannelOpen] = useState(false);
   const [channelSettingsOpen, setChannelSettingsOpen] = useState(false);
-  const [vaultDrawerOpen, setVaultDrawerOpen] = useState(false);
   const [analyticsEpisode, setAnalyticsEpisode] = useState<TrackBEpisode | null>(null);
 
   // Saved 48h analytics reviews cache keyed by episode_id
@@ -132,6 +127,30 @@ export const TrackBStudioPage: React.FC<TrackBStudioPageProps> = ({
     }, 1000);
     return () => window.clearInterval(timer);
   }, [lockoutRemainingSec]);
+
+  // Modal Escape key & PIN input focus
+  useEffect(() => {
+    if (!pinModalOpen) return;
+    if (!unlocked) {
+      const timer = window.setTimeout(() => {
+        pinInputRef.current?.focus();
+      }, 50);
+      const onKey = (e: KeyboardEvent) => {
+        if (e.key === "Escape" && !unlockBusy) setPinModalOpen(false);
+      };
+      window.addEventListener("keydown", onKey);
+      return () => {
+        window.clearTimeout(timer);
+        window.removeEventListener("keydown", onKey);
+      };
+    }
+
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !unlockBusy) setPinModalOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [pinModalOpen, unlocked, unlockBusy]);
 
   const loadChannels = useCallback(async () => {
     try {
@@ -163,7 +182,7 @@ export const TrackBStudioPage: React.FC<TrackBStudioPageProps> = ({
         }),
       );
     } catch (err) {
-      const summary = formatTrackBErrorAr(err, "تعذر جلب حالة استوديو Track-B.");
+      const summary = formatTrackBErrorAr(err, "تعذر جلب حالة الاستوديو.");
       if (!silent) setFetchError(summary.detail);
     } finally {
       if (!silent) setLoadingState(false);
@@ -358,16 +377,16 @@ export const TrackBStudioPage: React.FC<TrackBStudioPageProps> = ({
   }, [handleAuthError]);
 
   const focusUnlockBar = useCallback(() => {
-    window.scrollTo({ top: 0, behavior: "smooth" });
-    window.setTimeout(() => {
-      pinInputRef.current?.focus();
-    }, 150);
+    setPinModalOpen(true);
   }, []);
 
-  const handleHeaderUnlockSubmit = async (e: React.FormEvent) => {
+  const handlePinModalSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!pinDraft || unlockBusy || lockoutRemainingSec > 0) return;
-    await handleUnlock(pinDraft);
+    const ok = await handleUnlock(pinDraft);
+    if (ok) {
+      setPinModalOpen(false);
+    }
   };
 
   const handleGenerateProposal = async (optionalSeed: string) => {
@@ -393,7 +412,7 @@ export const TrackBStudioPage: React.FC<TrackBStudioPageProps> = ({
         }));
       }
     } catch (err) {
-      const summary = formatTrackBErrorAr(err, "تعذر توليد مقترح جديد عبر النقاد الثلاثة.");
+      const summary = formatTrackBErrorAr(err, "تعذر توليد مقترح جديد.");
       if (summary.isAuthError || summary.isConfigError) {
         handleAuthError(err);
       } else {
@@ -431,7 +450,7 @@ export const TrackBStudioPage: React.FC<TrackBStudioPageProps> = ({
       }
       setViewingUnassigned(false);
       setDispatchSuccess(
-        `تم إطلاق إنتاج الحلقة «${res.episode?.topic || payload.topic || payload.episode_slug}» بنجاح 🚀`,
+        `تم إطلاق إنتاج الحلقة «${res.episode?.topic || payload.topic || payload.episode_slug}» بنجاح`,
       );
       void refreshAll(true);
       return true;
@@ -487,183 +506,23 @@ export const TrackBStudioPage: React.FC<TrackBStudioPageProps> = ({
     [loadChannels],
   );
 
-  const activeLearnedRulesCount = activeChannel
-    ? getActiveLearnedRulesList(activeChannel.learned_rules).length
-    : 0;
-
   return (
-    <div dir="rtl" className="min-h-screen bg-[#0A0A0A] text-[#F3EFE6] pb-16">
-      {/* Top Studio Bar */}
-      <header className="sticky top-0 z-30 bg-[#0A0A0A]/95 backdrop-blur-md border-b border-[#C99A2E]/25">
-        <div className="max-w-6xl mx-auto px-4 py-3 space-y-2.5">
-          {/* Row 1: Brand + Isolated Track-A Switcher + Compact Utilities */}
-          <div className="flex flex-wrap items-center justify-between gap-2.5">
-            <div className="flex flex-wrap items-center gap-3">
-              {/* Isolated Track-A Switcher */}
-              <button
-                type="button"
-                onClick={onBackToTrackA}
-                className="h-9 px-3.5 rounded-xl bg-[#141311] border border-[#C99A2E]/50 hover:bg-[#C99A2E]/15 text-xs font-extrabold text-[#C99A2E] inline-flex items-center gap-1.5 cursor-pointer transition shrink-0"
-              >
-                <ArrowRight className="w-3.5 h-3.5" />
-                <span>العودة للاستوديو العربي (Track A)</span>
-              </button>
-
-              <span className="hidden sm:inline-block h-5 w-px bg-white/15" />
-
-              <div className="flex items-center gap-2">
-                <div className="w-8 h-8 rounded-lg bg-[#C99A2E]/15 border border-[#C99A2E]/40 flex items-center justify-center shrink-0">
-                  <Clapperboard className="w-4 h-4 text-[#C99A2E]" />
-                </div>
-                <div>
-                  <h1 className="font-display text-base sm:text-lg font-bold text-[#F3EFE6] leading-tight">
-                    استوديو القنوات الإنجليزية
-                  </h1>
-                </div>
-              </div>
-            </div>
-
-            {/* Utility Controls & Compact Admin PIN Status */}
-            <div className="flex flex-wrap items-center gap-2">
-              {/* Compact PIN Status / Inline Unlock */}
-              {unlocked ? (
-                <div className="h-9 px-3 rounded-xl bg-emerald-950/50 border border-emerald-500/40 text-xs font-bold text-emerald-300 inline-flex items-center gap-2">
-                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                  <span className="hidden sm:inline">تم حفظ الدخول على هذا الجهاز</span>
-                  <span className="sm:hidden">تم حفظ الدخول</span>
-                  <button
-                    type="button"
-                    onClick={handleLockSession}
-                    className="text-[11px] text-[#F3EFE6]/85 hover:text-[#C99A2E] inline-flex items-center gap-1 cursor-pointer border-r border-emerald-500/30 pr-2"
-                  >
-                    <Lock className="w-3 h-3" />
-                    <span>قفل الجلسة</span>
-                  </button>
-                </div>
-              ) : autoUnlocking ? (
-                <div className="h-9 px-3 rounded-xl bg-[#141311] border border-[#C99A2E]/30 text-xs font-bold text-[#C99A2E] inline-flex items-center gap-2">
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  <span>جاري التحقق...</span>
-                </div>
-              ) : (
-                <form
-                  onSubmit={(e) => void handleHeaderUnlockSubmit(e)}
-                  className="flex items-center gap-1.5"
-                >
-                  <div className="relative">
-                    <input
-                      ref={pinInputRef}
-                      type={showPin ? "text" : "password"}
-                      dir="ltr"
-                      autoComplete="off"
-                      spellCheck={false}
-                      value={pinDraft}
-                      onChange={(e) => setPinDraft(e.target.value)}
-                      disabled={unlockBusy || lockoutRemainingSec > 0}
-                      placeholder="رمز الحماية (16+)"
-                      className="w-40 sm:w-48 h-9 pl-8 pr-2.5 rounded-xl bg-[#141311] border border-[#C99A2E]/40 focus:border-[#C99A2E] text-xs text-[#F3EFE6] font-mono outline-none disabled:opacity-50"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowPin((v) => !v)}
-                      aria-label={showPin ? "إخفاء الرمز" : "إظهار الرمز"}
-                      className="absolute left-2 top-1/2 -translate-y-1/2 text-[#A3A3A3] hover:text-[#F3EFE6] cursor-pointer"
-                    >
-                      {showPin ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                    </button>
-                  </div>
-                  <button
-                    type="submit"
-                    disabled={
-                      unlockBusy ||
-                      lockoutRemainingSec > 0 ||
-                      pinDraft.trim().length < TRACK_B_MIN_PASSPHRASE_LENGTH
-                    }
-                    className="h-9 px-3 rounded-xl bg-[#C99A2E] hover:bg-[#d8a735] disabled:opacity-50 text-[#0A0A0A] text-xs font-extrabold inline-flex items-center gap-1 cursor-pointer transition"
-                  >
-                    {unlockBusy ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <Unlock className="w-3.5 h-3.5" />
-                    )}
-                    <span>فتح</span>
-                  </button>
-                </form>
-              )}
-
-              {/* Channel Settings Drawer Trigger */}
-              {activeChannel ? (
-                <button
-                  type="button"
-                  onClick={() => setChannelSettingsOpen(true)}
-                  className="h-9 px-3 rounded-xl bg-[#141311] border border-white/15 hover:border-[#C99A2E] text-xs font-bold text-[#F3EFE6] inline-flex items-center gap-1.5 cursor-pointer transition"
-                >
-                  <Settings2 className="w-3.5 h-3.5 text-[#C99A2E]" />
-                  <span>إعدادات القناة</span>
-                  {activeLearnedRulesCount > 0 ? (
-                    <span className="px-1.5 py-0.2 rounded-full bg-[#C99A2E]/20 text-[#C99A2E] text-[10px] font-mono font-extrabold">
-                      {activeLearnedRulesCount}
-                    </span>
-                  ) : null}
-                </button>
-              ) : null}
-
-              {/* Refresh */}
-              <button
-                type="button"
-                onClick={() => void refreshAll(false)}
-                disabled={loadingState}
-                aria-label="تحديث"
-                className="h-9 w-9 rounded-xl bg-[#141311] border border-white/15 hover:border-[#C99A2E] text-[#F3EFE6] inline-flex items-center justify-center cursor-pointer transition"
-              >
-                <RefreshCw
-                  className={`w-3.5 h-3.5 ${loadingState ? "animate-spin text-[#C99A2E]" : ""}`}
-                />
-              </button>
-            </div>
-          </div>
-
-          {/* Compact Auth / Env Warning Line (shown only when relevant) */}
-          {!stateData.admin_pin_ready && !loadingState ? (
-            <div className="px-3 py-1.5 rounded-lg bg-[#B91C1C]/20 border border-[#B91C1C]/70 text-[11px] text-red-100 flex items-center gap-2">
-              <ShieldAlert className="w-3.5 h-3.5 text-red-300 shrink-0" />
-              <span>
-                تنبيه: متغير <code dir="ltr">TRACK_B_ADMIN_PIN</code> غير مضبوط على Cloudflare Pages (16+ حرفاً).
-              </span>
-            </div>
-          ) : lockoutRemainingSec > 0 ? (
-            <div className="px-3 py-1.5 rounded-lg bg-[#B91C1C]/25 border border-[#B91C1C] text-[11px] text-red-100 flex items-center gap-2">
-              <AlertTriangle className="w-3.5 h-3.5 text-red-300 shrink-0" />
-              <span>
-                تم قفل المصادقة مؤقتاً — المتبقي:{" "}
-                <strong className="text-[#C99A2E]">
-                  {formatLockoutDurationAr(lockoutRemainingSec)}
-                </strong>
-              </span>
-            </div>
-          ) : authError ? (
-            <div className="px-3 py-1.5 rounded-lg bg-[#B91C1C]/20 border border-[#B91C1C]/70 text-[11px] text-red-100 flex items-center justify-between gap-2">
-              <span>{authError.detail}</span>
-              <button
-                type="button"
-                onClick={() => setAuthError(null)}
-                className="text-[#C99A2E] font-bold cursor-pointer"
-              >
-                إخفاء
-              </button>
-            </div>
-          ) : null}
-
-          {/* Row 2: Horizontal Channel Studio Tabs + "+ قناة جديدة" */}
-          <div className="flex items-center gap-2 overflow-x-auto pb-0.5 pt-0.5">
+    <div
+      dir="rtl"
+      style={{ fontFamily: "'IBM Plex Sans Arabic', system-ui, sans-serif" }}
+      className="min-h-screen bg-[#09090B] text-[#F4F4F5] font-sans antialiased pb-20"
+    >
+      {/* Single-Row Minimalist Studio Header */}
+      <header className="sticky top-0 z-30 bg-[#09090B]/90 backdrop-blur-md border-b border-white/[0.06]">
+        <div className="max-w-5xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-4">
+          {/* Borderless Channel Tabs + Ghost "+" Button */}
+          <nav
+            aria-label="قنوات الاستوديو"
+            className="flex items-center gap-1 overflow-x-auto min-w-0 h-full"
+          >
             {channels.map((ch) => {
               const selected = !viewingUnassigned && activeChannel?.id === ch.id;
-              const accent = ch.color_palette?.primary || "#C99A2E";
-              const epCount =
-                typeof ch.episode_count === "number"
-                  ? ch.episode_count
-                  : stateData.episodes.filter((ep) => ep.channel_id === ch.id).length;
-
+              const accent = ch.color_palette?.primary || "#C8A97E";
               return (
                 <button
                   key={ch.id}
@@ -673,28 +532,25 @@ export const TrackBStudioPage: React.FC<TrackBStudioPageProps> = ({
                     setActiveChannelId(ch.id);
                     setProposalError(null);
                   }}
-                  className={`h-9 px-3.5 rounded-xl border text-xs font-bold inline-flex items-center gap-2 shrink-0 cursor-pointer transition ${
+                  className={`relative h-14 px-3 text-xs font-medium inline-flex items-center gap-2 shrink-0 cursor-pointer transition-colors ${
                     selected
-                      ? "bg-[#141311] text-[#F3EFE6] shadow-md"
-                      : "bg-[#0A0A0A] border-white/10 text-[#A3A3A3] hover:text-[#F3EFE6] hover:border-white/25"
+                      ? "text-[#F4F4F5]"
+                      : "text-[#8A8A93] hover:text-[#F4F4F5]"
                   }`}
-                  style={selected ? { borderColor: accent } : undefined}
                 >
                   <span
-                    className="w-2.5 h-2.5 rounded-full shrink-0"
+                    className="w-1.5 h-1.5 rounded-full shrink-0"
                     style={{ backgroundColor: accent }}
                   />
-                  <span dir="ltr">{ch.name}</span>
-                  <span
-                    dir="ltr"
-                    className={`px-1.5 py-0.5 rounded-md font-mono text-[10px] ${
-                      selected
-                        ? "bg-white/10 text-[#F3EFE6]"
-                        : "bg-white/5 text-[#A3A3A3]"
-                    }`}
-                  >
-                    {epCount}
+                  <span dir="ltr" className="truncate max-w-[160px]">
+                    {ch.name}
                   </span>
+                  {selected ? (
+                    <span
+                      className="absolute bottom-0 inset-x-2 h-[1.5px] rounded-full"
+                      style={{ backgroundColor: accent }}
+                    />
+                  ) : null}
                 </button>
               );
             })}
@@ -703,35 +559,90 @@ export const TrackBStudioPage: React.FC<TrackBStudioPageProps> = ({
               <button
                 type="button"
                 onClick={() => setViewingUnassigned(true)}
-                className={`h-9 px-3 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 shrink-0 cursor-pointer transition ${
+                className={`relative h-14 px-3 text-xs font-medium inline-flex items-center gap-1.5 shrink-0 cursor-pointer transition-colors ${
                   viewingUnassigned
-                    ? "bg-[#141311] border-[#C99A2E] text-[#C99A2E]"
-                    : "bg-[#0A0A0A] border-white/10 text-[#A3A3A3] hover:text-[#F3EFE6]"
+                    ? "text-[#F4F4F5]"
+                    : "text-[#8A8A93] hover:text-[#F4F4F5]"
                 }`}
               >
                 <span>حلقات سابقة ({unassignedEpisodes.length})</span>
+                {viewingUnassigned ? (
+                  <span className="absolute bottom-0 inset-x-2 h-[1.5px] rounded-full bg-[#F4F4F5]" />
+                ) : null}
               </button>
             ) : null}
 
             <button
               type="button"
               onClick={() => setNewChannelOpen(true)}
-              className="h-9 px-3.5 rounded-xl bg-[#141311] border border-dashed border-[#C99A2E]/45 hover:border-[#C99A2E] hover:bg-[#C99A2E]/10 text-xs font-extrabold text-[#C99A2E] inline-flex items-center gap-1.5 shrink-0 cursor-pointer transition"
+              title="إضافة قناة جديدة"
+              aria-label="إضافة قناة جديدة"
+              className="h-8 w-8 rounded-lg text-[#8A8A93] hover:text-[#F4F4F5] hover:bg-white/[0.04] inline-flex items-center justify-center shrink-0 cursor-pointer transition-colors"
             >
-              <span>+ قناة جديدة</span>
+              <Plus className="w-4 h-4" />
+            </button>
+          </nav>
+
+          {/* Opposite Side: Lightweight Ghost Icon Controls */}
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={() => setPinModalOpen(true)}
+              title={
+                autoUnlocking
+                  ? "جاري التحقق من الجلسة..."
+                  : unlocked
+                    ? "الجلسة مفتوحة"
+                    : "فتح الجلسة برمز الحماية"
+              }
+              aria-label={unlocked ? "إدارة قفل الجلسة" : "فتح الجلسة"}
+              className="relative h-8 w-8 rounded-lg text-[#8A8A93] hover:text-[#F4F4F5] hover:bg-white/[0.04] inline-flex items-center justify-center cursor-pointer transition-colors"
+            >
+              {autoUnlocking ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : unlocked ? (
+                <Unlock className="w-4 h-4" />
+              ) : (
+                <Lock className="w-4 h-4" />
+              )}
+              {unlocked && !autoUnlocking ? (
+                <span className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-emerald-400/80" />
+              ) : null}
+            </button>
+
+            {activeChannel ? (
+              <button
+                type="button"
+                onClick={() => setChannelSettingsOpen(true)}
+                title="إعدادات القناة"
+                aria-label="إعدادات القناة"
+                className="h-8 w-8 rounded-lg text-[#8A8A93] hover:text-[#F4F4F5] hover:bg-white/[0.04] inline-flex items-center justify-center cursor-pointer transition-colors"
+              >
+                <Settings2 className="w-4 h-4" />
+              </button>
+            ) : null}
+
+            <button
+              type="button"
+              onClick={onBackToTrackA}
+              title="العودة للاستوديو العربي"
+              aria-label="العودة للاستوديو العربي"
+              className="h-8 w-8 rounded-lg text-[#8A8A93] hover:text-[#F4F4F5] hover:bg-white/[0.04] inline-flex items-center justify-center cursor-pointer transition-colors"
+            >
+              <ArrowRight className="w-4 h-4" />
             </button>
           </div>
         </div>
       </header>
 
-      <main className="max-w-6xl mx-auto px-4 pt-6 space-y-6">
+      <main className="max-w-5xl mx-auto px-4 sm:px-6 pt-8 sm:pt-10 space-y-10">
         {fetchError ? (
-          <div className="p-3.5 rounded-xl bg-[#B91C1C]/20 border border-[#B91C1C] text-xs text-red-100 flex items-center justify-between gap-2">
+          <div className="p-3.5 rounded-xl bg-red-500/[0.08] border border-red-500/20 text-xs text-red-200/90 flex items-center justify-between gap-3">
             <span>{fetchError}</span>
             <button
               type="button"
               onClick={() => void refreshAll(false)}
-              className="text-[#C99A2E] font-bold cursor-pointer"
+              className="text-[#F4F4F5] hover:underline font-medium cursor-pointer shrink-0"
             >
               إعادة المحاولة
             </button>
@@ -739,15 +650,15 @@ export const TrackBStudioPage: React.FC<TrackBStudioPageProps> = ({
         ) : null}
 
         {dispatchSuccess ? (
-          <div className="p-3.5 rounded-xl bg-emerald-950/60 border border-emerald-500/45 text-sm text-emerald-100 flex items-center justify-between gap-3">
+          <div className="p-3.5 rounded-xl bg-emerald-500/[0.08] border border-emerald-500/20 text-xs sm:text-sm text-emerald-200/90 flex items-center justify-between gap-3">
             <span className="flex items-center gap-2">
-              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+              <CheckCircle2 className="w-4 h-4 text-emerald-400/90 shrink-0" />
               <span>{dispatchSuccess}</span>
             </span>
             <button
               type="button"
               onClick={() => setDispatchSuccess(null)}
-              className="text-xs text-[#C99A2E] font-bold cursor-pointer shrink-0"
+              className="text-xs text-[#8A8A93] hover:text-[#F4F4F5] font-medium cursor-pointer shrink-0 transition-colors"
             >
               إخفاء
             </button>
@@ -755,29 +666,29 @@ export const TrackBStudioPage: React.FC<TrackBStudioPageProps> = ({
         ) : null}
 
         {dispatchFailure ? (
-          <div className="p-4 rounded-xl bg-amber-950/40 border border-amber-500/70 text-xs text-amber-100 space-y-1.5">
+          <div className="p-4 rounded-xl bg-amber-500/[0.08] border border-amber-500/20 text-xs text-amber-100/90 space-y-1.5">
             <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 font-extrabold text-sm">
-                <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0" />
+              <div className="flex items-center gap-2 font-medium text-sm">
+                <AlertTriangle className="w-4 h-4 text-amber-300/90 shrink-0" />
                 <span>فشل إرسال أمر الإنتاج إلى GitHub Actions</span>
               </div>
               <button
                 type="button"
                 onClick={() => setDispatchFailure(null)}
-                className="text-[#C99A2E] font-bold cursor-pointer"
+                className="text-xs text-[#8A8A93] hover:text-[#F4F4F5] font-medium cursor-pointer transition-colors"
               >
                 إخفاء
               </button>
             </div>
-            <p className="text-amber-100/90 leading-relaxed">{dispatchFailure.detail}</p>
+            <p className="text-amber-100/80 leading-relaxed">{dispatchFailure.detail}</p>
           </div>
         ) : null}
 
-        {/* Active Channel 1-Click Guided Proposal Card */}
+        {/* Active Channel Hero Command Bar & Proposal Preview */}
         {!viewingUnassigned ? (
           loadingState && channels.length === 0 ? (
-            <div className="rounded-2xl bg-[#141311] border border-white/10 py-12 flex items-center justify-center gap-2.5 text-sm text-[#A3A3A3]">
-              <Loader2 className="w-5 h-5 animate-spin text-[#C99A2E]" />
+            <div className="rounded-xl bg-[#111114] border border-white/[0.06] py-14 flex items-center justify-center gap-2.5 text-sm text-[#8A8A93]">
+              <Loader2 className="w-4 h-4 animate-spin text-[#F4F4F5]" />
               <span>جاري تحميل استوديو القنوات...</span>
             </div>
           ) : activeChannel ? (
@@ -796,17 +707,17 @@ export const TrackBStudioPage: React.FC<TrackBStudioPageProps> = ({
               onRequestUnlockFocus={focusUnlockBar}
             />
           ) : (
-            <div className="rounded-2xl bg-[#141311] border border-dashed border-[#C99A2E]/40 py-12 px-5 text-center space-y-3">
-              <p className="text-base font-bold text-[#F3EFE6]">
+            <div className="rounded-xl bg-[#111114] border border-white/[0.06] py-14 px-6 text-center space-y-3">
+              <p className="text-base font-semibold text-[#F4F4F5]">
                 لا توجد قنوات مضافة بعد
               </p>
-              <p className="text-xs text-[#A3A3A3]">
-                أنشئ أول قناة إنجليزية ليصبح لديك مساحة عمل مستقلة لاقتراح الأفكار ومتابعة الإنتاج.
+              <p className="text-xs text-[#8A8A93] leading-relaxed">
+                أنشئ أول قناة ليصبح لديك مساحة عمل مستقلة لاقتراح الأفكار ومتابعة الإنتاج.
               </p>
               <button
                 type="button"
                 onClick={() => setNewChannelOpen(true)}
-                className="h-10 px-5 rounded-xl bg-[#C99A2E] text-[#0A0A0A] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                className="h-9 px-4 rounded-lg bg-[#F4F4F5] hover:bg-white text-[#09090B] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
               >
                 <Plus className="w-4 h-4" />
                 <span>قناة جديدة</span>
@@ -832,6 +743,142 @@ export const TrackBStudioPage: React.FC<TrackBStudioPageProps> = ({
         />
       </main>
 
+      {/* Minimal Centered PIN Lock / Unlock Modal */}
+      {pinModalOpen ? (
+        <div
+          dir="rtl"
+          className="fixed inset-0 z-[60] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !unlockBusy) setPinModalOpen(false);
+          }}
+        >
+          <div className="w-full max-w-sm rounded-xl bg-[#111114] border border-white/[0.06] p-6 space-y-5 shadow-2xl">
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                {unlocked ? (
+                  <span className="w-2 h-2 rounded-full bg-emerald-400/80 shrink-0" />
+                ) : (
+                  <Lock className="w-4 h-4 text-[#8A8A93]" />
+                )}
+                <h2 className="text-sm font-semibold text-[#F4F4F5]">
+                  {unlocked ? "حالة الجلسة" : "فتح الجلسة"}
+                </h2>
+              </div>
+              <button
+                type="button"
+                disabled={unlockBusy}
+                onClick={() => setPinModalOpen(false)}
+                aria-label="إغلاق"
+                className="w-7 h-7 rounded-lg text-[#8A8A93] hover:text-[#F4F4F5] hover:bg-white/[0.04] flex items-center justify-center cursor-pointer transition-colors"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {unlocked ? (
+              <div className="space-y-4">
+                <p className="text-xs text-[#8A8A93] leading-relaxed">
+                  الجلسة مفتوحة ومفعّلة على هذا الجهاز. يمكنك قفلها في أي وقت.
+                </p>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleLockSession();
+                      setPinModalOpen(false);
+                    }}
+                    className="flex-1 h-9 rounded-lg bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.06] text-xs font-medium text-[#F4F4F5] inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                  >
+                    <Lock className="w-3.5 h-3.5 text-[#8A8A93]" />
+                    <span>قفل الجلسة</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPinModalOpen(false)}
+                    className="h-9 px-4 rounded-lg text-xs font-medium text-[#8A8A93] hover:text-[#F4F4F5] hover:bg-white/[0.04] cursor-pointer transition-colors"
+                  >
+                    إغلاق
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <form onSubmit={(e) => void handlePinModalSubmit(e)} className="space-y-4">
+                {!stateData.admin_pin_ready && !loadingState ? (
+                  <div className="p-3 rounded-lg bg-red-500/[0.08] border border-red-500/20 text-xs text-red-200/90 leading-relaxed">
+                    رمز الحماية الإداري غير مضبوط على الخادم حالياً.
+                  </div>
+                ) : null}
+
+                {lockoutRemainingSec > 0 ? (
+                  <div className="p-3 rounded-lg bg-red-500/[0.08] border border-red-500/20 text-xs text-red-200/90 leading-relaxed">
+                    تم قفل المصادقة مؤقتاً — المتبقي:{" "}
+                    <strong className="text-[#F4F4F5]">
+                      {formatLockoutDurationAr(lockoutRemainingSec)}
+                    </strong>
+                  </div>
+                ) : authError ? (
+                  <div className="p-3 rounded-lg bg-red-500/[0.08] border border-red-500/20 text-xs text-red-200/90 leading-relaxed">
+                    {authError.detail}
+                  </div>
+                ) : null}
+
+                <div className="relative">
+                  <input
+                    ref={pinInputRef}
+                    type={showPin ? "text" : "password"}
+                    dir="ltr"
+                    autoComplete="off"
+                    spellCheck={false}
+                    value={pinDraft}
+                    onChange={(e) => setPinDraft(e.target.value)}
+                    disabled={unlockBusy || lockoutRemainingSec > 0}
+                    placeholder="أدخل رمز الحماية..."
+                    className="w-full h-10 pl-10 pr-3.5 rounded-lg bg-[#09090B] border border-white/[0.08] focus:border-white/25 text-sm text-[#F4F4F5] placeholder:text-[#8A8A93]/50 font-mono outline-none disabled:opacity-50 transition-colors"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPin((v) => !v)}
+                    aria-label={showPin ? "إخفاء الرمز" : "إظهار الرمز"}
+                    className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[#8A8A93] hover:text-[#F4F4F5] cursor-pointer transition-colors"
+                  >
+                    {showPin ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+
+                {pinDraft.length > 0 && pinDraft.trim().length < TRACK_B_MIN_PASSPHRASE_LENGTH ? (
+                  <p className="text-[11px] text-[#8A8A93]">
+                    الحد الأدنى {TRACK_B_MIN_PASSPHRASE_LENGTH} حرفاً (الحالي:{" "}
+                    {pinDraft.trim().length}).
+                  </p>
+                ) : null}
+
+                <button
+                  type="submit"
+                  disabled={
+                    unlockBusy ||
+                    lockoutRemainingSec > 0 ||
+                    pinDraft.trim().length < TRACK_B_MIN_PASSPHRASE_LENGTH
+                  }
+                  className="w-full h-10 rounded-lg bg-[#F4F4F5] hover:bg-white disabled:opacity-40 text-[#09090B] text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                >
+                  {unlockBusy ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>جاري التحقق...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Unlock className="w-3.5 h-3.5" />
+                      <span>فتح الجلسة</span>
+                    </>
+                  )}
+                </button>
+              </form>
+            )}
+          </div>
+        </div>
+      ) : null}
+
       {/* Modals & Slide-Over Drawers */}
       <TrackBNewChannelModal
         open={newChannelOpen}
@@ -850,36 +897,19 @@ export const TrackBStudioPage: React.FC<TrackBStudioPageProps> = ({
         onUnlock={handleUnlock}
         onLockSession={handleLockSession}
         onAuthError={handleAuthError}
+        onRequestUnlock={() => setPinModalOpen(true)}
       />
 
       <TrackBChannelSettingsDrawer
         open={channelSettingsOpen}
         channel={activeChannel}
+        vaultConfigured={stateData.vault_configured}
         onClose={() => setChannelSettingsOpen(false)}
         onUpdated={(updated) => {
           setChannels((prev) =>
             prev.map((c) => (c.id === updated.id ? { ...c, ...updated } : c)),
           );
         }}
-        onOpenBackupVault={() => {
-          setChannelSettingsOpen(false);
-          setVaultDrawerOpen(true);
-        }}
-        passphrase={passphrase}
-        unlocked={unlocked}
-        adminPinReady={stateData.admin_pin_ready}
-        unlockBusy={unlockBusy}
-        authError={authError}
-        lockoutRemainingSec={lockoutRemainingSec}
-        onUnlock={handleUnlock}
-        onLockSession={handleLockSession}
-        onAuthError={handleAuthError}
-      />
-
-      <TrackBVaultDrawer
-        open={vaultDrawerOpen}
-        vaultConfigured={stateData.vault_configured}
-        onClose={() => setVaultDrawerOpen(false)}
         onVaultChanged={() => void loadState(true)}
         passphrase={passphrase}
         unlocked={unlocked}
@@ -890,6 +920,7 @@ export const TrackBStudioPage: React.FC<TrackBStudioPageProps> = ({
         onUnlock={handleUnlock}
         onLockSession={handleLockSession}
         onAuthError={handleAuthError}
+        onRequestUnlock={() => setPinModalOpen(true)}
       />
 
       <TrackBAnalyticsModal

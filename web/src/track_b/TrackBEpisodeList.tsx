@@ -352,16 +352,17 @@ export const TrackBEpisodeList: React.FC<TrackBEpisodeListProps> = ({
   };
 
   return (
-    <section className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2.5">
-          <h2 className="font-display text-xl font-bold text-[#F3EFE6]">
-            حلقات القناة ({episodes.length})
+    <section className="space-y-5">
+      <div className="flex items-center justify-between gap-3">
+        <div className="flex items-center gap-3">
+          <h2 className="text-base sm:text-lg font-semibold tracking-tight text-[#F4F4F5]">
+            حلقات القناة{" "}
+            <span className="text-sm font-normal text-[#8A8A93]">({episodes.length})</span>
           </h2>
           {isPolling ? (
-            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#C99A2E]/15 border border-[#C99A2E]/45 text-[11px] font-bold text-[#C99A2E]">
+            <span className="inline-flex items-center gap-1.5 text-[11px] text-[#8A8A93]">
               <Loader2 className="w-3 h-3 animate-spin" />
-              <span>تحديث تلقائي كل 15 ثانية</span>
+              <span>تحديث تلقائي</span>
             </span>
           ) : null}
         </div>
@@ -370,28 +371,29 @@ export const TrackBEpisodeList: React.FC<TrackBEpisodeListProps> = ({
           type="button"
           disabled={loading}
           onClick={onRefresh}
-          className="h-9 px-3.5 rounded-xl bg-[#141311] border border-white/15 hover:border-[#C99A2E] text-xs font-bold text-[#F3EFE6] flex items-center gap-1.5 cursor-pointer transition"
+          title="تحديث الحالات"
+          aria-label="تحديث الحالات"
+          className="h-8 w-8 rounded-lg text-[#8A8A93] hover:text-[#F4F4F5] hover:bg-white/[0.04] disabled:opacity-50 inline-flex items-center justify-center cursor-pointer transition-colors"
         >
-          <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin text-[#C99A2E]" : ""}`} />
-          <span>تحديث الحالات</span>
+          <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin text-[#F4F4F5]" : ""}`} />
         </button>
       </div>
 
       {loading && episodes.length === 0 ? (
-        <div className="rounded-2xl bg-[#141311] border border-white/10 py-12 flex items-center justify-center gap-2.5 text-sm text-[#A3A3A3]">
-          <Loader2 className="w-5 h-5 animate-spin text-[#C99A2E]" />
+        <div className="rounded-xl bg-[#111114] border border-white/[0.06] py-14 flex items-center justify-center gap-2.5 text-sm text-[#8A8A93]">
+          <Loader2 className="w-4 h-4 animate-spin text-[#F4F4F5]" />
           <span>جاري تحميل الحلقات...</span>
         </div>
       ) : episodes.length === 0 ? (
-        <div className="rounded-2xl bg-[#141311] border border-dashed border-white/15 py-12 px-4 text-center space-y-2">
-          <Film className="w-8 h-8 text-[#C99A2E]/70 mx-auto" />
-          <p className="text-sm font-bold text-[#F3EFE6]">لا توجد حلقات لهذه القناة بعد</p>
-          <p className="text-xs text-[#A3A3A3]">
-            اضغط «اقترح فكرة جاهزة (بالنقاد الثلاثة)» بالأعلى لإنتاج أول حلقة بضغطة زر.
+        <div className="rounded-xl bg-[#111114] border border-white/[0.06] py-14 px-6 text-center space-y-2">
+          <Film className="w-7 h-7 text-[#8A8A93]/70 mx-auto" />
+          <p className="text-sm font-medium text-[#F4F4F5]">لا توجد حلقات لهذه القناة بعد</p>
+          <p className="text-xs text-[#8A8A93]">
+            اضغط «اقترح الحلقة القادمة» بالأعلى لإنتاج أول حلقة.
           </p>
         </div>
       ) : (
-        <div className="space-y-4">
+        <div className="space-y-5">
           {episodes.map((ep) => {
             const active = isTrackBEpisodeActive(ep.status);
             const isFailed = ep.status === "failed";
@@ -426,18 +428,18 @@ export const TrackBEpisodeList: React.FC<TrackBEpisodeListProps> = ({
             const statusBadge =
               ep.status === "ready"
                 ? {
-                    text: "جاهز للنشر 1080p ✓",
-                    cls: "bg-emerald-950/70 border-emerald-500/45 text-emerald-300",
+                    text: "جاهز للنشر 1080p",
+                    cls: "bg-emerald-500/[0.08] border-emerald-500/20 text-emerald-300/90",
                   }
                 : ep.status === "dry_run_ready"
                   ? {
-                      text: "معاينة سريعة جاهزة ✓",
-                      cls: "bg-sky-950/70 border-sky-500/45 text-sky-200",
+                      text: "معاينة سريعة جاهزة",
+                      cls: "bg-sky-500/[0.08] border-sky-500/20 text-sky-300/90",
                     }
                   : isFailed
                     ? {
                         text: isDispatchError ? "فشل الإرسال" : "فشل الإنتاج",
-                        cls: "bg-[#B91C1C]/25 border-[#B91C1C] text-red-200",
+                        cls: "bg-red-500/[0.08] border-red-500/20 text-red-300/90",
                       }
                     : {
                         text:
@@ -450,26 +452,26 @@ export const TrackBEpisodeList: React.FC<TrackBEpisodeListProps> = ({
                                 : ep.status === "mastering"
                                   ? "التجهيز النهائي"
                                   : ep.status,
-                        cls: "bg-[#C99A2E]/20 border-[#C99A2E]/50 text-[#C99A2E]",
+                        cls: "bg-white/[0.06] border-white/[0.12] text-[#F4F4F5]",
                       };
 
             return (
               <article
                 key={ep.id || ep.slug}
-                className={`rounded-2xl bg-[#141311] border p-4 sm:p-5 space-y-4 transition ${
+                className={`rounded-xl bg-[#111114] border p-5 sm:p-6 space-y-5 transition-colors ${
                   active
-                    ? "border-[#C99A2E]/55 shadow-lg shadow-[#C99A2E]/5"
+                    ? "border-white/[0.14]"
                     : isFailed
-                      ? "border-[#B91C1C]/65"
-                      : "border-white/10"
+                      ? "border-red-500/25"
+                      : "border-white/[0.06]"
                 }`}
               >
                 {/* Clean Card Header */}
                 <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div className="space-y-1.5 min-w-0 flex-1">
+                  <div className="space-y-2 min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <span
-                        className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border text-xs font-bold ${statusBadge.cls}`}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border text-[11px] font-medium ${statusBadge.cls}`}
                       >
                         {active ? (
                           <Loader2 className="w-3 h-3 animate-spin" />
@@ -481,43 +483,41 @@ export const TrackBEpisodeList: React.FC<TrackBEpisodeListProps> = ({
                         <span>{statusBadge.text}</span>
                       </span>
 
-                      <span className="text-xs text-[#A3A3A3]">
+                      <span className="text-xs text-[#8A8A93]">
                         {formatDurationShortAr(ep.target_duration_sec)}
                       </span>
 
                       {ep.dry_run_only ? (
-                        <span className="px-2 py-0.5 rounded-full bg-amber-950/60 border border-amber-500/40 text-[11px] font-semibold text-amber-200">
-                          معاينة سريعة
-                        </span>
+                        <span className="text-xs text-[#8A8A93]">• معاينة سريعة</span>
                       ) : null}
 
                       {isCleaned ? (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-950/50 border border-emerald-500/35 text-[11px] font-bold text-emerald-300">
+                        <span className="inline-flex items-center gap-1 text-xs text-emerald-300/80">
                           <HardDrive className="w-3 h-3" />
-                          <span>تم تنظيف ذاكرة GitHub</span>
+                          <span>تم تنظيف الذاكرة</span>
                         </span>
                       ) : cleanupPending ? (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-950/50 border border-amber-500/40 text-[11px] font-bold text-amber-200">
+                        <span className="inline-flex items-center gap-1 text-xs text-amber-200/80">
                           <Clock className="w-3 h-3" />
-                          <span>جاري تنظيف GitHub...</span>
+                          <span>جاري التنظيف...</span>
                         </span>
                       ) : null}
                     </div>
 
                     <h3
                       dir="ltr"
-                      className="text-base sm:text-lg font-bold text-[#F3EFE6] text-left leading-snug break-words"
+                      className="text-base sm:text-lg font-semibold tracking-tight text-[#F4F4F5] text-left leading-snug break-words"
                     >
                       {ep.topic}
                     </h3>
                   </div>
 
-                  <span dir="ltr" className="font-mono text-[11px] text-[#A3A3A3] shrink-0">
+                  <span dir="ltr" className="font-mono text-xs text-[#8A8A93]/75 shrink-0">
                     {new Date(ep.created_at).toLocaleDateString("en-GB")}
                   </span>
                 </div>
 
-                {/* In-Progress 4-Step Progress Bar (Zero raw stack traces while active) */}
+                {/* In-Progress 4-Step Progress Bar */}
                 {active ? (
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                     {STAGE_STEPS.map((step, idx) => {
@@ -526,12 +526,12 @@ export const TrackBEpisodeList: React.FC<TrackBEpisodeListProps> = ({
                       return (
                         <div
                           key={step.id}
-                          className={`px-3 py-2.5 rounded-xl border text-xs flex items-center justify-between gap-2 ${
+                          className={`px-3 py-2.5 rounded-lg border text-xs flex items-center justify-between gap-2 ${
                             current
-                              ? "bg-[#C99A2E]/15 border-[#C99A2E] text-[#C99A2E] font-bold"
+                              ? "bg-white/[0.06] border-white/[0.14] text-[#F4F4F5] font-medium"
                               : reached
-                                ? "bg-emerald-950/35 border-emerald-500/35 text-emerald-200 font-semibold"
-                                : "bg-[#0A0A0A] border-white/10 text-[#A3A3A3]"
+                                ? "bg-emerald-500/[0.06] border-emerald-500/20 text-emerald-300/90 font-medium"
+                                : "bg-[#09090B]/60 border-white/[0.05] text-[#8A8A93]"
                           }`}
                         >
                           <span className="truncate">
@@ -540,7 +540,7 @@ export const TrackBEpisodeList: React.FC<TrackBEpisodeListProps> = ({
                           {current ? (
                             <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
                           ) : reached ? (
-                            <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                            <Check className="w-3.5 h-3.5 text-emerald-400/90 shrink-0" />
                           ) : null}
                         </div>
                       );
@@ -548,21 +548,11 @@ export const TrackBEpisodeList: React.FC<TrackBEpisodeListProps> = ({
                   </div>
                 ) : null}
 
-                {/* Failure Notice (ONLY shown when failed) */}
+                {/* Failure Notice */}
                 {isFailed ? (
-                  <div
-                    className={`rounded-xl border p-3.5 space-y-2 ${
-                      isDispatchError
-                        ? "bg-amber-950/35 border-amber-500/60 text-amber-100"
-                        : "bg-[#B91C1C]/15 border-[#B91C1C]/70 text-red-100"
-                    }`}
-                  >
-                    <div className="flex items-center gap-2 text-xs font-extrabold">
-                      <AlertTriangle
-                        className={`w-4 h-4 shrink-0 ${
-                          isDispatchError ? "text-amber-300" : "text-red-300"
-                        }`}
-                      />
+                  <div className="rounded-lg bg-red-500/[0.06] border border-red-500/20 p-4 space-y-2.5 text-red-200/90">
+                    <div className="flex items-center gap-2 text-xs font-medium">
+                      <AlertTriangle className="w-4 h-4 text-red-300/90 shrink-0" />
                       <span>
                         {isDispatchError
                           ? "تعذر إرسال أمر التشغيل إلى GitHub Actions"
@@ -572,7 +562,7 @@ export const TrackBEpisodeList: React.FC<TrackBEpisodeListProps> = ({
                     {ep.error_log ? (
                       <pre
                         dir="ltr"
-                        className="p-2.5 rounded-lg bg-[#0A0A0A] border border-white/10 text-[11px] font-mono text-left whitespace-pre-wrap break-words max-h-40 overflow-y-auto"
+                        className="p-3 rounded-lg bg-[#09090B] border border-white/[0.06] text-[11px] font-mono text-[#F4F4F5]/80 text-left whitespace-pre-wrap break-words max-h-40 overflow-y-auto"
                       >
                         {ep.error_log}
                       </pre>
@@ -580,22 +570,22 @@ export const TrackBEpisodeList: React.FC<TrackBEpisodeListProps> = ({
                   </div>
                 ) : null}
 
-                {/* Completed Result Card (Zero-Clutter Daily Creator View) */}
+                {/* Completed Result Card */}
                 {isCompleted ? (
-                  <div className="space-y-4">
-                    {/* 1. Primary Video Download + 48h Analytics + GitHub Cleanup */}
+                  <div className="space-y-5">
+                    {/* Primary Video Download + 48h Analytics + GitHub Cleanup */}
                     <div className="flex flex-wrap items-center gap-2.5">
                       {assets.primaryDownloadHref ? (
                         <a
                           href={assets.primaryDownloadHref}
                           download={`${ep.slug}.mp4`}
-                          className="w-full sm:w-auto min-h-11 px-5 py-2.5 rounded-xl bg-[#C99A2E] hover:bg-[#d8a735] text-[#0A0A0A] text-sm font-extrabold inline-flex items-center justify-center gap-2 shadow-lg transition"
+                          className="w-full sm:w-auto min-h-10 px-4 py-2 rounded-lg bg-[#F4F4F5] hover:bg-white text-[#09090B] text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors"
                         >
                           <Download className="w-4 h-4 shrink-0" />
                           <span>
                             {ep.status === "dry_run_ready"
-                              ? "تحميل معاينة Dry-Run MP4"
-                              : "تحميل الفيديو 1080p MP4"}
+                              ? "تحميل المعاينة السريعة"
+                              : "تحميل الفيديو 1080p"}
                           </span>
                         </a>
                       ) : assets.directReleaseUrl ? (
@@ -603,25 +593,25 @@ export const TrackBEpisodeList: React.FC<TrackBEpisodeListProps> = ({
                           href={assets.directReleaseUrl}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="w-full sm:w-auto min-h-11 px-5 py-2.5 rounded-xl bg-[#C99A2E] hover:bg-[#d8a735] text-[#0A0A0A] text-sm font-extrabold inline-flex items-center justify-center gap-2 shadow-lg transition"
+                          className="w-full sm:w-auto min-h-10 px-4 py-2 rounded-lg bg-[#F4F4F5] hover:bg-white text-[#09090B] text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors"
                         >
                           <ExternalLink className="w-4 h-4 shrink-0" />
-                          <span>فتح صفحة GitHub Release</span>
+                          <span>فتح صفحة الإصدار</span>
                         </a>
                       ) : null}
 
                       <button
                         type="button"
                         onClick={() => onOpenAnalytics(ep)}
-                        className="min-h-11 px-4 py-2 rounded-xl bg-[#0A0A0A] border border-[#C99A2E]/45 hover:border-[#C99A2E] text-xs font-extrabold text-[#F3EFE6] inline-flex items-center gap-1.5 cursor-pointer transition"
+                        className="min-h-10 px-3.5 py-2 rounded-lg bg-white/[0.04] border border-white/[0.06] hover:bg-white/[0.08] hover:border-white/[0.12] text-xs font-medium text-[#F4F4F5] inline-flex items-center gap-1.5 cursor-pointer transition-colors"
                       >
-                        <BarChart3 className="w-4 h-4 text-[#C99A2E]" />
-                        <span>تحليلات بعد 48 ساعة (ارفع Screenshot)</span>
+                        <BarChart3 className="w-3.5 h-3.5 text-[#8A8A93]" />
+                        <span>تحليلات بعد 48 ساعة</span>
                       </button>
 
                       {isCleaned ? (
-                        <span className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-950/35 border border-emerald-500/30 text-xs font-bold text-emerald-300">
-                          <ShieldCheck className="w-4 h-4 text-emerald-400" />
+                        <span className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-emerald-300/85">
+                          <ShieldCheck className="w-3.5 h-3.5" />
                           <span>تم تحرير مساحة GitHub</span>
                         </span>
                       ) : !confirmingCleanup ? (
@@ -631,7 +621,7 @@ export const TrackBEpisodeList: React.FC<TrackBEpisodeListProps> = ({
                             setConfirmCleanupId(ep.id);
                             setDeleteStageCaches(false);
                           }}
-                          className="min-h-11 px-3.5 py-2 rounded-xl bg-[#B91C1C]/15 border border-[#B91C1C]/60 hover:bg-[#B91C1C]/30 text-xs font-bold text-red-200 inline-flex items-center gap-1.5 cursor-pointer transition"
+                          className="min-h-10 px-3.5 py-2 rounded-lg border border-white/[0.06] hover:border-red-500/30 hover:bg-red-500/[0.06] text-xs font-medium text-[#8A8A93] hover:text-red-300 inline-flex items-center gap-1.5 cursor-pointer transition-colors"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                           <span>حذف من ذاكرة GitHub</span>
@@ -641,28 +631,28 @@ export const TrackBEpisodeList: React.FC<TrackBEpisodeListProps> = ({
 
                     {/* Inline GitHub Cleanup Confirmation */}
                     {confirmingCleanup && !isCleaned ? (
-                      <div className="rounded-xl bg-[#B91C1C]/15 border border-[#B91C1C] p-3.5 space-y-3">
-                        <p className="text-xs font-bold text-red-100">
+                      <div className="rounded-lg bg-red-500/[0.05] border border-red-500/20 p-4 space-y-3">
+                        <p className="text-xs font-medium text-red-200/90 leading-relaxed">
                           تأكيد حذف ملفات الفيديو من GitHub Releases مع الإبقاء على بيانات الحلقة والنشر؟
                         </p>
 
-                        <label className="flex items-center gap-2 text-xs text-[#F3EFE6] cursor-pointer select-none">
+                        <label className="flex items-center gap-2 text-xs text-[#F4F4F5] cursor-pointer select-none">
                           <input
                             type="checkbox"
                             checked={deleteStageCaches}
                             onChange={(e) => setDeleteStageCaches(e.target.checked)}
-                            className="w-4 h-4 accent-[#B91C1C] rounded cursor-pointer"
+                            className="w-4 h-4 accent-red-500 rounded cursor-pointer"
                           />
-                          <span>حذف كاش المراحل المؤقتة أيضاً (تبقى الموديلات محمية)</span>
+                          <span>حذف كاش المراحل المؤقتة أيضاً</span>
                         </label>
 
                         {!unlocked ? (
-                          <div className="p-2.5 rounded-lg bg-[#0A0A0A] border border-[#C99A2E]/45 flex flex-wrap items-center justify-between gap-2 text-xs text-[#F3EFE6]">
-                            <span>افتح جلسة المسؤول برمز الحماية أولاً لتنفيذ الحذف.</span>
+                          <div className="p-2.5 rounded-lg bg-[#09090B] border border-white/[0.06] flex flex-wrap items-center justify-between gap-2 text-xs text-[#8A8A93]">
+                            <span>افتح الجلسة أولاً لتنفيذ الحذف.</span>
                             <button
                               type="button"
                               onClick={onRequestUnlockFocus}
-                              className="h-8 px-3 rounded-lg bg-[#C99A2E] text-[#0A0A0A] font-bold cursor-pointer"
+                              className="h-7 px-3 rounded-md bg-[#F4F4F5] hover:bg-white text-[#09090B] text-xs font-semibold cursor-pointer transition-colors"
                             >
                               فتح الجلسة
                             </button>
@@ -670,7 +660,7 @@ export const TrackBEpisodeList: React.FC<TrackBEpisodeListProps> = ({
                         ) : null}
 
                         {cleanupErr ? (
-                          <p className="text-xs text-red-200 font-semibold">{cleanupErr}</p>
+                          <p className="text-xs text-red-300/90 font-medium">{cleanupErr}</p>
                         ) : null}
 
                         <div className="flex flex-wrap items-center gap-2">
@@ -678,7 +668,7 @@ export const TrackBEpisodeList: React.FC<TrackBEpisodeListProps> = ({
                             type="button"
                             disabled={cleanupBusy || !unlocked}
                             onClick={() => void handleConfirmCleanup(ep)}
-                            className="h-9 px-4 rounded-xl bg-[#B91C1C] hover:bg-red-700 disabled:opacity-50 text-xs font-extrabold text-white inline-flex items-center gap-1.5 cursor-pointer"
+                            className="h-9 px-4 rounded-lg bg-red-500/90 hover:bg-red-500 disabled:opacity-40 text-xs font-semibold text-white inline-flex items-center gap-1.5 cursor-pointer transition-colors"
                           >
                             {cleanupBusy ? (
                               <>
@@ -688,7 +678,7 @@ export const TrackBEpisodeList: React.FC<TrackBEpisodeListProps> = ({
                             ) : (
                               <>
                                 <Trash2 className="w-3.5 h-3.5" />
-                                <span>تأكيد الحذف من GitHub</span>
+                                <span>تأكيد الحذف</span>
                               </>
                             )}
                           </button>
@@ -696,7 +686,7 @@ export const TrackBEpisodeList: React.FC<TrackBEpisodeListProps> = ({
                             type="button"
                             disabled={cleanupBusy}
                             onClick={() => setConfirmCleanupId(null)}
-                            className="h-9 px-3 rounded-xl bg-[#0A0A0A] border border-white/15 text-xs text-[#A3A3A3] hover:text-[#F3EFE6] cursor-pointer"
+                            className="h-9 px-3 rounded-lg text-xs text-[#8A8A93] hover:text-[#F4F4F5] hover:bg-white/[0.04] cursor-pointer transition-colors"
                           >
                             إلغاء
                           </button>
@@ -704,7 +694,7 @@ export const TrackBEpisodeList: React.FC<TrackBEpisodeListProps> = ({
                       </div>
                     ) : null}
 
-                    {/* Saved 48h Analytics Badge + Expandable Summary */}
+                    {/* Saved 48h Analytics Summary */}
                     {episodeReview ? (
                       <TrackBEpisodeLearnedSummary
                         review={episodeReview}
@@ -712,21 +702,19 @@ export const TrackBEpisodeList: React.FC<TrackBEpisodeListProps> = ({
                       />
                     ) : null}
 
-                    {/* 2. Quick Publish Kit (1-Click Copy: Title, Description+Chapters, Thumbnail Blueprint) */}
+                    {/* Quick Publish Kit (Flattened Hairline Sections, Zero Box-in-Box) */}
                     {titles.length > 0 || descAndChapters || activeBlueprint ? (
-                      <div className="rounded-xl bg-[#0A0A0A] border border-white/10 p-4 space-y-3.5">
-                        <span className="block text-xs font-extrabold text-[#C99A2E]">
-                          حزمة النشر السريعة (نسخ بضغطة زر)
+                      <div className="pt-5 border-t border-white/[0.06] space-y-5">
+                        <span className="block text-xs font-medium text-[#8A8A93]">
+                          حزمة النشر السريعة
                         </span>
 
-                        {/* Best Title + 5-Title Pill Switcher */}
+                        {/* Best Title + 5-Title Switcher */}
                         {titles.length > 0 ? (
-                          <div className="rounded-xl bg-[#141311] border border-white/10 p-3 space-y-2.5">
+                          <div className="space-y-2.5">
                             <div className="flex flex-wrap items-center justify-between gap-2">
                               <div className="flex flex-wrap items-center gap-1.5">
-                                <span className="text-[11px] font-bold text-[#A3A3A3] ml-1">
-                                  العنوان:
-                                </span>
+                                <span className="text-xs text-[#8A8A93] ml-1">العنوان:</span>
                                 {titles.map((_, idx) => (
                                   <button
                                     key={`${ep.id}-pill-${idx}`}
@@ -737,10 +725,10 @@ export const TrackBEpisodeList: React.FC<TrackBEpisodeListProps> = ({
                                         [ep.id]: idx,
                                       }))
                                     }
-                                    className={`h-6 px-2 rounded-md text-[11px] font-mono font-bold cursor-pointer transition ${
+                                    className={`h-6 px-2 rounded-md text-[11px] font-mono font-medium cursor-pointer transition-colors ${
                                       selectedTitleIdx === idx
-                                        ? "bg-[#C99A2E] text-[#0A0A0A]"
-                                        : "bg-[#0A0A0A] border border-white/15 text-[#A3A3A3] hover:text-[#F3EFE6]"
+                                        ? "bg-[#F4F4F5] text-[#09090B]"
+                                        : "bg-white/[0.04] text-[#8A8A93] hover:text-[#F4F4F5]"
                                     }`}
                                   >
                                     #{idx + 1}
@@ -753,144 +741,140 @@ export const TrackBEpisodeList: React.FC<TrackBEpisodeListProps> = ({
                                 onClick={() =>
                                   void handleCopy(`${ep.id}-title`, activeTitle)
                                 }
-                                className="h-8 px-3 rounded-lg bg-[#0A0A0A] border border-[#C99A2E]/40 hover:border-[#C99A2E] text-xs font-bold text-[#F3EFE6] inline-flex items-center gap-1.5 cursor-pointer"
+                                className="h-7 px-2.5 rounded-md bg-white/[0.04] border border-white/[0.06] hover:bg-white/[0.08] text-[11px] font-medium text-[#F4F4F5] inline-flex items-center gap-1.5 cursor-pointer transition-colors"
                               >
                                 {copiedKey === `${ep.id}-title` ? (
                                   <>
-                                    <Check className="w-3.5 h-3.5 text-emerald-400" />
-                                    <span>نُسخ ✓</span>
+                                    <Check className="w-3 h-3 text-emerald-400" />
+                                    <span>نُسخ</span>
                                   </>
                                 ) : (
                                   <>
-                                    <Copy className="w-3.5 h-3.5 text-[#C99A2E]" />
+                                    <Copy className="w-3 h-3 text-[#8A8A93]" />
                                     <span>نسخ العنوان</span>
                                   </>
                                 )}
                               </button>
                             </div>
 
-                            <p dir="ltr" className="text-sm font-bold text-[#F3EFE6] text-left">
+                            <p dir="ltr" className="text-sm font-medium text-[#F4F4F5] text-left">
                               {activeTitle}
                             </p>
                           </div>
                         ) : null}
 
-                        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 pt-4 border-t border-white/[0.06]">
                           {/* Description + Chapters */}
                           {descAndChapters ? (
-                            <div className="rounded-xl bg-[#141311] border border-white/10 p-3 flex flex-col justify-between gap-2.5">
-                              <div className="space-y-1.5">
-                                <div className="flex items-center justify-between gap-2">
-                                  <span className="text-xs font-bold text-[#F3EFE6]">
-                                    الوصف والفصول
-                                  </span>
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      void handleCopy(`${ep.id}-desc-ch`, descAndChapters)
-                                    }
-                                    className="h-7 px-2.5 rounded-lg bg-[#0A0A0A] border border-[#C99A2E]/40 hover:border-[#C99A2E] text-[11px] font-bold text-[#F3EFE6] inline-flex items-center gap-1 cursor-pointer"
-                                  >
-                                    {copiedKey === `${ep.id}-desc-ch` ? (
-                                      <>
-                                        <Check className="w-3 h-3 text-emerald-400" />
-                                        <span>نُسخ ✓</span>
-                                      </>
-                                    ) : (
-                                      <>
-                                        <Copy className="w-3 h-3 text-[#C99A2E]" />
-                                        <span>نسخ الوصف والفصول</span>
-                                      </>
-                                    )}
-                                  </button>
-                                </div>
-                                <pre
-                                  dir="ltr"
-                                  className="text-[11px] text-[#A3A3A3] text-left whitespace-pre-wrap break-words font-sans max-h-28 overflow-y-auto leading-relaxed"
+                            <div className="space-y-2">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-xs font-medium text-[#F4F4F5]">
+                                  الوصف والفصول
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void handleCopy(`${ep.id}-desc-ch`, descAndChapters)
+                                  }
+                                  className="h-7 px-2.5 rounded-md bg-white/[0.04] border border-white/[0.06] hover:bg-white/[0.08] text-[11px] font-medium text-[#F4F4F5] inline-flex items-center gap-1 cursor-pointer transition-colors"
                                 >
-                                  {descAndChapters}
-                                </pre>
+                                  {copiedKey === `${ep.id}-desc-ch` ? (
+                                    <>
+                                      <Check className="w-3 h-3 text-emerald-400" />
+                                      <span>نُسخ</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Copy className="w-3 h-3 text-[#8A8A93]" />
+                                      <span>نسخ</span>
+                                    </>
+                                  )}
+                                </button>
                               </div>
+                              <pre
+                                dir="ltr"
+                                className="text-xs text-[#8A8A93] text-left whitespace-pre-wrap break-words font-sans max-h-28 overflow-y-auto leading-relaxed"
+                              >
+                                {descAndChapters}
+                              </pre>
                             </div>
                           ) : null}
 
                           {/* Selected Thumbnail Blueprint */}
                           {activeBlueprint ? (
-                            <div className="rounded-xl bg-[#141311] border border-white/10 p-3 flex flex-col justify-between gap-2.5">
-                              <div className="space-y-2">
-                                <div className="flex flex-wrap items-center justify-between gap-2">
-                                  <div className="flex items-center gap-1.5">
-                                    <span className="text-xs font-bold text-[#F3EFE6]">
-                                      فكرة الغلاف
-                                    </span>
-                                    {blueprints.length > 1 ? (
-                                      <div className="flex items-center gap-1">
-                                        {blueprints.map((_, idx) => (
-                                          <button
-                                            key={`${ep.id}-bp-pill-${idx}`}
-                                            type="button"
-                                            onClick={() =>
-                                              setSelectedBpByEp((prev) => ({
-                                                ...prev,
-                                                [ep.id]: idx,
-                                              }))
-                                            }
-                                            className={`h-5 px-1.5 rounded text-[10px] font-mono font-bold cursor-pointer ${
-                                              selectedBpIdx === idx
-                                                ? "bg-[#C99A2E] text-[#0A0A0A]"
-                                                : "bg-[#0A0A0A] border border-white/15 text-[#A3A3A3]"
-                                            }`}
-                                          >
-                                            #{idx + 1}
-                                          </button>
-                                        ))}
-                                      </div>
-                                    ) : null}
-                                  </div>
-
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      void handleCopy(
-                                        `${ep.id}-bp`,
-                                        [
-                                          `Overlay Text: ${activeBlueprint.overlay_text}`,
-                                          `Concept: ${activeBlueprint.concept_name}`,
-                                          `Subject: ${activeBlueprint.focal_subject}`,
-                                          `Contrast: ${activeBlueprint.contrast_scheme}`,
-                                        ].join("\n"),
-                                      )
-                                    }
-                                    className="h-7 px-2.5 rounded-lg bg-[#0A0A0A] border border-[#C99A2E]/40 hover:border-[#C99A2E] text-[11px] font-bold text-[#F3EFE6] inline-flex items-center gap-1 cursor-pointer"
-                                  >
-                                    {copiedKey === `${ep.id}-bp` ? (
-                                      <>
-                                        <Check className="w-3 h-3 text-emerald-400" />
-                                        <span>نُسخ ✓</span>
-                                      </>
-                                    ) : (
-                                      <>
-                                        <Copy className="w-3 h-3 text-[#C99A2E]" />
-                                        <span>نسخ فكرة الغلاف</span>
-                                      </>
-                                    )}
-                                  </button>
+                            <div className="space-y-2">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex items-center gap-2">
+                                  <span className="text-xs font-medium text-[#F4F4F5]">
+                                    فكرة الغلاف
+                                  </span>
+                                  {blueprints.length > 1 ? (
+                                    <div className="flex items-center gap-1">
+                                      {blueprints.map((_, idx) => (
+                                        <button
+                                          key={`${ep.id}-bp-pill-${idx}`}
+                                          type="button"
+                                          onClick={() =>
+                                            setSelectedBpByEp((prev) => ({
+                                              ...prev,
+                                              [ep.id]: idx,
+                                            }))
+                                          }
+                                          className={`h-5 px-1.5 rounded text-[10px] font-mono font-medium cursor-pointer transition-colors ${
+                                            selectedBpIdx === idx
+                                              ? "bg-[#F4F4F5] text-[#09090B]"
+                                              : "bg-white/[0.04] text-[#8A8A93] hover:text-[#F4F4F5]"
+                                          }`}
+                                        >
+                                          #{idx + 1}
+                                        </button>
+                                      ))}
+                                    </div>
+                                  ) : null}
                                 </div>
 
-                                <div dir="ltr" className="text-left space-y-1">
-                                  <div className="flex flex-wrap items-center gap-2">
-                                    <span className="px-2 py-0.5 rounded bg-[#B91C1C]/30 border border-[#B91C1C]/60 text-[11px] font-extrabold text-white">
-                                      {activeBlueprint.overlay_text}
-                                    </span>
-                                    <span className="text-xs font-bold text-[#F3EFE6]">
-                                      {activeBlueprint.concept_name}
-                                    </span>
-                                  </div>
-                                  <p className="text-[11px] text-[#A3A3A3] leading-snug">
-                                    {activeBlueprint.focal_subject} •{" "}
-                                    {activeBlueprint.contrast_scheme}
-                                  </p>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void handleCopy(
+                                      `${ep.id}-bp`,
+                                      [
+                                        `Overlay Text: ${activeBlueprint.overlay_text}`,
+                                        `Concept: ${activeBlueprint.concept_name}`,
+                                        `Subject: ${activeBlueprint.focal_subject}`,
+                                        `Contrast: ${activeBlueprint.contrast_scheme}`,
+                                      ].join("\n"),
+                                    )
+                                  }
+                                  className="h-7 px-2.5 rounded-md bg-white/[0.04] border border-white/[0.06] hover:bg-white/[0.08] text-[11px] font-medium text-[#F4F4F5] inline-flex items-center gap-1 cursor-pointer transition-colors"
+                                >
+                                  {copiedKey === `${ep.id}-bp` ? (
+                                    <>
+                                      <Check className="w-3 h-3 text-emerald-400" />
+                                      <span>نُسخ</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Copy className="w-3 h-3 text-[#8A8A93]" />
+                                      <span>نسخ</span>
+                                    </>
+                                  )}
+                                </button>
+                              </div>
+
+                              <div dir="ltr" className="text-left space-y-1">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="px-2 py-0.5 rounded bg-white/[0.08] border border-white/[0.1] text-[11px] font-semibold text-[#F4F4F5]">
+                                    {activeBlueprint.overlay_text}
+                                  </span>
+                                  <span className="text-xs font-medium text-[#F4F4F5]">
+                                    {activeBlueprint.concept_name}
+                                  </span>
                                 </div>
+                                <p className="text-xs text-[#8A8A93] leading-relaxed">
+                                  {activeBlueprint.focal_subject} •{" "}
+                                  {activeBlueprint.contrast_scheme}
+                                </p>
                               </div>
                             </div>
                           ) : null}
@@ -898,41 +882,41 @@ export const TrackBEpisodeList: React.FC<TrackBEpisodeListProps> = ({
                       </div>
                     ) : null}
 
-                    {/* 5. Strictly Collapsed by Default: Advanced Technical Details */}
-                    <details className="rounded-xl bg-[#0A0A0A] border border-white/10 px-3.5 py-2.5 text-xs group">
-                      <summary className="cursor-pointer select-none font-bold text-[#A3A3A3] hover:text-[#F3EFE6] list-none flex items-center justify-between">
-                        <span>تفاصيل تقنية متقدمة (Advanced)</span>
-                        <span className="text-[11px] text-[#C99A2E] group-open:hidden">
+                    {/* Strictly Collapsed by Default: Advanced Technical Details */}
+                    <details className="pt-4 border-t border-white/[0.06] text-xs group">
+                      <summary className="cursor-pointer select-none font-medium text-[#8A8A93] hover:text-[#F4F4F5] list-none flex items-center justify-between transition-colors">
+                        <span>تفاصيل تقنية متقدمة</span>
+                        <span className="text-[11px] text-[#8A8A93] group-open:hidden">
                           عرض
                         </span>
-                        <span className="text-[11px] text-[#C99A2E] hidden group-open:inline">
+                        <span className="text-[11px] text-[#8A8A93] hidden group-open:inline">
                           إخفاء
                         </span>
                       </summary>
 
-                      <div className="mt-3 pt-3 border-t border-white/10 space-y-4">
+                      <div className="mt-4 space-y-3">
                         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                          <div className="p-2.5 rounded-lg bg-[#141311] border border-white/10">
-                            <span className="block text-[10px] text-[#A3A3A3]">episode_slug</span>
-                            <span dir="ltr" className="font-mono text-xs text-[#F3EFE6] break-all">
+                          <div className="p-2.5 rounded-lg bg-[#09090B]/70 border border-white/[0.05]">
+                            <span className="block text-[10px] text-[#8A8A93]">episode_slug</span>
+                            <span dir="ltr" className="font-mono text-xs text-[#F4F4F5] break-all">
                               {ep.slug}
                             </span>
                           </div>
-                          <div className="p-2.5 rounded-lg bg-[#141311] border border-white/10">
-                            <span className="block text-[10px] text-[#A3A3A3]">Voice Engine</span>
-                            <span dir="ltr" className="font-mono text-xs text-[#F3EFE6]">
+                          <div className="p-2.5 rounded-lg bg-[#09090B]/70 border border-white/[0.05]">
+                            <span className="block text-[10px] text-[#8A8A93]">Voice Engine</span>
+                            <span dir="ltr" className="font-mono text-xs text-[#F4F4F5]">
                               {formatVoiceLabelAr(ep.voice_engine)}
                             </span>
                           </div>
-                          <div className="p-2.5 rounded-lg bg-[#141311] border border-white/10">
-                            <span className="block text-[10px] text-[#A3A3A3]">Whisper Model</span>
-                            <span dir="ltr" className="font-mono text-xs text-[#F3EFE6]">
+                          <div className="p-2.5 rounded-lg bg-[#09090B]/70 border border-white/[0.05]">
+                            <span className="block text-[10px] text-[#8A8A93]">Whisper Model</span>
+                            <span dir="ltr" className="font-mono text-xs text-[#F4F4F5]">
                               {ep.whisper_model}
                             </span>
                           </div>
-                          <div className="p-2.5 rounded-lg bg-[#141311] border border-white/10">
-                            <span className="block text-[10px] text-[#A3A3A3]">Frames / Chapters</span>
-                            <span dir="ltr" className="font-mono text-xs text-[#F3EFE6]">
+                          <div className="p-2.5 rounded-lg bg-[#09090B]/70 border border-white/[0.05]">
+                            <span className="block text-[10px] text-[#8A8A93]">Frames / Chapters</span>
+                            <span dir="ltr" className="font-mono text-xs text-[#F4F4F5]">
                               {ep.total_frames ? ep.total_frames.toLocaleString("en-US") : "—"} /{" "}
                               {ep.chapter_count ?? "—"}
                             </span>
@@ -941,40 +925,39 @@ export const TrackBEpisodeList: React.FC<TrackBEpisodeListProps> = ({
 
                         {ep.master_manifest ? (
                           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                            <div className="p-2.5 rounded-lg bg-[#141311] border border-white/10">
-                              <span className="block text-[10px] text-[#A3A3A3]">Integrated LUFS</span>
-                              <span dir="ltr" className="font-mono text-xs font-bold text-[#F3EFE6]">
+                            <div className="p-2.5 rounded-lg bg-[#09090B]/70 border border-white/[0.05]">
+                              <span className="block text-[10px] text-[#8A8A93]">Integrated LUFS</span>
+                              <span dir="ltr" className="font-mono text-xs font-medium text-[#F4F4F5]">
                                 {typeof ep.master_manifest.integrated_lufs === "number"
                                   ? `${ep.master_manifest.integrated_lufs.toFixed(2)} LUFS`
                                   : "—"}
                               </span>
                             </div>
-                            <div className="p-2.5 rounded-lg bg-[#141311] border border-white/10">
-                              <span className="block text-[10px] text-[#A3A3A3]">True Peak</span>
-                              <span dir="ltr" className="font-mono text-xs font-bold text-[#F3EFE6]">
+                            <div className="p-2.5 rounded-lg bg-[#09090B]/70 border border-white/[0.05]">
+                              <span className="block text-[10px] text-[#8A8A93]">True Peak</span>
+                              <span dir="ltr" className="font-mono text-xs font-medium text-[#F4F4F5]">
                                 {typeof ep.master_manifest.true_peak_dbtp === "number"
                                   ? `${ep.master_manifest.true_peak_dbtp.toFixed(2)} dBTP`
                                   : "—"}
                               </span>
                             </div>
-                            <div className="p-2.5 rounded-lg bg-[#141311] border border-white/10">
-                              <span className="block text-[10px] text-[#A3A3A3]">A/V Delta</span>
-                              <span dir="ltr" className="font-mono text-xs font-bold text-[#F3EFE6]">
+                            <div className="p-2.5 rounded-lg bg-[#09090B]/70 border border-white/[0.05]">
+                              <span className="block text-[10px] text-[#8A8A93]">A/V Delta</span>
+                              <span dir="ltr" className="font-mono text-xs font-medium text-[#F4F4F5]">
                                 {typeof ep.master_manifest.av_delta_ms === "number"
                                   ? `${ep.master_manifest.av_delta_ms.toFixed(1)} ms`
                                   : "—"}
                               </span>
                             </div>
-                            <div className="p-2.5 rounded-lg bg-[#141311] border border-white/10">
-                              <span className="block text-[10px] text-[#A3A3A3]">File Size</span>
-                              <span dir="ltr" className="font-mono text-xs font-bold text-[#F3EFE6]">
+                            <div className="p-2.5 rounded-lg bg-[#09090B]/70 border border-white/[0.05]">
+                              <span className="block text-[10px] text-[#8A8A93]">File Size</span>
+                              <span dir="ltr" className="font-mono text-xs font-medium text-[#F4F4F5]">
                                 {formatBytes(ep.master_manifest.file_size_bytes)}
                               </span>
                             </div>
                           </div>
                         ) : null}
 
-                        {/* Secondary Artifact Links */}
                         {(assets.directReleaseUrl ||
                           assets.storyboardUrl ||
                           assets.thumbDownloadHref ||
@@ -986,9 +969,9 @@ export const TrackBEpisodeList: React.FC<TrackBEpisodeListProps> = ({
                                 href={assets.directReleaseUrl}
                                 target="_blank"
                                 rel="noopener noreferrer"
-                                className="h-8 px-3 rounded-lg bg-[#141311] border border-white/15 hover:border-[#C99A2E] text-[11px] font-bold text-[#F3EFE6] inline-flex items-center gap-1.5"
+                                className="h-8 px-3 rounded-lg bg-white/[0.04] border border-white/[0.06] hover:bg-white/[0.08] text-[11px] font-medium text-[#F4F4F5] inline-flex items-center gap-1.5 transition-colors"
                               >
-                                <ExternalLink className="w-3 h-3 text-[#C99A2E]" />
+                                <ExternalLink className="w-3 h-3 text-[#8A8A93]" />
                                 <span dir="ltr">GitHub Release</span>
                               </a>
                             ) : null}
@@ -997,9 +980,9 @@ export const TrackBEpisodeList: React.FC<TrackBEpisodeListProps> = ({
                                 href={assets.storyboardUrl}
                                 target="_blank"
                                 rel="noopener noreferrer"
-                                className="h-8 px-3 rounded-lg bg-[#141311] border border-white/15 hover:border-[#C99A2E] text-[11px] font-bold text-[#F3EFE6] inline-flex items-center gap-1.5"
+                                className="h-8 px-3 rounded-lg bg-white/[0.04] border border-white/[0.06] hover:bg-white/[0.08] text-[11px] font-medium text-[#F4F4F5] inline-flex items-center gap-1.5 transition-colors"
                               >
-                                <FileCode2 className="w-3 h-3 text-[#C99A2E]" />
+                                <FileCode2 className="w-3 h-3 text-[#8A8A93]" />
                                 <span dir="ltr">Storyboard HTML</span>
                               </a>
                             ) : null}
@@ -1009,9 +992,9 @@ export const TrackBEpisodeList: React.FC<TrackBEpisodeListProps> = ({
                                 download={`${ep.slug}-thumb.png`}
                                 target="_blank"
                                 rel="noopener noreferrer"
-                                className="h-8 px-3 rounded-lg bg-[#141311] border border-white/15 hover:border-[#C99A2E] text-[11px] font-bold text-[#F3EFE6] inline-flex items-center gap-1.5"
+                                className="h-8 px-3 rounded-lg bg-white/[0.04] border border-white/[0.06] hover:bg-white/[0.08] text-[11px] font-medium text-[#F4F4F5] inline-flex items-center gap-1.5 transition-colors"
                               >
-                                <ImageIcon className="w-3 h-3 text-[#C99A2E]" />
+                                <ImageIcon className="w-3 h-3 text-[#8A8A93]" />
                                 <span dir="ltr">thumb_0.png</span>
                               </a>
                             ) : null}
@@ -1020,9 +1003,9 @@ export const TrackBEpisodeList: React.FC<TrackBEpisodeListProps> = ({
                               <a
                                 href={assets.dryRunDownloadHref}
                                 download={`${ep.slug}-dry-run.mp4`}
-                                className="h-8 px-3 rounded-lg bg-[#141311] border border-white/15 hover:border-[#C99A2E] text-[11px] font-bold text-[#F3EFE6] inline-flex items-center gap-1.5"
+                                className="h-8 px-3 rounded-lg bg-white/[0.04] border border-white/[0.06] hover:bg-white/[0.08] text-[11px] font-medium text-[#F4F4F5] inline-flex items-center gap-1.5 transition-colors"
                               >
-                                <Film className="w-3 h-3 text-[#C99A2E]" />
+                                <Film className="w-3 h-3 text-[#8A8A93]" />
                                 <span dir="ltr">Dry-Run MP4</span>
                               </a>
                             ) : null}
@@ -1032,24 +1015,23 @@ export const TrackBEpisodeList: React.FC<TrackBEpisodeListProps> = ({
                                 href={audio.url}
                                 target="_blank"
                                 rel="noopener noreferrer"
-                                className="h-8 px-3 rounded-lg bg-[#141311] border border-[#C99A2E]/35 hover:border-[#C99A2E] text-[11px] font-bold text-[#F3EFE6] inline-flex items-center gap-1.5"
+                                className="h-8 px-3 rounded-lg bg-white/[0.04] border border-white/[0.06] hover:bg-white/[0.08] text-[11px] font-medium text-[#F4F4F5] inline-flex items-center gap-1.5 transition-colors"
                               >
-                                <AudioLines className="w-3 h-3 text-[#C99A2E]" />
+                                <AudioLines className="w-3 h-3 text-[#8A8A93]" />
                                 <span dir="ltr">{audio.label}</span>
                               </a>
                             ))}
                           </div>
                         ) : null}
 
-                        {/* Raw Master Manifest JSON */}
                         {ep.master_manifest ? (
-                          <details className="rounded-lg bg-[#141311] border border-white/10 p-2.5">
-                            <summary className="cursor-pointer text-[11px] font-mono text-[#A3A3A3]">
+                          <details className="rounded-lg bg-[#09090B]/70 border border-white/[0.05] p-2.5">
+                            <summary className="cursor-pointer text-[11px] font-mono text-[#8A8A93]">
                               master_manifest.json
                             </summary>
                             <pre
                               dir="ltr"
-                              className="mt-2 text-[11px] font-mono text-[#F3EFE6]/80 text-left whitespace-pre-wrap break-all max-h-48 overflow-y-auto"
+                              className="mt-2 text-[11px] font-mono text-[#F4F4F5]/80 text-left whitespace-pre-wrap break-all max-h-48 overflow-y-auto"
                             >
                               {JSON.stringify(ep.master_manifest, null, 2)}
                             </pre>

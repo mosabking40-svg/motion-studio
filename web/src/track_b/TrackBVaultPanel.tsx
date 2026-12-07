@@ -65,20 +65,17 @@ export const TrackBPassphrasePanel: React.FC<TrackBPassphrasePanelProps> = ({
 
   if (unlocked) {
     return (
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-emerald-950/35 border border-emerald-500/40 px-4 py-3">
-        <div className="flex items-center gap-2.5 text-sm text-emerald-200">
-          <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
-          <span className="font-bold">تم حفظ الدخول على هذا الجهاز</span>
-          <span className="hidden sm:inline text-xs text-emerald-300/80">
-            (لن تحتاج لإعادة إدخال الرمز عند تحديث الصفحة)
-          </span>
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-emerald-500/[0.06] border border-emerald-500/20 px-4 py-3">
+        <div className="flex items-center gap-2.5 text-xs text-emerald-300/90">
+          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400/80 shrink-0" />
+          <span className="font-medium">تم حفظ الدخول على هذا الجهاز</span>
         </div>
         <button
           type="button"
           onClick={onLockSession}
-          className="h-9 px-3.5 rounded-xl bg-[#0A0A0A] border border-emerald-500/40 hover:border-[#C99A2E] text-xs font-bold text-[#F3EFE6] flex items-center gap-1.5 cursor-pointer transition"
+          className="h-8 px-3 rounded-lg bg-[#09090B] border border-white/[0.08] hover:border-white/20 text-xs font-medium text-[#F4F4F5] inline-flex items-center gap-1.5 cursor-pointer transition-colors"
         >
-          <Lock className="w-3.5 h-3.5 text-[#C99A2E]" />
+          <Lock className="w-3.5 h-3.5 text-[#8A8A93]" />
           <span>قفل الجلسة</span>
         </button>
       </div>
@@ -87,41 +84,37 @@ export const TrackBPassphrasePanel: React.FC<TrackBPassphrasePanelProps> = ({
 
   return (
     <div
-      className={`rounded-2xl bg-[#141311] border ${
+      className={`rounded-xl bg-[#111114] border ${
         authError?.isLockout || authError?.isConfigError
-          ? "border-[#B91C1C]"
-          : "border-[#C99A2E]/40"
-      } ${compact ? "p-4" : "p-5 sm:p-6"} space-y-3`}
+          ? "border-red-500/30"
+          : "border-white/[0.06]"
+      } ${compact ? "p-4" : "p-5"} space-y-3`}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <KeyRound className="w-4 h-4 text-[#C99A2E]" />
-          <h3 className="text-sm font-bold text-[#F3EFE6]">
-            فتح جلسة Track-B برمز الحماية الإداري
+          <KeyRound className="w-4 h-4 text-[#8A8A93]" />
+          <h3 className="text-sm font-semibold text-[#F4F4F5]">
+            فتح الجلسة برمز الحماية
           </h3>
         </div>
-        <span className="text-[11px] text-[#A3A3A3]">
-          يُحفظ على هذا الجهاز تلقائياً بعد التحقق
+        <span className="text-[11px] text-[#8A8A93]">
+          يُحفظ تلقائياً على هذا الجهاز
         </span>
       </div>
 
       {!adminPinReady ? (
-        <div className="p-3 rounded-xl bg-[#B91C1C]/20 border border-[#B91C1C]/70 text-xs text-red-200 flex items-start gap-2">
-          <ShieldAlert className="w-4 h-4 text-red-300 shrink-0 mt-0.5" />
+        <div className="p-3 rounded-lg bg-red-500/[0.08] border border-red-500/20 text-xs text-red-200/90 flex items-start gap-2 leading-relaxed">
+          <ShieldAlert className="w-4 h-4 text-red-300/90 shrink-0 mt-0.5" />
           <div>
-            <p className="font-bold">TRACK_B_ADMIN_PIN غير مهيأ على Cloudflare Pages</p>
-            <p className="text-red-200/85 mt-0.5">
-              يجب ضبط متغير البيئة{" "}
-              <code dir="ltr" className="text-[#C99A2E]">
-                TRACK_B_ADMIN_PIN
-              </code>{" "}
-              بطول {TRACK_B_MIN_PASSPHRASE_LENGTH} حرفاً على الأقل لتفعيل التشغيل والإعدادات.
+            <p className="font-medium">رمز الحماية الإداري غير مهيأ على الخادم</p>
+            <p className="text-red-200/75 mt-0.5">
+              يجب ضبط متغير البيئة المطلوب بطول {TRACK_B_MIN_PASSPHRASE_LENGTH} حرفاً على الأقل لتفعيل التشغيل والإعدادات.
             </p>
           </div>
         </div>
       ) : null}
 
-      <form onSubmit={(e) => void handleSubmit(e)} className="flex flex-col sm:flex-row gap-2.5">
+      <form onSubmit={(e) => void handleSubmit(e)} className="flex flex-col sm:flex-row gap-2">
         <div className="relative flex-1">
           <input
             type={showPin ? "text" : "password"}
@@ -131,14 +124,14 @@ export const TrackBPassphrasePanel: React.FC<TrackBPassphrasePanelProps> = ({
             value={pinDraft}
             onChange={(e) => setPinDraft(e.target.value)}
             disabled={unlockBusy || lockoutRemainingSec > 0}
-            placeholder="Enter TRACK_B_ADMIN_PIN (16+ chars)"
-            className="w-full h-11 pl-10 pr-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 focus:border-[#C99A2E] text-sm text-[#F3EFE6] font-mono outline-none disabled:opacity-50"
+            placeholder="أدخل رمز الحماية..."
+            className="w-full h-10 pl-10 pr-3.5 rounded-lg bg-[#09090B] border border-white/[0.08] focus:border-white/25 text-sm text-[#F4F4F5] placeholder:text-[#8A8A93]/50 font-mono outline-none disabled:opacity-50 transition-colors"
           />
           <button
             type="button"
             onClick={() => setShowPin((v) => !v)}
             aria-label={showPin ? "إخفاء الرمز" : "إظهار الرمز"}
-            className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[#A3A3A3] hover:text-[#F3EFE6] cursor-pointer"
+            className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[#8A8A93] hover:text-[#F4F4F5] cursor-pointer transition-colors"
           >
             {showPin ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
           </button>
@@ -151,16 +144,16 @@ export const TrackBPassphrasePanel: React.FC<TrackBPassphrasePanelProps> = ({
             lockoutRemainingSec > 0 ||
             pinDraft.trim().length < TRACK_B_MIN_PASSPHRASE_LENGTH
           }
-          className="h-11 px-5 rounded-xl bg-[#C99A2E] hover:bg-[#d8a735] disabled:opacity-50 text-[#0A0A0A] text-sm font-extrabold flex items-center justify-center gap-2 shrink-0 cursor-pointer transition"
+          className="h-10 px-4 rounded-lg bg-[#F4F4F5] hover:bg-white disabled:opacity-40 text-[#09090B] text-xs font-semibold flex items-center justify-center gap-1.5 shrink-0 cursor-pointer transition-colors"
         >
           {unlockBusy ? (
             <>
-              <Loader2 className="w-4 h-4 animate-spin" />
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
               <span>جاري التحقق...</span>
             </>
           ) : (
             <>
-              <Unlock className="w-4 h-4" />
+              <Unlock className="w-3.5 h-3.5" />
               <span>فتح الجلسة</span>
             </>
           )}
@@ -168,31 +161,31 @@ export const TrackBPassphrasePanel: React.FC<TrackBPassphrasePanelProps> = ({
       </form>
 
       {pinDraft.length > 0 && pinDraft.trim().length < TRACK_B_MIN_PASSPHRASE_LENGTH ? (
-        <p className="text-xs text-[#A3A3A3]">
+        <p className="text-[11px] text-[#8A8A93]">
           الحد الأدنى للرمز هو {TRACK_B_MIN_PASSPHRASE_LENGTH} حرفاً (الحالي:{" "}
           {pinDraft.trim().length}).
         </p>
       ) : null}
 
       {lockoutRemainingSec > 0 ? (
-        <div className="p-3 rounded-xl bg-[#B91C1C]/25 border border-[#B91C1C] text-xs text-red-100 flex items-start gap-2">
-          <AlertTriangle className="w-4 h-4 text-red-300 shrink-0 mt-0.5" />
+        <div className="p-3 rounded-lg bg-red-500/[0.08] border border-red-500/20 text-xs text-red-200/90 flex items-start gap-2">
+          <AlertTriangle className="w-4 h-4 text-red-300/90 shrink-0 mt-0.5" />
           <div>
-            <p className="font-bold">تم قفل الجلسة مؤقتاً (HTTP 429)</p>
-            <p className="mt-0.5">
+            <p className="font-medium">تم قفل الجلسة مؤقتاً</p>
+            <p className="mt-0.5 text-red-200/80">
               المتبقي لإعادة المحاولة:{" "}
-              <span className="font-bold text-[#C99A2E]">
+              <span className="font-semibold text-[#F4F4F5]">
                 {formatLockoutDurationAr(lockoutRemainingSec)}
               </span>
             </p>
           </div>
         </div>
       ) : authError ? (
-        <div className="p-3 rounded-xl bg-[#B91C1C]/20 border border-[#B91C1C]/75 text-xs text-red-100 flex items-start gap-2">
-          <AlertTriangle className="w-4 h-4 text-red-300 shrink-0 mt-0.5" />
+        <div className="p-3 rounded-lg bg-red-500/[0.08] border border-red-500/20 text-xs text-red-200/90 flex items-start gap-2">
+          <AlertTriangle className="w-4 h-4 text-red-300/90 shrink-0 mt-0.5" />
           <div>
-            <p className="font-bold">{authError.title}</p>
-            <p className="mt-0.5 text-red-100/90">{authError.detail}</p>
+            <p className="font-medium">{authError.title}</p>
+            <p className="mt-0.5 text-red-200/80">{authError.detail}</p>
           </div>
         </div>
       ) : null}
@@ -212,6 +205,7 @@ interface TrackBVaultPanelProps {
   onLockSession: () => void;
   onAuthError: (err: unknown) => void;
   onVaultChanged: () => void;
+  onRequestUnlock?: () => void;
 }
 
 export const TrackBVaultPanel: React.FC<TrackBVaultPanelProps> = ({
@@ -226,6 +220,7 @@ export const TrackBVaultPanel: React.FC<TrackBVaultPanelProps> = ({
   onLockSession,
   onAuthError,
   onVaultChanged,
+  onRequestUnlock,
 }) => {
   const [keys, setKeys] = useState<TrackBVaultKey[]>([]);
   const [loading, setLoading] = useState(false);
@@ -309,7 +304,7 @@ export const TrackBVaultPanel: React.FC<TrackBVaultPanelProps> = ({
           (a, b) => a.priority - b.priority || a.key_name.localeCompare(b.key_name),
         );
       });
-      setNotice(`تم حفظ المفتاح «${saved.key_name}» وتشفير عرضه (${saved.masked_preview}) ✓`);
+      setNotice(`تم حفظ المفتاح «${saved.key_name}» (${saved.masked_preview})`);
       onVaultChanged();
     } catch (err) {
       const summary = formatTrackBErrorAr(err, "تعذر حفظ المفتاح البديل.");
@@ -333,8 +328,8 @@ export const TrackBVaultPanel: React.FC<TrackBVaultPanelProps> = ({
       setKeys((prev) => prev.map((k) => (k.id === updated.id ? updated : k)));
       setNotice(
         updated.is_active
-          ? `تم تفعيل المفتاح «${updated.key_name}» ✓`
-          : `تم إيقاف المفتاح «${updated.key_name}» مؤقتاً ✓`,
+          ? `تم تفعيل المفتاح «${updated.key_name}»`
+          : `تم إيقاف المفتاح «${updated.key_name}» مؤقتاً`,
       );
       onVaultChanged();
     } catch (err) {
@@ -358,7 +353,7 @@ export const TrackBVaultPanel: React.FC<TrackBVaultPanelProps> = ({
       await deleteTrackBVaultKey(passphrase, id);
       setKeys((prev) => prev.filter((k) => k.id !== id));
       setConfirmDeleteId(null);
-      setNotice("تم حذف المفتاح من الخزنة نهائياً ✓");
+      setNotice("تم حذف المفتاح من الخزنة نهائياً");
       onVaultChanged();
     } catch (err) {
       const summary = formatTrackBErrorAr(err, "تعذر حذف المفتاح.");
@@ -373,33 +368,52 @@ export const TrackBVaultPanel: React.FC<TrackBVaultPanelProps> = ({
   };
 
   if (!unlocked) {
+    if (onRequestUnlock) {
+      return (
+        <div className="rounded-xl bg-[#09090B]/70 border border-white/[0.06] p-6 text-center space-y-4">
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-center gap-2">
+              <KeyRound className="w-4 h-4 text-[#8A8A93]" />
+              <h3 className="text-sm font-semibold text-[#F4F4F5]">خزنة المفاتيح الاحتياطية</h3>
+            </div>
+            <p className="text-xs text-[#8A8A93] leading-relaxed">
+              {vaultConfigured
+                ? "توجد مفاتيح احتياطية مفعّلة. افتح الجلسة برمز الحماية لإدارتها."
+                : "افتح الجلسة برمز الحماية لإضافة أو إدارة المفاتيح الاحتياطية."}
+            </p>
+          </div>
+
+          <button
+            type="button"
+            onClick={onRequestUnlock}
+            className="h-9 px-4 rounded-lg bg-[#F4F4F5] hover:bg-white text-[#09090B] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+          >
+            <Unlock className="w-3.5 h-3.5" />
+            <span>فتح الجلسة</span>
+          </button>
+        </div>
+      );
+    }
+
     return (
       <div className="space-y-4">
-        <div className="rounded-2xl bg-[#141311] border border-white/10 p-5 space-y-2">
+        <div className="rounded-xl bg-[#111114] border border-white/[0.06] p-5 space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="font-display text-xl font-bold text-[#F3EFE6]">
-              خزنة المفاتيح البديلة (Gemini #2 / Groq)
+            <h2 className="text-base font-semibold tracking-tight text-[#F4F4F5]">
+              خزنة المفاتيح الاحتياطية
             </h2>
             <span
-              className={`px-2.5 py-1 rounded-full text-xs font-bold border ${
+              className={`px-2.5 py-0.5 rounded-full text-[11px] font-medium border ${
                 vaultConfigured
-                  ? "bg-emerald-950/60 border-emerald-500/40 text-emerald-300"
-                  : "bg-[#0A0A0A] border-white/15 text-[#A3A3A3]"
+                  ? "bg-emerald-500/[0.08] border-emerald-500/20 text-emerald-300/90"
+                  : "bg-white/[0.04] border-white/[0.06] text-[#8A8A93]"
               }`}
             >
-              {vaultConfigured ? "توجد مفاتيح نشطة في الخزنة" : "لا توجد مفاتيح نشطة حالياً"}
+              {vaultConfigured ? "توجد مفاتيح نشطة" : "لا توجد مفاتيح نشطة"}
             </span>
           </div>
-          <p className="text-xs text-[#A3A3A3] leading-relaxed">
-            أدخل رمز الحماية الإداري لفتح الخزنة وإضافة مفاتيح{" "}
-            <code dir="ltr" className="text-[#C99A2E]">
-              Gemini #2
-            </code>{" "}
-            أو{" "}
-            <code dir="ltr" className="text-[#C99A2E]">
-              Groq
-            </code>{" "}
-            البديلة. لا يُعاد إرسال القيمة السرية للمتصفح بعد الحفظ أبداً — يظهر معاينة مقنّعة فقط.
+          <p className="text-xs text-[#8A8A93] leading-relaxed">
+            أدخل رمز الحماية لإدارة مفاتيح التحويل التلقائي الاحتياطية. لا يُعاد إرسال القيمة السرية للمتصفح بعد الحفظ.
           </p>
         </div>
 
@@ -417,28 +431,17 @@ export const TrackBVaultPanel: React.FC<TrackBVaultPanelProps> = ({
   }
 
   return (
-    <div className="space-y-5">
-      <TrackBPassphrasePanel
-        unlocked={unlocked}
-        adminPinReady={adminPinReady}
-        unlockBusy={unlockBusy}
-        authError={authError}
-        lockoutRemainingSec={lockoutRemainingSec}
-        onUnlock={onUnlock}
-        onLockSession={onLockSession}
-        compact
-      />
-
+    <div className="space-y-6">
       {notice ? (
-        <div className="p-3 rounded-xl bg-emerald-950/60 border border-emerald-500/40 text-xs text-emerald-100 flex items-center justify-between gap-2">
+        <div className="p-3 rounded-lg bg-emerald-500/[0.08] border border-emerald-500/20 text-xs text-emerald-200/90 flex items-center justify-between gap-2">
           <span className="flex items-center gap-2">
-            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+            <CheckCircle2 className="w-4 h-4 text-emerald-400/90 shrink-0" />
             <span>{notice}</span>
           </span>
           <button
             type="button"
             onClick={() => setNotice(null)}
-            className="text-[#C99A2E] font-bold cursor-pointer"
+            className="text-[#8A8A93] hover:text-[#F4F4F5] font-medium cursor-pointer transition-colors"
           >
             إخفاء
           </button>
@@ -446,12 +449,12 @@ export const TrackBVaultPanel: React.FC<TrackBVaultPanelProps> = ({
       ) : null}
 
       {errorMsg ? (
-        <div className="p-3 rounded-xl bg-[#B91C1C]/20 border border-[#B91C1C] text-xs text-red-100 flex items-center justify-between gap-2">
+        <div className="p-3 rounded-lg bg-red-500/[0.08] border border-red-500/20 text-xs text-red-200/90 flex items-center justify-between gap-2">
           <span>{errorMsg}</span>
           <button
             type="button"
             onClick={() => setErrorMsg(null)}
-            className="text-[#C99A2E] font-bold cursor-pointer"
+            className="text-[#8A8A93] hover:text-[#F4F4F5] font-medium cursor-pointer transition-colors"
           >
             إخفاء
           </button>
@@ -459,50 +462,47 @@ export const TrackBVaultPanel: React.FC<TrackBVaultPanelProps> = ({
       ) : null}
 
       {/* Add / Update Backup Key Form */}
-      <form
-        onSubmit={(e) => void handleSaveKey(e)}
-        className="rounded-2xl bg-[#141311] border border-[#C99A2E]/35 p-5 space-y-4"
-      >
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-3">
-          <div>
-            <h3 className="font-display text-lg font-bold text-[#F3EFE6] flex items-center gap-2">
-              <PlusCircle className="w-4 h-4 text-[#C99A2E]" />
-              <span>إضافة أو تحديث مفتاح بديل في الخزنة</span>
+      <form onSubmit={(e) => void handleSaveKey(e)} className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-white/[0.06]">
+          <div className="space-y-0.5">
+            <h3 className="text-sm font-semibold text-[#F4F4F5] flex items-center gap-2">
+              <PlusCircle className="w-4 h-4 text-[#8A8A93]" />
+              <span>إضافة أو تحديث مفتاح احتياطي</span>
             </h3>
-            <p className="text-xs text-[#A3A3A3] mt-0.5">
-              إذا تطابق <code dir="ltr">key_name</code> مع مفتاح سابق يتم تحديثه تلقائياً.
+            <p className="text-[11px] text-[#8A8A93]">
+              عند تطابق الاسم مع مفتاح سابق يتم تحديثه تلقائياً.
             </p>
           </div>
 
-          <div className="flex flex-wrap gap-2">
+          <div className="flex items-center gap-1 bg-[#09090B] p-1 rounded-lg border border-white/[0.06]">
             <button
               type="button"
               onClick={() => applyPreset("gemini", "gemini_backup_2", 20)}
-              className={`h-8 px-3 rounded-lg border text-xs font-bold cursor-pointer transition ${
+              className={`h-7 px-2.5 rounded-md text-[11px] font-medium cursor-pointer transition-colors ${
                 provider === "gemini" && keyName === "gemini_backup_2"
-                  ? "bg-[#C99A2E]/20 border-[#C99A2E] text-[#C99A2E]"
-                  : "bg-[#0A0A0A] border-white/15 text-[#F3EFE6]/80 hover:border-[#C99A2E]/50"
+                  ? "bg-[#18181B] text-[#F4F4F5]"
+                  : "text-[#8A8A93] hover:text-[#F4F4F5]"
               }`}
             >
-              قالب Gemini #2
+              Gemini
             </button>
             <button
               type="button"
               onClick={() => applyPreset("groq", "groq_primary", 30)}
-              className={`h-8 px-3 rounded-lg border text-xs font-bold cursor-pointer transition ${
+              className={`h-7 px-2.5 rounded-md text-[11px] font-medium cursor-pointer transition-colors ${
                 provider === "groq"
-                  ? "bg-[#C99A2E]/20 border-[#C99A2E] text-[#C99A2E]"
-                  : "bg-[#0A0A0A] border-white/15 text-[#F3EFE6]/80 hover:border-[#C99A2E]/50"
+                  ? "bg-[#18181B] text-[#F4F4F5]"
+                  : "text-[#8A8A93] hover:text-[#F4F4F5]"
               }`}
             >
-              قالب Groq
+              Groq
             </button>
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div className="space-y-1.5">
-            <label className="block text-xs font-bold text-[#F3EFE6]">المزوّد (Provider)</label>
+            <label className="block text-xs font-medium text-[#F4F4F5]">المزوّد</label>
             <select
               dir="ltr"
               value={provider}
@@ -516,38 +516,36 @@ export const TrackBVaultPanel: React.FC<TrackBVaultPanelProps> = ({
                   setKeyName("gemini_backup_2");
                 }
               }}
-              className="w-full h-11 px-3 rounded-xl bg-[#0A0A0A] border border-white/15 focus:border-[#C99A2E] text-sm text-[#F3EFE6] outline-none"
+              className="w-full h-10 px-3 rounded-lg bg-[#09090B] border border-white/[0.06] focus:border-white/20 text-xs text-[#F4F4F5] outline-none transition-colors"
             >
-              <option value="gemini">gemini (Gemini #2 / Failover)</option>
-              <option value="groq">groq (Llama / Mixtral Failover)</option>
+              <option value="gemini">Gemini</option>
+              <option value="groq">Groq</option>
             </select>
           </div>
 
           <div className="space-y-1.5">
-            <label className="block text-xs font-bold text-[#F3EFE6]">
-              اسم المفتاح (<span dir="ltr">key_name</span>)
-            </label>
+            <label className="block text-xs font-medium text-[#F4F4F5]">اسم المفتاح</label>
             <input
               type="text"
               dir="ltr"
               value={keyName}
               onChange={(e) => setKeyName(e.target.value.toLowerCase())}
               placeholder="gemini_backup_2"
-              className={`w-full h-11 px-3 rounded-xl bg-[#0A0A0A] border text-sm font-mono text-[#F3EFE6] outline-none ${
+              className={`w-full h-10 px-3 rounded-lg bg-[#09090B] border text-xs font-mono text-[#F4F4F5] outline-none transition-colors ${
                 keyName && !keyNameValid
-                  ? "border-[#B91C1C]"
-                  : "border-white/15 focus:border-[#C99A2E]"
+                  ? "border-red-500/40"
+                  : "border-white/[0.06] focus:border-white/20"
               }`}
             />
             {!keyNameValid ? (
-              <p className="text-[11px] text-red-300">
-                أحرف إنجليزية صغيرة وأرقام و <code dir="ltr">_ -</code> (3–40 حرفاً).
+              <p className="text-[11px] text-red-300/90">
+                أحرف إنجليزية صغيرة وأرقام وشرطة (3–40 حرفاً).
               </p>
             ) : null}
           </div>
 
           <div className="space-y-1.5">
-            <label className="block text-xs font-bold text-[#F3EFE6]">الأولوية (1–100)</label>
+            <label className="block text-xs font-medium text-[#F4F4F5]">الأولوية</label>
             <input
               type="number"
               dir="ltr"
@@ -555,28 +553,26 @@ export const TrackBVaultPanel: React.FC<TrackBVaultPanelProps> = ({
               max={100}
               value={priority}
               onChange={(e) => setPriority(Number(e.target.value))}
-              className="w-full h-11 px-3 rounded-xl bg-[#0A0A0A] border border-white/15 focus:border-[#C99A2E] text-sm font-mono text-[#F3EFE6] outline-none"
+              className="w-full h-10 px-3 rounded-lg bg-[#09090B] border border-white/[0.06] focus:border-white/20 text-xs font-mono text-[#F4F4F5] outline-none transition-colors"
             />
-            <p className="text-[11px] text-[#A3A3A3]">الأصغر رقماً يُستخدم أولاً عند التحويل.</p>
+            <p className="text-[11px] text-[#8A8A93]">الأصغر رقماً يُستخدم أولاً.</p>
           </div>
 
-          <div className="flex items-end pb-2">
-            <label className="flex items-center gap-2.5 text-xs font-bold text-[#F3EFE6] cursor-pointer select-none">
+          <div className="flex items-center sm:pt-5">
+            <label className="flex items-center gap-2 text-xs font-medium text-[#F4F4F5] cursor-pointer select-none">
               <input
                 type="checkbox"
                 checked={isActive}
                 onChange={(e) => setIsActive(e.target.checked)}
-                className="w-4 h-4 accent-[#C99A2E] rounded cursor-pointer"
+                className="w-4 h-4 accent-[#F4F4F5] rounded cursor-pointer"
               />
-              <span>مفعّل فوراً في التحويل التلقائي</span>
+              <span>تفعيل المفتاح مباشرة</span>
             </label>
           </div>
         </div>
 
         <div className="space-y-1.5">
-          <label className="block text-xs font-bold text-[#F3EFE6]">
-            القيمة السرية للمفتاح (<span dir="ltr">API Secret Key</span>)
-          </label>
+          <label className="block text-xs font-medium text-[#F4F4F5]">القيمة السرية للمفتاح</label>
           <div className="relative">
             <input
               type={showSecret ? "text" : "password"}
@@ -586,115 +582,114 @@ export const TrackBVaultPanel: React.FC<TrackBVaultPanelProps> = ({
               value={secretValue}
               onChange={(e) => setSecretValue(e.target.value)}
               placeholder={provider === "gemini" ? "AIzaSy..." : "gsk_..."}
-              className="w-full h-11 pl-10 pr-3.5 rounded-xl bg-[#0A0A0A] border border-white/15 focus:border-[#C99A2E] text-sm font-mono text-[#F3EFE6] outline-none"
+              className="w-full h-10 pl-10 pr-3.5 rounded-lg bg-[#09090B] border border-white/[0.06] focus:border-white/20 text-xs font-mono text-[#F4F4F5] placeholder:text-[#8A8A93]/50 outline-none transition-colors"
             />
             <button
               type="button"
               onClick={() => setShowSecret((v) => !v)}
               aria-label={showSecret ? "إخفاء المفتاح" : "إظهار المفتاح"}
-              className="absolute left-3 top-1/2 -translate-y-1/2 text-[#A3A3A3] hover:text-[#F3EFE6] cursor-pointer"
+              className="absolute left-3 top-1/2 -translate-y-1/2 text-[#8A8A93] hover:text-[#F4F4F5] cursor-pointer transition-colors"
             >
               {showSecret ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
             </button>
           </div>
           {secretValue.length > 0 && !secretValid ? (
-            <p className="text-[11px] text-red-300">
+            <p className="text-[11px] text-red-300/90">
               يجب أن يكون المفتاح سطراً واحداً بطول 10 إلى 512 حرفاً.
             </p>
           ) : null}
         </div>
 
-        <div className="flex justify-end">
-          <button
-            type="submit"
-            disabled={saving || !keyNameValid || !secretValid || !priorityValid}
-            className="h-11 px-5 rounded-xl bg-[#C99A2E] hover:bg-[#d8a735] disabled:opacity-50 text-[#0A0A0A] text-sm font-extrabold flex items-center gap-2 cursor-pointer transition"
-          >
-            {saving ? (
-              <>
-                <Loader2 className="w-4 h-4 animate-spin" />
-                <span>جاري الحفظ...</span>
-              </>
-            ) : (
-              <>
-                <ShieldCheck className="w-4 h-4" />
-                <span>حفظ في الخزنة المشفرة</span>
-              </>
-            )}
-          </button>
-        </div>
+        <button
+          type="submit"
+          disabled={saving || !keyNameValid || !secretValid || !priorityValid}
+          className="w-full h-10 rounded-lg bg-[#F4F4F5] hover:bg-white disabled:opacity-40 text-[#09090B] text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer transition-colors"
+        >
+          {saving ? (
+            <>
+              <Loader2 className="w-4 h-4 animate-spin" />
+              <span>جاري الحفظ...</span>
+            </>
+          ) : (
+            <>
+              <ShieldCheck className="w-4 h-4" />
+              <span>حفظ في الخزنة</span>
+            </>
+          )}
+        </button>
       </form>
 
       {/* Vault Key List (Masked Previews Only) */}
-      <div className="rounded-2xl bg-[#141311] border border-white/10 p-5 space-y-4">
+      <div className="pt-5 border-t border-white/[0.06] space-y-3.5">
         <div className="flex items-center justify-between gap-2">
           <div>
-            <h3 className="text-base font-bold text-[#F3EFE6]">
+            <h3 className="text-sm font-semibold text-[#F4F4F5]">
               المفاتيح المخزنة ({keys.length})
             </h3>
-            <p className="text-xs text-[#A3A3A3]">
-              تُعرض معاينات مقنّعة فقط؛ القيمة الكاملة تبقى محصورة داخل الخادم و GitHub Actions.
+            <p className="text-[11px] text-[#8A8A93]">
+              تُعرض معاينات مقنّعة فقط حفاظاً على السرية.
             </p>
           </div>
           <button
             type="button"
             disabled={loading}
             onClick={() => void loadKeys()}
-            className="h-9 px-3 rounded-xl bg-[#0A0A0A] border border-white/15 hover:border-[#C99A2E] text-xs font-bold text-[#F3EFE6] flex items-center gap-1.5 cursor-pointer"
+            title="تحديث المفاتيح"
+            aria-label="تحديث المفاتيح"
+            className="h-8 w-8 rounded-lg text-[#8A8A93] hover:text-[#F4F4F5] hover:bg-white/[0.04] flex items-center justify-center cursor-pointer transition-colors"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin text-[#C99A2E]" : ""}`} />
-            <span>تحديث</span>
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin text-[#F4F4F5]" : ""}`} />
           </button>
         </div>
 
         {loading && keys.length === 0 ? (
-          <div className="py-8 flex items-center justify-center gap-2 text-sm text-[#A3A3A3]">
-            <Loader2 className="w-4 h-4 animate-spin text-[#C99A2E]" />
-            <span>جاري تحميل مفاتيح الخزنة...</span>
+          <div className="py-8 flex items-center justify-center gap-2 text-xs text-[#8A8A93]">
+            <Loader2 className="w-4 h-4 animate-spin" />
+            <span>جاري تحميل المفاتيح...</span>
           </div>
         ) : keys.length === 0 ? (
-          <div className="py-8 text-center text-sm text-[#A3A3A3] border border-dashed border-white/10 rounded-xl">
-            لا توجد مفاتيح بديلة مضافة بعد. يمكنك إضافة مفتاح Gemini #2 أو Groq من النموذج أعلاه.
+          <div className="py-8 text-center text-xs text-[#8A8A93] border border-dashed border-white/[0.06] rounded-lg">
+            لا توجد مفاتيح احتياطية مضافة بعد.
           </div>
         ) : (
-          <div className="space-y-2.5">
+          <div className="space-y-2">
             {keys.map((item) => {
               const rowBusy = Boolean(item.id && busyKeyId === item.id);
               const confirmingDelete = Boolean(item.id && confirmDeleteId === item.id);
               return (
                 <div
                   key={item.id || item.key_name}
-                  className="rounded-xl bg-[#0A0A0A] border border-white/10 p-3.5 flex flex-wrap items-center justify-between gap-3"
+                  className="rounded-lg bg-[#09090B]/70 border border-white/[0.06] p-3.5 flex flex-wrap items-center justify-between gap-3"
                 >
                   <div className="space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <span
                         dir="ltr"
-                        className="px-2 py-0.5 rounded-md bg-[#141311] border border-[#C99A2E]/40 text-[11px] font-bold uppercase text-[#C99A2E]"
+                        className="px-2 py-0.5 rounded bg-white/[0.05] text-[10px] font-medium uppercase text-[#8A8A93]"
                       >
                         {item.provider}
                       </span>
-                      <span dir="ltr" className="font-mono text-sm font-bold text-[#F3EFE6]">
+                      <span dir="ltr" className="font-mono text-xs font-semibold text-[#F4F4F5]">
                         {item.key_name}
                       </span>
                       <span
                         dir="ltr"
-                        className="px-2 py-0.5 rounded-md bg-white/5 font-mono text-xs text-[#A3A3A3]"
+                        className="px-2 py-0.5 rounded bg-white/[0.03] font-mono text-[11px] text-[#8A8A93]"
                       >
                         {item.masked_preview}
                       </span>
                       <span
-                        className={`px-2 py-0.5 rounded-full text-[11px] font-bold border ${
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-medium border ${
                           item.is_active
-                            ? "bg-emerald-950/60 border-emerald-500/40 text-emerald-300"
-                            : "bg-zinc-900 border-white/15 text-[#A3A3A3]"
+                            ? "bg-emerald-500/[0.08] border-emerald-500/20 text-emerald-300/90"
+                            : "bg-white/[0.03] border-white/[0.06] text-[#8A8A93]"
                         }`}
                       >
                         {item.is_active ? "نشط" : "متوقف"}
                       </span>
                     </div>
-                    <p className="text-[11px] text-[#A3A3A3]">
-                      الأولوية: <span className="text-[#F3EFE6] font-mono">{item.priority}</span>
+                    <p className="text-[11px] text-[#8A8A93]">
+                      الأولوية: <span className="text-[#F4F4F5] font-mono">{item.priority}</span>
                       {item.updated_at ? (
                         <>
                           {" • "}آخر تحديث:{" "}
@@ -707,19 +702,19 @@ export const TrackBVaultPanel: React.FC<TrackBVaultPanelProps> = ({
                   </div>
 
                   {item.id ? (
-                    <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
                       <button
                         type="button"
                         disabled={rowBusy}
                         onClick={() => void handleToggleKey(item)}
-                        className="h-9 px-3 rounded-lg bg-[#141311] border border-white/15 hover:border-[#C99A2E] text-xs font-bold text-[#F3EFE6] flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                        className="h-8 px-2.5 rounded-lg bg-white/[0.04] border border-white/[0.06] hover:bg-white/[0.08] text-[11px] font-medium text-[#F4F4F5] flex items-center gap-1.5 disabled:opacity-50 cursor-pointer transition-colors"
                       >
                         {rowBusy ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          <Loader2 className="w-3 h-3 animate-spin" />
                         ) : (
                           <Power
-                            className={`w-3.5 h-3.5 ${
-                              item.is_active ? "text-emerald-400" : "text-[#A3A3A3]"
+                            className={`w-3 h-3 ${
+                              item.is_active ? "text-emerald-400/90" : "text-[#8A8A93]"
                             }`}
                           />
                         )}
@@ -732,15 +727,15 @@ export const TrackBVaultPanel: React.FC<TrackBVaultPanelProps> = ({
                             type="button"
                             disabled={rowBusy}
                             onClick={() => void handleDeleteKey(item.id!)}
-                            className="h-9 px-3 rounded-lg bg-[#B91C1C] hover:bg-red-700 text-xs font-bold text-white cursor-pointer"
+                            className="h-8 px-2.5 rounded-lg bg-red-500/90 hover:bg-red-500 text-[11px] font-semibold text-white cursor-pointer transition-colors"
                           >
-                            تأكيد الحذف
+                            تأكيد
                           </button>
                           <button
                             type="button"
                             disabled={rowBusy}
                             onClick={() => setConfirmDeleteId(null)}
-                            className="h-9 px-2.5 rounded-lg bg-[#141311] border border-white/15 text-xs text-[#A3A3A3] cursor-pointer"
+                            className="h-8 px-2 rounded-lg text-[11px] text-[#8A8A93] hover:text-[#F4F4F5] cursor-pointer transition-colors"
                           >
                             إلغاء
                           </button>
@@ -750,10 +745,10 @@ export const TrackBVaultPanel: React.FC<TrackBVaultPanelProps> = ({
                           type="button"
                           disabled={rowBusy}
                           onClick={() => setConfirmDeleteId(item.id!)}
-                          className="h-9 px-3 rounded-lg bg-[#B91C1C]/15 border border-[#B91C1C]/50 hover:bg-[#B91C1C]/30 text-xs font-bold text-red-200 flex items-center gap-1.5 cursor-pointer"
+                          aria-label="حذف المفتاح"
+                          className="h-8 w-8 rounded-lg text-[#8A8A93] hover:text-red-300 hover:bg-red-500/[0.08] flex items-center justify-center cursor-pointer transition-colors"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
-                          <span>حذف</span>
                         </button>
                       )}
                     </div>
