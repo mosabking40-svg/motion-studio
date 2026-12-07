@@ -8,17 +8,22 @@ validation with bounded schema auto-repair, and secret-scrubbed error reporting.
 
 from __future__ import annotations
 
+from collections.abc import Iterable as AbcIterable, Mapping, Sequence as AbcSequence
 import inspect
 import json
+import logging
 import re
 import time
-from typing import Any, Callable, Iterable, Sequence, TypeVar
+import types
+from typing import Annotated, Any, Callable, Iterable, Literal, Sequence, TypeVar, Union, get_args, get_origin
 import urllib.error
 import urllib.request
 
-from pydantic import BaseModel, ValidationError
+from pydantic import AliasChoices, AliasPath, BaseModel, ValidationError
 
 from track_b.vault_reader import ProviderCredential, scrub_text
+
+_LOGGER = logging.getLogger(__name__)
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -161,6 +166,257 @@ def _format_validation_errors(exc: ValidationError, max_items: int = 8) -> str:
     if literal_detail and literal_detail != summary:
         return f"{summary}\n\nLiteral Pydantic ValidationError:\n{literal_detail}" if summary else literal_detail
     return summary or literal_detail
+
+
+def _unwrap_annotated(annotation: Any) -> Any:
+    while get_origin(annotation) is Annotated:
+        args = get_args(annotation)
+        if not args:
+            break
+        annotation = args[0]
+    return annotation
+
+
+def _is_concrete_basemodel(tp: Any) -> bool:
+    return isinstance(tp, type) and issubclass(tp, BaseModel)
+
+
+def _collect_model_field_map(model_cls: type[BaseModel]) -> tuple[set[str], dict[str, Any]]:
+    allowed: set[str] = set()
+    key_to_field: dict[str, Any] = {}
+    for field_name, field_info in model_cls.model_fields.items():
+        allowed.add(field_name)
+        key_to_field[field_name] = field_info
+        if field_info.alias:
+            allowed.add(field_info.alias)
+            key_to_field[field_info.alias] = field_info
+        val_alias = field_info.validation_alias
+        if isinstance(val_alias, str):
+            allowed.add(val_alias)
+            key_to_field[val_alias] = field_info
+        elif isinstance(val_alias, AliasPath) and val_alias.path:
+            head = val_alias.path[0]
+            if isinstance(head, str):
+                allowed.add(head)
+                key_to_field[head] = field_info
+        elif isinstance(val_alias, AliasChoices):
+            for choice in val_alias.choices:
+                if isinstance(choice, str):
+                    allowed.add(choice)
+                    key_to_field[choice] = field_info
+                elif isinstance(choice, AliasPath) and choice.path:
+                    head = choice.path[0]
+                    if isinstance(head, str):
+                        allowed.add(head)
+                        key_to_field[head] = field_info
+    return allowed, key_to_field
+
+
+def _discover_before_validator_aliases(
+    payload: dict[str, Any],
+    model_cls: type[BaseModel],
+    allowed: set[str],
+    key_to_field: dict[str, Any],
+) -> tuple[set[str], dict[str, Any]]:
+    """Detect keys consumed by @model_validator(mode='before') without stripping them."""
+    extra_allowed = set(allowed)
+    extra_field_map = dict(key_to_field)
+
+    decorators = getattr(model_cls, "__pydantic_decorators__", None)
+    model_validators = getattr(decorators, "model_validators", None) or {}
+    for dec in model_validators.values():
+        if getattr(getattr(dec, "info", None), "mode", None) != "before":
+            continue
+        func = getattr(dec, "func", None)
+        if not callable(func):
+            continue
+        try:
+            if len(inspect.signature(func).parameters) != 1:
+                continue
+            candidate = func(dict(payload))
+        except Exception:
+            continue
+        if not isinstance(candidate, dict):
+            continue
+        consumed = set(payload.keys()) - set(candidate.keys())
+        if not consumed:
+            continue
+        for alias_key in consumed:
+            extra_allowed.add(alias_key)
+            for field_name, field_info in model_cls.model_fields.items():
+                if field_name in candidate and candidate.get(field_name) == payload.get(alias_key):
+                    extra_field_map[alias_key] = field_info
+                    break
+    return extra_allowed, extra_field_map
+
+
+def _pick_union_model_branch(
+    value: dict[str, Any], branches: list[type[BaseModel]]
+) -> type[BaseModel]:
+    best_model = branches[0]
+    best_score = (-1, -1, -10**6)
+    for model_branch in branches:
+        allowed, _ = _collect_model_field_map(model_branch)
+        literal_matches = 0
+        for field_name, field_info in model_branch.model_fields.items():
+            ann = _unwrap_annotated(field_info.annotation)
+            if get_origin(ann) is Literal and field_name in value:
+                if value[field_name] in get_args(ann):
+                    literal_matches += 1
+        overlap = len(set(value.keys()) & allowed)
+        unknown_count = len(set(value.keys()) - allowed)
+        score = (literal_matches, overlap, -unknown_count)
+        if score > best_score:
+            best_score = score
+            best_model = model_branch
+    return best_model
+
+
+def _annotation_contains_model(annotation: Any) -> bool:
+    ann = _unwrap_annotated(annotation)
+    if _is_concrete_basemodel(ann):
+        return True
+    origin = get_origin(ann)
+    if origin is None:
+        return False
+    return any(_annotation_contains_model(arg) for arg in get_args(ann) if arg is not Ellipsis)
+
+
+def _sanitize_value_for_type(
+    value: Any,
+    annotation: Any,
+    stripped_paths: list[str],
+    path: str,
+) -> Any:
+    ann = _unwrap_annotated(annotation)
+    if ann is Any or ann is None or ann is type(None):
+        return value
+
+    if _is_concrete_basemodel(ann):
+        if isinstance(value, dict):
+            return _prune_model_dict(value, ann, stripped_paths, path)
+        return value
+
+    origin = get_origin(ann)
+    args = get_args(ann)
+
+    if origin in (Union, types.UnionType):
+        if value is None:
+            return None
+        non_none = [_unwrap_annotated(arg) for arg in args if arg is not type(None)]
+        if len(non_none) == 1:
+            return _sanitize_value_for_type(value, non_none[0], stripped_paths, path)
+        if isinstance(value, dict):
+            model_branches = [b for b in non_none if _is_concrete_basemodel(b)]
+            has_freeform_dict = any(
+                b is dict or get_origin(b) in (dict, Mapping) or b is Any
+                for b in non_none
+            )
+            if model_branches and not has_freeform_dict:
+                chosen = _pick_union_model_branch(value, model_branches)
+                return _prune_model_dict(value, chosen, stripped_paths, path)
+            return value
+        if isinstance(value, list):
+            list_branches = [
+                b for b in non_none if get_origin(b) in (list, tuple, set, frozenset, Sequence, AbcSequence, Iterable, AbcIterable)
+            ]
+            if len(list_branches) == 1:
+                return _sanitize_value_for_type(value, list_branches[0], stripped_paths, path)
+        return value
+
+    if origin is tuple:
+        if isinstance(value, (list, tuple)) and args:
+            if len(args) == 2 and args[1] is Ellipsis:
+                sanitized_items = [
+                    _sanitize_value_for_type(item, args[0], stripped_paths, f"{path}[{idx}]")
+                    for idx, item in enumerate(value)
+                ]
+                return tuple(sanitized_items) if isinstance(value, tuple) else sanitized_items
+            sanitized_items = [
+                _sanitize_value_for_type(
+                    item,
+                    args[idx] if idx < len(args) else Any,
+                    stripped_paths,
+                    f"{path}[{idx}]",
+                )
+                for idx, item in enumerate(value)
+            ]
+            return tuple(sanitized_items) if isinstance(value, tuple) else sanitized_items
+        return value
+
+    if origin in (list, set, frozenset, Sequence, AbcSequence, Iterable, AbcIterable):
+        if isinstance(value, list) and args:
+            elem_type = args[0]
+            if not _annotation_contains_model(elem_type):
+                return value
+            return [
+                _sanitize_value_for_type(item, elem_type, stripped_paths, f"{path}[{idx}]")
+                for idx, item in enumerate(value)
+            ]
+        return value
+
+    if origin in (dict, Mapping) or ann is dict:
+        # CRITICAL SAFEGUARD: Never strip keys inside freeform dict / dict[str, Any] fields.
+        if isinstance(value, dict) and len(args) >= 2 and _annotation_contains_model(args[1]):
+            val_type = args[1]
+            return {
+                k: _sanitize_value_for_type(v, val_type, stripped_paths, f"{path}.{k}")
+                for k, v in value.items()
+            }
+        return value
+
+    return value
+
+
+def _prune_model_dict(
+    payload: dict[str, Any],
+    model_cls: type[BaseModel],
+    stripped_paths: list[str],
+    path: str,
+) -> dict[str, Any]:
+    working = dict(payload)
+    base_allowed, base_field_map = _collect_model_field_map(model_cls)
+    allowed_keys, key_to_field = _discover_before_validator_aliases(
+        working, model_cls, base_allowed, base_field_map
+    )
+
+    if model_cls.model_config.get("extra") == "forbid":
+        for key in list(working.keys()):
+            if key not in allowed_keys:
+                working.pop(key)
+                stripped_paths.append(f"{path}.{key}" if path else key)
+
+    for key, val in list(working.items()):
+        field_info = key_to_field.get(key)
+        if field_info is not None:
+            child_path = f"{path}.{key}" if path else key
+            working[key] = _sanitize_value_for_type(
+                val, field_info.annotation, stripped_paths, child_path
+            )
+    return working
+
+
+def _prune_unknown_llm_keys_with_report(
+    payload: Any, model_cls: type[BaseModel]
+) -> tuple[Any, list[str]]:
+    if not isinstance(payload, dict) or not _is_concrete_basemodel(model_cls):
+        return payload, []
+    stripped_paths: list[str] = []
+    sanitized = _prune_model_dict(payload, model_cls, stripped_paths, "")
+    return sanitized, stripped_paths
+
+
+def _prune_unknown_llm_keys(payload: Any, model_cls: type[BaseModel]) -> Any:
+    """Recursively prune unknown extra keys from LLM dicts for strict BaseModel validation."""
+    sanitized, stripped = _prune_unknown_llm_keys_with_report(payload, model_cls)
+    if stripped:
+        _LOGGER.warning(
+            "Pruned %d unknown LLM key(s) before %s validation: %s",
+            len(stripped),
+            model_cls.__name__,
+            ", ".join(stripped),
+        )
+    return sanitized
 
 
 class TrackBLLMClient:
@@ -604,16 +860,45 @@ class TrackBLLMClient:
 
     @staticmethod
     def _validate_payload(parsed: dict[str, Any], response_model: type[T]) -> T:
+        sanitized_outer, stripped_outer = _prune_unknown_llm_keys_with_report(
+            parsed, response_model
+        )
         try:
-            return response_model.model_validate(parsed)
+            validated = response_model.model_validate(sanitized_outer)
+            if stripped_outer:
+                _LOGGER.warning(
+                    "Pruned %d unknown LLM key(s) before %s validation: %s",
+                    len(stripped_outer),
+                    response_model.__name__,
+                    ", ".join(stripped_outer),
+                )
+            return validated
         except ValidationError as outer_exc:
             if isinstance(parsed, dict) and len(parsed) == 1:
                 sole_value = next(iter(parsed.values()))
                 if isinstance(sole_value, dict):
+                    sanitized_inner, stripped_inner = _prune_unknown_llm_keys_with_report(
+                        sole_value, response_model
+                    )
                     try:
-                        return response_model.model_validate(sole_value)
+                        validated = response_model.model_validate(sanitized_inner)
+                        if stripped_inner:
+                            _LOGGER.warning(
+                                "Pruned %d unknown LLM key(s) before %s validation: %s",
+                                len(stripped_inner),
+                                response_model.__name__,
+                                ", ".join(stripped_inner),
+                            )
+                        return validated
                     except ValidationError as inner_exc:
                         raise inner_exc from outer_exc
+            if stripped_outer:
+                _LOGGER.warning(
+                    "Pruned %d unknown LLM key(s) before %s validation: %s",
+                    len(stripped_outer),
+                    response_model.__name__,
+                    ", ".join(stripped_outer),
+                )
             raise
 
     @staticmethod

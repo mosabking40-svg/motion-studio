@@ -10,10 +10,13 @@ import re
 import subprocess
 import sys
 import tempfile
+from typing import Any, Literal
 import unittest
 from unittest.mock import patch
 import urllib.error
 import urllib.parse
+
+from pydantic import ValidationError
 
 if __package__ is None or __package__ == "":
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -26,6 +29,7 @@ from track_b.llm_client import (
     RateLimitExhaustedError,
     SchemaRepairExhaustedError,
     TrackBLLMClient,
+    _prune_unknown_llm_keys,
 )
 from track_b.schemas import (
     ChapterOutline,
@@ -33,15 +37,19 @@ from track_b.schemas import (
     NarrativeAST,
     PackagingKit,
     SceneBeat,
+    TrackBBaseModel,
     TrackBJobConfig,
 )
 from track_b.script_engine import (
     ROLLING_STATE_MAX_WORDS,
+    _build_critic_prompt,
+    _build_draft_prompt,
     generate_grounded_chapters,
     run_script_pipeline,
     update_rolling_narrative_state,
     validate_anti_metronomic_pauses,
 )
+from track_b.visual_director import ChapterVisualPlanDraft
 from track_b.vault_reader import (
     ProviderCredential,
     emit_ci_mask,
@@ -881,6 +889,181 @@ class TestTrackBT2ScriptEngine(unittest.TestCase):
                 rolling, huge_outline, huge_chapter, max_words=ROLLING_STATE_MAX_WORDS
             )
             self.assertLessEqual(len(rolling.split()), ROLLING_STATE_MAX_WORDS)
+
+    def test_llm_client_prunes_unknown_extra_keys_and_preserves_aliases_and_freeform_dicts(
+        self,
+    ) -> None:
+        creds = [ProviderCredential("gemini", "env_gemini_primary", "AIza-sanitize-test-123", 10)]
+
+        # 1. ChapterScript live parse succeeds when Gemini returns re_hook_open_loop & arbitrary extras.
+        dirty_chapter = _sample_chapter_dict(1)
+        dirty_chapter["re_hook_open_loop"] = "What happened when the power grid failed next?"
+        dirty_chapter["llm_notes"] = "Draft commentary that must be stripped"
+        dirty_beats = list(dirty_chapter["beats"])  # type: ignore[arg-type]
+        dirty_beats[0] = {**dirty_beats[0], "director_hint": "zoom in"}  # type: ignore[dict-item]
+        dirty_chapter["beats"] = dirty_beats
+
+        client_ch = TrackBLLMClient(
+            creds,
+            min_interval_sec=0.0,
+            sleep_fn=lambda _: None,
+            transport_fn=lambda _r, _t: (200, {}, _gemini_envelope(dirty_chapter)),
+        )
+        with self.assertLogs("track_b.llm_client", level="WARNING") as log_ctx:
+            parsed_chapter = client_ch.generate_structured(
+                "sys", "Write chapter 1", ChapterScript, max_schema_repairs=2
+            )
+        self.assertEqual(parsed_chapter.chapter_index, 1)
+        self.assertEqual(client_ch.calls_made, 1)
+        self.assertEqual(client_ch.repairs_used, 0)
+        joined_logs = "\n".join(log_ctx.output)
+        self.assertIn("re_hook_open_loop", joined_logs)
+        self.assertIn("llm_notes", joined_logs)
+        self.assertIn("beats[0].director_hint", joined_logs)
+
+        # Single-key wrapper {"chapter_script": {...}} also unwraps & prunes extras cleanly.
+        wrapped_client = TrackBLLMClient(
+            creds,
+            min_interval_sec=0.0,
+            sleep_fn=lambda _: None,
+            transport_fn=lambda _r, _t: (
+                200,
+                {},
+                _gemini_envelope({"chapter_script": dirty_chapter}),
+            ),
+        )
+        wrapped_chapter = wrapped_client.generate_structured(
+            "sys", "Write chapter 1", ChapterScript, max_schema_repairs=2
+        )
+        self.assertEqual(wrapped_chapter.chapter_index, 1)
+        self.assertEqual(wrapped_client.repairs_used, 0)
+
+        # 2. Aliased keys (id/sceneId + visual_component/component_name/type) in ChapterVisualPlanDraft
+        # are preserved and normalized cleanly while freeform data_payload dict keeps all keys.
+        dirty_visual_draft = {
+            "chapter_index": 1,
+            "extra_top_note": "drop_me",
+            "scenes": [
+                {
+                    "id": "ch01_sc01",
+                    "visual_component": "KineticTitleCard",
+                    "headline": "Why Losses Hurt More",
+                    "subtext": "Asymmetric response curve",
+                    "data_payload": {
+                        "promise_label": "2:1 Pain Ratio",
+                        "arbitrary_prop": {"keep": True},
+                    },
+                    "fallback_motif": "grid_radar",
+                    "pattern_interrupt": False,
+                    "unexpected_scene_note": "drop_me_too",
+                },
+                {
+                    "sceneId": "ch01_sc02",
+                    "type": "QuoteSpotlight",
+                    "headline": "Losses Loom Larger",
+                    "subtext": "Kahneman & Tversky",
+                    "data_payload": {
+                        "quote_text": "Losses loom larger than gains.",
+                        "attribution": "Kahneman",
+                        "emphasis_words": ["Losses"],
+                    },
+                    "fallback_motif": "dossier_frame",
+                    "pattern_interrupt": True,
+                },
+            ],
+        }
+        client_vis = TrackBLLMClient(
+            creds,
+            min_interval_sec=0.0,
+            sleep_fn=lambda _: None,
+            transport_fn=lambda _r, _t: (200, {}, _gemini_envelope(dirty_visual_draft)),
+        )
+        visual_draft = client_vis.generate_structured(
+            "sys", "Compile chapter 1 visuals", ChapterVisualPlanDraft, max_schema_repairs=2
+        )
+        self.assertEqual(client_vis.repairs_used, 0)
+        self.assertEqual([s.scene_id for s in visual_draft.scenes], ["ch01_sc01", "ch01_sc02"])
+        self.assertEqual(
+            [s.component for s in visual_draft.scenes],
+            ["KineticTitleCard", "QuoteSpotlight"],
+        )
+        self.assertEqual(
+            visual_draft.scenes[0].data_payload,
+            {"promise_label": "2:1 Pain Ratio", "arbitrary_prop": {"keep": True}},
+        )
+
+        # 3. Recursive sanitizer handles nested/Optional/Union BaseModels while NEVER pruning dict[str, Any].
+        class _UnionA(TrackBBaseModel):
+            kind: Literal["a"]
+            title: str
+
+        class _UnionB(TrackBBaseModel):
+            kind: Literal["b"]
+            count: int
+
+        class _NestedBox(TrackBBaseModel):
+            label: str
+            props: dict[str, Any]
+
+        class _OuterEnvelope(TrackBBaseModel):
+            nested: _NestedBox
+            optional_nested: _NestedBox | None = None
+            union_choice: _UnionA | _UnionB
+
+        raw_complex = {
+            "outer_unknown": "prune",
+            "nested": {
+                "label": "Main",
+                "nested_unknown": "prune",
+                "props": {"custom_color": "#FFF", "extra_nested": {"x": 1}},
+            },
+            "optional_nested": {
+                "label": "Opt",
+                "opt_unknown": "prune",
+                "props": {"keep_me": 42},
+            },
+            "union_choice": {
+                "kind": "b",
+                "count": 7,
+                "union_unknown": "prune",
+            },
+        }
+        pruned_complex = _prune_unknown_llm_keys(raw_complex, _OuterEnvelope)
+        validated_complex = _OuterEnvelope.model_validate(pruned_complex)
+        self.assertEqual(
+            validated_complex.nested.props,
+            {"custom_color": "#FFF", "extra_nested": {"x": 1}},
+        )
+        self.assertEqual(validated_complex.optional_nested.props, {"keep_me": 42})  # type: ignore[union-attr]
+        self.assertEqual(validated_complex.union_choice.count, 7)  # type: ignore[union-attr]
+
+        # 4. Direct Model.model_validate(...) calls still enforce ConfigDict(extra="forbid").
+        with self.assertRaises(ValidationError) as direct_ch_ctx:
+            ChapterScript.model_validate(dirty_chapter)
+        self.assertTrue(
+            any(err["type"] == "extra_forbidden" for err in direct_ch_ctx.exception.errors())
+        )
+        with self.assertRaises(ValidationError) as direct_vis_ctx:
+            ChapterVisualPlanDraft.model_validate(dirty_visual_draft)
+        self.assertTrue(
+            any(err["type"] == "extra_forbidden" for err in direct_vis_ctx.exception.errors())
+        )
+
+        # 5. ChapterScript Pass 2 & Pass 3 prompts literally list ChapterScript.model_fields & forbid extras.
+        cfg = TrackBJobConfig(
+            episode_slug="prompt-keys-check",
+            topic="Why people obey unexpected orders",
+            target_duration_sec=600,
+        )
+        ast = NarrativeAST.model_validate(_sample_ast_dict(1))
+        draft_prompt = _build_draft_prompt(cfg, ast, ast.chapters[0], "")
+        critic_prompt = _build_critic_prompt(
+            cfg, ast, ast.chapters[0], ChapterScript.model_validate(_sample_chapter_dict(1))
+        )
+        for prompt_text in (draft_prompt, critic_prompt):
+            for field_name in ChapterScript.model_fields:
+                self.assertIn(f'"{field_name}"', prompt_text)
+            self.assertIn("Do NOT add extra keys", prompt_text)
 
     def test_cli_help_runs_cleanly_without_api_keys(self) -> None:
         repo_root = Path(__file__).resolve().parent.parent

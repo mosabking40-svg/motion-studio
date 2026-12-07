@@ -37,15 +37,18 @@ from track_b.schemas import (
     ChapterScript,
     NarrativeAST,
     PackagingKit,
+    SceneBeat,
     TrackBJobConfig,
     find_banned_cliches,
 )
 from track_b.vault_reader import load_failover_credentials, scrub_text
 
-SCRIPT_ENGINE_PROMPT_VERSION = "track-b-script-engine-v1.1"
+SCRIPT_ENGINE_PROMPT_VERSION = "track-b-script-engine-v1.2"
 ROLLING_STATE_MAX_WORDS = 250
 
 _BANNED_CLICHES_TEXT = ", ".join(f'"{phrase}"' for phrase in BANNED_AI_CLICHES)
+_CHAPTER_SCRIPT_KEYS_TEXT = ", ".join(f'"{k}"' for k in ChapterScript.model_fields)
+_SCENE_BEAT_KEYS_TEXT = ", ".join(f'"{k}"' for k in SceneBeat.model_fields)
 
 _AST_SYSTEM_PROMPT = (
     "You are the Lead Narrative Architect for a high-retention English 16:9 "
@@ -346,7 +349,7 @@ def _build_draft_prompt(
         f"{state_block}\n\n"
         f"ChapterOutline:\n{outline_json}\n\n"
         "Directives:\n"
-        f"- Output ChapterScript JSON with chapter_index={outline.chapter_index}, title, and >= 3 (aim ~{target_beats}) SceneBeat items in beats.\n"
+        f"- Output ChapterScript JSON with exact top-level keys [{_CHAPTER_SCRIPT_KEYS_TEXT}] (chapter_index={outline.chapter_index}, title, and >= 3 (aim ~{target_beats}) SceneBeat items in beats). Allowed SceneBeat keys inside \"beats\" ONLY: [{_SCENE_BEAT_KEYS_TEXT}]. ChapterOutline above is planning context only. Do NOT add extra keys (such as \"re_hook_open_loop\"); weave any chapter-end hook naturally into the final beat's narration_text.\n"
         f"- Keep each beat's narration_text crisp (12-24 words so spoken duration stays <= 10 seconds and never exceeds 12 seconds).\n"
         f"- Use scene_id format like ch{outline.chapter_index:02d}_sc01, ch{outline.chapter_index:02d}_sc02, ...\n"
         "- Every SceneBeat MUST set chapter_index equal to "
@@ -376,7 +379,7 @@ def _build_critic_prompt(
         f"Run Pass 3 Critic & Grounding Pass on ChapterScript chapter_index={outline.chapter_index}.\n"
         f"Topic: {config.topic}\n"
         f"Target WPM: {ast.target_wpm}\n"
-        f"Expected open loop handoff: {outline.re_hook_open_loop}\n"
+        f"Target chapter-closing narrative transition (weave into the final beat's narration_text; do NOT emit any JSON key for it): {outline.re_hook_open_loop}\n"
         f"{channel_block}\n"
         f"Draft ChapterScript:\n{draft_json}\n\n"
         "Critic Checklist (enforce ALL items):\n"
@@ -388,7 +391,8 @@ def _build_critic_prompt(
         "3. Flag or remove unverified numeric claims (never invent unsupported statistics; record any flagged claims in unverified_claims).\n"
         "4. Zero banned AI clichés: " + _BANNED_CLICHES_TEXT + ".\n"
         "5. Anti-metronomic pause variance: if >= 3 scenes, pause_after_ms values MUST vary across scenes (e.g. 250, 450, 650).\n"
-        f"6. Preserve chapter_index={outline.chapter_index} on ChapterScript and every SceneBeat.\n\n"
+        f"6. Preserve chapter_index={outline.chapter_index} on ChapterScript and every SceneBeat.\n"
+        f"7. Allowed top-level ChapterScript JSON keys ONLY: [{_CHAPTER_SCRIPT_KEYS_TEXT}]. Allowed SceneBeat keys inside \"beats\" ONLY: [{_SCENE_BEAT_KEYS_TEXT}]. Do NOT add extra keys (never emit \"re_hook_open_loop\").\n\n"
         "Return ONLY valid JSON matching ChapterScript."
     )
 
