@@ -221,7 +221,12 @@ test("Wave 1: zero audio imports/terms and zero Math.random inside src/visual_en
   ];
 
   const actualFiles = fs.readdirSync(visualEngineDir).sort();
-  assert.deepEqual(actualFiles, expectedFiles.slice().sort());
+  for (const fileName of expectedFiles) {
+    assert.ok(
+      actualFiles.includes(fileName),
+      `Expected Wave 1 file src/visual_engine/${fileName} to exist`,
+    );
+  }
 
   const forbiddenPatterns = [
     { label: "<Audio", regex: /<Audio\b/i },
@@ -231,7 +236,10 @@ test("Wave 1: zero audio imports/terms and zero Math.random inside src/visual_en
     { label: "Math.random", regex: /Math\.random\s*\(/ },
   ];
 
-  for (const fileName of expectedFiles) {
+  const sourceFiles = actualFiles.filter(
+    (f) => f.endsWith(".ts") || f.endsWith(".tsx"),
+  );
+  for (const fileName of sourceFiles) {
     const content = fs.readFileSync(
       path.join(visualEngineDir, fileName),
       "utf8",

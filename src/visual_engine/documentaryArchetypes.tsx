@@ -166,13 +166,89 @@ const DossierSceneShell: React.FC<{
   cueVariant?: "arrow" | "tape_strip" | "red_thread";
   children: React.ReactNode;
 }> = ({ props, ctx, cueVariant = "red_thread", children }) => {
-  const { template, viewportMode, direction, channelDna, durationInFrames = 150 } = props;
+  const {
+    template,
+    viewportMode,
+    direction,
+    channelDna,
+    durationInFrames = 150,
+    embeddedInRenderer = false,
+  } = props;
   const { layout, tokens, resolved, accent } = ctx;
 
   const justifyContent =
     template.layoutSlot === "center" || template.layoutSlot === "full_bleed"
       ? "center"
       : "center";
+
+  const stageContent = (
+    <>
+      <VisualAnchorSlot
+        caseNumber={resolved.caseNumber}
+        chapterLabel={resolved.chapterLabel}
+        viewportMode={viewportMode}
+        direction={direction}
+        channelDna={channelDna}
+        accentColor={accent}
+      />
+
+      <PeripheralCue
+        variant={cueVariant}
+        direction={direction}
+        viewportMode={viewportMode}
+        accentColor={accent}
+        delayFrames={1}
+      />
+
+      {/* Safe-Zone Cognitive Whitespace Container (>=30% outer margin preserved) */}
+      <div
+        dir={direction}
+        style={{
+          position: "absolute",
+          top: layout.safeZone.top,
+          bottom: layout.safeZone.bottom,
+          left: layout.safeZone.left,
+          right: layout.safeZone.right,
+          display: "flex",
+          flexDirection: "column",
+          justifyContent,
+          alignItems: "center",
+          boxSizing: "border-box",
+        }}
+      >
+        <div
+          style={{
+            width: "100%",
+            maxWidth:
+              template.layoutSlot === "full_bleed"
+                ? layout.contentBounds.width
+                : layout.maxCardWidth,
+            maxHeight: layout.maxCardHeight,
+            display: "flex",
+            flexDirection: "column",
+            justifyContent: "center",
+          }}
+        >
+          {children}
+        </div>
+      </div>
+    </>
+  );
+
+  if (embeddedInRenderer) {
+    return (
+      <AbsoluteFill
+        dir={direction}
+        style={{
+          color: tokens.ivory,
+          fontFamily: ctx.fonts.bodySans,
+          overflow: "hidden",
+        }}
+      >
+        {stageContent}
+      </AbsoluteFill>
+    );
+  }
 
   return (
     <AbsoluteFill
@@ -238,55 +314,7 @@ const DossierSceneShell: React.FC<{
               </AbsoluteFill>
             }
           >
-            <VisualAnchorSlot
-              caseNumber={resolved.caseNumber}
-              chapterLabel={resolved.chapterLabel}
-              viewportMode={viewportMode}
-              direction={direction}
-              channelDna={channelDna}
-              accentColor={accent}
-            />
-
-            <PeripheralCue
-              variant={cueVariant}
-              direction={direction}
-              viewportMode={viewportMode}
-              accentColor={accent}
-              delayFrames={1}
-            />
-
-            {/* Safe-Zone Cognitive Whitespace Container (>=30% outer margin preserved) */}
-            <div
-              dir={direction}
-              style={{
-                position: "absolute",
-                top: layout.safeZone.top,
-                bottom: layout.safeZone.bottom,
-                left: layout.safeZone.left,
-                right: layout.safeZone.right,
-                display: "flex",
-                flexDirection: "column",
-                justifyContent,
-                alignItems: "center",
-                boxSizing: "border-box",
-              }}
-            >
-              <div
-                style={{
-                  width: "100%",
-                  maxWidth:
-                    template.layoutSlot === "full_bleed"
-                      ? layout.contentBounds.width
-                      : layout.maxCardWidth,
-                  maxHeight: layout.maxCardHeight,
-                  display: "flex",
-                  flexDirection: "column",
-                  justifyContent: "center",
-                }}
-              >
-                {children}
-              </div>
-            </div>
+            {stageContent}
           </ParallaxStage>
         </CameraRig25D>
 

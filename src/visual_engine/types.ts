@@ -91,11 +91,43 @@ export const DOCUMENTARY_ARCHETYPE_IDS = [
 export type DocumentaryArchetypeId =
   (typeof DOCUMENTARY_ARCHETYPE_IDS)[number];
 
+export const PSYCH_ARCHETYPE_IDS = [
+  "OpenLoopUnsolvedHook",
+  "RedactedBarReveal",
+  "OdometerShockStat",
+  "GoalGradientChapterTrack",
+  "TeaserNextChapterCard",
+  "IncompleteThreeSlotList",
+  "SilhouetteToRevealStage",
+  "CliffhangerCrashGraph",
+  "RedStringEvidenceBoard",
+  "MythVsRealitySplitWipe",
+  "SpotlightEvidenceFocus",
+  "MagnifierDocumentScan",
+  "RedInkVerdictSlam",
+  "SelectiveColorPopFrame",
+  "VisualAnchorContrast",
+  "LossAversionWarningPlate",
+  "ProportionalGapShock",
+  "LocalRoutePinDropMap",
+  "HorizontalTimelineSweep",
+  "CauseEffectMechanismFlow",
+  "IcebergDepthReveal",
+  "ProbabilityGaugeDial",
+  "RadarMatrixBreakdown",
+  "IsotypeHumanStatGrid",
+  "AcademicAuthorityDossier",
+] as const;
+
+export type PsychArchetypeId = (typeof PSYCH_ARCHETYPE_IDS)[number];
+
+export type AllArchetypeId = DocumentaryArchetypeId | PsychArchetypeId;
+
 export interface TemplateDefinition {
   id: string;
   name: string;
   group: TemplateGroup;
-  archetypeId: DocumentaryArchetypeId;
+  archetypeId: AllArchetypeId;
   family: string;
   layoutSlot: TemplateLayoutSlot;
   defaultCamera: CameraMotionProfile;
@@ -146,6 +178,17 @@ export interface VisualScenePayload {
   bookTitle?: string;
   bookSubtitle?: string;
   seed?: string;
+  anchorValue?: string;
+  anchorLabel?: string;
+  series?: Array<{ label: string; value: number; alert?: boolean }>;
+  radarAxes?: Array<{ axis: string; value: number }>;
+  institution?: string;
+  publicationYear?: string;
+  subjectRole?: string;
+  watermarkWord?: string;
+  nextChapterTeaser?: string;
+  stampLabel?: string;
+  redactedText?: string;
 }
 
 export interface ResolvedVisualScenePayload {
@@ -180,6 +223,9 @@ export interface ArchetypeRenderProps {
   channelDna?: ChannelVisualDNA;
   accentColorOverride?: string;
   durationInFrames?: number;
+  embeddedInRenderer?: boolean;
 }
 
 export type DocumentaryArchetypeComponent = React.FC<ArchetypeRenderProps>;
+export type PsychArchetypeComponent = React.FC<ArchetypeRenderProps>;
+export type VisualArchetypeComponent = React.FC<ArchetypeRenderProps>;
