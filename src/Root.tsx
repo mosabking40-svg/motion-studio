@@ -10,6 +10,7 @@ import {
   calculateCoverMetadata,
   calculateThumbnailMetadata,
   calculateUniversalMetadata,
+  computeTrackADurationWithVisualTail,
   type VideoScriptSpec,
   type VideoTimings,
 } from "./shared/collage";
@@ -28,7 +29,8 @@ import benFranklinTimings from "./videos/ben-franklin-effect/timings.json";
 const scaleTimingsInitialFrames = (timings: VideoTimings, platform = "tiktok"): number => {
   const targetFps = resolvePlatformFps(platform);
   const srcFps = Math.max(1, timings.fps || targetFps);
-  return Math.max(1, Math.ceil((timings.totalFrames / srcFps) * targetFps));
+  const baseFrames = Math.max(1, Math.ceil((timings.totalFrames / srcFps) * targetFps));
+  return computeTrackADurationWithVisualTail(baseFrames);
 };
 
 export const RemotionRoot: React.FC = () => {

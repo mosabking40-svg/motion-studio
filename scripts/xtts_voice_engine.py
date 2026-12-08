@@ -44,8 +44,17 @@ TASHKEEL_RE = re.compile(r"[\u064B-\u065F\u0670\u06D6-\u06ED\u0640]")
 PUNCT_STRIP_RE = re.compile(r"""[.,،؛:!؟"'«»()\-—–…]""")
 SSML_TAG_RE = re.compile(r"<[^>]+>")
 
-DEFAULT_ELEVENLABS_VOICE_ID = "pNInz6obpgDQGcFmaJgB"  # Adam — deep documentary male
-FALLBACK_ELEVENLABS_VOICE_ID = "onwK4e9ZLuTAKqWW03F9"  # Daniel — deep calm male
+DEFAULT_ELEVENLABS_VOICE_ID = "pNInz6obpgDQGcFmaJgB"  # Adam — deep documentary male (locked Track-A Tier 1)
+FLAT_FALLBACK_VOICES_BLOCKLIST = {
+    "onwK4e9ZLuTAKqWW03F9",  # Daniel — calmer/flatter fallback (forbidden for Track-A auto-lock)
+    "ar-JO-TaimNeural",
+    "ar-EG-ShakirNeural",
+    "ar-AE-HamdanNeural",
+    "ar-KW-FahedNeural",
+    "ar-QA-MoazNeural",
+    "Orus",
+    "Fenrir",
+}
 DEFAULT_GEMINI_TTS_VOICE = "Charon"
 DEFAULT_EDGE_VOICE = "ar-SA-HamedNeural"
 DEFAULT_EDGE_RATE = "+14%"
@@ -542,34 +551,52 @@ def resolve_voice_runtime_config(script: Dict[str, Any], args: argparse.Namespac
     supa_cfg = fetch_studio_voice_settings_from_supabase()
     merged = {**script_cfg, **supa_cfg}
 
+    is_youtube = str(script.get("platform") or "").strip().lower() == "youtube"
+    voice_locked = (
+        False
+        if (script.get("voice_locked") is False or script_cfg.get("voice_locked") is False or is_youtube)
+        else True
+    )
+
     pref = str(args.engine or merged.get("voice_engine") or "auto").strip().lower()
     if pref not in ("auto", "elevenlabs", "gemini", "edge"):
         pref = "auto"
 
-    el_voice = (
+    raw_el_voice = (
         str(args.elevenlabs_voice_id or "").strip()
         or str(merged.get("elevenlabs_voice_id") or "").strip()
         or os.environ.get("ELEVENLABS_VOICE_ID", "").strip()
-        or DEFAULT_ELEVENLABS_VOICE_ID
     )
-    gem_voice = (
+    if voice_locked and not args.elevenlabs_voice_id and (not raw_el_voice or raw_el_voice in FLAT_FALLBACK_VOICES_BLOCKLIST):
+        el_voice = DEFAULT_ELEVENLABS_VOICE_ID
+    else:
+        el_voice = raw_el_voice or DEFAULT_ELEVENLABS_VOICE_ID
+
+    raw_gem_voice = (
         str(args.gemini_voice or "").strip()
         or str(merged.get("gemini_tts_voice") or "").strip()
         or os.environ.get("GEMINI_TTS_VOICE", "").strip()
-        or DEFAULT_GEMINI_TTS_VOICE
     )
+    if voice_locked and not args.gemini_voice and (not raw_gem_voice or raw_gem_voice in FLAT_FALLBACK_VOICES_BLOCKLIST):
+        gem_voice = DEFAULT_GEMINI_TTS_VOICE
+    else:
+        gem_voice = raw_gem_voice or DEFAULT_GEMINI_TTS_VOICE
+
     raw_script_voice = str(script.get("voice") or "").strip()
-    if raw_script_voice == "ar-JO-TaimNeural" and not merged.get("edge_tts_voice") and not args.voice:
+    if raw_script_voice in FLAT_FALLBACK_VOICES_BLOCKLIST and not merged.get("edge_tts_voice") and not args.voice:
         raw_script_voice = ""
-    edge_voice = (
+    raw_edge_voice = (
         str(args.voice or "").strip()
         or str(merged.get("edge_tts_voice") or "").strip()
         or raw_script_voice
         or os.environ.get("EDGE_TTS_VOICE", "").strip()
-        or DEFAULT_EDGE_VOICE
     )
+    if voice_locked and not args.voice and (not raw_edge_voice or raw_edge_voice in FLAT_FALLBACK_VOICES_BLOCKLIST):
+        edge_voice = DEFAULT_EDGE_VOICE
+    else:
+        edge_voice = raw_edge_voice or DEFAULT_EDGE_VOICE
+
     raw_script_rate = str(script.get("voiceRate") or "").strip()
-    is_youtube = str(script.get("platform") or "").strip().lower() == "youtube"
     if not is_youtube and raw_script_rate in ("-7%", "-5%", "+0%", "0%"):
         raw_script_rate = ""
     raw_script_pitch = str(script.get("voicePitch") or "").strip()
@@ -577,6 +604,7 @@ def resolve_voice_runtime_config(script: Dict[str, Any], args: argparse.Namespac
         raw_script_pitch = ""
     return {
         "preferred_engine": pref,
+        "voice_locked": voice_locked,
         "elevenlabs_api_key": os.environ.get("ELEVENLABS_API_KEY", "").strip(),
         "elevenlabs_voice_id": el_voice,
         "gemini_api_key": os.environ.get("GEMINI_API_KEY", "").strip(),
@@ -585,27 +613,6 @@ def resolve_voice_runtime_config(script: Dict[str, Any], args: argparse.Namespac
         "edge_rate": str(args.rate or raw_script_rate or DEFAULT_EDGE_RATE).strip(),
         "edge_pitch": str(args.pitch or raw_script_pitch or DEFAULT_EDGE_PITCH).strip(),
     }
-
-
-def _resolve_elevenlabs_fallback_voice(api_key: str) -> Optional[str]:
-    try:
-        req = urllib.request.Request(
-            "https://api.elevenlabs.io/v1/voices",
-            headers={"xi-api-key": api_key, "Accept": "application/json"},
-            method="GET",
-        )
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-        voices = data.get("voices") or []
-        for v in voices:
-            labels = v.get("labels") or {}
-            if str(labels.get("gender") or "").lower() == "male" and v.get("voice_id"):
-                return str(v["voice_id"])
-        if voices and voices[0].get("voice_id"):
-            return str(voices[0]["voice_id"])
-    except Exception:
-        pass
-    return None
 
 
 def synthesize_elevenlabs_scene(
@@ -618,80 +625,69 @@ def synthesize_elevenlabs_scene(
     next_text: str = "",
 ) -> Tuple[str, List[Dict[str, Any]]]:
     """
-    Tier 1: ElevenLabs (`eleven_multilingual_v2`) with deep documentary voice settings.
+    Tier 1: ElevenLabs (`eleven_multilingual_v2`) locked to a single documentary voice ID.
+    Never silently swaps to flatter secondary voices or random `/v1/voices` entries.
     """
     if not api_key:
         raise RuntimeError("Missing ELEVENLABS_API_KEY")
 
-    candidate_voices = [voice_id]
-    if voice_id != FALLBACK_ELEVENLABS_VOICE_ID:
-        candidate_voices.append(FALLBACK_ELEVENLABS_VOICE_ID)
-
+    vid = (voice_id or DEFAULT_ELEVENLABS_VOICE_ID).strip() or DEFAULT_ELEVENLABS_VOICE_ID
     last_err: Optional[Exception] = None
     mp3_path = out_wav + ".el.mp3"
 
-    for idx_v, vid in enumerate(candidate_voices):
-        url = f"https://api.elevenlabs.io/v1/text-to-speech/{urllib.parse.quote(vid)}?output_format=mp3_44100_128"
-        body: Dict[str, Any] = {
-            "text": text,
-            "model_id": "eleven_multilingual_v2",
-            "voice_settings": {
-                "stability": 0.36,
-                "similarity_boost": 0.80,
-                "style": 0.45,
-                "use_speaker_boost": True,
-            },
-        }
-        if prev_text:
-            body["previous_text"] = prev_text[:450]
-        if next_text:
-            body["next_text"] = next_text[:450]
+    url = f"https://api.elevenlabs.io/v1/text-to-speech/{urllib.parse.quote(vid)}?output_format=mp3_44100_128"
+    body: Dict[str, Any] = {
+        "text": text,
+        "model_id": "eleven_multilingual_v2",
+        "voice_settings": {
+            "stability": 0.36,
+            "similarity_boost": 0.80,
+            "style": 0.45,
+            "use_speaker_boost": True,
+        },
+    }
+    if prev_text:
+        body["previous_text"] = prev_text[:450]
+    if next_text:
+        body["next_text"] = next_text[:450]
 
-        for attempt in range(1, 3):
-            payload = json.dumps(body, ensure_ascii=False).encode("utf-8")
-            req = urllib.request.Request(
-                url,
-                data=payload,
-                headers={
-                    "xi-api-key": api_key,
-                    "Content-Type": "application/json; charset=utf-8",
-                    "Accept": "audio/mpeg",
-                },
-                method="POST",
-            )
-            try:
-                with urllib.request.urlopen(req, timeout=45) as resp:
-                    audio_bytes = resp.read()
-                if len(audio_bytes) < 512:
-                    raise RuntimeError("ElevenLabs returned empty audio bytes")
-                Path(mp3_path).write_bytes(audio_bytes)
-                convert_audio_to_pcm_wav(ffmpeg_bin, mp3_path, out_wav, sample_rate=44100)
-                return f"elevenlabs:{vid}", []
-            except urllib.error.HTTPError as exc:
-                err_txt = exc.read().decode("utf-8", errors="replace")[:350]
-                last_err = RuntimeError(f"ElevenLabs HTTP {exc.code} (voice={vid}): {err_txt}")
-                # Retry without previous_text/next_text if rejected or switch voice on 404
-                if exc.code == 400 and ("previous_text" in body or "next_text" in body):
-                    body.pop("previous_text", None)
-                    body.pop("next_text", None)
-                    continue
-                if exc.code in (404, 422) and idx_v == len(candidate_voices) - 1:
-                    alt_vid = _resolve_elevenlabs_fallback_voice(api_key)
-                    if alt_vid and alt_vid not in candidate_voices:
-                        candidate_voices.append(alt_vid)
-                    break
-                if exc.code in (500, 502, 503, 504) and attempt == 1:
-                    time.sleep(1.2)
-                    continue
-                if exc.code in (401, 402, 429):
-                    raise last_err
-                break
-            except Exception as exc:
-                last_err = exc
-                if attempt == 1:
-                    time.sleep(1.0)
-                    continue
-                break
+    for attempt in range(1, 4):
+        payload = json.dumps(body, ensure_ascii=False).encode("utf-8")
+        req = urllib.request.Request(
+            url,
+            data=payload,
+            headers={
+                "xi-api-key": api_key,
+                "Content-Type": "application/json; charset=utf-8",
+                "Accept": "audio/mpeg",
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=45) as resp:
+                audio_bytes = resp.read()
+            if len(audio_bytes) < 512:
+                raise RuntimeError("ElevenLabs returned empty audio bytes")
+            Path(mp3_path).write_bytes(audio_bytes)
+            convert_audio_to_pcm_wav(ffmpeg_bin, mp3_path, out_wav, sample_rate=44100)
+            return f"elevenlabs:{vid}", []
+        except urllib.error.HTTPError as exc:
+            err_txt = exc.read().decode("utf-8", errors="replace")[:350]
+            last_err = RuntimeError(f"ElevenLabs HTTP {exc.code} (voice={vid}): {err_txt}")
+            if exc.code == 400 and ("previous_text" in body or "next_text" in body):
+                body.pop("previous_text", None)
+                body.pop("next_text", None)
+                continue
+            if exc.code in (429, 500, 502, 503, 504) and attempt < 3:
+                time.sleep(1.2 * attempt)
+                continue
+            raise last_err
+        except Exception as exc:
+            last_err = exc
+            if attempt < 3:
+                time.sleep(1.0 * attempt)
+                continue
+            break
 
     raise last_err or RuntimeError("ElevenLabs synthesis failed")
 
@@ -1021,20 +1017,29 @@ def synthesize_tiered_scenes(
     )
 
     pref = runtime_cfg["preferred_engine"]
+    voice_locked = bool(runtime_cfg.get("voice_locked", True))
+    allow_tier_fallback = os.environ.get("TRACK_A_ALLOW_VOICE_FALLBACK", "").strip() == "1"
     has_el = bool(runtime_cfg["elevenlabs_api_key"])
     has_gem = bool(runtime_cfg["gemini_api_key"])
 
     tier_order: List[str] = []
-    if pref == "elevenlabs" and has_el:
-        tier_order.append("elevenlabs")
-    elif pref == "gemini" and has_gem:
-        tier_order.append("gemini")
+    if pref == "elevenlabs":
+        if not has_el:
+            raise RuntimeError("voice_engine='elevenlabs' locked but ELEVENLABS_API_KEY is missing")
+        tier_order = ["elevenlabs"]
+    elif pref == "gemini":
+        if not has_gem:
+            raise RuntimeError("voice_engine='gemini' locked but GEMINI_API_KEY is missing")
+        tier_order = ["gemini"]
     elif pref == "edge":
-        tier_order.append("edge")
-
-    for cand in (["elevenlabs"] if has_el else []) + (["gemini"] if has_gem else []) + ["edge"]:
-        if cand not in tier_order:
-            tier_order.append(cand)
+        tier_order = ["edge"]
+    else:
+        if has_el and voice_locked and not allow_tier_fallback:
+            tier_order = ["elevenlabs"]
+        else:
+            for cand in (["elevenlabs"] if has_el else []) + (["gemini"] if has_gem else []) + ["edge"]:
+                if cand not in tier_order:
+                    tier_order.append(cand)
 
     # Auto-enrich missing/sparse diacritization via Gemini when available
     if has_gem:

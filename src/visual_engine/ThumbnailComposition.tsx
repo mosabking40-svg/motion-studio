@@ -3,8 +3,10 @@ import { AbsoluteFill, Img } from "remotion";
 import {
   DOSSIER_PALETTE,
   containsArabicScript,
+  formatRtlStatText,
   getTypographicHierarchy,
   localizeEditorialStamp,
+  tokenizeBidiStatSegments,
 } from "./tokens";
 import type { TextDirection, ViewportMode } from "./types";
 
@@ -292,24 +294,48 @@ export const ThumbnailComposition: React.FC<ThumbnailCompositionProps> = ({
 
           {/* Accent Stat Callout OR crisp visual tension pill */}
           {resolvedStat ? (
-            <div
-              dir="ltr"
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: 14,
-                padding: "10px 22px",
-                backgroundColor: DOSSIER_PALETTE.investigationRed,
-                color: DOSSIER_PALETTE.warmIvory,
-                fontFamily: fonts.dataMono,
-                fontSize: 34,
-                fontWeight: 800,
-                letterSpacing: "0.06em",
-                boxShadow: "0px 10px 26px rgba(200, 50, 40, 0.45)",
-              }}
-            >
-              {resolvedStat}
-            </div>
+            (() => {
+              const formattedStat = formatRtlStatText(resolvedStat, direction);
+              const statHasArabic = isRtl && containsArabicScript(formattedStat);
+              const segments = statHasArabic
+                ? tokenizeBidiStatSegments(formattedStat)
+                : null;
+              return (
+                <div
+                  dir={statHasArabic ? "rtl" : "ltr"}
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 14,
+                    padding: "10px 22px",
+                    backgroundColor: DOSSIER_PALETTE.investigationRed,
+                    color: DOSSIER_PALETTE.warmIvory,
+                    fontFamily: statHasArabic ? fonts.bodySans : fonts.dataMono,
+                    fontSize: 34,
+                    fontWeight: 800,
+                    letterSpacing: statHasArabic ? 0 : "0.06em",
+                    unicodeBidi: "isolate",
+                    boxShadow: "0px 10px 26px rgba(200, 50, 40, 0.45)",
+                  }}
+                >
+                  {segments
+                    ? segments.map((seg, idx) =>
+                        seg.isNumericLtr ? (
+                          <span
+                            key={`tnum-${idx}`}
+                            dir="ltr"
+                            style={{ unicodeBidi: "isolate", display: "inline-block" }}
+                          >
+                            {seg.text}
+                          </span>
+                        ) : (
+                          <React.Fragment key={`ttxt-${idx}`}>{seg.text}</React.Fragment>
+                        ),
+                      )
+                    : formattedStat}
+                </div>
+              );
+            })()
           ) : (
             <div
               style={{

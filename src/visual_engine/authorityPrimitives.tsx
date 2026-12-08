@@ -12,8 +12,10 @@ import {
   DOSSIER_PALETTE,
   SPRING_MOOD_CONFIGS,
   containsArabicScript,
+  formatRtlStatText,
   getTypographicHierarchy,
   localizeEditorialStamp,
+  tokenizeBidiStatSegments,
 } from "./tokens";
 import type { SpringMood, TextDirection } from "./types";
 
@@ -385,7 +387,7 @@ export const MovingMagnifierLoupe: React.FC<MovingMagnifierLoupeProps> = ({
           }}
         />
         <span
-          dir="ltr"
+          dir={containsArabicScript(focusLabel) ? "rtl" : "ltr"}
           style={{
             fontFamily: containsArabicScript(focusLabel)
               ? fonts.bodySans
@@ -394,9 +396,24 @@ export const MovingMagnifierLoupe: React.FC<MovingMagnifierLoupeProps> = ({
             fontWeight: 700,
             color: accentColor,
             textAlign: "center",
+            unicodeBidi: "isolate",
           }}
         >
-          {focusLabel}
+          {containsArabicScript(focusLabel)
+            ? tokenizeBidiStatSegments(formatRtlStatText(focusLabel, "rtl")).map((seg, idx) =>
+                seg.isNumericLtr ? (
+                  <span
+                    key={`lnum-${idx}`}
+                    dir="ltr"
+                    style={{ unicodeBidi: "isolate", display: "inline-block" }}
+                  >
+                    {seg.text}
+                  </span>
+                ) : (
+                  <React.Fragment key={`ltxt-${idx}`}>{seg.text}</React.Fragment>
+                ),
+              )
+            : focusLabel}
         </span>
       </div>
       {/* Loupe handle */}

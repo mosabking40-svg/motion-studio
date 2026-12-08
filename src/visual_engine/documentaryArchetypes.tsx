@@ -31,10 +31,12 @@ import {
   DOSSIER_PALETTE,
   SPRING_MOOD_CONFIGS,
   containsArabicScript,
+  formatRtlStatText,
   getChannelVisualTokens,
   getTypographicHierarchy,
   getViewportLayout,
   resolveScenePayload,
+  tokenizeBidiStatSegments,
 } from "./tokens";
 import type {
   ArchetypeRenderProps,
@@ -1301,7 +1303,14 @@ export const KeyStatMonolith: DocumentaryArchetypeComponent = (props) => {
   });
   const parsed = extractNumber(resolved.statValue);
   const currentVal = Math.round(parsed.num * countSpring);
-  const formatted = `${parsed.prefix}${currentVal}${parsed.suffix}`;
+  const formatted = formatRtlStatText(
+    `${parsed.prefix}${currentVal}${parsed.suffix}`,
+    direction,
+  );
+  const formattedHasArabic = direction === "rtl" && containsArabicScript(formatted);
+  const formattedSegments = formattedHasArabic
+    ? tokenizeBidiStatSegments(formatted)
+    : null;
 
   return (
     <DossierSceneShell props={props} ctx={ctx} cueVariant="arrow">
@@ -1323,17 +1332,34 @@ export const KeyStatMonolith: DocumentaryArchetypeComponent = (props) => {
         >
           <ClosureBracketFrame color={accent} padding={24}>
             <div
-              dir="ltr"
+              dir={formattedHasArabic ? "rtl" : "ltr"}
               style={{
-                fontFamily: ctx.fonts.dataMono,
-                fontSize: layout.typography.statPx,
+                fontFamily: formattedHasArabic ? ctx.fonts.bodySans : ctx.fonts.dataMono,
+                fontSize: formattedHasArabic
+                  ? Math.round(layout.typography.statPx * 0.62)
+                  : layout.typography.statPx,
                 fontWeight: 700,
-                lineHeight: 1,
+                lineHeight: formattedHasArabic ? 1.15 : 1,
                 color: accent,
                 whiteSpace: "nowrap",
+                unicodeBidi: "isolate",
               }}
             >
-              {formatted}
+              {formattedSegments
+                ? formattedSegments.map((seg, sIdx) =>
+                    seg.isNumericLtr ? (
+                      <span
+                        key={`knum-${sIdx}`}
+                        dir="ltr"
+                        style={{ unicodeBidi: "isolate", display: "inline-block" }}
+                      >
+                        {seg.text}
+                      </span>
+                    ) : (
+                      <React.Fragment key={`ktxt-${sIdx}`}>{seg.text}</React.Fragment>
+                    ),
+                  )
+                : formatted}
             </div>
           </ClosureBracketFrame>
 

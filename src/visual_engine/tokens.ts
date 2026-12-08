@@ -405,6 +405,70 @@ export const clampMicroTilt = (deg: number): number =>
 export const containsArabicScript = (text: string): boolean =>
   /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/.test(text);
 
+export interface BidiStatSegment {
+  text: string;
+  isNumericLtr: boolean;
+}
+
+const ARABIC_REVERSED_STAT_UNIT_RE =
+  /^(?:ثانية|ثوان|ثواني|دقيقة|دقائق|ساعة|ساعات|يوم|أيام|ايام|أسبوع|أسابيع|اسبوع|اسابيع|شهر|أشهر|اشهر|سنة|سنوات|عام|أعوام|مرات|مرة|نقطة|نقاط|خطوات|خطوة|علامات|علامة|أخطاء|اخطاء|بالمئة|في المئة)$/;
+
+/**
+ * Normalizes number + unit strings for Arabic RTL layouts so combined stat tokens
+ * (e.g. "3 ثوان", "10 دقائق", "94%") preserve natural Arabic reading order without
+ * reversing units into "ثوان 3".
+ */
+export const formatRtlStatText = (
+  rawValue: string,
+  direction: TextDirection = "rtl",
+): string => {
+  const cleaned = String(rawValue || "")
+    .replace(/[\u202A-\u202E\u2066-\u2069\u200E\u200F]/g, "")
+    .replace(/٪/g, "%")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleaned) return "";
+  if (direction !== "rtl" || !containsArabicScript(cleaned)) {
+    return cleaned;
+  }
+  const revMatch = cleaned.match(/^([\u0600-\u06FF\s]+?)\s+([+-]?\d+(?:[.,:/]\d+)?%?)$/);
+  if (revMatch) {
+    const unitPart = revMatch[1].trim();
+    const numPart = revMatch[2].trim();
+    if (ARABIC_REVERSED_STAT_UNIT_RE.test(unitPart)) {
+      return `${numPart} ${unitPart}`;
+    }
+  }
+  return cleaned
+    .replace(/([+-]?\d+(?:[.,:/]\d+)?%?)(?=[\u0600-\u06FF])/g, "$1 ")
+    .replace(/\s+/g, " ")
+    .trim();
+};
+
+/**
+ * Splits mixed stat text into LTR-isolated numeric clusters and intact Arabic/prose spans
+ * so digits never flip while cursive Arabic letters stay unsplit and connected.
+ */
+export const tokenizeBidiStatSegments = (text: string): BidiStatSegment[] => {
+  const clean = String(text || "");
+  if (!clean) return [];
+  const regex = /([+-]?\d+(?:[.,:/]\d+)*%?(?:[xX×+])?)/g;
+  const out: BidiStatSegment[] = [];
+  let lastIdx = 0;
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(clean)) !== null) {
+    if (match.index > lastIdx) {
+      out.push({ text: clean.slice(lastIdx, match.index), isNumericLtr: false });
+    }
+    out.push({ text: match[0], isNumericLtr: true });
+    lastIdx = match.index + match[0].length;
+  }
+  if (lastIdx < clean.length) {
+    out.push({ text: clean.slice(lastIdx), isNumericLtr: false });
+  }
+  return out;
+};
+
 export const ARABIC_STAMP_TRANSLATIONS: Readonly<Record<string, string>> = {
   "KEY EVIDENCE": "دليل محوري",
   UNSOLVED: "لغز مفتوح",

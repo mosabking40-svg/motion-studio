@@ -441,12 +441,12 @@ export async function onRequest(context) {
   const nextFileNumber = maxFileNum + 1;
   const isYt = plan.platform === "youtube";
   const isLoop = plan.production_mode === "loop_shock_15s";
-  const sceneCount = isYt ? 16 : isLoop ? 5 : 7;
+  const sceneCount = isYt ? 16 : isLoop ? 5 : 8;
   const wordBudget = isYt
     ? "~580 Arabic words across 16 scenes in 5 chapters"
     : isLoop
       ? "strictly 36-46 Arabic words across 4-5 rapid scenes (~2.4-3.5s each, 150 WPM)"
-      : "strictly 58-74 Arabic words across 6-8 rapid scenes (~2.5-3.9s each, 150 WPM, ~22-29s total)";
+      : "strictly 68-85 Arabic words across 7-9 rapid scenes (~3.0-3.8s each, 28-35s total, finishing cleanly on a complete closing maxim)";
 
   const directorPrompt = `You are the Lead Director & Behavioral Psychologist for "أَثَر" (${channelHandle}).
 Produce a complete viral documentary script JSON for:
@@ -461,12 +461,12 @@ TARGET SPECS:
 CHANNEL PLAYBOOK: ${JSON.stringify(playbook)}
 
 CONSTITUTION RULES:
-1. Scene01 ("hook", archetype "hook-card", sfxCue "bass-boom"): open inside a sharp paradox/hidden cost (NEVER "في كتاب..."). Delay book_reveal to Scene02. Keep scenes urgent at 150 WPM — ZERO 5-6s sluggish holds.
-2. NEVER repeat consecutive scene templates. Use varied templates: hook, book_reveal, cutout_story, comparison, stat_timeline, pause_dossier (1 mid-episode classified clues sheet with 4 concise bullets + red margin_note), peak_quote, practical.
-3. OVERLAP PREVENTION: Keep "hookHeadline", "secondaryText", and "fieldNoteAction" ultra-concise 2-4 keyword punchlines summarizing the frame — NEVER copy the full displayText spoken sentence.
-4. FACE-CENTERED VISUAL QUERY RULE: Scene01 "visual_search_query_en" MUST specify clear close/medium human portrait framing ("close up portrait dramatic lighting serious face", "classical marble bust dark studio", "office window silhouette") — NEVER vague clothing shots like "man black shirt office", buildings, mountains, or walls. Every scene needs a unique concrete 2-6 word query.
-5. ${!isYt || plan.seamless_loop ? "MANDATORY SEAMLESS LOOP (ZERO OUTRO CARD): Final scene MUST use template \"peak_quote\" and archetype \"peak_quote\" (~2.2-3.0s) with concrete visual query ending in an incomplete clause flowing straight into Scene01's very first word (NO signature-outro, NO black Q&A card). Put a hyper-specific real-world confession/Cunningham's Law debate hook inside publish_kit.pinned_comment." : "ENDING: Final scene (archetype signature-outro) and pinned_comment end with a binary either/or debate question (... أم ...؟)."}
-6. DUAL-TRACK NARRATION & PAUSAL SUKOON (الوقوف على سكون): Output BOTH "narration" (zero diacritics) AND "narration_tashkeel" (identical words/order with clear internal diacritics on verbs & nouns like يَسْهُلُ and نِيكُولُو مِكْيَافِيلِّي, **BUT final letter before any pause ، — . ؟ … or scene end MUST use Sukoon ْ or omit case vowels — e.g. مِنَ المَكْسَبْ NOT مِنَ المَكْسَبِ, بِالأَرْقَامِ البَارِدَةْ NOT بِالأَرْقَامِ البَارِدَةِ**). Spell numbers in words in narration, digits only on card visuals.
+1. Scene01 ("hook", archetype "hook-card", sfxCue "bass-boom"): open inside a sharp paradox/hidden cost (NEVER "في كتاب..."). Delay book_reveal to Scene02. Keep scenes urgent at 28-35s total (7-9 scenes, ~3.0-3.8s per scene) — ZERO 5-6s sluggish holds.
+2. NEVER repeat consecutive scene templates. Use varied templates across 7-9 scenes: hook, book_reveal, cutout_story, comparison (Side A vs Side B), stat_timeline (concrete digit+unit like "3 ثوان"), pause_dossier (3-4 concise scene-derived clues), practical (concrete 1-2-3 steps), peak_quote.
+3. ZERO GENERIC FILLER CARD COPY & OVERLAP PREVENTION: Keep "hookHeadline", "secondaryText", "steps", "dossier_items", "comparisonData", and "fieldNoteAction" crisp and SPECIFIC to the exact argument/fact spoken in THAT scene — NEVER invent vague boilerplate filler like "مؤشر الخطر الصامت", "القرار غير المعلن", or "نقطة الانكسار الأولى", and never copy raw narration verbatim.
+4. CONCRETE 1-LINE PRACTICAL EXAMPLE + CONTEXTUAL DARK-DOSSIER VISUALS: Weave ONE crisp, natural 1-line real-world example sentence into the script showing exactly what to say or do. Every "visual_search_query_en" MUST specify moody, realistic dark-dossier photography matching the scene's emotional tension ("close up portrait dramatic lighting serious face", "dimly lit negotiation table shadow", NOT cheerful/smiling stock photos or surreal unrelated imagery).
+5. ${!isYt || plan.seamless_loop ? "COMPLETE PUNCHY ENDING (ZERO TRUNCATION / ZERO BLANK OUTRO): Final scene MUST use template \"peak_quote\" and archetype \"peak_quote\" (~2.5-3.4s) delivering a complete, punchy closing maxim (+ short attribution when relevant) that NEVER cuts off mid-sentence. Put the debate/confession trigger in publish_kit.pinned_comment." : "ENDING: Final scene (archetype signature-outro) and pinned_comment end with a binary either/or debate question (... أم ...؟)."}
+6. PRONUNCIATION SAFETY & MINIMAL TASHKEEL: Output BOTH "narration" (clean captions, zero diacritics) AND "narration_tashkeel" (identical words/order adding minimal phonetic diacritics ONLY on foreign names and easily mispronounced Arabic words like كْرِيس فُوس and اجتماعٍ حادّ, plus Pausal Sukoon ْ before pauses ، — . ؟ …). Spell numbers in words in narration, crisp digits on card visuals.
 
 OUTPUT STRICT JSON:
 {
@@ -537,8 +537,9 @@ OUTPUT STRICT JSON:
       sc.narration_tashkeel || sc.spokenText,
     );
     let qEn = String(sc.visual_search_query_en || "").replace(/[^a-zA-Z0-9\s-]/g, " ").replace(/\s+/g, " ").trim();
-    if (!qEn || usedQueries.has(qEn.toLowerCase())) {
-      qEn = idx === 0 ? "close up portrait dramatic lighting serious face" : `wooden chess piece shadow ${idx + 1}`;
+    const isCheerfulOrSurreal = /\b(smile|smiling|laugh|laughing|happy|cheerful|party|celebration|beach|vacation|cartoon|anime|alien|spaceship|fantasy|surreal|unicorn|rainbow|joyful|grinning)\b/i.test(qEn);
+    if (!qEn || isCheerfulOrSurreal || usedQueries.has(qEn.toLowerCase())) {
+      qEn = idx === 0 ? "close up portrait dramatic lighting serious face" : `dramatic dark dossier study desk ${idx + 1}`;
     }
     usedQueries.add(qEn.toLowerCase());
     const outSc = {
@@ -677,12 +678,23 @@ Output STRICT JSON:
     cover_a_headline: coverA,
     cover_b_headline: coverB,
     subtitle: cleanLabel(rawScript.subtitle) || scenes[0]?.displayText || finalTitle,
-    voice: studioSettings?.analytics_config?.edge_tts_voice || "ar-SA-HamedNeural",
+    voice: "ar-SA-HamedNeural",
+    voice_locked: true,
+    use_retention_engine: true,
     voice_config: {
       voice_engine: studioSettings?.analytics_config?.voice_engine || "auto",
-      elevenlabs_voice_id: studioSettings?.analytics_config?.elevenlabs_voice_id || "",
-      gemini_tts_voice: studioSettings?.analytics_config?.gemini_tts_voice || "Charon",
-      edge_tts_voice: studioSettings?.analytics_config?.edge_tts_voice || "ar-SA-HamedNeural",
+      voice_locked: true,
+      elevenlabs_voice_id:
+        !studioSettings?.analytics_config?.elevenlabs_voice_id ||
+        studioSettings?.analytics_config?.elevenlabs_voice_id === "onwK4e9ZLuTAKqWW03F9"
+          ? "pNInz6obpgDQGcFmaJgB"
+          : studioSettings.analytics_config.elevenlabs_voice_id,
+      gemini_tts_voice:
+        !studioSettings?.analytics_config?.gemini_tts_voice ||
+        ["Orus", "Fenrir"].includes(studioSettings?.analytics_config?.gemini_tts_voice)
+          ? "Charon"
+          : studioSettings.analytics_config.gemini_tts_voice,
+      edge_tts_voice: "ar-SA-HamedNeural",
     },
     book_title_ar: cleanLabel(rawScript.book_title_ar || plan.book_title_ar || ""),
     book_title_en: String(rawScript.book_title_en || plan.book_title_en || "").trim(),

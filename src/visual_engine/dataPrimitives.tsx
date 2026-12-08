@@ -5,9 +5,46 @@ import {
   DOSSIER_PALETTE,
   SPRING_MOOD_CONFIGS,
   containsArabicScript,
+  formatRtlStatText,
   getTypographicHierarchy,
   seededUnit,
+  tokenizeBidiStatSegments,
 } from "./tokens";
+
+export const RtlBidiStatSpan: React.FC<{
+  value: string;
+  direction: TextDirection;
+  style?: React.CSSProperties;
+}> = ({ value, direction, style }) => {
+  const formatted = formatRtlStatText(value, direction);
+  const hasArabic = direction === "rtl" && containsArabicScript(formatted);
+  const segments = hasArabic ? tokenizeBidiStatSegments(formatted) : null;
+  return (
+    <div
+      dir={hasArabic ? "rtl" : "ltr"}
+      style={{
+        ...style,
+        unicodeBidi: "isolate",
+      }}
+    >
+      {segments
+        ? segments.map((seg, idx) =>
+            seg.isNumericLtr ? (
+              <span
+                key={`num-${idx}`}
+                dir="ltr"
+                style={{ unicodeBidi: "isolate", display: "inline-block" }}
+              >
+                {seg.text}
+              </span>
+            ) : (
+              <React.Fragment key={`txt-${idx}`}>{seg.text}</React.Fragment>
+            ),
+          )
+        : formatted}
+    </div>
+  );
+};
 import type { SpringMood, TextDirection } from "./types";
 
 /* ============================================================================
@@ -49,8 +86,9 @@ export const AnticipatoryOdometer: React.FC<AnticipatoryOdometerProps> = ({
     config: SPRING_MOOD_CONFIGS[mood],
   });
 
-  const cleanValue = value.trim() || "74%";
-  const chars = cleanValue.split("");
+  const cleanValue = formatRtlStatText(value.trim() || "74%", direction) || "74%";
+  const hasArabicUnit = containsArabicScript(cleanValue);
+  const segments = tokenizeBidiStatSegments(cleanValue);
   const cellHeight = Math.round(fontSize * 1.15);
 
   return (
@@ -63,81 +101,123 @@ export const AnticipatoryOdometer: React.FC<AnticipatoryOdometerProps> = ({
       }}
     >
       <div
-        dir="ltr"
+        dir={direction === "rtl" && hasArabicUnit ? "rtl" : "ltr"}
         style={{
           display: "inline-flex",
           alignItems: "center",
+          gap: hasArabicUnit ? 10 : 0,
           fontFamily: fonts.dataMono,
           fontSize,
           fontWeight: 700,
           lineHeight: `${cellHeight}px`,
           color: accentColor,
           fontVariantNumeric: "tabular-nums",
+          unicodeBidi: "isolate",
           padding: "8px 20px",
           backgroundColor: "rgba(11, 9, 7, 0.85)",
           border: `1px solid ${DOSSIER_PALETTE.editorialGoldHairline}`,
           transform: `scale(${(0.94 + snap * 0.06).toFixed(4)})`,
         }}
       >
-        {chars.map((ch, idx) => {
-          const isDigit = ch >= "0" && ch <= "9";
-          if (!isDigit) {
+        {segments.map((seg, segIdx) => {
+          if (!seg.isNumericLtr) {
+            const trimmedSeg = seg.text.trim();
+            if (!trimmedSeg) return null;
             return (
               <span
-                key={`sym-${idx}`}
+                key={`unit-${segIdx}`}
+                dir={containsArabicScript(trimmedSeg) ? "rtl" : "ltr"}
                 style={{
+                  unicodeBidi: "isolate",
+                  fontFamily: containsArabicScript(trimmedSeg) ? fonts.bodySans : fonts.dataMono,
+                  fontSize: containsArabicScript(trimmedSeg)
+                    ? Math.max(24, Math.round(fontSize * 0.54))
+                    : fontSize,
+                  fontWeight: 700,
+                  whiteSpace: "nowrap",
                   opacity: interpolate(rollProgress, [0.4, 1], [0.4, 1], {
                     extrapolateLeft: "clamp",
                     extrapolateRight: "clamp",
                   }),
                 }}
               >
-                {ch}
+                {trimmedSeg}
               </span>
             );
           }
 
-          const targetDigit = Number(ch);
-          const extraTurns = 1 + (idx % 2);
-          const totalSteps = extraTurns * 10 + targetDigit;
-          const easedRoll = 1 - Math.pow(1 - rollProgress, 3);
-          const currentOffsetSteps = easedRoll * totalSteps;
-          const reelDigits = Array.from(
-            { length: totalSteps + 1 },
-            (_, step) => step % 10,
-          );
-
           return (
-            <div
-              key={`digit-${idx}`}
+            <span
+              key={`numgrp-${segIdx}`}
+              dir="ltr"
               style={{
-                height: cellHeight,
-                overflow: "hidden",
                 display: "inline-flex",
-                flexDirection: "column",
+                alignItems: "center",
+                unicodeBidi: "isolate",
               }}
             >
-              <div
-                style={{
-                  transform: `translate3d(0px, ${(-currentOffsetSteps * cellHeight).toFixed(2)}px, 0px)`,
-                  display: "flex",
-                  flexDirection: "column",
-                }}
-              >
-                {reelDigits.map((d, rIdx) => (
-                  <span
-                    key={rIdx}
+              {seg.text.split("").map((ch, idx) => {
+                const isDigit = ch >= "0" && ch <= "9";
+                if (!isDigit) {
+                  return (
+                    <span
+                      key={`sym-${segIdx}-${idx}`}
+                      style={{
+                        opacity: interpolate(rollProgress, [0.4, 1], [0.4, 1], {
+                          extrapolateLeft: "clamp",
+                          extrapolateRight: "clamp",
+                        }),
+                      }}
+                    >
+                      {ch}
+                    </span>
+                  );
+                }
+
+                const targetDigit = Number(ch);
+                const extraTurns = 1 + ((segIdx + idx) % 2);
+                const totalSteps = extraTurns * 10 + targetDigit;
+                const easedRoll = 1 - Math.pow(1 - rollProgress, 3);
+                const currentOffsetSteps = easedRoll * totalSteps;
+                const reelDigits = Array.from(
+                  { length: totalSteps + 1 },
+                  (_, step) => step % 10,
+                );
+
+                return (
+                  <div
+                    key={`digit-${segIdx}-${idx}`}
                     style={{
                       height: cellHeight,
-                      display: "block",
-                      textAlign: "center",
+                      overflow: "hidden",
+                      display: "inline-flex",
+                      flexDirection: "column",
                     }}
                   >
-                    {d}
-                  </span>
-                ))}
-              </div>
-            </div>
+                    <div
+                      style={{
+                        transform: `translate3d(0px, ${(-currentOffsetSteps * cellHeight).toFixed(2)}px, 0px)`,
+                        display: "flex",
+                        flexDirection: "column",
+                      }}
+                    >
+                      {reelDigits.map((d, rIdx) => (
+                        <span
+                          key={rIdx}
+                          style={{
+                            height: cellHeight,
+                            display: "block",
+                            textAlign: "center",
+                          }}
+                        >
+                          {d}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })}
+            </span>
           );
         })}
       </div>
@@ -424,17 +504,24 @@ export const VisualAnchorCompare: React.FC<VisualAnchorCompareProps> = ({
         }}
       >
         <div style={{ textAlign: "center" }}>
-          <div
-            dir="ltr"
+          <RtlBidiStatSpan
+            value={anchorValue}
+            direction={direction}
             style={{
-              fontFamily: fonts.dataMono,
-              fontSize: isVertical ? 64 : 78,
+              fontFamily: containsArabicScript(anchorValue)
+                ? fonts.bodySans
+                : fonts.dataMono,
+              fontSize: isVertical
+                ? containsArabicScript(anchorValue)
+                  ? 52
+                  : 64
+                : containsArabicScript(anchorValue)
+                  ? 62
+                  : 78,
               fontWeight: 700,
               color: DOSSIER_PALETTE.mutedInk,
             }}
-          >
-            {anchorValue}
-          </div>
+          />
           <div
             style={{
               fontFamily: containsArabicScript(anchorLabel)
@@ -462,17 +549,24 @@ export const VisualAnchorCompare: React.FC<VisualAnchorCompareProps> = ({
         }}
       >
         <div style={{ textAlign: "center" }}>
-          <div
-            dir="ltr"
+          <RtlBidiStatSpan
+            value={shockValue}
+            direction={direction}
             style={{
-              fontFamily: fonts.dataMono,
-              fontSize: isVertical ? 76 : 96,
+              fontFamily: containsArabicScript(shockValue)
+                ? fonts.bodySans
+                : fonts.dataMono,
+              fontSize: isVertical
+                ? containsArabicScript(shockValue)
+                  ? 58
+                  : 76
+                : containsArabicScript(shockValue)
+                  ? 72
+                  : 96,
               fontWeight: 700,
               color: accentColor,
             }}
-          >
-            {shockValue}
-          </div>
+          />
           <div
             style={{
               fontFamily: containsArabicScript(shockLabel)
@@ -537,18 +631,19 @@ export const LossAversionCard: React.FC<LossAversionCardProps> = ({
         }}
       >
         <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 10 }}>
-          <div
-            dir="ltr"
+          <RtlBidiStatSpan
+            value={lossStat}
+            direction={direction}
             style={{
-              fontFamily: fonts.dataMono,
-              fontSize: 64,
+              fontFamily: containsArabicScript(lossStat)
+                ? fonts.bodySans
+                : fonts.dataMono,
+              fontSize: containsArabicScript(lossStat) ? 48 : 64,
               fontWeight: 700,
               color: dangerColor,
-              lineHeight: 1,
+              lineHeight: 1.08,
             }}
-          >
-            {lossStat}
-          </div>
+          />
           <div
             style={{
               fontFamily: fonts.displaySerif,

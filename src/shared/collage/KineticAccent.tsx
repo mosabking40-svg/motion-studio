@@ -2,6 +2,11 @@ import React from "react";
 import { Easing, interpolate, spring, useCurrentFrame, useVideoConfig } from "remotion";
 import { ARABIC_FONT_FAMILIES } from "./ArabicKineticText";
 import { useTheme } from "./ThemeContext";
+import {
+  containsArabicScript,
+  formatRtlStatText,
+  tokenizeBidiStatSegments,
+} from "../../visual_engine/tokens";
 import type { KineticAccentSpec } from "./types";
 
 export interface KineticAccentProps {
@@ -81,21 +86,44 @@ export const KineticAccent: React.FC<KineticAccentProps> = ({
           scale: `${Math.max(1, settlePulse).toFixed(4)}`,
         }}
       >
-        <span
-          dir="ltr"
-          style={{
-            fontFamily: ARABIC_FONT_FAMILIES.body,
-            fontSize: 38,
-            fontWeight: 700,
-            color: gold,
-            fontVariantNumeric: "tabular-nums",
-            lineHeight: 1.1,
-          }}
-        >
-          {spec.prefix ?? ""}
-          {currentValue}
-          {spec.suffix ?? ""}
-        </span>
+        {(() => {
+          const counterStr = formatRtlStatText(
+            `${spec.prefix ?? ""}${currentValue}${spec.suffix ?? ""}`,
+            "rtl",
+          );
+          const counterHasArabic = containsArabicScript(counterStr);
+          const segs = counterHasArabic ? tokenizeBidiStatSegments(counterStr) : null;
+          return (
+            <span
+              dir={counterHasArabic ? "rtl" : "ltr"}
+              style={{
+                fontFamily: ARABIC_FONT_FAMILIES.body,
+                fontSize: 38,
+                fontWeight: 700,
+                color: gold,
+                fontVariantNumeric: "tabular-nums",
+                lineHeight: 1.1,
+                unicodeBidi: "isolate",
+              }}
+            >
+              {segs
+                ? segs.map((seg, idx) =>
+                    seg.isNumericLtr ? (
+                      <span
+                        key={`kac-${idx}`}
+                        dir="ltr"
+                        style={{ unicodeBidi: "isolate", display: "inline-block" }}
+                      >
+                        {seg.text}
+                      </span>
+                    ) : (
+                      <React.Fragment key={`kat-${idx}`}>{seg.text}</React.Fragment>
+                    ),
+                  )
+                : counterStr}
+            </span>
+          );
+        })()}
 
         {spec.label ? (
           <>

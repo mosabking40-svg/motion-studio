@@ -7,6 +7,7 @@ import { TEMPLATE_BY_ID, TEMPLATE_REGISTRY, isValidTemplateId } from "./registry
 import {
   ARABIC_STAMP_TRANSLATIONS,
   containsArabicScript,
+  formatRtlStatText,
   localizeEditorialStamp,
   seededUnit,
 } from "./tokens";
@@ -385,23 +386,30 @@ const extractArabicEmphasisKeyword = (scene: TrackAEnrichableScene): string => {
 const extractNumericStatValue = (
   scene: TrackAEnrichableScene,
   combinedText: string,
+  direction: TextDirection = "rtl",
 ): string | undefined => {
   if (scene.visual_payload?.statValue) {
-    return scene.visual_payload.statValue;
+    return formatRtlStatText(scene.visual_payload.statValue, direction);
   }
   if (scene.statData?.value !== undefined) {
     const prefix = scene.statData.prefix || "";
     const suffix = scene.statData.suffix || "";
-    return `${prefix}${scene.statData.value}${suffix}`;
+    return formatRtlStatText(`${prefix}${scene.statData.value}${suffix}`, direction);
   }
   if (scene.kineticAccent?.type === "counter" && scene.kineticAccent.to !== undefined) {
     const prefix = scene.kineticAccent.prefix || "";
     const suffix = scene.kineticAccent.suffix || "";
-    return `${prefix}${scene.kineticAccent.to}${suffix}`;
+    return formatRtlStatText(`${prefix}${scene.kineticAccent.to}${suffix}`, direction);
   }
   const pctMatch = combinedText.match(/(\d+(?:\.\d+)?)\s*(?:%|٪|بالمئة|في المئة)/);
   if (pctMatch) {
     return `${pctMatch[1]}%`;
+  }
+  const arUnitMatch = combinedText.match(
+    /(\d+(?:\.\d+)?)\s*(ثانية|ثوان|ثواني|دقيقة|دقائق|ساعة|ساعات|يوم|أيام|ايام|أسبوع|أسابيع|شهر|أشهر|سنة|سنوات|عام|مرات|مرة|أخطاء|علامات|خطوات)/,
+  );
+  if (arUnitMatch) {
+    return formatRtlStatText(`${arUnitMatch[1]} ${arUnitMatch[2]}`, direction);
   }
   const ratioMatch = combinedText.match(/(\d+)\s*(?:من كل|من أصل)\s*(\d+)/);
   if (ratioMatch) {
@@ -423,6 +431,8 @@ const containsAny = (haystack: string, needles: readonly string[]): boolean => {
   return false;
 };
 
+type StructuralBeatRole = "list" | "vs" | "stat" | "steps";
+
 interface BeatIntentContext {
   sceneIndex: number;
   totalScenes: number;
@@ -430,6 +440,7 @@ interface BeatIntentContext {
   isBreather: boolean;
   isClimax: boolean;
   isClosing: boolean;
+  beatHint?: StructuralBeatRole;
 }
 
 const rankArabicArchetypes = (
@@ -485,7 +496,22 @@ const rankArabicArchetypes = (
     tpl === "hook" ||
     arch.indexOf("hook") !== -1;
 
-  if ((ctx.inHookWindow && ctx.sceneIndex === 0) || (ctx.inHookWindow && isMysteryOrQuestion)) {
+  const hasExplicitStructure =
+    Boolean(ctx.beatHint) ||
+    tpl === "pause_dossier" ||
+    tpl === "comparison" ||
+    tpl === "stat_timeline" ||
+    tpl === "practical" ||
+    tpl === "book_reveal" ||
+    Boolean(scene.dossier_items?.length) ||
+    Boolean(scene.comparisonData) ||
+    Boolean(scene.statData) ||
+    Boolean(scene.steps?.length);
+
+  if (
+    ctx.sceneIndex === 0 ||
+    (ctx.inHookWindow && isMysteryOrQuestion && !hasExplicitStructure)
+  ) {
     return [
       "OpenLoopUnsolvedHook",
       "RedactedBarReveal",
@@ -582,6 +608,47 @@ const rankArabicArchetypes = (
           "ProportionalGapShock",
           "RadarMatrixBreakdown",
         ];
+  }
+
+  // 3b. Dossier / Context / Mistakes List (Miller's Law <= 4 items) or explicit beatHint override
+  if (
+    tpl === "pause_dossier" ||
+    arch === "pause_dossier" ||
+    (Array.isArray(scene.dossier_items) && scene.dossier_items.length > 0) ||
+    ctx.beatHint === "list"
+  ) {
+    return [
+      "ChecklistEvidenceSheet",
+      "IncompleteThreeSlotList",
+      "ThreeCardProximityGrid",
+      "EvidenceFileFolder",
+      "LayeredStackCards",
+    ];
+  }
+
+  if (ctx.beatHint === "vs") {
+    return [
+      "MythVsRealitySplitWipe",
+      "SymmetricSplitDuel",
+      "TwoColumnEvidenceMatrix",
+      "VisualAnchorContrast",
+    ];
+  }
+  if (ctx.beatHint === "stat") {
+    return [
+      "OdometerShockStat",
+      "KeyStatMonolith",
+      "ProbabilityGaugeDial",
+      "CauseEffectMechanismFlow",
+    ];
+  }
+  if (ctx.beatHint === "steps") {
+    return [
+      "ProcessFlowChain",
+      "IncompleteThreeSlotList",
+      "ChecklistEvidenceSheet",
+      "CauseEffectMechanismFlow",
+    ];
   }
 
   // 4. Loss / Danger / Warning / Risk -> Loss Aversion
@@ -764,6 +831,42 @@ const rankArabicArchetypes = (
   ];
 };
 
+const LIST_BEAT_ARCHETYPES = new Set<AllArchetypeId>([
+  "ChecklistEvidenceSheet",
+  "IncompleteThreeSlotList",
+  "ThreeCardProximityGrid",
+  "EvidenceFileFolder",
+  "LayeredStackCards",
+]);
+const VS_BEAT_ARCHETYPES = new Set<AllArchetypeId>([
+  "MythVsRealitySplitWipe",
+  "SymmetricSplitDuel",
+  "TwoColumnEvidenceMatrix",
+  "VisualAnchorContrast",
+  "SideBySidePortraitPair",
+]);
+const STAT_BEAT_ARCHETYPES = new Set<AllArchetypeId>([
+  "OdometerShockStat",
+  "KeyStatMonolith",
+  "ProbabilityGaugeDial",
+  "IsotypeHumanStatGrid",
+  "ProportionalGapShock",
+  "CauseEffectMechanismFlow",
+]);
+const STEPS_BEAT_ARCHETYPES = new Set<AllArchetypeId>([
+  "ProcessFlowChain",
+  "IncompleteThreeSlotList",
+  "ChecklistEvidenceSheet",
+  "CauseEffectMechanismFlow",
+]);
+
+const BEAT_HINT_ARCHETYPES: Record<StructuralBeatRole, Set<AllArchetypeId>> = {
+  list: LIST_BEAT_ARCHETYPES,
+  vs: VS_BEAT_ARCHETYPES,
+  stat: STAT_BEAT_ARCHETYPES,
+  steps: STEPS_BEAT_ARCHETYPES,
+};
+
 const selectArabicTemplate = (params: {
   scene: TrackAEnrichableScene;
   ctx: BeatIntentContext;
@@ -879,6 +982,11 @@ const selectArabicTemplate = (params: {
       (tpl.defaultSpring === "impact" || tpl.defaultSpring === "contemplative")
     ) {
       score += 5;
+    }
+
+    // Structural beat variety guarantee (List, VS Duel, Stat/Flow, 1-2-3 Steps)
+    if (ctx.beatHint && BEAT_HINT_ARCHETYPES[ctx.beatHint].has(tpl.archetypeId)) {
+      score += 48;
     }
 
     // #74 Spatial balance rotation bonus
@@ -1009,7 +1117,7 @@ export const buildTrackAVisualPayload = (
   }
 
   const combinedForStat = `${scene.displayText || ""} ${scene.secondaryText || ""} ${scene.quoteText || ""}`;
-  const statValue = extractNumericStatValue(scene, combinedForStat);
+  const statValue = extractNumericStatValue(scene, combinedForStat, direction);
   const statLabel =
     override.statLabel ||
     stripArabicDiacritics(scene.statData?.unitLabel || scene.statData?.subtitle || scene.kineticAccent?.label || "") ||
@@ -1295,7 +1403,8 @@ export const enrichTrackAVisualScenes = <T extends TrackAEnrichableScene>(
       return false;
     }
     if (sc.is_breather === true) return true;
-    if (total >= 6) {
+    // Keep tight 7-9 scene Shorts free of sparse black breathers unless explicitly tagged
+    if (total >= 10) {
       const nextScene = expanded[idx + 1];
       if (nextScene?.isChapterStart) return true;
       if (idx >= 3 && idx % breatherCadence === breatherCadence - 1) {
@@ -1309,6 +1418,70 @@ export const enrichTrackAVisualScenes = <T extends TrackAEnrichableScene>(
   for (let i = 1; i < total; i += 1) {
     if (breatherFlags[i] && breatherFlags[i - 1]) {
       breatherFlags[i] = false;
+    }
+  }
+
+  // Step 2b: Guarantee 7-9 scene structural diversity (List, VS Duel, Stat/Mechanism, 1-2-3 Steps)
+  const beatHintByIndex = new Map<number, StructuralBeatRole>();
+  if (total >= 6) {
+    const fulfilled = new Set<StructuralBeatRole>();
+    for (let i = 1; i < total - 1; i += 1) {
+      if (breatherFlags[i]) continue;
+      const rankedNatural = rankArabicArchetypes(expanded[i], {
+        sceneIndex: i,
+        totalScenes: total,
+        inHookWindow: false,
+        isBreather: false,
+        isClimax: i === climaxIdx,
+        isClosing: false,
+      });
+      const topArch = rankedNatural[0];
+      if (LIST_BEAT_ARCHETYPES.has(topArch)) fulfilled.add("list");
+      else if (VS_BEAT_ARCHETYPES.has(topArch)) fulfilled.add("vs");
+      else if (STAT_BEAT_ARCHETYPES.has(topArch)) fulfilled.add("stat");
+      else if (STEPS_BEAT_ARCHETYPES.has(topArch)) fulfilled.add("steps");
+    }
+    const desiredOrder: Array<{ role: StructuralBeatRole; idealFrac: number }> = [
+      { role: "list", idealFrac: 0.25 },
+      { role: "vs", idealFrac: 0.44 },
+      { role: "stat", idealFrac: 0.6 },
+      { role: "steps", idealFrac: 0.78 },
+    ];
+    for (const item of desiredOrder) {
+      if (fulfilled.has(item.role)) continue;
+      const targetIdx = Math.max(
+        1,
+        Math.min(total - 2, Math.round((total - 1) * item.idealFrac)),
+      );
+      let chosenIdx = -1;
+      for (let offset = 0; offset <= total - 2; offset += 1) {
+        const cands = [targetIdx + offset, targetIdx - offset];
+        for (const cIdx of cands) {
+          if (
+            cIdx >= 1 &&
+            cIdx <= total - 2 &&
+            !breatherFlags[cIdx] &&
+            !beatHintByIndex.has(cIdx) &&
+            cIdx !== climaxIdx
+          ) {
+            chosenIdx = cIdx;
+            break;
+          }
+        }
+        if (chosenIdx !== -1) break;
+      }
+      if (chosenIdx === -1) {
+        for (let cIdx = 1; cIdx <= total - 2; cIdx += 1) {
+          if (!breatherFlags[cIdx] && !beatHintByIndex.has(cIdx)) {
+            chosenIdx = cIdx;
+            break;
+          }
+        }
+      }
+      if (chosenIdx !== -1) {
+        beatHintByIndex.set(chosenIdx, item.role);
+        fulfilled.add(item.role);
+      }
     }
   }
 
@@ -1341,6 +1514,7 @@ export const enrichTrackAVisualScenes = <T extends TrackAEnrichableScene>(
         isBreather,
         isClimax,
         isClosing,
+        beatHint: beatHintByIndex.get(idx),
       },
       dna,
       usedTemplateIds,
@@ -1389,7 +1563,7 @@ export const enrichTrackAVisualScenes = <T extends TrackAEnrichableScene>(
       }
     }
 
-    const payload = buildTrackAVisualPayload(scene, {
+    const basePayload = buildTrackAVisualPayload(scene, {
       direction,
       maxListItems,
       maxCardWords,
@@ -1397,6 +1571,31 @@ export const enrichTrackAVisualScenes = <T extends TrackAEnrichableScene>(
       bookTitle: options?.bookTitle,
       authorName: options?.authorName,
     });
+    let payload = basePayload;
+    if (VS_BEAT_ARCHETYPES.has(tpl.archetypeId) && !basePayload.comparison) {
+      const clauses = splitDenseArabicText(
+        scene.secondaryText || scene.displayText || "",
+        8,
+        4,
+      );
+      const half = Math.max(1, Math.ceil(clauses.length / 2));
+      const leftClauses = clauses.slice(0, half);
+      const rightClauses = clauses.slice(half);
+      payload = {
+        ...basePayload,
+        comparison: {
+          leftTitle:
+            toConciseArabicHeadline(scene.hookHeadline, scene.displayText, 4) ||
+            "رد الفعل المعتاد",
+          leftItems: leftClauses.length ? leftClauses : [basePayload.headline || scene.displayText],
+          rightTitle:
+            toConciseArabicHeadline(scene.fieldNoteAction, scene.displayText, 4) ||
+            "الأسلوب الحاسم",
+          rightItems: rightClauses.length ? rightClauses : basePayload.items ?? [basePayload.body || scene.displayText],
+          badge: direction === "rtl" ? "مقابل" : "VS",
+        },
+      };
+    }
 
     // Attach clean Arabic editorial callout when salient
     let callout = scene.editorial_callout;

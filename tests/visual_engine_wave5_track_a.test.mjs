@@ -740,6 +740,8 @@ test("Wave 5 Part 4d: ZERO audio changes, ZERO Math.random, ZERO CSS transition/
     "src/shared/collage/types.ts",
     "src/shared/collage/UniversalVideo.tsx",
     "src/shared/collage/SceneArchetypes.tsx",
+    "src/shared/collage/BehavioralSceneTemplates.tsx",
+    "src/shared/collage/KineticAccent.tsx",
     "src/shared/collage/YoutubeWidescreenScene.tsx",
   ];
   const diffOutput = execFileSync("git", ["diff", "HEAD", "--", ...trackAFiles], {
@@ -790,4 +792,232 @@ test("Wave 5 Part 4d: ZERO audio changes, ZERO Math.random, ZERO CSS transition/
     .map((l) => l.trimEnd())
     .filter((l) => l.length > 0 && !l.includes("__pycache__"));
   assert.equal(forbiddenLines.join("\n"), "", `Forbidden scope modified:\n${forbiddenLines.join("\n")}`);
+});
+
+test("Wave 5 Part 4e: Track-A 28s benchmark RTL stat order, retention default & variety, +15f tail hold & voice lock", async () => {
+  ensureTsxHooks();
+  const { formatRtlStatText, tokenizeBidiStatSegments } = await import(
+    pathToFileURL(path.join(REPO_ROOT, "src/visual_engine/tokens.ts")).href
+  );
+  const { AnticipatoryOdometer } = await import(
+    pathToFileURL(path.join(REPO_ROOT, "src/visual_engine/dataPrimitives.tsx")).href
+  );
+  const { KeyStatMonolith } = await import(
+    pathToFileURL(path.join(REPO_ROOT, "src/visual_engine/documentaryArchetypes.tsx")).href
+  );
+  const { StatTimelineScene } = await import(
+    pathToFileURL(path.join(REPO_ROOT, "src/shared/collage/BehavioralSceneTemplates.tsx")).href
+  );
+  const { KineticAccent } = await import(
+    pathToFileURL(path.join(REPO_ROOT, "src/shared/collage/KineticAccent.tsx")).href
+  );
+  const {
+    TRACK_A_VISUAL_TAIL_HOLD_FRAMES,
+    calculateUniversalMetadata,
+    computeTrackADurationWithVisualTail,
+    isTrackARetentionEnabled,
+  } = await import(
+    pathToFileURL(path.join(REPO_ROOT, "src/shared/collage/UniversalVideo.tsx")).href
+  );
+  const { shouldUseRetentionEngine } = await import(
+    pathToFileURL(path.join(REPO_ROOT, "src/shared/collage/SceneArchetypes.tsx")).href
+  );
+  const { ThemeProvider } = await import(
+    pathToFileURL(path.join(REPO_ROOT, "src/shared/collage/ThemeContext.tsx")).href
+  );
+  const { CaptionLayerProvider } = await import(
+    pathToFileURL(path.join(REPO_ROOT, "src/shared/collage/ArabicKineticText.tsx")).href
+  );
+  const { TEMPLATE_BY_ID, isValidTemplateId } = await import(
+    pathToFileURL(path.join(REPO_ROOT, "src/visual_engine/registry.ts")).href
+  );
+  const { enrichTrackAVisualScenes } = await import(
+    pathToFileURL(path.join(REPO_ROOT, "src/visual_engine/verticalRtlAdapter.ts")).href
+  );
+
+  // 1) RTL Stat Number + Unit Preservation ("3 ثوان", NEVER "ثوان 3")
+  assert.equal(formatRtlStatText("3 ثوان", "rtl"), "3 ثوان");
+  assert.equal(formatRtlStatText("ثوان 3", "rtl"), "3 ثوان");
+  assert.equal(formatRtlStatText("94%", "rtl"), "94%");
+  assert.deepEqual(tokenizeBidiStatSegments("3 ثوان"), [
+    { text: "3", isNumericLtr: true },
+    { text: " ثوان", isNumericLtr: false },
+  ]);
+
+  const odomHtml = renderWithRemotionContext(
+    React.createElement(AnticipatoryOdometer, {
+      value: "3 ثوان",
+      label: "النافذة الأولى للحكم الذهني",
+      direction: "rtl",
+    }),
+    { width: 1080, height: 1920, fps: 60, durationInFrames: 180, frame: 60 },
+  );
+  assertCleanRtlMarkup(odomHtml, "AnticipatoryOdometer(3 ثوان RTL)");
+  assert.ok(odomHtml.includes("unicode-bidi:isolate"), "Expected unicode-bidi:isolate on AnticipatoryOdometer");
+  assert.ok(odomHtml.includes("ثوان"), "Expected intact cursive Arabic unit word ثوان");
+
+  const monolithHtml = renderWithRemotionContext(
+    React.createElement(KeyStatMonolith, {
+      template: TEMPLATE_BY_ID.T011,
+      payload: buildArabicRichPayload({ statValue: "3 ثوان", statLabel: "نافذة الانتباه الأولى" }),
+      viewportMode: "9:16",
+      direction: "rtl",
+      channelDna: "athar_dossier",
+    }),
+    { width: 1080, height: 1920, fps: 60, durationInFrames: 180, frame: 90 },
+  );
+  assertCleanRtlMarkup(monolithHtml, "KeyStatMonolith(3 ثوان RTL)");
+  assert.ok(monolithHtml.includes("unicode-bidi:isolate"));
+  assert.ok(monolithHtml.includes(">3<"));
+  assert.ok(monolithHtml.includes("ثوان"));
+
+  const legacyStatHtml = renderWithRemotionContext(
+    React.createElement(
+      ThemeProvider,
+      { themeId: "power", channelHandle: "@.athar953" },
+      React.createElement(
+        CaptionLayerProvider,
+        { suppressInSceneCaptions: true, reserveCaptionZone: true },
+        React.createElement(StatTimelineScene, {
+          slug: "test-stat",
+          scene: {
+            id: "Scene04",
+            archetype: "stat_timeline",
+            template: "stat_timeline",
+            narration: "خلال ثلاث ثوان يقرر المستمع هل يثق بك",
+            displayText: "خلال ثلاث ثوان يقرر المستمع هل يثق بك",
+            spokenText: "خلال ثلاث ثوان يقرر المستمع هل يثق بك",
+            sfxCue: "chime-gold",
+            assets: [],
+            statData: { value: 3, suffix: " ثوان", unitLabel: "النافذة الذهنية الحاسمة" },
+          },
+          sceneIndex: 3,
+          sceneStartFrame: 0,
+          sceneDurationFrames: 180,
+          sceneWords: [],
+          resolvedAssets: {},
+        }),
+      ),
+    ),
+    { width: 1080, height: 1920, fps: 60, durationInFrames: 180, frame: 90 },
+  );
+  assertCleanRtlMarkup(legacyStatHtml, "StatTimelineScene(3 ثوان RTL)");
+  assert.ok(legacyStatHtml.includes("unicode-bidi:isolate"));
+  assert.ok(legacyStatHtml.includes("ثوان"));
+
+  const kaHtml = renderWithRemotionContext(
+    React.createElement(
+      ThemeProvider,
+      { themeId: "power", channelHandle: "@.athar953" },
+      React.createElement(KineticAccent, {
+        spec: { type: "counter", from: 0, to: 10, suffix: " دقائق", label: "زمن القاعدة" },
+        sceneDurationFrames: 180,
+      }),
+    ),
+    { width: 1080, height: 1920, fps: 60, durationInFrames: 180, frame: 120 },
+  );
+  assertCleanRtlMarkup(kaHtml, "KineticAccent(10 دقائق RTL)");
+  assert.ok(kaHtml.includes("unicode-bidi:isolate"));
+  assert.ok(kaHtml.includes("دقائق"));
+
+  // 2) Default Wave 5 Retention Activation + 8-scene Short Structural Diversity
+  const benScript = JSON.parse(
+    fs.readFileSync(path.join(REPO_ROOT, "src/videos/ben-franklin-effect/script.json"), "utf8"),
+  );
+  assert.equal(isTrackARetentionEnabled({ script: benScript }), true);
+  assert.equal(isTrackARetentionEnabled({ script: { ...benScript, use_retention_engine: false } }), false);
+  assert.equal(isTrackARetentionEnabled({ use_retention_engine: false, script: benScript }), false);
+  assert.equal(shouldUseRetentionEngine({ ...benScript.scenes[0], template_id: "T101", use_retention_engine: false }), false);
+
+  const eightSceneShort = [
+    { id: "Scene01", template: "hook", displayText: "لماذا يخسر الأذكى غالباً في أول ثلاث ثوان من المفاوضة؟", estimatedDurationSec: 3.0 },
+    { id: "Scene02", template: "pause_dossier", displayText: "عندما تبرر موقفك بسرعة وتقاطع السؤال تمنح خصمك زمام المبادرة", dossier_items: ["التبرير السريع يكشف التوتر", "مقاطعة السؤال تضيع المعلومات", "الاندفاع يمنح الطرف الآخر السيطرة"], estimatedDurationSec: 3.4 },
+    { id: "Scene03", template: "cutout_story", displayText: "في كتاب لا تقسم الفرق يشرح كريس فوس قاعدة الصمت التكتيكي", bookTitle: "لا تقسم الفرق أبداً", authorName: "كريس فوس", estimatedDurationSec: 3.4 },
+    { id: "Scene04", template: "comparison", displayText: "الجدال المباشر يدفع خصمك للدفاع بينما السؤال الهادئ يدفعه للاعتراف", comparisonData: { sideALabel: "الجدال", sideAText: "دفاع وانغلاق فوري", sideBLabel: "السؤال الهادئ", sideBText: "كشف النوايا بوضوح" }, estimatedDurationSec: 3.5 },
+    { id: "Scene05", template: "stat_timeline", displayText: "ثلاث ثوان فقط من الصمت بعد الجملة تغيّر مجرى الاجتماع", statData: { value: 3, suffix: " ثوان", unitLabel: "صمت تكتيكي محسوب" }, estimatedDurationSec: 3.3 },
+    { id: "Scene06", template: "cutout_story", displayText: "قل مثلاً يبدو أنك ترى أن هذا السعر غير عادل ثم اصمت تماماً", estimatedDurationSec: 3.5 },
+    { id: "Scene07", template: "practical", displayText: "استمع لنبرة الصوت كرر آخر ثلاث كلمات وامنح ثلاث ثوان للرد", steps: ["استمع لنبرة الصوت", "كرر آخر ثلاث كلمات", "امنح ثلاث ثوان للرد"], estimatedDurationSec: 3.6 },
+    { id: "Scene08", template: "peak_quote", displayText: "الصمت في اللحظة الصحيحة أقوى من أي حجة طويلة — كريس فوس", quoteText: "الصمت في اللحظة الصحيحة أقوى من أي حجة — كريس فوس", estimatedDurationSec: 3.2 },
+  ];
+
+  const enriched8 = enrichTrackAVisualScenes(eightSceneShort, {
+    direction: "rtl",
+    viewportMode: "9:16",
+    dna: "athar_dossier",
+    fps: 60,
+    preserveSceneCount: true,
+  });
+  assert.equal(enriched8.length, 8);
+  assert.ok(Number(enriched8[0].template_id.slice(1)) >= 101 && Number(enriched8[0].template_id.slice(1)) <= 108);
+  assert.equal(TEMPLATE_BY_ID[enriched8[0].template_id].accentRole, "red");
+  for (let i = 0; i < enriched8.length; i += 1) {
+    assert.ok(isValidTemplateId(enriched8[i].template_id));
+    assert.equal(enriched8[i].is_breather, false, `Short 8-scene must not emit sparse breather void at ${i}`);
+    if (i > 0) {
+      assert.notEqual(
+        TEMPLATE_BY_ID[enriched8[i].template_id].family,
+        TEMPLATE_BY_ID[enriched8[i - 1].template_id].family,
+      );
+    }
+  }
+  const archetypes8 = new Set(enriched8.map((sc) => TEMPLATE_BY_ID[sc.template_id].archetypeId));
+  assert.ok(["OpenLoopUnsolvedHook", "RedactedBarReveal", "IncompleteThreeSlotList", "LossAversionWarningPlate", "SilhouetteToRevealStage"].includes(TEMPLATE_BY_ID[enriched8[0].template_id].archetypeId));
+  assert.ok([...archetypes8].some((a) => ["ChecklistEvidenceSheet", "IncompleteThreeSlotList", "ThreeCardProximityGrid", "EvidenceFileFolder"].includes(a)));
+  assert.ok([...archetypes8].some((a) => ["MythVsRealitySplitWipe", "SymmetricSplitDuel", "VisualAnchorContrast", "TwoColumnEvidenceMatrix"].includes(a)));
+  assert.ok([...archetypes8].some((a) => ["OdometerShockStat", "KeyStatMonolith", "ProbabilityGaugeDial", "CauseEffectMechanismFlow"].includes(a)));
+  assert.ok([...archetypes8].some((a) => ["ProcessFlowChain", "IncompleteThreeSlotList", "ChecklistEvidenceSheet"].includes(a)));
+  assert.equal(enriched8[7].is_story_moment, true);
+  assert.equal(enriched8[7].show_light_leak, true);
+
+  // 3) +15 frames visual tail hold without modifying <Audio> or AudioRig
+  assert.equal(TRACK_A_VISUAL_TAIL_HOLD_FRAMES, 15);
+  assert.equal(computeTrackADurationWithVisualTail(1680), 1695);
+  const fakeTimings = {
+    slug: "test-tail-hold",
+    voice: "ar-SA-HamedNeural",
+    fps: 60,
+    totalMs: 28000,
+    audioDurationMs: 28000,
+    loopTailFrames: 0,
+    totalFrames: 1680,
+    usedFallbackTimings: false,
+    seamlessLoop: true,
+    scenes: [],
+    words: [],
+  };
+  const metaResult = await calculateUniversalMetadata({
+    props: {
+      slug: "nonexistent-local-slug-for-timings-fallback",
+      platform: "tiktok",
+      fps: 60,
+      seamless_loop: true,
+      script: benScript,
+      timings: fakeTimings,
+    },
+    defaultProps: {},
+    abortSignal: new AbortController().signal,
+    compositionId: "test",
+    isRendering: false,
+  });
+  assert.equal(metaResult.durationInFrames, 1695, "Expected exact +15 frames visual tail hold after timingsScaledTotal");
+
+  // 4) Locked Voice Configuration & Zero Filler Copy Checks
+  const produceSrc = fs.readFileSync(path.join(REPO_ROOT, "web/functions/api/autopilot/produce.js"), "utf8");
+  const exploitSrc = fs.readFileSync(path.join(REPO_ROOT, "web/functions/api/exploit-winner.js"), "utf8");
+  const extractSrc = fs.readFileSync(path.join(REPO_ROOT, "web/functions/api/extract-shorts.js"), "utf8");
+  const directorSrc = fs.readFileSync(path.join(REPO_ROOT, "scripts/cloud_director.py"), "utf8");
+  const voiceMjsSrc = fs.readFileSync(path.join(REPO_ROOT, "scripts/generate-voice.mjs"), "utf8");
+  const voicePySrc = fs.readFileSync(path.join(REPO_ROOT, "scripts/xtts_voice_engine.py"), "utf8");
+
+  for (const s of [produceSrc, exploitSrc, extractSrc, directorSrc, voiceMjsSrc, voicePySrc]) {
+    assert.ok(s.includes("pNInz6obpgDQGcFmaJgB"), "Expected locked ElevenLabs documentary voice Adam (pNInz6obpgDQGcFmaJgB)");
+    assert.ok(s.includes("ar-SA-HamedNeural"), "Expected locked Edge primary voice ar-SA-HamedNeural");
+  }
+  assert.equal(voiceMjsSrc.includes("FALLBACK_ELEVENLABS_VOICE_ID"), false);
+  assert.equal(voicePySrc.includes("_resolve_elevenlabs_fallback_voice"), false);
+  assert.equal(exploitSrc.includes('voice: "ar-JO-TaimNeural"'), false);
+  assert.equal(directorSrc.includes('for pad in ("مؤشر الخطر الصامت"'), false);
+  assert.equal(directorSrc.includes("البند الثالث يكشف الحقيقة الصامتة"), false);
+  assert.equal(exploitSrc.includes('outScene.dossier_items = ["مؤشر الخطر الصامت"'), false);
+  assert.equal(exploitSrc.includes("البند الثالث يكشف الحقيقة الصامتة"), false);
 });

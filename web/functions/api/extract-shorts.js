@@ -83,14 +83,14 @@ PARENT METADATA:
 SOURCE SCENES:
 ${sourceLines || episode.user_prompt || titleAr}
 
-8 BEHAVIORAL & VIRAL PACING RULES (150 WPM + SEAMLESS LOOP + PAUSAL SUKOON):
+8 BEHAVIORAL & VIRAL PACING RULES (28-35s BENCHMARK + SAFE TASHKEEL + ZERO FILLER):
 1. Zeigarnik Hook: Scene01 opens mid-consequence with a paradox/hidden cost (NEVER "في كتاب كذا..."); delay book_reveal to Scene02.
 2. Loss Aversion: Frame hookHeadline, title, cover_a_headline, cover_b_headline around hidden loss/mistake.
-3. Rapid Orienting Response: 6-7 crisp rapid scenes (~2.5-3.9s each, 58-74 Arabic words total, ~22-29s at 150 WPM — NEVER 5-6s slow scenes). Alternate varied non-repeating templates from hook, book_reveal, comparison, stat_timeline, cutout_story, pause_dossier, peak_quote, practical.
-4. Face-Centered Visual Queries: Unique concrete 2-6 word visual_search_query_en on every scene using clear portrait/subject framing ("close up portrait dramatic lighting serious face", NOT vague "man black shirt office").
-5. Self-Reference Effect: Include an everyday 2nd-person micro-scenario.
-6. Mandatory Seamless Loop (ZERO Outro Screen): Final Scene MUST use template "peak_quote" and archetype "peak_quote" (~2.2-3.0s) ending with an incomplete grammatical bridge directly into Scene01's first word (NO signature-outro, NO black Q&A card). Move the debate/confession trigger into publish_kit.pinned_comment as a hyper-specific real-world test.
-7. Pausal Sukoon (الوقوف على سكون): Output BOTH "narration" (clean zero diacritics) AND "narration_tashkeel" (exact same words/order with clear internal vocalization like يَسْهُلُ and نِيكُولُو مِكْيَافِيلِّي, **BUT final letter of any word right before a pause ، — . ؟ … or scene end MUST use Sukoon ْ or omit case vowels — e.g. مِنَ المَكْسَبْ NOT مِنَ المَكْسَبِ, بِالأَرْقَامِ البَارِدَةْ NOT بِالأَرْقَامِ البَارِدَةِ**). Spell numbers in Arabic words inside narration while keeping digits clean on cards.
+3. Rapid Orienting Response & Complete Ending: 7-9 crisp rapid scenes (~3.0-3.8s each, 68-85 Arabic words total, 28-35s total — NEVER slow 40s drag). Alternate varied non-repeating templates from hook, book_reveal, comparison, stat_timeline, cutout_story, pause_dossier, peak_quote, practical.
+4. Contextual Dark-Dossier Visual Queries: Unique concrete, moody, realistic 2-6 word visual_search_query_en on every scene matching the emotional tension ("close up portrait dramatic lighting serious face", NOT cheerful/smiling stock photos or surreal unrelated imagery).
+5. Concrete 1-Line Practical Example & Zero Generic Filler Copy: Include ONE crisp 1-line real-world example sentence showing what to say or do. Every bullet in steps, dossier_items, and comparisonData MUST reflect facts spoken in THAT exact scene (NEVER generic filler like "مؤشر الخطر الصامت" or "القرار غير المعلن").
+6. Complete Punchy Closing Maxim (ZERO Truncation / ZERO Blank Outro): Final Scene MUST use template "peak_quote" and archetype "peak_quote" (~2.5-3.4s) finishing with a complete punchy closing maxim (+ short attribution when relevant) that NEVER cuts off mid-sentence. Move debate trigger into publish_kit.pinned_comment.
+7. Arabic Pronunciation Safety & Minimal Tashkeel: Output BOTH "narration" (clean zero diacritics) AND "narration_tashkeel" (same words/order adding minimal phonetic diacritics ONLY on foreign names and ambiguous Arabic words like كْرِيس فُوس and اجتماعٍ حادّ, plus Pausal Sukoon ْ before pauses ، — . ؟ …). Spell numbers in Arabic words inside narration while keeping crisp digits on card visuals.
 
 Return ONLY valid JSON:
 {
@@ -170,8 +170,9 @@ function normalizeShort(raw, parentEp, idx, usedQueries) {
     prevTpl = tpl;
 
     let query = String(sc.visual_search_query_en || "").replace(/[^A-Za-z0-9\s\-']/g, " ").trim();
-    if (!query || query.split(/\s+/).length < 2 || usedQueries.has(query.toLowerCase())) {
-      query = sIdx === 0 ? `close up portrait dramatic lighting serious face ${idx + 1}` : `${sj.book_title_en || "editorial"} documentary portrait ${idx + 1} ${sIdx + 1}`.trim();
+    const isCheerfulOrSurreal = /\b(smile|smiling|laugh|laughing|happy|cheerful|party|celebration|beach|vacation|cartoon|anime|alien|spaceship|fantasy|surreal|unicorn|rainbow|joyful|grinning)\b/i.test(query);
+    if (!query || query.split(/\s+/).length < 2 || isCheerfulOrSurreal || usedQueries.has(query.toLowerCase())) {
+      query = sIdx === 0 ? `close up portrait dramatic lighting serious face ${idx + 1}` : `${sj.book_title_en || "editorial"} moody dark scene ${idx + 1} ${sIdx + 1}`.trim();
     }
     usedQueries.add(query.toLowerCase());
 
@@ -218,6 +219,15 @@ function normalizeShort(raw, parentEp, idx, usedQueries) {
     cover_b_headline: coverB,
     subtitle: cleanLabel(raw.subtitle) || scenes[0]?.displayText || title,
     voice: "ar-SA-HamedNeural",
+    voice_locked: true,
+    use_retention_engine: true,
+    voice_config: {
+      voice_engine: "auto",
+      voice_locked: true,
+      elevenlabs_voice_id: "pNInz6obpgDQGcFmaJgB",
+      gemini_tts_voice: "Charon",
+      edge_tts_voice: "ar-SA-HamedNeural",
+    },
     book_title_ar: cleanLabel(raw.book_title_ar || sj.book_title_ar || ""),
     book_title_en: String(raw.book_title_en || sj.book_title_en || "").trim(),
     author_ar: cleanLabel(raw.author_ar || sj.author_ar || ""),

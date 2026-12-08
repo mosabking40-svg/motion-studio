@@ -1425,10 +1425,16 @@ export const LoopTakeawayScene: React.FC<SceneTemplateProps> = ({
   );
 };
 
-export const shouldUseRetentionEngine = (scene: VideoSceneSpec): boolean =>
-  scene.is_breather === true ||
-  Boolean(scene.template_id && isValidTemplateId(scene.template_id)) ||
-  scene.use_retention_engine === true;
+export const shouldUseRetentionEngine = (scene: VideoSceneSpec): boolean => {
+  if (scene.use_retention_engine === false) {
+    return false;
+  }
+  return (
+    scene.is_breather === true ||
+    Boolean(scene.template_id && isValidTemplateId(scene.template_id)) ||
+    scene.use_retention_engine === true
+  );
+};
 
 export const TrackARetentionSceneView: React.FC<
   SceneTemplateProps & { viewportMode?: ViewportMode }

@@ -22,8 +22,25 @@ import { normalizeTimingsToFps } from "./timingUtils";
 import type { SceneTiming, UniversalVideoProps, VideoTimings } from "./types";
 
 /**
+ * Clean visual hold tail (+15 frames / 0.5s baseline) added strictly to Track-A
+ * composition timeline duration after narration ends so the final spoken syllable
+ * never clips in muxing/encoding, without modifying any audio track or props.
+ */
+export const TRACK_A_VISUAL_TAIL_HOLD_FRAMES = 15;
+
+export const computeTrackADurationWithVisualTail = (
+  baseDurationFrames: number,
+  tailHoldFrames = TRACK_A_VISUAL_TAIL_HOLD_FRAMES,
+): number =>
+  Math.max(1, Math.round(baseDurationFrames) + Math.max(0, Math.round(tailHoldFrames)));
+
+export const isTrackARetentionEnabled = (
+  props: Pick<UniversalVideoProps, "use_retention_engine" | "script">,
+): boolean => (props.use_retention_engine ?? props.script?.use_retention_engine) !== false;
+
+/**
  * Computes exact composition dimensions (9:16 TikTok/Reels/Shorts @ 60fps vs 16:9 YouTube @ 30fps default)
- * and FPS-locked duration from actual voice.mp3 audio + outro tail, or scales gracefully to targetDurationSec.
+ * and FPS-locked duration from actual voice.mp3 audio + outro tail, plus +15f visual tail hold.
  */
 export const calculateUniversalMetadata: CalculateMetadataFunction<
   UniversalVideoProps
@@ -91,7 +108,7 @@ export const calculateUniversalMetadata: CalculateMetadataFunction<
   }
 
   return {
-    durationInFrames,
+    durationInFrames: computeTrackADurationWithVisualTail(durationInFrames),
     fps,
     width,
     height,
@@ -190,11 +207,10 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
     );
   }, [slug, platform, resolvedThemeId, targetDurationSec, script, timings, durationInFrames, fps]);
 
-  const retentionEnabled = Boolean(
-    use_retention_engine ??
-      script?.use_retention_engine ??
-      script?.scenes?.some((sc) => sc.use_retention_engine),
-  );
+  const retentionEnabled = isTrackARetentionEnabled({
+    use_retention_engine,
+    script,
+  });
   const effectiveScenes = useMemo(() => {
     if (!retentionEnabled) {
       return script.scenes;

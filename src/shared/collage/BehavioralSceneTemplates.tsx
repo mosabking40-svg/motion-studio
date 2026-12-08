@@ -22,6 +22,11 @@ import { InkCircle, InkStrike, InkUnderline } from "./RedInkMarks";
 import { SafeZoneBox } from "./SafeZoneBox";
 import { useMicroPulse } from "./timingUtils";
 import { useTheme } from "./ThemeContext";
+import {
+  containsArabicScript,
+  formatRtlStatText,
+  tokenizeBidiStatSegments,
+} from "../../visual_engine/tokens";
 import type { VideoSceneSpec, WordTiming } from "./types";
 
 export interface BehavioralTemplateProps {
@@ -570,27 +575,58 @@ export const StatTimelineScene: React.FC<BehavioralTemplateProps> = ({
                 translate: `0px ${((1 - enter) * 24).toFixed(1)}px`,
               }}
             >
-              <div
-                dir="ltr"
-                style={{
-                  position: "relative",
-                  display: "inline-block",
-                  padding: "8px 26px",
-                  fontFamily: ARABIC_FONT_FAMILIES.body,
-                  fontSize: isLandscape ? 128 : 118,
-                  fontWeight: 700,
-                  color: theme.gold,
-                  lineHeight: 1.0,
-                  fontVariantNumeric: "tabular-nums",
-                  textShadow: `0 8px 28px ${theme.activeWordGlow}`,
-                  transform: `scale(${(settleScale * microPulse.scale).toFixed(4)})`,
-                }}
-              >
-                {prefix}
-                {currentNum}
-                {suffix}
-                <InkCircle triggerSeconds={0.78} strokeWidth={4.5} color={theme.crimson} />
-              </div>
+              {(() => {
+                const rawStatStr = formatRtlStatText(
+                  `${prefix}${currentNum}${suffix}`,
+                  "rtl",
+                );
+                const hasArabicStat = containsArabicScript(rawStatStr);
+                const segments = hasArabicStat
+                  ? tokenizeBidiStatSegments(rawStatStr)
+                  : null;
+                return (
+                  <div
+                    dir={hasArabicStat ? "rtl" : "ltr"}
+                    style={{
+                      position: "relative",
+                      display: "inline-block",
+                      padding: "8px 26px",
+                      fontFamily: ARABIC_FONT_FAMILIES.body,
+                      fontSize: isLandscape
+                        ? hasArabicStat
+                          ? 84
+                          : 128
+                        : hasArabicStat
+                          ? 78
+                          : 118,
+                      fontWeight: 700,
+                      color: theme.gold,
+                      lineHeight: hasArabicStat ? 1.15 : 1.0,
+                      fontVariantNumeric: "tabular-nums",
+                      unicodeBidi: "isolate",
+                      textShadow: `0 8px 28px ${theme.activeWordGlow}`,
+                      transform: `scale(${(settleScale * microPulse.scale).toFixed(4)})`,
+                    }}
+                  >
+                    {segments
+                      ? segments.map((seg, sIdx) =>
+                          seg.isNumericLtr ? (
+                            <span
+                              key={`snum-${sIdx}`}
+                              dir="ltr"
+                              style={{ unicodeBidi: "isolate", display: "inline-block" }}
+                            >
+                              {seg.text}
+                            </span>
+                          ) : (
+                            <React.Fragment key={`stxt-${sIdx}`}>{seg.text}</React.Fragment>
+                          ),
+                        )
+                      : rawStatStr}
+                    <InkCircle triggerSeconds={0.78} strokeWidth={4.5} color={theme.crimson} />
+                  </div>
+                );
+              })()}
 
               <div
                 style={{

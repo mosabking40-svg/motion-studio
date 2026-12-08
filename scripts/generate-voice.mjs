@@ -25,7 +25,16 @@ const DEFAULT_VOICE = "ar-SA-HamedNeural";
 const DEFAULT_RATE = "+14%";
 const DEFAULT_PITCH = "-2Hz";
 const DEFAULT_ELEVENLABS_VOICE_ID = "pNInz6obpgDQGcFmaJgB";
-const FALLBACK_ELEVENLABS_VOICE_ID = "onwK4e9ZLuTAKqWW03F9";
+const FLAT_FALLBACK_VOICES_BLOCKLIST = new Set([
+  "onwK4e9ZLuTAKqWW03F9",
+  "ar-JO-TaimNeural",
+  "ar-EG-ShakirNeural",
+  "ar-AE-HamdanNeural",
+  "ar-KW-FahedNeural",
+  "ar-QA-MoazNeural",
+  "Orus",
+  "Fenrir",
+]);
 const DEFAULT_GEMINI_TTS_VOICE = "Charon";
 const GEMINI_DOC_PERFORMANCE_PROMPT =
   "اقرأ بصوت وثائقي رجالي عميق، حاد، سريع الإيقاع، مشوّق وواثق كأنك تكشف سراً نفسياً خطيراً للمشاهد في وقت ضيق. لا تبطئ أبداً، لا تتصنّع نبرة نشرة أخبار قديمة، وركّز الضغط الصوتي على الكلمات الصادمة.";
@@ -520,16 +529,15 @@ function masterSceneWavWithFallback(
 }
 
 async function synthesizeElevenLabsNode(text, outMp3, apiKey, voiceId, prevText = "", nextText = "") {
-  const candidates = [voiceId || DEFAULT_ELEVENLABS_VOICE_ID];
-  if (candidates[0] !== FALLBACK_ELEVENLABS_VOICE_ID) candidates.push(FALLBACK_ELEVENLABS_VOICE_ID);
+  const vid = String(voiceId || DEFAULT_ELEVENLABS_VOICE_ID).trim() || DEFAULT_ELEVENLABS_VOICE_ID;
   let lastErr = null;
-  for (const vid of candidates) {
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
     const body = {
       text: stripSsmlTags(text),
       model_id: "eleven_multilingual_v2",
       voice_settings: { stability: 0.36, similarity_boost: 0.8, style: 0.45, use_speaker_boost: true },
-      ...(prevText ? { previous_text: stripSsmlTags(prevText).slice(0, 450) } : {}),
-      ...(nextText ? { next_text: stripSsmlTags(nextText).slice(0, 450) } : {}),
+      ...(attempt === 1 && prevText ? { previous_text: stripSsmlTags(prevText).slice(0, 450) } : {}),
+      ...(attempt === 1 && nextText ? { next_text: stripSsmlTags(nextText).slice(0, 450) } : {}),
     };
     const res = await fetch(
       `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(vid)}?output_format=mp3_44100_128`,
@@ -551,7 +559,15 @@ async function synthesizeElevenLabsNode(text, outMp3, apiKey, voiceId, prevText 
       }
     }
     lastErr = new Error(`ElevenLabs HTTP ${res.status} (voice=${vid})`);
-    if (res.status === 401 || res.status === 402 || res.status === 429) throw lastErr;
+    if (res.status === 429 || res.status >= 500) {
+      if (attempt < 3) {
+        await new Promise((resolve) => setTimeout(resolve, 1200 * attempt));
+        continue;
+      }
+    }
+    if (res.status === 401 || res.status === 402 || res.status === 429 || res.status === 404 || res.status === 422) {
+      throw lastErr;
+    }
   }
   throw lastErr || new Error("ElevenLabs failed");
 }
@@ -1095,9 +1111,15 @@ async function main() {
   const MIN_WORD_FRAMES = Math.max(2, Math.round(0.06 * FPS));
 
   const voiceCfg = script.voice_config || {};
-  const legacyScriptVoice = script.voice === "ar-JO-TaimNeural" && !voiceCfg.edge_tts_voice ? "" : script.voice;
-  const edgeVoice = voiceFlag || voiceCfg.edge_tts_voice || legacyScriptVoice || DEFAULT_VOICE;
   const isYoutubeScript = String(script?.platform || "").trim().toLowerCase() === "youtube";
+  const voiceLocked = !isYoutubeScript && script?.voice_locked !== false && voiceCfg?.voice_locked !== false;
+  const legacyScriptVoice =
+    FLAT_FALLBACK_VOICES_BLOCKLIST.has(script.voice) && !voiceCfg.edge_tts_voice ? "" : script.voice;
+  const rawEdgeVoice = voiceFlag || voiceCfg.edge_tts_voice || legacyScriptVoice || DEFAULT_VOICE;
+  const edgeVoice =
+    voiceLocked && !voiceFlag && FLAT_FALLBACK_VOICES_BLOCKLIST.has(rawEdgeVoice)
+      ? DEFAULT_VOICE
+      : rawEdgeVoice;
   const rawScriptRate = String(script.voiceRate || "").trim();
   const normalizedScriptRate = !isYoutubeScript && ["-7%", "-5%", "+0%", "0%"].includes(rawScriptRate) ? "" : rawScriptRate;
   const rawScriptPitch = String(script.voicePitch || "").trim();
@@ -1197,15 +1219,34 @@ async function main() {
   const prefEngine = (engineFlag || voiceCfg.voice_engine || "auto").toLowerCase();
   const elKey = (process.env.ELEVENLABS_API_KEY || "").trim();
   const gemKey = (process.env.GEMINI_API_KEY || "").trim();
-  const elVoiceId = voiceCfg.elevenlabs_voice_id || (process.env.ELEVENLABS_VOICE_ID || "").trim() || DEFAULT_ELEVENLABS_VOICE_ID;
-  const gemVoice = voiceCfg.gemini_tts_voice || (process.env.GEMINI_TTS_VOICE || "").trim() || DEFAULT_GEMINI_TTS_VOICE;
+  const voiceLockedFallback = !isYoutube && script?.voice_locked !== false && voiceCfg?.voice_locked !== false;
+  const allowTierFallback = String(process.env.TRACK_A_ALLOW_VOICE_FALLBACK || "").trim() === "1";
+  const rawElVoiceId = voiceCfg.elevenlabs_voice_id || (process.env.ELEVENLABS_VOICE_ID || "").trim();
+  const elVoiceId =
+    voiceLockedFallback && (!rawElVoiceId || FLAT_FALLBACK_VOICES_BLOCKLIST.has(rawElVoiceId))
+      ? DEFAULT_ELEVENLABS_VOICE_ID
+      : rawElVoiceId || DEFAULT_ELEVENLABS_VOICE_ID;
+  const rawGemVoice = voiceCfg.gemini_tts_voice || (process.env.GEMINI_TTS_VOICE || "").trim();
+  const gemVoice =
+    voiceLockedFallback && (!rawGemVoice || FLAT_FALLBACK_VOICES_BLOCKLIST.has(rawGemVoice))
+      ? DEFAULT_GEMINI_TTS_VOICE
+      : rawGemVoice || DEFAULT_GEMINI_TTS_VOICE;
 
   const tierOrder = [];
-  if (prefEngine === "elevenlabs" && elKey) tierOrder.push("elevenlabs");
-  else if (prefEngine === "gemini" && gemKey) tierOrder.push("gemini");
-  else if (prefEngine === "edge") tierOrder.push("edge");
-  for (const t of [...(elKey ? ["elevenlabs"] : []), ...(gemKey ? ["gemini"] : []), "edge"]) {
-    if (!tierOrder.includes(t)) tierOrder.push(t);
+  if (prefEngine === "elevenlabs") {
+    if (!elKey) throw new Error("voice_engine='elevenlabs' locked but ELEVENLABS_API_KEY is missing");
+    tierOrder.push("elevenlabs");
+  } else if (prefEngine === "gemini") {
+    if (!gemKey) throw new Error("voice_engine='gemini' locked but GEMINI_API_KEY is missing");
+    tierOrder.push("gemini");
+  } else if (prefEngine === "edge") {
+    tierOrder.push("edge");
+  } else if (elKey && voiceLockedFallback && !allowTierFallback) {
+    tierOrder.push("elevenlabs");
+  } else {
+    for (const t of [...(elKey ? ["elevenlabs"] : []), ...(gemKey ? ["gemini"] : []), "edge"]) {
+      if (!tierOrder.includes(t)) tierOrder.push(t);
+    }
   }
 
   try {
