@@ -17,11 +17,13 @@ from __future__ import annotations
 import argparse
 import html
 import json
+import math
 import os
 from pathlib import Path
+import re
 import sys
 import tempfile
-from typing import Any
+from typing import Any, Sequence
 
 from pydantic import Field, field_validator, model_validator
 
@@ -41,9 +43,19 @@ from track_b.channel_loader import (
     format_channel_prompt_block,
 )
 from track_b.linter import (
+    HOOK_WINDOW_SEC,
+    MAX_CARD_WORDS,
+    MAX_CONSECUTIVE_IDENTICAL_COMPONENTS,
+    MAX_HOOK_SHOT_SEC,
+    MAX_LIST_ITEMS,
+    MAX_STATIC_NON_BREATHER_SEC,
+    MILLERS_LAW_LIST_KEYS,
+    MIN_SCENE_FRAMES,
     LintReport,
     StaticLintError,
     assert_visual_ir_valid,
+    count_card_words,
+    estimate_wrapped_lines,
     lint_visual_ir,
 )
 from track_b.llm_client import TrackBLLMClient
@@ -53,7 +65,9 @@ from track_b.schemas import (
     EXPANSION_VISUAL_COMPONENTS,
     MVP_VISUAL_COMPONENTS,
     SCHEMA_VERSION,
+    ChannelVisualDNAType,
     ChapterScript,
+    EmotionToneType,
     NarrativeAST,
     QuantizedChapterTimeline,
     TrackBBaseModel,
@@ -62,6 +76,13 @@ from track_b.schemas import (
     VisualIR,
     VisualSceneNode,
     normalize_visual_component_name,
+)
+from track_b.template_catalog import (
+    CHANNEL_VISUAL_DNA_PRESETS,
+    TEMPLATE_CATALOG,
+    TemplateSpec,
+    resolve_channel_visual_dna,
+    select_semantic_psychology_template,
 )
 from track_b.vault_reader import load_failover_credentials, scrub_text
 
@@ -520,6 +541,11 @@ def export_dry_run_storyboard(
             "scene_id": scene.scene_id,
             "chapter_index": scene.chapter_index,
             "component": scene.component,
+            "template_id": scene.template_id,
+            "emotion_tone": scene.emotion_tone,
+            "is_story_moment": scene.is_story_moment,
+            "is_breather": scene.is_breather,
+            "channel_visual_dna": scene.channel_visual_dna,
             "start_frame": scene.start_frame,
             "duration_frames": scene.duration_frames,
             "end_frame": end_frame,
@@ -577,19 +603,19 @@ def export_dry_run_storyboard(
         )
 
     manifest_path = workspace / "storyboard_manifest.json"
-    _atomic_write_json(
-        manifest_path,
-        {
-            "schema_version": visual_ir.schema_version,
-            "episode_slug": visual_ir.episode_slug,
-            "topic": visual_ir.config.topic,
-            "fps": fps,
-            "total_frames": visual_ir.total_frames,
-            "total_duration_sec": round(visual_ir.total_frames / float(fps), 3),
-            "scene_count": len(manifest_scenes),
-            "scenes": manifest_scenes,
-        },
-    )
+    manifest_payload: dict[str, Any] = {
+        "schema_version": visual_ir.schema_version,
+        "episode_slug": visual_ir.episode_slug,
+        "topic": visual_ir.config.topic,
+        "fps": fps,
+        "total_frames": visual_ir.total_frames,
+        "total_duration_sec": round(visual_ir.total_frames / float(fps), 3),
+        "scene_count": len(manifest_scenes),
+        "scenes": manifest_scenes,
+    }
+    if visual_ir.channel_visual_dna is not None:
+        manifest_payload["channel_visual_dna"] = visual_ir.channel_visual_dna
+    _atomic_write_json(manifest_path, manifest_payload)
 
     total_tc = _format_timecode(visual_ir.total_frames, fps)
     html_doc = f"""<!DOCTYPE html>
@@ -667,6 +693,694 @@ def export_dry_run_storyboard(
     return html_path, manifest_path
 
 
+_STAT_TOKEN_RE = re.compile(
+    r"(?:\b\d+\s+(?:in|out\s+of)\s+10\b|[$€£]?\d+(?:[.,]\d+)?%?(?:\s*[xX])?)"
+)
+_RATIO_10_RE = re.compile(r"\b(\d+)\s+(?:in|out\s+of)\s+10\b", re.IGNORECASE)
+_EMPHASIS_STOPWORDS = frozenset(
+    {
+        "the",
+        "and",
+        "for",
+        "that",
+        "with",
+        "from",
+        "into",
+        "why",
+        "how",
+        "what",
+        "when",
+        "where",
+        "your",
+        "this",
+        "are",
+        "was",
+        "were",
+        "have",
+        "has",
+        "more",
+        "than",
+        "about",
+        "scene",
+        "chapter",
+    }
+)
+
+
+def _fit_text_lines(text: str, max_cpl: int, max_lines: int, max_chars: int) -> str:
+    clean = " ".join(str(text or "").split()).strip()
+    if not clean:
+        return ""
+    words = clean.split()
+    while words:
+        candidate = " ".join(words)
+        if len(candidate) <= max_chars and estimate_wrapped_lines(candidate, max_cpl) <= max_lines:
+            return candidate
+        words.pop()
+    return clean[: max(1, max_chars)].strip()
+
+
+def _clamp_millers_law_dict(payload: dict[str, Any]) -> dict[str, Any]:
+    out = dict(payload)
+    for key in MILLERS_LAW_LIST_KEYS:
+        val = out.get(key)
+        if isinstance(val, list) and len(val) > MAX_LIST_ITEMS:
+            out[key] = list(val[:MAX_LIST_ITEMS])
+    comparison = out.get("comparison")
+    if isinstance(comparison, dict):
+        comp_copy = dict(comparison)
+        for comp_key in ("leftItems", "rightItems"):
+            val = comp_copy.get(comp_key)
+            if isinstance(val, list) and len(val) > MAX_LIST_ITEMS:
+                comp_copy[comp_key] = list(val[:MAX_LIST_ITEMS])
+        out["comparison"] = comp_copy
+    return out
+
+
+def _coerce_items_to_strings(raw_items: Any) -> list[str]:
+    if not isinstance(raw_items, list):
+        return []
+    out: list[str] = []
+    for item in raw_items[:MAX_LIST_ITEMS]:
+        if isinstance(item, str) and item.strip():
+            out.append(item.strip())
+        elif isinstance(item, dict):
+            title = str(item.get("title") or item.get("label") or item.get("text") or "").strip()
+            detail = str(item.get("detail") or "").strip()
+            if title and detail:
+                out.append(f"{title}: {detail}")
+            elif title or detail:
+                out.append(title or detail)
+    return out[:MAX_LIST_ITEMS]
+
+
+def _extract_emphasis_keyword(scene: VisualSceneNode) -> str | None:
+    if scene.emphasis_keyword and scene.emphasis_keyword.strip():
+        return scene.emphasis_keyword.strip()
+    stat_match = _STAT_TOKEN_RE.search(scene.headline)
+    if stat_match:
+        return stat_match.group(0).strip()
+    words = [
+        re.sub(r"[^\w$%.-]", "", w)
+        for w in scene.headline.split()
+    ]
+    candidates = [
+        w for w in words if len(w) >= 3 and w.lower() not in _EMPHASIS_STOPWORDS
+    ]
+    if candidates:
+        return max(candidates, key=len)
+    return words[-1] if words and words[-1] else None
+
+
+def _extract_stat_value(scene: VisualSceneNode) -> str | None:
+    dp = scene.data_payload or {}
+    raw_val = dp.get("value") if "value" in dp else dp.get("target_value")
+    if isinstance(raw_val, (int, float)) and not isinstance(raw_val, bool):
+        prefix = str(dp.get("prefix") or "")
+        unit = str(dp.get("unit") or "")
+        num_str = str(int(raw_val)) if float(raw_val).is_integer() else f"{raw_val:g}"
+        return f"{prefix}{num_str}{unit}"
+    joined = f"{scene.headline} {scene.subtext}"
+    ratio_m = _RATIO_10_RE.search(joined)
+    if ratio_m:
+        return f"{ratio_m.group(1)}/10"
+    stat_m = _STAT_TOKEN_RE.search(joined)
+    if stat_m:
+        return stat_m.group(0).strip()
+    return None
+
+
+def _build_visual_payload(
+    scene: VisualSceneNode,
+    tpl: TemplateSpec,
+    *,
+    is_climax: bool = False,
+    is_closing: bool = False,
+) -> dict[str, Any]:
+    dp = _clamp_millers_law_dict(scene.data_payload or {})
+    existing_vp = _clamp_millers_law_dict(scene.visual_payload or {})
+
+    items: list[str] = []
+    for key in ("items", "takeaways", "steps", "branches", "nodes"):
+        if key in dp:
+            items = _coerce_items_to_strings(dp.get(key))
+            if items:
+                break
+    if not items and ("left_points" in dp or "right_points" in dp):
+        left_pts = _coerce_items_to_strings(dp.get("left_points"))
+        right_pts = _coerce_items_to_strings(dp.get("right_points"))
+        items = (left_pts[:2] + right_pts[:2])[:MAX_LIST_ITEMS]
+
+    comparison = None
+    if any(k in dp for k in ("left_title", "right_title", "myth", "reality")):
+        left_items = _coerce_items_to_strings(dp.get("left_points")) or (
+            [str(dp["myth"]).strip()] if dp.get("myth") else ["Baseline expectation"]
+        )
+        right_items = _coerce_items_to_strings(dp.get("right_points")) or (
+            [str(dp["reality"]).strip()] if dp.get("reality") else ["Empirical mechanism"]
+        )
+        comparison = {
+            "leftTitle": str(dp.get("left_title") or dp.get("myth") or "Surface Claim").strip(),
+            "leftItems": left_items[:MAX_LIST_ITEMS],
+            "rightTitle": str(dp.get("right_title") or dp.get("reality") or "Verified Reality").strip(),
+            "rightItems": right_items[:MAX_LIST_ITEMS],
+            "badge": "VS",
+        }
+
+    timeline = None
+    if isinstance(dp.get("events"), list) and dp["events"]:
+        tl_out = []
+        raw_evs = dp["events"][:MAX_LIST_ITEMS]
+        for idx, ev in enumerate(raw_evs):
+            if isinstance(ev, dict):
+                tl_out.append(
+                    {
+                        "date": str(ev.get("year") or ev.get("date") or ev.get("time") or f"T{idx + 1}").strip(),
+                        "label": str(ev.get("label") or ev.get("title") or "Turning Point").strip(),
+                        "detail": str(ev.get("detail") or "").strip(),
+                        "highlighted": idx == len(raw_evs) - 1,
+                    }
+                )
+        if tl_out:
+            timeline = tl_out
+
+    series = None
+    raw_series = dp.get("series") if isinstance(dp.get("series"), list) else dp.get("points")
+    if isinstance(raw_series, list) and raw_series:
+        s_out = []
+        for idx, pt in enumerate(raw_series):
+            if isinstance(pt, dict) and isinstance(pt.get("value"), (int, float)):
+                s_out.append(
+                    {
+                        "label": str(pt.get("label") or f"T{idx + 1}").strip(),
+                        "value": pt["value"],
+                        "alert": bool(pt.get("alert", idx == len(raw_series) - 1 and is_climax)),
+                    }
+                )
+            elif isinstance(pt, (int, float)) and not isinstance(pt, bool):
+                s_out.append({"label": f"T{idx + 1}", "value": pt})
+        if s_out:
+            series = s_out
+
+    stat_val = _extract_stat_value(scene)
+    stat_label = str(
+        dp.get("metric_label") or dp.get("label") or scene.subtext or scene.headline
+    ).strip()
+    eyebrow = str(
+        dp.get("promise_label") or dp.get("open_loop") or tpl.family.upper()
+    ).strip()
+    body = str(
+        dp.get("excerpt") or dp.get("takeaway") or dp.get("context") or scene.subtext or scene.headline
+    ).strip()
+
+    # Keep body <= MAX_CARD_WORDS so retention density stays clean
+    if len(body.split()) > MAX_CARD_WORDS:
+        body = " ".join(body.split()[:MAX_CARD_WORDS])
+
+    payload: dict[str, Any] = {
+        "headline": scene.headline,
+        "subheadline": scene.subtext,
+        "body": body,
+        "eyebrow": eyebrow,
+        "emphasisWord": scene.emphasis_keyword,
+        "chapterLabel": f"CHAPTER {scene.chapter_index:02d}",
+        "caseNumber": scene.scene_id.upper(),
+        "seed": scene.scene_id,
+    }
+    if stat_val:
+        payload["statValue"] = stat_val
+        payload["statLabel"] = stat_label
+    if items:
+        payload["items"] = items[:MAX_LIST_ITEMS]
+    if comparison:
+        payload["comparison"] = comparison
+    if timeline:
+        payload["timeline"] = timeline
+    if series:
+        payload["series"] = series
+    if dp.get("quote_text"):
+        q = str(dp["quote_text"]).strip()
+        if len(q.split()) > MAX_CARD_WORDS:
+            q = " ".join(q.split()[:MAX_CARD_WORDS])
+        payload["quote"] = q
+    if dp.get("author") or dp.get("attribution"):
+        payload["author"] = str(dp.get("author") or dp.get("attribution")).strip()
+    if dp.get("book_title"):
+        payload["bookTitle"] = str(dp["book_title"]).strip()
+    if dp.get("source_title"):
+        payload["sourceLabel"] = str(dp["source_title"]).strip()
+    if tpl.archetype_id == "OpenLoopUnsolvedHook":
+        payload["stampLabel"] = "UNSOLVED"
+    elif tpl.archetype_id == "RedInkVerdictSlam":
+        payload["stampLabel"] = "VERIFIED" if is_closing else "FATAL FLAW"
+    elif tpl.archetype_id == "RedactedBarReveal":
+        payload["redactedText"] = scene.emphasis_keyword or scene.headline
+    elif tpl.archetype_id == "TeaserNextChapterCard" and dp.get("open_loop"):
+        payload["nextChapterTeaser"] = str(dp["open_loop"]).strip()
+
+    for k, v in existing_vp.items():
+        if v is not None:
+            payload[k] = v
+
+    return {k: v for k, v in payload.items() if v is not None}
+
+
+def _split_scene_for_retention(
+    scene: VisualSceneNode,
+    *,
+    num_parts: int,
+    fps: int,
+    seen_ids: set[str],
+    allow_text_split: bool,
+) -> list[VisualSceneNode]:
+    """Split a scene cleanly into `num_parts` balanced contiguous sub-scenes."""
+    if num_parts <= 1:
+        return [scene]
+
+    total_frames = scene.duration_frames
+    base_dur, rem = divmod(total_frames, num_parts)
+    durations = [base_dur + (1 if i < rem else 0) for i in range(num_parts)]
+
+    headline_words = scene.headline.split()
+    subtext_words = scene.subtext.split()
+    combined_words = headline_words + subtext_words
+    total_words = len(combined_words)
+
+    parts_text: list[tuple[str, str]] = []
+    if allow_text_split and total_words > MAX_CARD_WORDS:
+        # Evenly partition words across parts so every chunk stays <= 16 words (<= 18 cap)
+        chunk_base, chunk_rem = divmod(total_words, num_parts)
+        cursor = 0
+        for i in range(num_parts):
+            take = chunk_base + (1 if i < chunk_rem else 0)
+            chunk = combined_words[cursor : cursor + take]
+            cursor += take
+            if len(chunk) > MAX_CARD_WORDS:
+                chunk = chunk[:MAX_CARD_WORDS]
+            split_idx = min(max(1, min(6, len(chunk))), len(chunk))
+            h_raw = " ".join(chunk[:split_idx])
+            s_raw = " ".join(chunk[split_idx:])
+            h_fit = _fit_text_lines(h_raw, 32, 2, scene.max_headline_chars)
+            s_fit = _fit_text_lines(s_raw, 52, 2, scene.max_subtext_chars)
+            parts_text.append((h_fit or "Key Shift", s_fit))
+    else:
+        h_base = _fit_text_lines(scene.headline, 32, 2, scene.max_headline_chars)
+        s_base = _fit_text_lines(scene.subtext, 52, 2, scene.max_subtext_chars)
+        parts_text.append((h_base or scene.headline, s_base))
+        dp = scene.data_payload or {}
+        alt_items = _coerce_items_to_strings(
+            dp.get("takeaways") or dp.get("items") or dp.get("left_points") or dp.get("right_points")
+        )
+        for i in range(1, num_parts):
+            if alt_items and i - 1 < len(alt_items):
+                h_alt = _fit_text_lines(alt_items[i - 1], 32, 2, scene.max_headline_chars)
+                s_alt = _fit_text_lines(scene.headline, 52, 2, scene.max_subtext_chars)
+            elif len(subtext_words) >= 2:
+                h_alt = _fit_text_lines(scene.subtext, 32, 2, scene.max_headline_chars)
+                s_alt = _fit_text_lines(scene.headline, 52, 2, scene.max_subtext_chars)
+            else:
+                h_alt = _fit_text_lines(f"{scene.headline} ({i + 1})", 32, 2, scene.max_headline_chars)
+                s_alt = s_base
+            parts_text.append((h_alt or h_base, s_alt))
+
+    out_nodes: list[VisualSceneNode] = []
+    cur_start = scene.start_frame
+    base_dp = _clamp_millers_law_dict(scene.data_payload or {})
+    # Ensure any verbose quote_text/excerpt inside split parts also respects MAX_CARD_WORDS
+    for text_key in ("quote_text", "excerpt"):
+        if isinstance(base_dp.get(text_key), str) and len(base_dp[text_key].split()) > MAX_CARD_WORDS:
+            base_dp[text_key] = " ".join(base_dp[text_key].split()[:MAX_CARD_WORDS])
+
+    for idx in range(num_parts):
+        if idx == 0 and scene.scene_id not in seen_ids:
+            part_id = scene.scene_id
+        else:
+            suffix_num = idx + 1
+            part_id = f"{scene.scene_id}__p{suffix_num}"
+            while part_id in seen_ids:
+                suffix_num += 1
+                part_id = f"{scene.scene_id}__p{suffix_num}"
+        seen_ids.add(part_id)
+
+        h_part, s_part = parts_text[idx]
+        part_dp = dict(base_dp)
+        node = scene.model_copy(
+            update={
+                "scene_id": part_id,
+                "start_frame": cur_start,
+                "duration_frames": durations[idx],
+                "headline": h_part,
+                "subtext": s_part,
+                "data_payload": part_dp,
+            }
+        )
+        out_nodes.append(node)
+        cur_start += durations[idx]
+
+    return out_nodes
+
+
+def _prevent_consecutive_component_violation(
+    scenes: list[VisualSceneNode],
+) -> list[VisualSceneNode]:
+    """Ensure canonical `component` never repeats > MAX_CONSECUTIVE_IDENTICAL_COMPONENTS (2) after splits."""
+    out: list[VisualSceneNode] = []
+    prev_comp: str | None = None
+    run_len = 0
+
+    for scene in scenes:
+        comp = scene.component
+        dp = dict(scene.data_payload or {})
+        if comp == prev_comp:
+            run_len += 1
+        else:
+            prev_comp = comp
+            run_len = 1
+
+        if run_len > MAX_CONSECUTIVE_IDENTICAL_COMPONENTS:
+            if comp != "QuoteSpotlight":
+                new_comp: VisualComponentType = "QuoteSpotlight"
+                dp = {
+                    "quote_text": (
+                        _fit_text_lines(scene.subtext or scene.headline, 60, 2, 120)
+                    ),
+                    "attribution": "Behavioral Dossier",
+                    "emphasis_words": [w for w in scene.headline.split()[:2] if w] or ["Focus"],
+                }
+            else:
+                new_comp = "ContrastCallout"
+                dp = {
+                    "myth": _fit_text_lines(scene.headline, 40, 2, 85),
+                    "reality": _fit_text_lines(scene.subtext or scene.headline, 40, 2, 85),
+                    "takeaway": "Empirical mechanism shift",
+                }
+            scene = scene.model_copy(update={"component": new_comp, "data_payload": dp})
+            prev_comp = new_comp
+            run_len = 1
+
+        out.append(scene)
+    return out
+
+
+def _resolve_chapter_end_indices(
+    scenes: list[VisualSceneNode],
+    chapter_boundaries: Sequence[int] | None,
+) -> set[int]:
+    """Identify scene indices that end non-final chapters (#72)."""
+    if not scenes:
+        return set()
+    distinct_chapters: list[int] = []
+    for s in scenes:
+        if s.chapter_index not in distinct_chapters:
+            distinct_chapters.append(s.chapter_index)
+
+    end_indices: set[int] = set()
+    if len(distinct_chapters) >= 2:
+        for idx in range(len(scenes) - 1):
+            if scenes[idx].chapter_index != scenes[idx + 1].chapter_index:
+                end_indices.add(idx)
+
+    if chapter_boundaries:
+        total_end_frame = scenes[-1].start_frame + scenes[-1].duration_frames
+        for raw_b in chapter_boundaries:
+            if not isinstance(raw_b, int):
+                continue
+            if 0 < raw_b < len(scenes) and (raw_b not in {s.start_frame + s.duration_frames for s in scenes}):
+                # Treated as scene-count / start-index boundary
+                end_indices.add(raw_b - 1)
+            elif 0 < raw_b < total_end_frame:
+                # Match boundary frame to closest scene end_frame
+                for idx in range(len(scenes) - 1):
+                    end_f = scenes[idx].start_frame + scenes[idx].duration_frames
+                    if end_f == raw_b:
+                        end_indices.add(idx)
+                        break
+
+    return end_indices
+
+
+def enrich_visual_retention_plan(
+    scenes: Sequence[VisualSceneNode | dict[str, Any]],
+    *,
+    channel_slug: str | None = None,
+    chapter_boundaries: Sequence[int] | None = None,
+    fps: int = 30,
+    allow_scene_splits: bool = True,
+    ast: NarrativeAST | None = None,
+) -> list[VisualSceneNode]:
+    """Apply deterministic Wave 4 psychology & retention choreography (#21, #25, #72, #74, #75, #91, #92, #96-#98)."""
+    if not scenes:
+        return []
+
+    safe_fps = max(1, int(fps))
+    dna = resolve_channel_visual_dna(channel_slug)
+    preset = CHANNEL_VISUAL_DNA_PRESETS[dna]
+    interrupt_interval_sec = float(preset["pattern_interrupt_interval_sec"])
+    hook_window_frames = int(round(HOOK_WINDOW_SEC * safe_fps))
+    max_hook_frames = int(round(MAX_HOOK_SHOT_SEC * safe_fps))
+    max_static_frames = int(round(MAX_STATIC_NON_BREATHER_SEC * safe_fps))
+
+    normalized_input: list[VisualSceneNode] = [
+        s if isinstance(s, VisualSceneNode) else VisualSceneNode.model_validate(s)
+        for s in scenes
+    ]
+
+    # Step 1: Miller's Law (#21) list clamping + Step 2: Density (#25) & Pacing (#91, #100) splitting
+    seen_ids: set[str] = set()
+    expanded: list[VisualSceneNode] = []
+    frame_cursor = normalized_input[0].start_frame
+
+    for orig in normalized_input:
+        clamped_dp = _clamp_millers_law_dict(orig.data_payload or {})
+        clamped_vp = _clamp_millers_law_dict(orig.visual_payload or {}) if orig.visual_payload else None
+        cur_scene = orig.model_copy(
+            update={
+                "start_frame": frame_cursor,
+                "data_payload": clamped_dp,
+                "visual_payload": clamped_vp,
+            }
+        )
+
+        # Ensure quote_text / excerpt don't exceed 18 words if not split
+        if allow_scene_splits:
+            in_hook = frame_cursor < hook_window_frames
+            max_dur_frames = max_hook_frames if in_hook else max_static_frames
+            k_dur = (
+                int(math.ceil(cur_scene.duration_frames / float(max_dur_frames)))
+                if (not cur_scene.is_breather or in_hook) and cur_scene.duration_frames > max_dur_frames
+                else 1
+            )
+            word_cnt = count_card_words(cur_scene)
+            k_words = (
+                int(math.ceil(word_cnt / 16.0))
+                if (not cur_scene.is_breather and word_cnt > MAX_CARD_WORDS)
+                else 1
+            )
+            max_feasible_k = max(1, cur_scene.duration_frames // MIN_SCENE_FRAMES)
+            num_parts = min(max_feasible_k, max(k_dur, k_words))
+            split_list = _split_scene_for_retention(
+                cur_scene,
+                num_parts=num_parts,
+                fps=safe_fps,
+                seen_ids=seen_ids,
+                allow_text_split=(word_cnt > MAX_CARD_WORDS),
+            )
+        else:
+            seen_ids.add(cur_scene.scene_id)
+            split_list = [cur_scene]
+
+        # Safety tighten if duration < 90f prevented splitting > 18w card
+        for item in split_list:
+            if not item.is_breather and count_card_words(item) > MAX_CARD_WORDS:
+                h_words = item.headline.split()[:8]
+                rem_budget = max(0, MAX_CARD_WORDS - len(h_words))
+                s_words = item.subtext.split()[:rem_budget]
+                fixed_dp = dict(item.data_payload or {})
+                for txt_k in ("quote_text", "excerpt"):
+                    if isinstance(fixed_dp.get(txt_k), str) and len(fixed_dp[txt_k].split()) > MAX_CARD_WORDS:
+                        fixed_dp[txt_k] = " ".join(fixed_dp[txt_k].split()[:MAX_CARD_WORDS])
+                item = item.model_copy(
+                    update={
+                        "headline": " ".join(h_words) or "Key Insight",
+                        "subtext": " ".join(s_words),
+                        "data_payload": fixed_dp,
+                    }
+                )
+            expanded.append(item)
+            frame_cursor += item.duration_frames
+
+    expanded = _prevent_consecutive_component_violation(expanded)
+
+    # Step 3: Mandatory Chapter-End Breather (#72)
+    chapter_end_indices = _resolve_chapter_end_indices(expanded, chapter_boundaries)
+    breather_flags = [s.is_breather for s in expanded]
+    for end_idx in chapter_end_indices:
+        if 0 <= end_idx < len(expanded) - 1:
+            breather_flags[end_idx] = True
+
+    # Final takeaway scene is reserved for Kahneman Peak-End (#92), never a breather
+    if len(expanded) >= 2 and breather_flags[-1]:
+        breather_flags[-1] = False
+
+    # Step 4: Kahneman's Peak-End Rule (#92) — climax beat + final takeaway beat
+    closing_idx = len(expanded) - 1
+    climax_idx: int | None = None
+    if len(expanded) >= 3:
+        search_start = max(1, int(len(expanded) * 0.65))
+        candidates_climax = [
+            i
+            for i in range(search_start, closing_idx)
+            if not breather_flags[i]
+        ]
+        if not candidates_climax:
+            candidates_climax = [i for i in range(1, closing_idx) if not breather_flags[i]]
+        if candidates_climax:
+            # Prefer an existing pattern_interrupt or high-tension beat
+            preferred = [i for i in candidates_climax if expanded[i].pattern_interrupt]
+            climax_idx = preferred[-1] if preferred else candidates_climax[-1]
+    elif len(expanded) == 2 and not breather_flags[0]:
+        climax_idx = 0
+
+    # Step 5: Scheduled Pattern Interrupts (#75) every 20-30s
+    interrupt_flags = [bool(s.pattern_interrupt) for s in expanded]
+    if breather_flags[0]:
+        interrupt_flags[0] = False
+    else:
+        interrupt_flags[0] = True  # Immediate hook salience (#91)
+
+    for idx in range(len(expanded)):
+        if breather_flags[idx]:
+            interrupt_flags[idx] = False
+    if climax_idx is not None and not breather_flags[climax_idx]:
+        interrupt_flags[climax_idx] = True
+
+    last_interrupt_sec = 0.0
+    max_gap_sec = min(28.0, interrupt_interval_sec)
+    for idx, sc in enumerate(expanded):
+        sc_start_sec = sc.start_frame / float(safe_fps)
+        if sc_start_sec - last_interrupt_sec >= max_gap_sec:
+            target_idx = idx
+            if breather_flags[target_idx]:
+                if idx + 1 < len(expanded) and not breather_flags[idx + 1]:
+                    target_idx = idx + 1
+                elif idx - 1 >= 0 and not breather_flags[idx - 1]:
+                    target_idx = idx - 1
+            if not breather_flags[target_idx]:
+                interrupt_flags[target_idx] = True
+                last_interrupt_sec = expanded[target_idx].start_frame / float(safe_fps)
+        elif interrupt_flags[idx]:
+            last_interrupt_sec = sc_start_sec
+
+    total_sec = sum(s.duration_frames for s in expanded) / float(safe_fps)
+    if total_sec - last_interrupt_sec > max_gap_sec:
+        for idx in range(len(expanded) - 1, -1, -1):
+            if not breather_flags[idx]:
+                interrupt_flags[idx] = True
+                break
+
+    # Step 6: Semantic Psychology Template Selection (#96, #97, #74, #98) & Payload Hydration
+    used_template_ids: list[str] = []
+    last_family: str | None = None
+    last_layout_slot: str | None = None
+    enriched: list[VisualSceneNode] = []
+
+    for idx, scene in enumerate(expanded):
+        is_breather = breather_flags[idx]
+        is_interrupt = interrupt_flags[idx] and not is_breather
+        is_climax = (climax_idx == idx) and not is_breather
+        is_closing = (closing_idx == idx) and not is_breather
+        is_hook_window = scene.start_frame < hook_window_frames
+
+        dp = scene.data_payload or {}
+        intent_pieces = [
+            scene.headline,
+            scene.subtext,
+            str(dp.get("quote_text") or ""),
+            str(dp.get("excerpt") or ""),
+            str(dp.get("myth") or ""),
+            str(dp.get("reality") or ""),
+            str(dp.get("promise_label") or ""),
+            str(dp.get("open_loop") or ""),
+        ]
+        if idx == 0 and ast is not None:
+            intent_pieces.append(ast.first_5s_promise_hook)
+        intent_text = " ".join(p for p in intent_pieces if p).strip()
+
+        prefer_group = "psychological" if (is_interrupt or (is_hook_window and idx == 0)) else None
+        prefer_red = (idx == 0) or is_climax or (is_hook_window and idx <= 1)
+
+        tpl = select_semantic_psychology_template(
+            intent_text=intent_text,
+            component=scene.component,
+            channel_dna=dna,
+            used_template_ids=used_template_ids,
+            last_family=last_family,
+            last_layout_slot=last_layout_slot,
+            prefer_group=prefer_group,
+            prefer_red_accent=prefer_red,
+            is_hook_window=is_hook_window,
+            is_climax=is_climax,
+            is_closing=is_closing,
+            is_breather=is_breather,
+            is_pattern_interrupt=is_interrupt,
+            scene_index=idx,
+        )
+        used_template_ids.append(tpl.id)
+        last_family = tpl.family
+        last_layout_slot = tpl.layout_slot
+
+        is_story_moment = bool(scene.is_story_moment or is_climax or is_closing)
+        show_light_leak = bool(scene.show_light_leak or is_climax or is_closing)
+
+        if scene.emotion_tone is not None:
+            emotion_tone: EmotionToneType = scene.emotion_tone
+        elif is_breather or is_closing:
+            emotion_tone = "story"
+        elif is_climax or tpl.accent_role == "red" or is_interrupt:
+            emotion_tone = "tension"
+        elif tpl.family in (
+            "Empirical Data Anchors",
+            "Contrast & Dialectics",
+            "Cognitive Contrast & Reframing",
+        ):
+            emotion_tone = "stark_fact"
+        else:
+            emotion_tone = preset["default_emotion_tone"]
+
+        emphasis_kw = _extract_emphasis_keyword(scene)
+        callout = scene.editorial_callout
+        if not callout and not is_breather and (is_climax or is_closing or is_interrupt):
+            raw_callout = str(
+                dp.get("promise_label") or dp.get("takeaway") or tpl.archetype_id
+            ).strip()
+            callout = " ".join(raw_callout.split()[:4]).upper() if raw_callout else None
+
+        updated_base = scene.model_copy(
+            update={
+                "pattern_interrupt": is_interrupt,
+                "template_id": tpl.id,
+                "emotion_tone": emotion_tone,
+                "is_story_moment": is_story_moment,
+                "is_breather": is_breather,
+                "show_light_leak": show_light_leak,
+                "emphasis_keyword": emphasis_kw,
+                "editorial_callout": callout,
+                "channel_visual_dna": dna,
+            }
+        )
+        visual_payload = _build_visual_payload(
+            updated_base,
+            tpl,
+            is_climax=is_climax,
+            is_closing=is_closing,
+        )
+        enriched.append(
+            updated_base.model_copy(update={"visual_payload": visual_payload})
+        )
+
+    return enriched
+
+
 def _assemble_visual_ir(
     *,
     config: TrackBJobConfig,
@@ -675,6 +1389,7 @@ def _assemble_visual_ir(
     chapter_nodes_map: dict[int, list[VisualSceneNode]],
     audio_dir: Path | None,
     renderer_version: str,
+    channel_visual_dna: ChannelVisualDNAType | None = None,
 ) -> tuple[VisualIR, dict[str, str]]:
     all_scenes: list[VisualSceneNode] = []
     chapter_hashes: dict[str, str] = {}
@@ -732,6 +1447,7 @@ def _assemble_visual_ir(
         chapter_hashes=chapter_hashes,
         scenes=all_scenes,
         chapters_manifest=chapters_manifest,
+        channel_visual_dna=channel_visual_dna,
     )
     return visual_ir, shard_keys
 
@@ -774,6 +1490,8 @@ def build_visual_ir(
     audio_dir: Path | str | None = None,
     mvp_only: bool | None = None,
     renderer_version: str = "track-b-v2.0",
+    *,
+    retention_mode: bool | None = None,
 ) -> dict[str, Any]:
     """Compile VisualIR from T2 scripts + T3 timelines, lint fail-fast, and export storyboard."""
     if not chapters:
@@ -787,6 +1505,15 @@ def build_visual_ir(
     out_path.mkdir(parents=True, exist_ok=True)
     audio_path = Path(audio_dir) if audio_dir is not None else None
     resolved_mvp = False if mvp_only is None else bool(mvp_only)
+    active_retention = (
+        bool(retention_mode)
+        if retention_mode is not None
+        else (
+            (mvp_only is False)
+            or (config.channel_slug is not None)
+            or (config.channel_profile is not None)
+        )
+    )
     resolver = media_resolver or TrackBMediaResolver(
         cache=cache, assets_dir=out_path / "assets"
     )
@@ -815,6 +1542,32 @@ def build_visual_ir(
         chapter_nodes_map[chapter.chapter_index] = nodes
         cursor_frame += sum(n.duration_frames for n in nodes)
 
+    episode_dna: ChannelVisualDNAType | None = None
+    if active_retention:
+        episode_dna = resolve_channel_visual_dna(config.channel_slug)
+        flat_nodes = [
+            node
+            for ch in chapters
+            for node in chapter_nodes_map[ch.chapter_index]
+        ]
+        ch_end_frames = [
+            chapter_offsets[ch.chapter_index]
+            + sum(n.duration_frames for n in chapter_nodes_map[ch.chapter_index])
+            for ch in chapters[:-1]
+        ]
+        enriched_nodes = enrich_visual_retention_plan(
+            flat_nodes,
+            channel_slug=config.channel_slug,
+            chapter_boundaries=ch_end_frames,
+            fps=config.fps,
+            allow_scene_splits=True,
+            ast=ast,
+        )
+        regrouped: dict[int, list[VisualSceneNode]] = {ch.chapter_index: [] for ch in chapters}
+        for node in enriched_nodes:
+            regrouped.setdefault(node.chapter_index, []).append(node)
+        chapter_nodes_map = regrouped
+
     visual_ir, shard_keys = _assemble_visual_ir(
         config=config,
         chapters=chapters,
@@ -822,6 +1575,7 @@ def build_visual_ir(
         chapter_nodes_map=chapter_nodes_map,
         audio_dir=audio_path,
         renderer_version=renderer_version,
+        channel_visual_dna=episode_dna,
     )
 
     lint_report = lint_visual_ir(
@@ -830,6 +1584,7 @@ def build_visual_ir(
         audio_dir=audio_path,
         assets_root=out_path,
         mvp_only=resolved_mvp,
+        enforce_retention=active_retention,
     )
 
     repairs_attempted = 0
@@ -857,6 +1612,31 @@ def build_visual_ir(
                     _repair_feedback=feedback,
                     _bypass_cache=True,
                 )
+
+            if active_retention:
+                flat_nodes = [
+                    node
+                    for ch in chapters
+                    for node in chapter_nodes_map[ch.chapter_index]
+                ]
+                ch_end_frames = [
+                    chapter_offsets[ch.chapter_index]
+                    + sum(n.duration_frames for n in chapter_nodes_map[ch.chapter_index])
+                    for ch in chapters[:-1]
+                ]
+                enriched_nodes = enrich_visual_retention_plan(
+                    flat_nodes,
+                    channel_slug=config.channel_slug,
+                    chapter_boundaries=ch_end_frames,
+                    fps=config.fps,
+                    allow_scene_splits=True,
+                    ast=ast,
+                )
+                regrouped = {ch.chapter_index: [] for ch in chapters}
+                for node in enriched_nodes:
+                    regrouped.setdefault(node.chapter_index, []).append(node)
+                chapter_nodes_map = regrouped
+
             visual_ir, shard_keys = _assemble_visual_ir(
                 config=config,
                 chapters=chapters,
@@ -864,6 +1644,7 @@ def build_visual_ir(
                 chapter_nodes_map=chapter_nodes_map,
                 audio_dir=audio_path,
                 renderer_version=renderer_version,
+                channel_visual_dna=episode_dna,
             )
 
         lint_report = assert_visual_ir_valid(
@@ -872,6 +1653,7 @@ def build_visual_ir(
             audio_dir=audio_path,
             assets_root=out_path,
             mvp_only=resolved_mvp,
+            enforce_retention=active_retention,
         )
 
     visual_ir_path = out_path / "visual_ir.json"
@@ -1004,6 +1786,7 @@ __all__ = [
     "VISUAL_DIRECTOR_PROMPT_VERSION",
     "build_visual_ir",
     "compile_chapter_visuals",
+    "enrich_visual_retention_plan",
     "export_dry_run_storyboard",
     "main",
 ]

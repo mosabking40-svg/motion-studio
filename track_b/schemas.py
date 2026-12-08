@@ -110,11 +110,15 @@ SfxCueType = Literal[
     "ambient_swell",
 ]
 
+EmotionToneType = Literal["analytical", "tension", "stark_fact", "story"]
+ChannelVisualDNAType = Literal["deep_psychology", "curious_minds", "athar_dossier"]
+
 _SLUG_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 _SCENE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
 _SHA256_RE = re.compile(r"^[a-f0-9]{64}$")
 _MMSS_RE = re.compile(r"^\d{2,}:\d{2}$")
 _HEX_COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}(?:[0-9A-Fa-f]{2})?$")
+_TEMPLATE_ID_RE = re.compile(r"^T(?:00[1-9]|0[1-9]\d|1\d\d|200)$")
 
 
 def normalize_visual_component_name(value: Any) -> Any:
@@ -496,7 +500,7 @@ class QuantizedChapterTimeline(TrackBBaseModel):
 
 
 class VisualSceneNode(TrackBBaseModel):
-    """Stage 4 compiled 16:9 visual scene node mapped to one of 14 components."""
+    """Stage 4 compiled 16:9 visual scene node mapped to one of 14 components or T001-T200."""
 
     scene_id: str = Field(..., min_length=1, max_length=80, pattern=_SCENE_ID_RE)
     chapter_index: int = Field(..., ge=0)
@@ -511,11 +515,32 @@ class VisualSceneNode(TrackBBaseModel):
     pattern_interrupt: bool = False
     max_headline_chars: int = Field(default=80, ge=1)
     max_subtext_chars: int = Field(default=180, ge=0)
+    template_id: str | None = None
+    visual_payload: dict[str, Any] | None = None
+    emotion_tone: EmotionToneType | None = None
+    is_story_moment: bool = False
+    is_breather: bool = False
+    show_light_leak: bool = False
+    emphasis_keyword: str | None = None
+    editorial_callout: str | None = None
+    channel_visual_dna: ChannelVisualDNAType | None = None
 
     @field_validator("component", mode="before")
     @classmethod
     def _normalize_component(cls, value: Any) -> Any:
         return normalize_visual_component_name(value)
+
+    @field_validator("template_id")
+    @classmethod
+    def _validate_template_id(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip().upper()
+        if not _TEMPLATE_ID_RE.fullmatch(cleaned):
+            raise ValueError(
+                f"Invalid template_id {value!r}; expected T001..T200"
+            )
+        return cleaned
 
     @field_validator("headline", "fallback_motif")
     @classmethod
@@ -547,6 +572,7 @@ class VisualIR(TrackBBaseModel):
     chapter_hashes: dict[str, str] = Field(default_factory=dict)
     scenes: list[VisualSceneNode] = Field(..., min_length=1)
     chapters_manifest: list[dict[str, Any]] = Field(default_factory=list)
+    channel_visual_dna: ChannelVisualDNAType | None = None
 
     @model_validator(mode="after")
     def _validate_visual_ir(self) -> VisualIR:
@@ -694,11 +720,13 @@ __all__ = [
     "BANNED_AI_CLICHES",
     "ChannelColorPalette",
     "ChannelProfileConfig",
+    "ChannelVisualDNAType",
     "ChapterOutline",
     "ChapterScript",
     "DOCUMENTARY_8_12M_MAX_SEC",
     "DOCUMENTARY_8_12M_MIN_SEC",
     "EXPANSION_VISUAL_COMPONENTS",
+    "EmotionToneType",
     "LEGACY_COMPONENT_ALIASES",
     "MVP_VISUAL_COMPONENTS",
     "NarrativeAST",

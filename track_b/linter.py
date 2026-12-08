@@ -17,7 +17,7 @@ from dataclasses import dataclass
 import math
 from pathlib import Path
 import sys
-from typing import Any, Iterable, Literal
+from typing import Any, Iterable, Literal, Sequence
 
 if __package__ is None or __package__ == "":
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -31,12 +31,34 @@ from track_b.schemas import (
     VisualSceneNode,
     find_banned_cliches,
 )
+from track_b.template_catalog import TEMPLATE_CATALOG
 
 MIN_SCENE_FRAMES = 45    # 1.5s at 30fps
 MAX_SCENE_FRAMES = 360   # 12.0s at 30fps
 INTERRUPT_CHECK_MIN_TOTAL_FRAMES = 2250  # 75s at 30fps
 MAX_PATTERN_INTERRUPT_GAP_FRAMES = 1800  # 60s at 30fps
 MAX_CONSECUTIVE_IDENTICAL_COMPONENTS = 2
+
+MAX_STATIC_NON_BREATHER_SEC = 7.0
+MAX_CARD_WORDS = 18
+MAX_LIST_ITEMS = 4
+HOOK_WINDOW_SEC = 30.0
+MAX_HOOK_SHOT_SEC = 3.5
+ANTI_REPETITION_WINDOW = 10
+MAX_RETENTION_INTERRUPT_GAP_SEC = 30.5
+
+MILLERS_LAW_LIST_KEYS: tuple[str, ...] = (
+    "items",
+    "takeaways",
+    "steps",
+    "branches",
+    "nodes",
+    "left_points",
+    "right_points",
+    "events",
+    "leftItems",
+    "rightItems",
+)
 
 # (headline_chars_per_line, headline_max_lines, subtext_chars_per_line, subtext_max_lines, payload_item_max_chars)
 COMPONENT_TEXT_BUDGETS: dict[str, tuple[int, int, int, int, int]] = {
@@ -389,12 +411,225 @@ def _resolve_asset_path(ref: str, assets_root: Path | None) -> Path | None:
     return candidate
 
 
+def count_card_words(scene: VisualSceneNode) -> int:
+    """Count visible text card words across headline, subtext, and primary body/quote."""
+    parts: list[str] = []
+    if scene.headline:
+        parts.append(scene.headline.strip())
+    if scene.subtext and scene.subtext.strip():
+        parts.append(scene.subtext.strip())
+
+    base_words = len(" ".join(parts).split())
+    dp = scene.data_payload or {}
+    vp = scene.visual_payload or {}
+
+    extra_candidates: list[str] = []
+    for raw in (vp.get("body"), vp.get("quote"), dp.get("quote_text"), dp.get("excerpt")):
+        if isinstance(raw, str) and raw.strip():
+            extra_candidates.append(raw.strip())
+
+    if not (scene.subtext and scene.subtext.strip()) and extra_candidates:
+        combined = " ".join(parts + [extra_candidates[0]]).split()
+        return len(combined)
+
+    max_extra = max((len(txt.split()) for txt in extra_candidates), default=0)
+    return max(base_words, max_extra)
+
+
+def _iter_millers_law_lists(scene: VisualSceneNode) -> Iterable[tuple[str, list[Any]]]:
+    for container_name, container in (
+        ("data_payload", scene.data_payload or {}),
+        ("visual_payload", scene.visual_payload or {}),
+    ):
+        if not isinstance(container, dict):
+            continue
+        for key in MILLERS_LAW_LIST_KEYS:
+            val = container.get(key)
+            if isinstance(val, list):
+                yield f"{container_name}.{key}", val
+        comparison = container.get("comparison")
+        if isinstance(comparison, dict):
+            for comp_key in ("leftItems", "rightItems"):
+                val = comparison.get(comp_key)
+                if isinstance(val, list):
+                    yield f"{container_name}.comparison.{comp_key}", val
+
+
+def lint_visual_retention(
+    scenes_or_ir: VisualIR | Sequence[VisualSceneNode | dict[str, Any]],
+    *,
+    fps: int = 30,
+    require_templates: bool = True,
+) -> LintReport:
+    """Run Wave 4 psychology & retention QA checks (#21, #25, #72, #75, #91, #97, #100)."""
+    errors: list[LintIssue] = []
+    warnings: list[LintIssue] = []
+
+    def add_error(code: str, scene_id: str | None, message: str) -> None:
+        errors.append(LintIssue(severity="ERROR", code=code, scene_id=scene_id, message=message))
+
+    if isinstance(scenes_or_ir, VisualIR):
+        raw_scenes: Sequence[Any] = scenes_or_ir.scenes
+        resolved_fps = max(1, int(scenes_or_ir.config.fps or fps))
+    else:
+        raw_scenes = list(scenes_or_ir or [])
+        resolved_fps = max(1, int(fps))
+
+    scenes: list[VisualSceneNode] = []
+    for item in raw_scenes:
+        if isinstance(item, VisualSceneNode):
+            scenes.append(item)
+        else:
+            scenes.append(VisualSceneNode.model_validate(item))
+
+    if not scenes:
+        add_error("EMPTY_SCENES", None, "Retention linter received zero scenes")
+        return LintReport(
+            passed=False,
+            errors=errors,
+            warnings=warnings,
+            checked_scenes=0,
+            total_frames=0,
+        )
+
+    total_frames = sum(s.duration_frames for s in scenes)
+    max_static_frames = int(round(MAX_STATIC_NON_BREATHER_SEC * resolved_fps))
+    hook_window_frames = int(round(HOOK_WINDOW_SEC * resolved_fps))
+    max_hook_frames = int(round(MAX_HOOK_SHOT_SEC * resolved_fps))
+
+    recent_template_ids: list[str] = []
+    prev_family: str | None = None
+
+    chapter_order: list[int] = []
+    scenes_by_chapter: dict[int, list[VisualSceneNode]] = {}
+
+    last_psych_interrupt_frame = 0
+    max_psych_gap_frames = int(round(MAX_RETENTION_INTERRUPT_GAP_SEC * resolved_fps))
+    psych_gap_flagged = False
+
+    for scene in scenes:
+        if scene.chapter_index not in scenes_by_chapter:
+            chapter_order.append(scene.chapter_index)
+            scenes_by_chapter[scene.chapter_index] = []
+        scenes_by_chapter[scene.chapter_index].append(scene)
+
+        # 1. Any static non-breather shot longer than 7.0s
+        if not scene.is_breather and scene.duration_frames > max_static_frames:
+            add_error(
+                "STATIC_SHOT_TOO_LONG",
+                scene.scene_id,
+                f"Static non-breather shot duration {scene.duration_frames / resolved_fps:.2f}s "
+                f"({scene.duration_frames} frames) exceeds {MAX_STATIC_NON_BREATHER_SEC:.1f}s limit",
+            )
+
+        # 2a. Visual Density (#25): non-breather text card exceeding 18 words
+        if not scene.is_breather:
+            card_words = count_card_words(scene)
+            if card_words > MAX_CARD_WORDS:
+                add_error(
+                    "TEXT_CARD_TOO_DENSE",
+                    scene.scene_id,
+                    f"Text card contains {card_words} words (max {MAX_CARD_WORDS} words, #25)",
+                )
+
+        # 2b. Miller's Law (#21): list/grid exceeding 4 items
+        for field_path, lst in _iter_millers_law_lists(scene):
+            if len(lst) > MAX_LIST_ITEMS:
+                add_error(
+                    "MILLERS_LAW_ITEM_CAP_EXCEEDED",
+                    scene.scene_id,
+                    f"{field_path} has {len(lst)} items (max {MAX_LIST_ITEMS}, #21)",
+                )
+
+        # 3. 30s Hook pacing (#91): any shot > 3.5s starting in 0-30s
+        if scene.start_frame < hook_window_frames and scene.duration_frames > max_hook_frames:
+            add_error(
+                "SLOW_HOOK_PACING",
+                scene.scene_id,
+                f"Opening 30s hook shot duration {scene.duration_frames / resolved_fps:.2f}s "
+                f"exceeds {MAX_HOOK_SHOT_SEC:.1f}s limit (#91)",
+            )
+
+        # 5. Template validity, 10-scene anti-repetition window & no consecutive family (#97)
+        tpl = None
+        if not scene.template_id or not str(scene.template_id).strip():
+            if require_templates:
+                add_error(
+                    "MISSING_TEMPLATE_ID",
+                    scene.scene_id,
+                    "Scene missing template_id in retention mode",
+                )
+            prev_family = None
+        else:
+            tid_norm = scene.template_id.strip().upper()
+            tpl = TEMPLATE_CATALOG.get(tid_norm)
+            if tpl is None:
+                add_error(
+                    "INVALID_TEMPLATE_ID",
+                    scene.scene_id,
+                    f"Invalid template_id {scene.template_id!r}; expected T001..T200",
+                )
+                prev_family = None
+            else:
+                if tid_norm in recent_template_ids[-ANTI_REPETITION_WINDOW:]:
+                    add_error(
+                        "TEMPLATE_REPETITION_WINDOW",
+                        scene.scene_id,
+                        f"template_id {tid_norm!r} repeated within {ANTI_REPETITION_WINDOW}-scene window (#97)",
+                    )
+                if prev_family is not None and tpl.family == prev_family:
+                    add_error(
+                        "CONSECUTIVE_TEMPLATE_FAMILY",
+                        scene.scene_id,
+                        f"Consecutive scenes share identical visual family {tpl.family!r} (#97)",
+                    )
+                recent_template_ids.append(tid_norm)
+                prev_family = tpl.family
+
+        # Scheduled pattern interrupts (#75)
+        if not psych_gap_flagged and total_frames > hook_window_frames:
+            gap_frames = scene.start_frame - last_psych_interrupt_frame
+            if gap_frames > max_psych_gap_frames:
+                add_error(
+                    "PATTERN_INTERRUPT_CADENCE_EXCEEDED",
+                    scene.scene_id,
+                    f"Gap without pattern-interrupt psychological template reached "
+                    f"{gap_frames / resolved_fps:.1f}s (> 30s, #75)",
+                )
+                psych_gap_flagged = True
+            is_psych_interrupt = bool(
+                scene.pattern_interrupt and (tpl is None or tpl.group == "psychological")
+            )
+            if is_psych_interrupt:
+                last_psych_interrupt_frame = scene.start_frame
+
+    # 4. Missing chapter-end breather in multi-chapter episodes (#72)
+    if len(chapter_order) >= 2:
+        for ch_idx in chapter_order[:-1]:
+            ch_scenes = scenes_by_chapter[ch_idx]
+            if not ch_scenes[-1].is_breather:
+                add_error(
+                    "MISSING_CHAPTER_BREATHER",
+                    ch_scenes[-1].scene_id,
+                    f"Multi-chapter episode missing chapter-end breather (is_breather=True) at end of chapter {ch_idx} (#72)",
+                )
+
+    return LintReport(
+        passed=(len(errors) == 0),
+        errors=errors,
+        warnings=warnings,
+        checked_scenes=len(scenes),
+        total_frames=total_frames,
+    )
+
+
 def lint_visual_ir(
     visual_ir: VisualIR,
     chapter_timelines: list[QuantizedChapterTimeline] | None = None,
     audio_dir: Path | str | None = None,
     assets_root: Path | str | None = None,
     mvp_only: bool = False,
+    enforce_retention: bool | None = None,
 ) -> LintReport:
     """Run all [INV-07] static lint checks across VisualIR, timelines, audio, and assets."""
     errors: list[LintIssue] = []
@@ -661,14 +896,30 @@ def lint_visual_ir(
                 f"Sum of chapter timelines ({tl_total_frames}) != visual_ir.total_frames ({visual_ir.total_frames})",
             )
 
+        scenes_by_base_id: dict[str, list[VisualSceneNode]] = {}
         for scene in scenes:
-            tl_scene = tl_scenes_by_id.get(scene.scene_id)
-            if tl_scene is not None and scene.duration_frames != tl_scene.duration_frames:
-                add_error(
-                    "SCENE_TIMING_MISMATCH",
-                    scene.scene_id,
-                    f"Visual duration_frames ({scene.duration_frames}) != T3 quantized duration ({tl_scene.duration_frames})",
-                )
+            base_id = scene.scene_id.split("__p", 1)[0]
+            scenes_by_base_id.setdefault(base_id, []).append(scene)
+
+        for tl_id, tl_scene in tl_scenes_by_id.items():
+            matched = scenes_by_base_id.get(tl_id, [])
+            if not matched:
+                continue
+            if len(matched) == 1 and matched[0].scene_id == tl_id:
+                if matched[0].duration_frames != tl_scene.duration_frames:
+                    add_error(
+                        "SCENE_TIMING_MISMATCH",
+                        matched[0].scene_id,
+                        f"Visual duration_frames ({matched[0].duration_frames}) != T3 quantized duration ({tl_scene.duration_frames})",
+                    )
+            else:
+                sum_frames = sum(s.duration_frames for s in matched)
+                if sum_frames != tl_scene.duration_frames:
+                    add_error(
+                        "SCENE_TIMING_MISMATCH",
+                        matched[0].scene_id,
+                        f"Split scenes total duration_frames ({sum_frames}) != T3 quantized duration ({tl_scene.duration_frames})",
+                    )
 
     # 7a. Local 48kHz PCM WAV audio verification
     audio_dir_path = Path(audio_dir) if audio_dir is not None else None
@@ -733,6 +984,20 @@ def lint_visual_ir(
                     f"({expected_ch_frames} frames * {SAMPLES_PER_FRAME})",
                 )
 
+    should_check_retention = (
+        enforce_retention
+        if enforce_retention is not None
+        else any(scene.template_id is not None for scene in scenes)
+    )
+    if should_check_retention:
+        ret_report = lint_visual_retention(
+            visual_ir,
+            fps=int(visual_ir.config.fps or 30),
+            require_templates=True,
+        )
+        errors.extend(ret_report.errors)
+        warnings.extend(ret_report.warnings)
+
     return LintReport(
         passed=(len(errors) == 0),
         errors=errors,
@@ -748,6 +1013,7 @@ def assert_visual_ir_valid(
     audio_dir: Path | str | None = None,
     assets_root: Path | str | None = None,
     mvp_only: bool = False,
+    enforce_retention: bool | None = None,
 ) -> LintReport:
     """Run lint_visual_ir and raise StaticLintError immediately on any error."""
     report = lint_visual_ir(
@@ -756,6 +1022,7 @@ def assert_visual_ir_valid(
         audio_dir=audio_dir,
         assets_root=assets_root,
         mvp_only=mvp_only,
+        enforce_retention=enforce_retention,
     )
     if not report.passed:
         raise StaticLintError(report)
@@ -763,16 +1030,26 @@ def assert_visual_ir_valid(
 
 
 __all__ = [
+    "ANTI_REPETITION_WINDOW",
     "COMPONENT_TEXT_BUDGETS",
+    "HOOK_WINDOW_SEC",
     "INTERRUPT_CHECK_MIN_TOTAL_FRAMES",
+    "MAX_CARD_WORDS",
     "MAX_CONSECUTIVE_IDENTICAL_COMPONENTS",
+    "MAX_HOOK_SHOT_SEC",
+    "MAX_LIST_ITEMS",
     "MAX_PATTERN_INTERRUPT_GAP_FRAMES",
+    "MAX_RETENTION_INTERRUPT_GAP_SEC",
     "MAX_SCENE_FRAMES",
+    "MAX_STATIC_NON_BREATHER_SEC",
+    "MILLERS_LAW_LIST_KEYS",
     "MIN_SCENE_FRAMES",
     "LintIssue",
     "LintReport",
     "StaticLintError",
     "assert_visual_ir_valid",
+    "count_card_words",
     "estimate_wrapped_lines",
     "lint_visual_ir",
+    "lint_visual_retention",
 ]
