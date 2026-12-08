@@ -13,6 +13,7 @@ import {
   SPRING_MOOD_CONFIGS,
   containsArabicScript,
   getTypographicHierarchy,
+  localizeEditorialStamp,
 } from "./tokens";
 import type { SpringMood, TextDirection } from "./types";
 
@@ -494,7 +495,8 @@ export const RubberStampSlam: React.FC<RubberStampSlamProps> = ({
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const fonts = getTypographicHierarchy(direction);
-  const isArabic = containsArabicScript(label);
+  const resolvedLabel = localizeEditorialStamp(label, direction);
+  const isArabic = containsArabicScript(resolvedLabel);
 
   const slam = spring({
     frame: Math.max(0, frame - delayFrames),
@@ -535,7 +537,7 @@ export const RubberStampSlam: React.FC<RubberStampSlamProps> = ({
           color,
         }}
       >
-        {label}
+        {resolvedLabel}
       </span>
     </div>
   );

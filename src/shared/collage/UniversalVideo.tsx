@@ -17,6 +17,7 @@ import { ProgressWhisperBar } from "./ProgressWhisperBar";
 import { YOUTUBE_SAFE_ZONE } from "./SafeZoneBox";
 import { ThemeProvider } from "./ThemeContext";
 import { YoutubeChaptersBar, ChapterBumperOverlay } from "./YoutubeChaptersBar";
+import { enrichTrackAVisualScenes } from "../../visual_engine/verticalRtlAdapter";
 import { normalizeTimingsToFps } from "./timingUtils";
 import type { SceneTiming, UniversalVideoProps, VideoTimings } from "./types";
 
@@ -164,6 +165,7 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
   seamless_loop,
   production_mode,
   targetDurationSec,
+  use_retention_engine,
   script,
   timings,
 }) => {
@@ -187,6 +189,37 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
       fps,
     );
   }, [slug, platform, resolvedThemeId, targetDurationSec, script, timings, durationInFrames, fps]);
+
+  const retentionEnabled = Boolean(
+    use_retention_engine ??
+      script?.use_retention_engine ??
+      script?.scenes?.some((sc) => sc.use_retention_engine),
+  );
+  const effectiveScenes = useMemo(() => {
+    if (!retentionEnabled) {
+      return script.scenes;
+    }
+    return enrichTrackAVisualScenes(script.scenes, {
+      direction: "rtl",
+      viewportMode: isLandscape ? "16:9" : "9:16",
+      dna: "athar_dossier",
+      fps,
+      preserveSceneCount: true,
+      sceneTimings: effectiveTimings.scenes,
+      slug,
+      bookTitle: script?.book_title_ar,
+      authorName: script?.author_ar,
+    });
+  }, [
+    retentionEnabled,
+    script.scenes,
+    script?.book_title_ar,
+    script?.author_ar,
+    isLandscape,
+    fps,
+    effectiveTimings.scenes,
+    slug,
+  ]);
 
   const isSeamlessLoop = !isLandscape
     ? (seamless_loop ?? script?.seamless_loop ?? effectiveTimings.seamlessLoop ?? true) !== false
@@ -249,7 +282,7 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
         <CaptionLayerProvider suppressInSceneCaptions={!isLandscape} reserveCaptionZone={!isLandscape}>
           <InfiniteDeskCamera
             slug={slug}
-            scenes={script.scenes}
+            scenes={effectiveScenes}
             timings={effectiveTimings}
             bookCoverPath={script.bookCoverPath ?? undefined}
           />

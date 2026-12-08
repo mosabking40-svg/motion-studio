@@ -1695,10 +1695,10 @@ export const AnnotatedDocumentPage: DocumentaryArchetypeComponent = (props) => {
         <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
             <span
-              dir="ltr"
+              dir={ctx.isRtl ? "rtl" : "ltr"}
               style={{
-                fontFamily: ctx.fonts.dataMono,
-                fontSize: 12,
+                fontFamily: ctx.isRtl ? ctx.fonts.bodySans : ctx.fonts.dataMono,
+                fontSize: ctx.isRtl ? 14 : 12,
                 fontWeight: 700,
                 padding: "4px 10px",
                 backgroundColor:
@@ -1708,7 +1708,9 @@ export const AnnotatedDocumentPage: DocumentaryArchetypeComponent = (props) => {
                 color: DOSSIER_PALETTE.warmIvory,
               }}
             >
-              EXHIBIT A • {resolved.caseNumber}
+              {ctx.isRtl
+                ? `مستند أ • ${resolved.caseNumber}`
+                : `EXHIBIT A • ${resolved.caseNumber}`}
             </span>
             <span
               style={{

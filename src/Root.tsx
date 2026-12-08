@@ -1,6 +1,7 @@
 import { Composition, Still } from "remotion";
 import { BRAND_CONFIG, resolvePlatformFps } from "./config/brand";
 import { MyComposition } from "./Composition";
+import { ThumbnailComposition } from "./visual_engine/ThumbnailComposition";
 import {
   CoverPoster,
   ThumbnailA,
@@ -195,6 +196,22 @@ export const RemotionRoot: React.FC = () => {
           variant: "B",
           coverHeadline: benFranklinScript.title,
           script: benFranklinScript as VideoScriptSpec,
+        }}
+      />
+      <Still
+        id="TrackAVerticalCover"
+        component={ThumbnailComposition}
+        width={1080}
+        height={1920}
+        defaultProps={{
+          viewportMode: "9:16",
+          direction: "rtl",
+          episodeSlug: "ben-franklin-effect",
+          title: "لا تساعده، اطلب منه!",
+          badge: "ملف أثر • سرّ نفسي",
+          accentStat: "2X",
+          stampLabel: "مكشوف",
+          topic: benFranklinScript.title,
         }}
       />
     </>

@@ -1,4 +1,6 @@
 import type { ThemeId } from "../../config/themes";
+import type { EmotionTone } from "../../visual_engine/atmosphere";
+import type { VisualScenePayload } from "../../visual_engine/types";
 
 export type PlatformType = "tiktok" | "youtube";
 export type ProductionMode = "standard_30s" | "loop_shock_15s" | "youtube_long";
@@ -237,6 +239,15 @@ export interface VideoSceneSpec {
   transition?: TransitionKind;
   word_timings?: WordTimingEntry[];
   mediaRelevanceSkipped?: boolean;
+  template_id?: string;
+  visual_payload?: Partial<VisualScenePayload>;
+  emotion_tone?: EmotionTone;
+  is_story_moment?: boolean;
+  is_breather?: boolean;
+  show_light_leak?: boolean;
+  emphasis_keyword?: string;
+  editorial_callout?: string;
+  use_retention_engine?: boolean;
 }
 
 export interface AnalystJuryDecision {
@@ -357,6 +368,7 @@ export interface VideoScriptSpec {
     coverAUrl?: string;
     coverBUrl?: string;
   };
+  use_retention_engine?: boolean;
   scenes: VideoSceneSpec[];
 }
 
@@ -410,6 +422,7 @@ export type UniversalVideoProps = {
   seamless_loop?: boolean;
   production_mode?: ProductionMode;
   targetDurationSec?: number;
+  use_retention_engine?: boolean;
   script: VideoScriptSpec;
   timings: VideoTimings;
 };

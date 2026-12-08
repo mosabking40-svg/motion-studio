@@ -29,7 +29,9 @@ import { SafeZoneBox } from "./SafeZoneBox";
 import {
   EditorialBackdrop,
   TornParchmentLayer,
+  TrackARetentionSceneView,
   resolveHeroCutoutAnnotation,
+  shouldUseRetentionEngine,
 } from "./SceneArchetypes";
 import { useMicroPulse } from "./timingUtils";
 import { useChannelHandle, useTheme } from "./ThemeContext";
@@ -127,6 +129,9 @@ const renderQuoteWithHighlight = (
  * Left side: Taped archival collage pedestal with hero/secondary cutouts and dry-ink annotations.
  */
 export const YoutubeWidescreenScene: React.FC<YoutubeWidescreenSceneProps> = (props) => {
+  if (shouldUseRetentionEngine(props.scene)) {
+    return <TrackARetentionSceneView {...props} viewportMode="16:9" />;
+  }
   const rawTemplate = (props.scene.template || "").trim().toLowerCase();
   const archetype = props.scene.archetype ?? props.scene.type ?? "HookImpactScene";
   if (rawTemplate === "comparison" || archetype === "comparison") {

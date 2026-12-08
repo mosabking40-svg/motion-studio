@@ -607,7 +607,7 @@ export const VisualAnchorSlot: React.FC<VisualAnchorSlotProps> = ({
     config: SPRING_MOOD_CONFIGS.editorial,
   });
 
-  const topPx = layout.isVertical ? 96 : 36;
+  const topPx = layout.isVertical ? 168 : 36;
   const horizontalPad = layout.isVertical ? layout.safeZone.left : layout.safeZone.left;
 
   return (

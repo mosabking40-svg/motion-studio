@@ -405,6 +405,39 @@ export const clampMicroTilt = (deg: number): number =>
 export const containsArabicScript = (text: string): boolean =>
   /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/.test(text);
 
+export const ARABIC_STAMP_TRANSLATIONS: Readonly<Record<string, string>> = {
+  "KEY EVIDENCE": "دليل محوري",
+  UNSOLVED: "لغز مفتوح",
+  VERIFIED: "موثّق",
+  MYTH: "خرافة",
+  "FATAL FLAW": "خلل قاتل",
+  EXPOSED: "مكشوف",
+  CLASSIFIED: "سري للغاية",
+  "CASE DOSSIER": "ملف سري",
+  "EXHIBIT A": "مستند أ",
+  "GOAL PROXIMITY": "الاقتراب من الهدف",
+  VS: "مقابل",
+  "COMING NEXT": "في المشهد القادم",
+  "BASELINE EXPECTATION": "التقدير المتوقع",
+  "ACTUAL REALITY": "الواقع الفعلي",
+};
+
+/**
+ * Translates English archival stamp/badge defaults cleanly into editorial Arabic
+ * when rendering in RTL mode, leaving custom Arabic or LTR labels unchanged.
+ */
+export const localizeEditorialStamp = (
+  label: string,
+  direction: TextDirection = "rtl",
+): string => {
+  const clean = String(label || "").trim();
+  if (!clean || direction !== "rtl" || containsArabicScript(clean)) {
+    return clean;
+  }
+  const upper = clean.toUpperCase();
+  return ARABIC_STAMP_TRANSLATIONS[upper] ?? clean;
+};
+
 export const resolveScenePayload = (
   payload: VisualScenePayload | undefined,
   direction: TextDirection,

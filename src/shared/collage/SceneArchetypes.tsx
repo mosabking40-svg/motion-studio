@@ -1,6 +1,21 @@
 import React from "react";
 import { AbsoluteFill, interpolate, spring, useCurrentFrame, useVideoConfig } from "remotion";
 import { getStopMotionStep } from "../../config/brand";
+import { AtmosphereStage, FullBleedBreatherScene } from "../../visual_engine/atmosphere";
+import {
+  getExitChoreographyStyle,
+  getMicroStaggerFrames,
+  resolveKeywordTriggerFrame,
+  type WordTimestamp,
+} from "../../visual_engine/choreography";
+import { TemplateRenderer } from "../../visual_engine/TemplateRenderer";
+import { isValidTemplateId } from "../../visual_engine/registry";
+import type { ViewportMode } from "../../visual_engine/types";
+import {
+  VERTICAL_SAFE_ZONES_9X16,
+  buildTrackAVisualPayload,
+  enrichTrackAVisualScenes,
+} from "../../visual_engine/verticalRtlAdapter";
 import {
   ARABIC_FONT_FAMILIES,
   LiveWordHighlighter,
@@ -1410,9 +1425,187 @@ export const LoopTakeawayScene: React.FC<SceneTemplateProps> = ({
   );
 };
 
+export const shouldUseRetentionEngine = (scene: VideoSceneSpec): boolean =>
+  scene.is_breather === true ||
+  Boolean(scene.template_id && isValidTemplateId(scene.template_id)) ||
+  scene.use_retention_engine === true;
+
+export const TrackARetentionSceneView: React.FC<
+  SceneTemplateProps & { viewportMode?: ViewportMode }
+> = ({
+  scene,
+  sceneIndex,
+  sceneStartFrame,
+  sceneDurationFrames,
+  sceneWords,
+  resolvedAssets,
+  viewportMode = "9:16",
+}) => {
+  const localFrame = useCurrentFrame();
+  const { fps } = useVideoConfig();
+  const safeDuration = Math.max(1, sceneDurationFrames);
+
+  const activeScene =
+    scene.use_retention_engine &&
+    !scene.is_breather &&
+    !(scene.template_id && isValidTemplateId(scene.template_id))
+      ? (enrichTrackAVisualScenes([scene], {
+          direction: "rtl",
+          viewportMode,
+          dna: "athar_dossier",
+          fps,
+          preserveSceneCount: true,
+        })[0] ?? scene)
+      : scene;
+
+  const rawMediaCandidate =
+    activeScene.visual_payload?.mediaUrl ||
+    resolvedAssets.heroCutout ||
+    resolvedAssets.bookCoverPath ||
+    resolvedAssets.backdrop ||
+    activeScene.mediaPath ||
+    activeScene.bookCoverPath;
+  const resolvedMediaUrl = rawMediaCandidate
+    ? resolvePublicStaticFile(rawMediaCandidate)
+    : undefined;
+
+  if (activeScene.is_breather === true) {
+    const breatherQuote =
+      activeScene.visual_payload?.quote ||
+      activeScene.quoteText ||
+      activeScene.secondaryText ||
+      activeScene.displayText;
+    const breatherAttr =
+      activeScene.visual_payload?.author ||
+      activeScene.authorName ||
+      activeScene.bookTitle;
+    const breatherChapter =
+      activeScene.visual_payload?.chapterLabel ||
+      activeScene.chapterTitle ||
+      `المشهد ${String(sceneIndex + 1).padStart(2, "0")}`;
+
+    return (
+      <AtmosphereStage
+        emotionTone={activeScene.emotion_tone ?? "story"}
+        isStoryMoment={activeScene.is_story_moment}
+        showLightLeak={activeScene.show_light_leak}
+        viewportMode={viewportMode}
+        direction="rtl"
+        seedKey={activeScene.id}
+      >
+        <FullBleedBreatherScene
+          quote={breatherQuote}
+          attribution={breatherAttr}
+          chapterLabel={breatherChapter}
+          mediaUrl={resolvedMediaUrl}
+          viewportMode={viewportMode}
+          direction="rtl"
+          emotionTone={activeScene.emotion_tone ?? "story"}
+          durationInFrames={safeDuration}
+        />
+      </AtmosphereStage>
+    );
+  }
+
+  const templateId =
+    activeScene.template_id && isValidTemplateId(activeScene.template_id)
+      ? activeScene.template_id
+      : "T101";
+
+  const payload = buildTrackAVisualPayload(activeScene, {
+    mediaUrl: resolvedMediaUrl,
+    direction: "rtl",
+    sceneIndex,
+  });
+
+  // In 9:16, keep editorial callout cleanly inside card eyebrow to avoid top badge collision
+  const effectivePayload =
+    viewportMode === "9:16" && activeScene.editorial_callout && !payload.eyebrow
+      ? { ...payload, eyebrow: activeScene.editorial_callout }
+      : payload;
+
+  // Read-only word-timestamp cue snapping (#93) without altering any audio props/timings
+  const readOnlyTimestamps: WordTimestamp[] =
+    sceneWords && sceneWords.length > 0
+      ? sceneWords.map((w) => ({
+          word: w.word,
+          startSec: w.startMs / 1000,
+          endSec: w.endMs / 1000,
+        }))
+      : (activeScene.word_timings ?? []).map((w) => ({
+          word: w.text,
+          startSec: w.startMs / 1000,
+          endSec: w.endMs / 1000,
+        }));
+
+  const stagger = getMicroStaggerFrames(fps);
+  const sceneStartSec = sceneStartFrame / Math.max(1, fps);
+  const triggerFrame = resolveKeywordTriggerFrame(
+    readOnlyTimestamps,
+    activeScene.emphasis_keyword ||
+      effectivePayload.emphasisWord ||
+      activeScene.highlightPhrase ||
+      activeScene.hookKeyword,
+    sceneStartSec,
+    fps,
+    stagger.stamp,
+  );
+  const exitStyle = getExitChoreographyStyle(localFrame, safeDuration);
+
+  return (
+    <AtmosphereStage
+      emotionTone={activeScene.emotion_tone}
+      isStoryMoment={activeScene.is_story_moment}
+      showLightLeak={activeScene.show_light_leak}
+      viewportMode={viewportMode}
+      direction="rtl"
+      seedKey={activeScene.id}
+    >
+      <AbsoluteFill
+        style={exitStyle}
+        data-retention-template={templateId}
+        data-vertical-safe-top={
+          viewportMode === "9:16" ? VERTICAL_SAFE_ZONES_9X16.top : undefined
+        }
+        data-vertical-safe-bottom={
+          viewportMode === "9:16" ? VERTICAL_SAFE_ZONES_9X16.bottom : undefined
+        }
+      >
+        <TemplateRenderer
+          templateId={templateId}
+          payload={effectivePayload}
+          viewportMode={viewportMode}
+          direction="rtl"
+          dna="athar_dossier"
+          durationInFrames={safeDuration}
+          showGoalGradientBar={viewportMode === "16:9"}
+          chapterIndex={sceneIndex}
+          totalChapters={Math.max(1, sceneIndex + 1)}
+          triggerFrame={triggerFrame}
+          emotionTone={activeScene.emotion_tone}
+          isStoryMoment={activeScene.is_story_moment}
+          showLightLeak={activeScene.show_light_leak}
+          editorialCallout={
+            viewportMode === "16:9" ? activeScene.editorial_callout : undefined
+          }
+          embeddedInAtmosphere
+        />
+      </AbsoluteFill>
+    </AtmosphereStage>
+  );
+};
+
 export const SceneRenderer: React.FC<SceneTemplateProps> = (props) => {
   const { width, height } = useVideoConfig();
   const isVertical = height > width;
+  if (shouldUseRetentionEngine(props.scene)) {
+    return (
+      <TrackARetentionSceneView
+        {...props}
+        viewportMode={isVertical ? "9:16" : "16:9"}
+      />
+    );
+  }
   const rawTemplate = (props.scene.template || "").trim().toLowerCase();
   const archetype = props.scene.archetype ?? props.scene.type ?? "HookImpactScene";
   const isOutro =

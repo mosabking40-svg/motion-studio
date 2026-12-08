@@ -498,8 +498,18 @@ export const GoalGradientChapterTrack: PsychArchetypeComponent = (props) => {
         <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
             <PsychEyebrow label={resolved.chapterLabel} direction={direction} accent={accent} />
-            <span dir="ltr" style={{ fontFamily: ctx.fonts.dataMono, fontSize: 14, color: accent }}>
-              {Math.round(75 * fill)}% GOAL PROXIMITY
+            <span
+              dir={ctx.isRtl ? "rtl" : "ltr"}
+              style={{
+                fontFamily: ctx.isRtl ? ctx.fonts.bodySans : ctx.fonts.dataMono,
+                fontSize: ctx.isRtl ? 16 : 14,
+                fontWeight: 700,
+                color: accent,
+              }}
+            >
+              {ctx.isRtl
+                ? `${Math.round(75 * fill)}% الاقتراب من الهدف`
+                : `${Math.round(75 * fill)}% GOAL PROXIMITY`}
             </span>
           </div>
 
@@ -779,7 +789,11 @@ export const MythVsRealitySplitWipe: PsychArchetypeComponent = (props) => {
           style={{ flex: 1, opacity: 0.72 }}
         >
           <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-            <RubberStampSlam label="MYTH" direction={direction} color={DOSSIER_PALETTE.mutedInk} />
+            <RubberStampSlam
+              label={ctx.isRtl ? "خرافة" : "MYTH"}
+              direction={direction}
+              color={DOSSIER_PALETTE.mutedInk}
+            />
             <PsychBody text={resolved.comparison.leftTitle} ctx={ctx} />
             <RedInkStrokeAnnotation variant="strikethrough" width={200} height={36} />
           </div>
@@ -796,7 +810,11 @@ export const MythVsRealitySplitWipe: PsychArchetypeComponent = (props) => {
           }}
         >
           <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-            <RubberStampSlam label="VERIFIED" direction={direction} color={accent} />
+            <RubberStampSlam
+              label={ctx.isRtl ? "موثّق" : "VERIFIED"}
+              direction={direction}
+              color={accent}
+            />
             <MaskedKineticHeadline
               text={resolved.comparison.rightTitle}
               direction={direction}
@@ -932,7 +950,7 @@ export const RedInkVerdictSlam: PsychArchetypeComponent = (props) => {
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
             <PsychEyebrow label={resolved.eyebrow} direction={direction} accent={accent} />
             <RubberStampSlam
-              label={props.payload.stampLabel || "FATAL FLAW"}
+              label={props.payload.stampLabel || (ctx.isRtl ? "خلل قاتل" : "FATAL FLAW")}
               direction={direction}
               color={DOSSIER_PALETTE.investigationRed}
             />

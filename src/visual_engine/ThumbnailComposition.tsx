@@ -4,8 +4,9 @@ import {
   DOSSIER_PALETTE,
   containsArabicScript,
   getTypographicHierarchy,
+  localizeEditorialStamp,
 } from "./tokens";
-import type { TextDirection } from "./types";
+import type { TextDirection, ViewportMode } from "./types";
 
 export interface ThumbnailBlueprintCompat {
   concept_name?: string;
@@ -29,6 +30,7 @@ export interface ThumbnailCompositionProps {
   stampLabel?: string;
   topic?: string;
   episodeSlug?: string;
+  viewportMode?: ViewportMode;
   direction?: TextDirection;
   blueprint?: ThumbnailBlueprintCompat;
   thumbnail?: ThumbnailDataPayload;
@@ -68,11 +70,11 @@ const computeHeadlineFontSize = (headline: string, isArabic: boolean): number =>
 };
 
 /**
- * Enhancement #99 — CTR-Psychology Auto-Thumbnail (1280x720):
+ * Enhancement #99 — CTR-Psychology Auto-Thumbnail (1280x720 16:9 & 1080x1920 9:16):
  * - High-contrast Dark Tactile Dossier backdrop (#0B0907) with radial rim glow
  * - Strict 2-3 word curiosity-gap headline legible at mobile thumbnail scale
  * - Fusiform Face Area safe framing (50% 20%) + film LUT, or bold dossier SVG artifact
- * - Investigation Red (#C83228) ink circle, directional arrow & tilted EXPOSED/UNSOLVED stamp
+ * - Investigation Red (#C83228) ink circle, directional arrow & tilted EXPOSED/مكشوف stamp
  */
 export const ThumbnailComposition: React.FC<ThumbnailCompositionProps> = ({
   title,
@@ -81,11 +83,16 @@ export const ThumbnailComposition: React.FC<ThumbnailCompositionProps> = ({
   accentStat,
   stampLabel,
   topic,
+  viewportMode = "16:9",
   direction,
   blueprint,
   thumbnail,
 }) => {
   const [imgFailed, setImgFailed] = useState(false);
+
+  const isVertical = viewportMode === "9:16";
+  const canvasWidth = isVertical ? 1080 : 1280;
+  const canvasHeight = isVertical ? 1920 : 720;
 
   const rawHeadline =
     thumbnail?.title || title || blueprint?.overlay_text || "2X LOSS PAIN";
@@ -96,13 +103,15 @@ export const ThumbnailComposition: React.FC<ThumbnailCompositionProps> = ({
   const fonts = getTypographicHierarchy(resolvedDirection);
 
   const resolvedMediaUrl = thumbnail?.mediaUrl || mediaUrl;
-  const resolvedBadge =
+  const rawBadge =
     thumbnail?.badge ||
     badge ||
     blueprint?.concept_name ||
     (resolvedArabic ? "ملف سري" : "CASE DOSSIER");
-  const resolvedStamp =
+  const resolvedBadge = localizeEditorialStamp(rawBadge, resolvedDirection);
+  const rawStamp =
     stampLabel || (resolvedArabic ? "مكشوف" : "EXPOSED");
+  const resolvedStamp = localizeEditorialStamp(rawStamp, resolvedDirection);
   const resolvedStat = thumbnail?.accentStat || accentStat;
   const focalCaption =
     blueprint?.focal_subject ||
@@ -113,16 +122,29 @@ export const ThumbnailComposition: React.FC<ThumbnailCompositionProps> = ({
   const fontSize = computeHeadlineFontSize(headline, resolvedArabic);
   const isRtl = resolvedDirection === "rtl";
 
+  const plateWidth = isVertical ? 780 : 520;
+  const plateHeight = isVertical ? 760 : 556;
+  const gridCols = isVertical
+    ? [180, 360, 540, 720, 900]
+    : [213, 426, 640, 853, 1066];
+  const gridRows = isVertical
+    ? [320, 640, 960, 1280, 1600]
+    : [180, 360, 540];
+
   return (
     <AbsoluteFill
       dir={resolvedDirection}
       style={{
-        width: 1280,
-        height: 720,
+        width: canvasWidth,
+        height: canvasHeight,
         backgroundColor: DOSSIER_PALETTE.canvas,
         backgroundImage: [
-          "radial-gradient(circle at 74% 48%, rgba(200, 50, 40, 0.28) 0%, transparent 48%)",
-          "radial-gradient(circle at 22% 28%, rgba(212, 164, 76, 0.22) 0%, transparent 52%)",
+          isVertical
+            ? "radial-gradient(circle at 50% 66%, rgba(200, 50, 40, 0.28) 0%, transparent 48%)"
+            : "radial-gradient(circle at 74% 48%, rgba(200, 50, 40, 0.28) 0%, transparent 48%)",
+          isVertical
+            ? "radial-gradient(circle at 72% 24%, rgba(212, 164, 76, 0.22) 0%, transparent 52%)"
+            : "radial-gradient(circle at 22% 28%, rgba(212, 164, 76, 0.22) 0%, transparent 52%)",
           "radial-gradient(ellipse at 50% 50%, rgba(25, 19, 15, 0.35) 0%, rgba(11, 9, 7, 0.96) 86%)",
         ].join(", "),
         overflow: "hidden",
@@ -131,9 +153,9 @@ export const ThumbnailComposition: React.FC<ThumbnailCompositionProps> = ({
     >
       {/* Subtle architectural dossier grid + halftone pattern */}
       <svg
-        width={1280}
-        height={720}
-        viewBox="0 0 1280 720"
+        width={canvasWidth}
+        height={canvasHeight}
+        viewBox={`0 0 ${canvasWidth} ${canvasHeight}`}
         style={{ position: "absolute", inset: 0, pointerEvents: "none" }}
       >
         <defs>
@@ -146,24 +168,24 @@ export const ThumbnailComposition: React.FC<ThumbnailCompositionProps> = ({
             <circle cx={4} cy={4} r={1.1} fill={DOSSIER_PALETTE.warmIvory} opacity={0.07} />
           </pattern>
         </defs>
-        <rect width={1280} height={720} fill="url(#thumb-halftone)" />
-        {[213, 426, 640, 853, 1066].map((x) => (
+        <rect width={canvasWidth} height={canvasHeight} fill="url(#thumb-halftone)" />
+        {gridCols.map((x) => (
           <line
             key={`gx-${x}`}
             x1={x}
             y1={0}
             x2={x}
-            y2={720}
+            y2={canvasHeight}
             stroke={DOSSIER_PALETTE.deskGrid}
             strokeWidth={1}
           />
         ))}
-        {[180, 360, 540].map((y) => (
+        {gridRows.map((y) => (
           <line
             key={`gy-${y}`}
             x1={0}
             y1={y}
-            x2={1280}
+            x2={canvasWidth}
             y2={y}
             stroke={DOSSIER_PALETTE.deskGrid}
             strokeWidth={1}
@@ -171,29 +193,30 @@ export const ThumbnailComposition: React.FC<ThumbnailCompositionProps> = ({
         ))}
       </svg>
 
-      {/* Main split layout: Curiosity-Gap Copy + Focal Evidence Exhibit */}
+      {/* Main layout: Curiosity-Gap Copy + Focal Evidence Exhibit */}
       <div
         style={{
           position: "absolute",
           inset: 0,
-          padding: "54px 62px",
+          padding: isVertical ? "160px 76px 240px" : "54px 62px",
           display: "flex",
-          flexDirection: isRtl ? "row-reverse" : "row",
+          flexDirection: isVertical ? "column" : isRtl ? "row-reverse" : "row",
           alignItems: "center",
           justifyContent: "space-between",
-          gap: 38,
+          gap: isVertical ? 44 : 38,
           boxSizing: "border-box",
         }}
       >
-        {/* Left CTR Curiosity Column */}
+        {/* CTR Curiosity Column */}
         <div
           style={{
-            flex: 1.08,
+            flex: isVertical ? 0 : 1.08,
+            width: isVertical ? "100%" : undefined,
             display: "flex",
             flexDirection: "column",
             alignItems: isRtl ? "flex-end" : "flex-start",
             justifyContent: "center",
-            gap: 24,
+            gap: isVertical ? 28 : 24,
             zIndex: 10,
           }}
         >
@@ -318,12 +341,12 @@ export const ThumbnailComposition: React.FC<ThumbnailCompositionProps> = ({
           )}
         </div>
 
-        {/* Right Focal Visual Subject Plate */}
+        {/* Focal Visual Subject Plate */}
         <div
           style={{
             position: "relative",
-            width: 520,
-            height: 556,
+            width: plateWidth,
+            height: plateHeight,
             flexShrink: 0,
             transform: `rotate(${isRtl ? 1.2 : -1.2}deg)`,
           }}
@@ -388,8 +411,8 @@ export const ThumbnailComposition: React.FC<ThumbnailCompositionProps> = ({
             ) : (
               /* Bold high-contrast SVG dossier artifact fallback */
               <svg
-                width={520}
-                height={556}
+                width={plateWidth}
+                height={plateHeight}
                 viewBox="0 0 520 556"
                 style={{ display: "block", backgroundColor: "#120E0B" }}
               >
@@ -475,8 +498,8 @@ export const ThumbnailComposition: React.FC<ThumbnailCompositionProps> = ({
 
             {/* Investigation Red Ink Focal Circle (#C83228) */}
             <svg
-              width={520}
-              height={556}
+              width={plateWidth}
+              height={plateHeight}
               viewBox="0 0 520 556"
               style={{
                 position: "absolute",
@@ -508,7 +531,7 @@ export const ThumbnailComposition: React.FC<ThumbnailCompositionProps> = ({
                 backgroundColor: "rgba(11, 9, 7, 0.86)",
                 color: DOSSIER_PALETTE.investigationRed,
                 fontFamily: resolvedArabic ? fonts.bodySans : fonts.dataMono,
-                fontSize: 28,
+                fontSize: isVertical ? 32 : 28,
                 fontWeight: 900,
                 letterSpacing: resolvedArabic ? 0 : "0.14em",
                 transform: "rotate(-7deg)",
@@ -523,9 +546,9 @@ export const ThumbnailComposition: React.FC<ThumbnailCompositionProps> = ({
 
       {/* Prominent Investigation Red Directional Arrow bridging headline to focal target */}
       <svg
-        width={1280}
-        height={720}
-        viewBox="0 0 1280 720"
+        width={canvasWidth}
+        height={canvasHeight}
+        viewBox={`0 0 ${canvasWidth} ${canvasHeight}`}
         style={{
           position: "absolute",
           inset: 0,
@@ -534,21 +557,43 @@ export const ThumbnailComposition: React.FC<ThumbnailCompositionProps> = ({
           transform: isRtl ? "scaleX(-1)" : undefined,
         }}
       >
-        <path
-          d="M 590 485 Q 675 515 765 390"
-          fill="none"
-          stroke={DOSSIER_PALETTE.investigationRed}
-          strokeWidth={8}
-          strokeLinecap="round"
-        />
-        <polyline
-          points="734,394 769,384 772,422"
-          fill="none"
-          stroke={DOSSIER_PALETTE.investigationRed}
-          strokeWidth={8}
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
+        {isVertical ? (
+          <>
+            <path
+              d="M 220 710 Q 150 860 330 985"
+              fill="none"
+              stroke={DOSSIER_PALETTE.investigationRed}
+              strokeWidth={10}
+              strokeLinecap="round"
+            />
+            <polyline
+              points="292,994 336,989 320,946"
+              fill="none"
+              stroke={DOSSIER_PALETTE.investigationRed}
+              strokeWidth={10}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </>
+        ) : (
+          <>
+            <path
+              d="M 590 485 Q 675 515 765 390"
+              fill="none"
+              stroke={DOSSIER_PALETTE.investigationRed}
+              strokeWidth={8}
+              strokeLinecap="round"
+            />
+            <polyline
+              points="734,394 769,384 772,422"
+              fill="none"
+              stroke={DOSSIER_PALETTE.investigationRed}
+              strokeWidth={8}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </>
+        )}
       </svg>
     </AbsoluteFill>
   );

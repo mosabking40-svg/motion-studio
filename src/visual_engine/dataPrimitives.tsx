@@ -188,6 +188,15 @@ const DEFAULT_CLIFFHANGER_POINTS: CliffhangerPoint[] = [
   { label: "DROP", value: 19, alert: true },
 ];
 
+const DEFAULT_CLIFFHANGER_POINTS_AR: CliffhangerPoint[] = [
+  { label: "١", value: 42 },
+  { label: "٢", value: 58 },
+  { label: "٣", value: 76 },
+  { label: "٤", value: 84 },
+  { label: "٥", value: 86 },
+  { label: "انهيار", value: 19, alert: true },
+];
+
 export const CliffhangerLineChart: React.FC<CliffhangerLineChartProps> = ({
   points,
   direction,
@@ -203,7 +212,9 @@ export const CliffhangerLineChart: React.FC<CliffhangerLineChartProps> = ({
   const pts =
     Array.isArray(points) && points.length >= 3
       ? points.slice(0, 7)
-      : DEFAULT_CLIFFHANGER_POINTS;
+      : direction === "rtl"
+        ? DEFAULT_CLIFFHANGER_POINTS_AR
+        : DEFAULT_CLIFFHANGER_POINTS;
 
   const padX = 48;
   const padTop = 32;
@@ -1354,6 +1365,14 @@ const DEFAULT_RADAR_AXES: RadarAxis[] = [
   { axis: "CLARITY", value: 79 },
 ];
 
+const DEFAULT_RADAR_AXES_AR: RadarAxis[] = [
+  { axis: "الإلحاح", value: 88 },
+  { axis: "الفضول", value: 92 },
+  { axis: "الدليل", value: 76 },
+  { axis: "التباين", value: 84 },
+  { axis: "الوضوح", value: 79 },
+];
+
 export const SvgRadarMatrix: React.FC<SvgRadarMatrixProps> = ({
   axes,
   direction,
@@ -1367,7 +1386,9 @@ export const SvgRadarMatrix: React.FC<SvgRadarMatrixProps> = ({
   const safeAxes =
     Array.isArray(axes) && axes.length >= 3
       ? axes.slice(0, 6)
-      : DEFAULT_RADAR_AXES;
+      : direction === "rtl"
+        ? DEFAULT_RADAR_AXES_AR
+        : DEFAULT_RADAR_AXES;
   const expand = spring({
     frame: Math.max(0, frame - 4),
     fps,
