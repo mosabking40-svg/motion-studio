@@ -110,6 +110,18 @@ const buildTemplatePayload = (
     ? dp.items.filter((v): v is string => typeof v === "string" && v.trim().length > 0)
     : undefined;
 
+  const rawFocal = dp.focalPoint ?? override.focalPoint;
+  const focalPoint =
+    rawFocal &&
+    typeof rawFocal === "object" &&
+    typeof (rawFocal as { x?: unknown }).x === "number" &&
+    typeof (rawFocal as { y?: unknown }).y === "number"
+      ? {
+          x: (rawFocal as { x: number }).x,
+          y: (rawFocal as { y: number }).y,
+        }
+      : undefined;
+
   return {
     headline: scene.headline,
     subheadline: scene.subtext,
@@ -140,6 +152,7 @@ const buildTemplatePayload = (
         ? dp.source_title.trim()
         : undefined,
     mediaUrl: resolveSceneMediaUrl(scene.asset_ref, assetBaseUrl),
+    focalPoint,
     items: rawItems,
     series: rawSeries,
     emphasisWord: scene.emphasis_keyword,

@@ -173,6 +173,8 @@ export interface TrackAEnrichableScene {
   strikeWord?: string;
   mediaPath?: string | null;
   bookCoverPath?: string | null;
+  focalPoint?: { x: number; y: number };
+  focal_point?: { x: number; y: number };
   comparisonData?: {
     sideALabel: string;
     sideAText?: string;
@@ -336,7 +338,7 @@ const toConciseArabicHeadline = (
   const cleanPrimary = stripArabicDiacritics(primary || "");
   const cleanFallback = stripArabicDiacritics(fallback || "");
   const source = cleanPrimary || cleanFallback;
-  if (!source) return "ملف سلوكي موثّق";
+  if (!source) return "";
 
   const firstLine = source.split(/\r?\n/)[0]?.trim() || source;
   const words = firstLine.split(/\s+/).filter(Boolean);
@@ -1079,11 +1081,19 @@ export const buildTrackAVisualPayload = (
   let comparison: VisualSceneComparison | undefined = override.comparison;
   if (!comparison && scene.comparisonData) {
     const cd = scene.comparisonData;
+    const baseClauses = splitDenseArabicText(scene.displayText || scene.secondaryText || "", 8, maxItems);
+    const leftFallbackText = baseClauses[0] || stripArabicDiacritics(scene.hookHeadline || scene.displayText || "");
+    const rightFallbackText =
+      baseClauses[1] || stripArabicDiacritics(scene.fieldNoteAction || scene.secondaryText || scene.displayText || "");
     comparison = {
-      leftTitle: stripArabicDiacritics(cd.sideALabel) || "الوهم الشائع",
-      leftItems: splitDenseArabicText(cd.sideAText || "انطباع سريع", 8, maxItems),
-      rightTitle: stripArabicDiacritics(cd.sideBLabel) || "الحقيقة الخفية",
-      rightItems: splitDenseArabicText(cd.sideBText || "آلية إدراكية مثبتة", 8, maxItems),
+      leftTitle:
+        stripArabicDiacritics(cd.sideALabel) ||
+        toConciseArabicHeadline(cd.sideAText, leftFallbackText, 3),
+      leftItems: splitDenseArabicText(cd.sideAText || cd.sideALabel || leftFallbackText, 8, maxItems),
+      rightTitle:
+        stripArabicDiacritics(cd.sideBLabel) ||
+        toConciseArabicHeadline(cd.sideBText, rightFallbackText, 3),
+      rightItems: splitDenseArabicText(cd.sideBText || cd.sideBLabel || rightFallbackText, 8, maxItems),
       badge: direction === "rtl" ? "مقابل" : "VS",
     };
   } else if (comparison) {
@@ -1121,7 +1131,8 @@ export const buildTrackAVisualPayload = (
   const statLabel =
     override.statLabel ||
     stripArabicDiacritics(scene.statData?.unitLabel || scene.statData?.subtitle || scene.kineticAccent?.label || "") ||
-    (statValue ? "مؤشر الأثر السلوكي" : undefined);
+    toConciseArabicHeadline(scene.secondaryText, scene.displayText, 4) ||
+    undefined;
 
   const rawStamp = override.stampLabel || scene.stampText;
   const stampLabel = rawStamp
@@ -1167,6 +1178,12 @@ export const buildTrackAVisualPayload = (
       stripArabicDiacritics(scene.bookSubtitle || scene.dossierTag || "") ||
       undefined,
     mediaUrl: override.mediaUrl || opts?.mediaUrl || undefined,
+    focalPoint:
+      override.focalPoint ||
+      scene.focalPoint ||
+      scene.focal_point ||
+      scene.visual_payload?.focalPoint ||
+      undefined,
     comparison,
     timeline,
     emphasisWord,
@@ -1585,12 +1602,19 @@ export const enrichTrackAVisualScenes = <T extends TrackAEnrichableScene>(
         ...basePayload,
         comparison: {
           leftTitle:
-            toConciseArabicHeadline(scene.hookHeadline, scene.displayText, 4) ||
-            "رد الفعل المعتاد",
+            toConciseArabicHeadline(scene.hookHeadline, leftClauses[0] || scene.displayText, 4) ||
+            basePayload.headline ||
+            "",
           leftItems: leftClauses.length ? leftClauses : [basePayload.headline || scene.displayText],
           rightTitle:
-            toConciseArabicHeadline(scene.fieldNoteAction, scene.displayText, 4) ||
-            "الأسلوب الحاسم",
+            toConciseArabicHeadline(
+              scene.fieldNoteAction,
+              rightClauses[0] || scene.secondaryText || scene.displayText,
+              4,
+            ) ||
+            basePayload.subheadline ||
+            basePayload.headline ||
+            "",
           rightItems: rightClauses.length ? rightClauses : basePayload.items ?? [basePayload.body || scene.displayText],
           badge: direction === "rtl" ? "مقابل" : "VS",
         },

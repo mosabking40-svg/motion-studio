@@ -1,3 +1,10 @@
+import {
+  analyzeHexMood,
+  findBlockedTerm,
+  lookupWikimediaArchivalPerson,
+  sanitizeConcreteImageQuery,
+} from "../../../scripts/visual-media-matcher.mjs";
+
 const USER_AGENT = "AtharDocumentaryStudio/2.0 (https://github.com/mosabking40-svg/motion-studio; web-media-picker)";
 const WIKI_BLOCKLIST =
   /\b(car|minivan|toyota|ford|truck|van|vehicle|tombstone|epitaph|grave|logo|flag|screenshot|map_of|blank_map|coat_of_arms|signature|autograph|diagram|chart|icon|qr_code|barcode|cannon|cannons|artillery|warship|battleship|frigate|destroyer|tank|missile|weapon|rifle|microscope|microscopic|bacteria|virus|cell|cells|cellular|histology|chromosome|mitosis|amoeba|cabin|shack|shed|barn|hut|cottage|ruins|cemetery|brick_wall|wooden_fence|wire_fence|insect|spider|mushroom)\b/i;
@@ -89,8 +96,23 @@ async function searchBookCoverCandidates({ bookTitleAr, bookTitleEn, authorEn, q
   return candidates;
 }
 
-async function searchSceneImageCandidates(query, { unsplashKey, pixabayKey, pexelsKey, platform }) {
-  const cleanQ = String(query || "").trim();
+async function searchSceneImageCandidates(
+  query,
+  {
+    unsplashKey,
+    pixabayKey,
+    pexelsKey,
+    platform,
+    visualMode = "photo",
+    entityName = "",
+    episodeVisualWorld = {},
+  },
+) {
+  const forbiddenMotifs = Array.isArray(episodeVisualWorld?.forbidden_motifs)
+    ? episodeVisualWorld.forbidden_motifs
+    : [];
+  const rawQuery = visualMode === "archival_person" && entityName ? entityName : query;
+  const cleanQ = sanitizeConcreteImageQuery(rawQuery, episodeVisualWorld);
   if (!cleanQ) return [];
 
   const isLandscape = String(platform || "tiktok").toLowerCase() === "youtube";
@@ -98,6 +120,7 @@ async function searchSceneImageCandidates(query, { unsplashKey, pixabayKey, pexe
   const pixabayOrient = isLandscape ? "horizontal" : "vertical";
 
   const buckets = {
+    archival: [],
     unsplash: [],
     pixabay: [],
     pexels: [],
@@ -106,17 +129,32 @@ async function searchSceneImageCandidates(query, { unsplashKey, pixabayKey, pexe
   };
   const seen = new Set();
 
-  const pushTo = (list, url, thumbUrl, source, title) => {
+  const pushTo = (list, url, thumbUrl, source, title, extra = {}) => {
     const clean = String(url || "").trim();
     if (!clean || !clean.startsWith("http") || seen.has(clean)) return;
     if (WIKI_BLOCKLIST.test(`${title || ""} ${clean}`)) return;
+    if (findBlockedTerm(title || "", forbiddenMotifs)) return;
     seen.add(clean);
-    list.push({ url: clean, thumbUrl: thumbUrl || clean, source, title: title || "" });
+    list.push({ url: clean, thumbUrl: thumbUrl || clean, source, title: title || "", ...extra });
   };
+
+  if (visualMode === "archival_person") {
+    const wikiRes = await lookupWikimediaArchivalPerson(entityName || cleanQ, {
+      forbiddenMotifs,
+    });
+    if (wikiRes.ok) {
+      for (const cand of wikiRes.candidates) {
+        pushTo(buckets.archival, cand.fullUrl, cand.thumbUrl, "wikimedia-commons", cand.title, {
+          id: cand.id,
+          focalPoint: { x: 50, y: 22 },
+        });
+      }
+    }
+  }
 
   const tasks = [];
 
-  // 1. Primary: Unsplash HD Photos (portrait for 9:16, landscape for 16:9, regular >= 1080px)
+  // 1. Primary: Unsplash HD Photos (portrait for 9:16, landscape for 16:9, per_page=8 + 0ms hex mood gate)
   if (unsplashKey) {
     tasks.push(
       fetchJsonSafe(
@@ -124,7 +162,9 @@ async function searchSceneImageCandidates(query, { unsplashKey, pixabayKey, pexe
       ).then((d) => {
         for (const item of d?.results || []) {
           if (item?.width && item.width < 1080) continue;
-          const desc = `${item?.alt_description || ""} ${item?.description || ""}`.trim() || cleanQ;
+          const mood = analyzeHexMood(item?.color || "");
+          if (mood.rejected) continue;
+          const desc = `${item?.alt_description || ""} ${item?.description || ""} ${item?.slug || ""}`.trim() || cleanQ;
           const rawUrl = String(item?.urls?.raw || "").trim();
           const tw = isLandscape ? 1920 : 1080;
           const th = isLandscape ? 1080 : 1350;
@@ -137,6 +177,7 @@ async function searchSceneImageCandidates(query, { unsplashKey, pixabayKey, pexe
             item?.urls?.small || smartUrl,
             "unsplash",
             desc,
+            { id: `unsplash:${item.id}`, color: item?.color || "" },
           );
         }
       }),
@@ -209,6 +250,7 @@ async function searchSceneImageCandidates(query, { unsplashKey, pixabayKey, pexe
 
   await Promise.all(tasks);
   return [
+    ...buckets.archival,
     ...buckets.unsplash,
     ...buckets.pixabay,
     ...buckets.pexels,
@@ -256,6 +298,12 @@ export async function onRequest(context) {
           pixabayKey,
           pexelsKey,
           platform,
+          visualMode: String(body.visualMode || body.visual_mode || "photo"),
+          entityName: String(body.entityName || body.entity_name || ""),
+          episodeVisualWorld:
+            body.episodeVisualWorld && typeof body.episodeVisualWorld === "object"
+              ? body.episodeVisualWorld
+              : {},
         });
 
   const filtered = rawCandidates.filter((c) => !excludeSet.has(c.url));

@@ -670,6 +670,7 @@ export const SilhouetteToRevealStage: PsychArchetypeComponent = (props) => {
         >
           <SelectiveDesaturationMedia
             mediaUrl={resolved.mediaUrl}
+            focalPoint={resolved.focalPoint}
             alt={resolved.headline}
             direction={direction}
             accentColor={accent}
@@ -993,6 +994,7 @@ export const SelectiveColorPopFrame: PsychArchetypeComponent = (props) => {
         <div style={{ flex: 1, width: "100%" }}>
           <SelectiveDesaturationMedia
             mediaUrl={resolved.mediaUrl}
+            focalPoint={resolved.focalPoint}
             alt={resolved.headline}
             direction={direction}
             accentColor={accent}
@@ -1445,6 +1447,7 @@ export const AcademicAuthorityDossier: PsychArchetypeComponent = (props) => {
               role={props.payload.subjectRole || resolved.eyebrow}
               caseNumber={resolved.caseNumber}
               mediaUrl={resolved.mediaUrl}
+              focalPoint={resolved.focalPoint}
               direction={direction}
               accentColor={accent}
             />

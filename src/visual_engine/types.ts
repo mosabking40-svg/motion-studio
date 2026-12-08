@@ -168,6 +168,7 @@ export interface VisualScenePayload {
   author?: string;
   sourceLabel?: string;
   mediaUrl?: string;
+  focalPoint?: { x: number; y: number };
   comparison?: VisualSceneComparison;
   timeline?: VisualTimelineEntry[];
   emphasisWord?: string;
@@ -203,6 +204,7 @@ export interface ResolvedVisualScenePayload {
   author: string;
   sourceLabel: string;
   mediaUrl?: string;
+  focalPoint?: { x: number; y: number };
   comparison: VisualSceneComparison;
   timeline: VisualTimelineEntry[];
   emphasisWord: string;

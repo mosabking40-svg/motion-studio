@@ -23,7 +23,7 @@ from pathlib import Path
 import re
 import sys
 import tempfile
-from typing import Any, Sequence
+from typing import Any, Literal, Sequence
 
 from pydantic import Field, field_validator, model_validator
 
@@ -85,6 +85,7 @@ from track_b.template_catalog import (
     select_semantic_psychology_template,
 )
 from track_b.vault_reader import load_failover_credentials, scrub_text
+from track_b.visual_media_matcher import sanitize_concrete_image_query
 
 VISUAL_DIRECTOR_PROMPT_VERSION = "track-b-visual-director-v1.1"
 _BANNED_CLICHES_TEXT = ", ".join(f'"{phrase}"' for phrase in BANNED_AI_CLICHES)
@@ -116,6 +117,14 @@ def _promote_scene_key_alias(
                 return
 
 
+class EpisodeVisualWorld(TrackBBaseModel):
+    """Cohesive episode visual world anchoring every concrete media query."""
+
+    setting: str = "dark investigative dossier room"
+    concrete_motifs: list[str] = Field(default_factory=list)
+    forbidden_motifs: list[str] = Field(default_factory=list)
+
+
 class SceneVisualPlanItem(TrackBBaseModel):
     """LLM-authored creative/visual plan for one scene (frame math strictly forbidden)."""
 
@@ -125,6 +134,9 @@ class SceneVisualPlanItem(TrackBBaseModel):
     subtext: str = ""
     data_payload: dict[str, Any] = Field(default_factory=dict)
     media_query: str | None = None
+    visual_mode: Literal["photo", "archival_person", "graphic_only"] | None = None
+    image_query: str | None = None
+    entity_name: str | None = None
     book_title: str | None = None
     book_author: str | None = None
     fallback_motif: str = Field(default="grid_radar", min_length=1)
@@ -145,6 +157,10 @@ class SceneVisualPlanItem(TrackBBaseModel):
             "component",
             ("visual_component", "component_name", "component_type", "type"),
         )
+        if not normalized.get("image_query") and normalized.get("media_query"):
+            normalized["image_query"] = normalized["media_query"]
+        elif normalized.get("image_query") and not normalized.get("media_query"):
+            normalized["media_query"] = normalized["image_query"]
         return normalized
 
     @field_validator("component", mode="before")
@@ -159,6 +175,7 @@ class ChapterVisualPlanDraft(TrackBBaseModel):
     """LLM-authored Pass-4 visual plan for a single ChapterScript."""
 
     chapter_index: int = Field(..., ge=0)
+    episode_visual_world: EpisodeVisualWorld | dict[str, Any] | None = None
     scenes: list[SceneVisualPlanItem] = Field(..., min_length=1)
 
 
@@ -283,10 +300,14 @@ def _build_visual_prompt(
         "",
         "Strict Director Rules:",
         (
-            f"1. Output top-level JSON keys 'chapter_index' ({chapter.chapter_index}) and 'scenes'. "
+            f"1. Output top-level JSON keys 'chapter_index' ({chapter.chapter_index}), 'episode_visual_world' "
+            "({'setting': str, 'concrete_motifs': [3-5 filmable objects], 'forbidden_motifs': [off-topic items]}), and 'scenes'. "
             "Each scene object in 'scenes' MUST use exact keys 'scene_id' and 'component' "
             "(along with 'headline', 'subtext', 'data_payload', 'fallback_motif', 'pattern_interrupt', "
-            "and optional 'media_query', 'book_title', 'book_author'). "
+            "'visual_mode' ['photo'|'archival_person'|'graphic_only'], concrete 3-5 word 'image_query'/'media_query' "
+            "grounded in episode_visual_world [forbidding abstract phrases like 'silent danger', 'mental trap', 'unspoken decision'], "
+            "and optional 'entity_name', 'book_title', 'book_author'). "
+            "Use 'archival_person' for real named people/historical events/university experiments, and 'graphic_only' for pure VS comparisons, 1-2-3 steps, book mockups, and maxims. "
             'Use EXACT keys "scene_id" and "component" for every scene. '
             'NEVER use "id", "sceneId", "visual_component", "component_name", or "type". '
             "Preserve exact scene_id order from Beats. NEVER emit start_frame or duration_frames."
@@ -462,27 +483,77 @@ def compile_chapter_visuals(
         )
 
     plan_by_id = {item.scene_id: item for item in draft.scenes}
+    episode_visual_world = (
+        draft.episode_visual_world.model_dump(mode="json")
+        if isinstance(draft.episode_visual_world, EpisodeVisualWorld)
+        else (draft.episode_visual_world if isinstance(draft.episode_visual_world, dict) else {})
+    )
 
     # Shift local-zero timelines seamlessly onto global frame cursor when multi-chapter timelines start at 0
     tl_first_start = timeline.scenes[0].start_frame
     shift_offset = _start_frame_offset if (tl_first_start == 0 and _start_frame_offset > 0) else 0
+
+    batched_assets_by_scene: dict[str, dict[str, Any]] | None = None
+    batch_fn = getattr(media_resolver, "resolve_episode_assets", None)
+    if callable(batch_fn):
+        batch_scene_inputs: list[dict[str, Any]] = []
+        for beat in chapter.beats:
+            plan = plan_by_id[beat.scene_id]
+            raw_q = plan.image_query or plan.media_query
+            clean_q = (
+                sanitize_concrete_image_query(raw_q, episode_visual_world)
+                if raw_q and plan.visual_mode != "graphic_only"
+                else raw_q
+            )
+            batch_scene_inputs.append(
+                {
+                    "scene_id": beat.scene_id,
+                    "component": plan.component,
+                    "visual_mode": plan.visual_mode,
+                    "image_query": clean_q,
+                    "media_query": clean_q,
+                    "entity_name": plan.entity_name,
+                    "book_title": plan.book_title,
+                    "book_author": plan.book_author,
+                    "fallback_motif": plan.fallback_motif,
+                    "headline": plan.headline,
+                    "narration": beat.narration_text,
+                }
+            )
+        gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
+        batched_assets_by_scene = batch_fn(
+            scenes=batch_scene_inputs,
+            episode_visual_world=episode_visual_world,
+            gemini_key=gemini_key,
+        )
 
     nodes: list[VisualSceneNode] = []
     for beat in chapter.beats:
         t_scene = timing_by_id[beat.scene_id]
         plan = plan_by_id[beat.scene_id]
 
-        asset_meta = media_resolver.resolve_scene_asset(
-            scene_id=beat.scene_id,
-            query=plan.media_query,
-            component=plan.component,
-            fallback_motif=plan.fallback_motif,
-            book_title=plan.book_title,
-            book_author=plan.book_author,
-        )
+        if batched_assets_by_scene is not None and beat.scene_id in batched_assets_by_scene:
+            asset_meta = batched_assets_by_scene[beat.scene_id]
+        else:
+            raw_q = plan.image_query or plan.media_query
+            effective_q = (
+                sanitize_concrete_image_query(raw_q, episode_visual_world)
+                if raw_q and plan.visual_mode != "graphic_only"
+                else raw_q
+            )
+            asset_meta = media_resolver.resolve_scene_asset(
+                scene_id=beat.scene_id,
+                query=effective_q,
+                component=plan.component,
+                fallback_motif=plan.fallback_motif,
+                book_title=plan.book_title,
+                book_author=plan.book_author,
+            )
         asset_ref = _normalize_asset_ref(asset_meta.get("asset_ref"), _assets_base_dir)
 
         payload = dict(plan.data_payload or {})
+        if isinstance(asset_meta.get("focal_point"), dict) and "focalPoint" not in payload:
+            payload["focalPoint"] = asset_meta["focal_point"]
         if (
             plan.component in ("QuoteSpotlight", "KineticTitleCard")
             and t_scene.word_timings
@@ -833,16 +904,14 @@ def _build_visual_payload(
 
     comparison = None
     if any(k in dp for k in ("left_title", "right_title", "myth", "reality")):
-        left_items = _coerce_items_to_strings(dp.get("left_points")) or (
-            [str(dp["myth"]).strip()] if dp.get("myth") else ["Baseline expectation"]
-        )
-        right_items = _coerce_items_to_strings(dp.get("right_points")) or (
-            [str(dp["reality"]).strip()] if dp.get("reality") else ["Empirical mechanism"]
-        )
+        left_fallback = str(dp.get("myth") or dp.get("left_title") or scene.subtext or scene.headline).strip()
+        right_fallback = str(dp.get("reality") or dp.get("right_title") or dp.get("takeaway") or scene.headline).strip()
+        left_items = _coerce_items_to_strings(dp.get("left_points")) or [left_fallback]
+        right_items = _coerce_items_to_strings(dp.get("right_points")) or [right_fallback]
         comparison = {
-            "leftTitle": str(dp.get("left_title") or dp.get("myth") or "Surface Claim").strip(),
+            "leftTitle": str(dp.get("left_title") or dp.get("myth") or scene.headline).strip(),
             "leftItems": left_items[:MAX_LIST_ITEMS],
-            "rightTitle": str(dp.get("right_title") or dp.get("reality") or "Verified Reality").strip(),
+            "rightTitle": str(dp.get("right_title") or dp.get("reality") or scene.subtext or scene.headline).strip(),
             "rightItems": right_items[:MAX_LIST_ITEMS],
             "badge": "VS",
         }
@@ -856,7 +925,7 @@ def _build_visual_payload(
                 tl_out.append(
                     {
                         "date": str(ev.get("year") or ev.get("date") or ev.get("time") or f"T{idx + 1}").strip(),
-                        "label": str(ev.get("label") or ev.get("title") or "Turning Point").strip(),
+                        "label": str(ev.get("label") or ev.get("title") or scene.headline).strip(),
                         "detail": str(ev.get("detail") or "").strip(),
                         "highlighted": idx == len(raw_evs) - 1,
                     }
@@ -910,6 +979,12 @@ def _build_visual_payload(
     if stat_val:
         payload["statValue"] = stat_val
         payload["statLabel"] = stat_label
+    focal_point = dp.get("focalPoint") or existing_vp.get("focalPoint")
+    if isinstance(focal_point, dict) and "x" in focal_point and "y" in focal_point:
+        payload["focalPoint"] = {
+            "x": max(0, min(100, float(focal_point["x"]))),
+            "y": max(0, min(100, float(focal_point["y"]))),
+        }
     if items:
         payload["items"] = items[:MAX_LIST_ITEMS]
     if comparison:
@@ -1064,15 +1139,15 @@ def _prevent_consecutive_component_violation(
                     "quote_text": (
                         _fit_text_lines(scene.subtext or scene.headline, 60, 2, 120)
                     ),
-                    "attribution": "Behavioral Dossier",
-                    "emphasis_words": [w for w in scene.headline.split()[:2] if w] or ["Focus"],
+                    "attribution": str((scene.data_payload or {}).get("author") or scene.headline),
+                    "emphasis_words": [w for w in scene.headline.split()[:2] if w] or [scene.headline[:16]],
                 }
             else:
                 new_comp = "ContrastCallout"
                 dp = {
                     "myth": _fit_text_lines(scene.headline, 40, 2, 85),
                     "reality": _fit_text_lines(scene.subtext or scene.headline, 40, 2, 85),
-                    "takeaway": "Empirical mechanism shift",
+                    "takeaway": _fit_text_lines(scene.subtext or scene.headline, 40, 2, 85),
                 }
             scene = scene.model_copy(update={"component": new_comp, "data_payload": dp})
             prev_comp = new_comp

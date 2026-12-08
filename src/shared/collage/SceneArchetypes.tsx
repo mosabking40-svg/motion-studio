@@ -1041,14 +1041,21 @@ export const PracticalBlueprintScene: React.FC<SceneTemplateProps> = ({
   const microPulse = useMicroPulse(sceneDurationFrames, 5);
   const stepsHeading = toConciseCardHeadline(scene.secondaryText, scene.displayText, 4);
 
-  const stepsList =
+  const derivedStepClauses = String(scene.secondaryText || scene.displayText || "")
+    .replace(/[\u064B-\u065F\u0670\u06D6-\u06ED\u0640]/g, "")
+    .split(/[،؛.!؟\n]+/)
+    .map((s: string) => s.trim())
+    .filter((s: string) => s.split(/\s+/).length >= 2);
+  const stepsList: string[] =
     scene.steps && scene.steps.length > 0
       ? scene.steps
-      : [
-        scene.secondaryText || "توقّف وراقب ردّة فعلك",
-        "افصل ما تملكه عمّا لا تملكه",
-        "وجّه طاقتك نحو الخطوة العملية",
-      ];
+      : derivedStepClauses.length > 0
+        ? derivedStepClauses.slice(0, 3)
+        : [
+            String(scene.hookHeadline || scene.displayText || "")
+              .replace(/[\u064B-\u065F\u0670\u06D6-\u06ED\u0640]/g, "")
+              .trim(),
+          ].filter(Boolean);
 
   const heroPush =
     interpolate(
@@ -1499,16 +1506,21 @@ export const TrackARetentionSceneView: React.FC<
         direction="rtl"
         seedKey={activeScene.id}
       >
-        <FullBleedBreatherScene
-          quote={breatherQuote}
-          attribution={breatherAttr}
-          chapterLabel={breatherChapter}
-          mediaUrl={resolvedMediaUrl}
-          viewportMode={viewportMode}
-          direction="rtl"
-          emotionTone={activeScene.emotion_tone ?? "story"}
-          durationInFrames={safeDuration}
-        />
+      <FullBleedBreatherScene
+        quote={breatherQuote}
+        attribution={breatherAttr}
+        chapterLabel={breatherChapter}
+        mediaUrl={resolvedMediaUrl}
+        focalPoint={
+          activeScene.visual_payload?.focalPoint ??
+          activeScene.focalPoint ??
+          activeScene.focal_point
+        }
+        viewportMode={viewportMode}
+        direction="rtl"
+        emotionTone={activeScene.emotion_tone ?? "story"}
+        durationInFrames={safeDuration}
+      />
       </AtmosphereStage>
     );
   }
@@ -1523,12 +1535,19 @@ export const TrackARetentionSceneView: React.FC<
     direction: "rtl",
     sceneIndex,
   });
+  const sceneFocalPoint =
+    activeScene.visual_payload?.focalPoint ??
+    activeScene.focalPoint ??
+    activeScene.focal_point;
+  const payloadWithFocal = sceneFocalPoint && !payload.focalPoint
+    ? { ...payload, focalPoint: sceneFocalPoint }
+    : payload;
 
   // In 9:16, keep editorial callout cleanly inside card eyebrow to avoid top badge collision
   const effectivePayload =
-    viewportMode === "9:16" && activeScene.editorial_callout && !payload.eyebrow
-      ? { ...payload, eyebrow: activeScene.editorial_callout }
-      : payload;
+    viewportMode === "9:16" && activeScene.editorial_callout && !payloadWithFocal.eyebrow
+      ? { ...payloadWithFocal, eyebrow: activeScene.editorial_callout }
+      : payloadWithFocal;
 
   // Read-only word-timestamp cue snapping (#93) without altering any audio props/timings
   const readOnlyTimestamps: WordTimestamp[] =

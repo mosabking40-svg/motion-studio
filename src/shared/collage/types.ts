@@ -227,9 +227,14 @@ export interface VideoSceneSpec {
   chapterNumber?: number;
   isChapterStart?: boolean;
   template?: SceneTemplateName | string;
+  visual_mode?: "photo" | "archival_person" | "graphic_only";
+  image_query?: string;
+  entity_name?: string;
   visual_search_query_en?: string;
   mediaPath?: string | null;
   bookCoverPath?: string | null;
+  focalPoint?: { x: number; y: number };
+  focal_point?: { x: number; y: number };
   book_title_en?: string;
   author_en?: string;
   comparisonData?: ComparisonData;
@@ -343,6 +348,11 @@ export interface VideoScriptSpec {
   coverAsset?: string | null;
   coverAHeroPath?: string | null;
   cover_search_query_en?: string;
+  episode_visual_world?: {
+    setting: string;
+    concrete_motifs: string[];
+    forbidden_motifs: string[];
+  };
   book_title_ar?: string;
   book_title_en?: string;
   author_ar?: string;

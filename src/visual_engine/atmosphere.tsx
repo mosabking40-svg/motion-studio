@@ -231,6 +231,7 @@ export interface FullBleedBreatherSceneProps {
   direction?: TextDirection;
   emotionTone?: EmotionTone;
   durationInFrames?: number;
+  focalPoint?: { x: number; y: number };
 }
 
 /**
@@ -247,6 +248,7 @@ export const FullBleedBreatherScene: React.FC<FullBleedBreatherSceneProps> = ({
   direction = "ltr",
   emotionTone = "story",
   durationInFrames = 120,
+  focalPoint,
 }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
@@ -297,7 +299,14 @@ export const FullBleedBreatherScene: React.FC<FullBleedBreatherSceneProps> = ({
             width: "100%",
             height: "100%",
             objectFit: "cover",
-            objectPosition: "50% 24%",
+            objectPosition:
+              focalPoint &&
+              typeof focalPoint.x === "number" &&
+              Number.isFinite(focalPoint.x) &&
+              typeof focalPoint.y === "number" &&
+              Number.isFinite(focalPoint.y)
+                ? `${Math.min(90, Math.max(10, Math.round(focalPoint.x)))}% ${Math.min(90, Math.max(10, Math.round(focalPoint.y)))}%`
+                : "50% 24%",
             filter: "brightness(0.42) contrast(1.08) saturate(0.76) sepia(0.16)",
             transform: `scale(${kenBurnsScale.toFixed(4)})`,
           }}

@@ -21,6 +21,7 @@ export interface ThumbnailDataPayload {
   title: string;
   badge?: string;
   mediaUrl?: string;
+  focalPoint?: { x: number; y: number };
   accentStat?: string;
 }
 
@@ -28,6 +29,7 @@ export interface ThumbnailCompositionProps {
   title?: string;
   badge?: string;
   mediaUrl?: string;
+  focalPoint?: { x: number; y: number };
   accentStat?: string;
   stampLabel?: string;
   topic?: string;
@@ -82,6 +84,7 @@ export const ThumbnailComposition: React.FC<ThumbnailCompositionProps> = ({
   title,
   badge,
   mediaUrl,
+  focalPoint,
   accentStat,
   stampLabel,
   topic,
@@ -105,6 +108,15 @@ export const ThumbnailComposition: React.FC<ThumbnailCompositionProps> = ({
   const fonts = getTypographicHierarchy(resolvedDirection);
 
   const resolvedMediaUrl = thumbnail?.mediaUrl || mediaUrl;
+  const resolvedFocal = thumbnail?.focalPoint || focalPoint;
+  const resolvedObjectPos =
+    resolvedFocal &&
+    typeof resolvedFocal.x === "number" &&
+    Number.isFinite(resolvedFocal.x) &&
+    typeof resolvedFocal.y === "number" &&
+    Number.isFinite(resolvedFocal.y)
+      ? `${Math.min(90, Math.max(10, Math.round(resolvedFocal.x)))}% ${Math.min(90, Math.max(10, Math.round(resolvedFocal.y)))}%`
+      : "50% 20%";
   const rawBadge =
     thumbnail?.badge ||
     badge ||
@@ -429,7 +441,7 @@ export const ThumbnailComposition: React.FC<ThumbnailCompositionProps> = ({
                   height: "100%",
                   objectFit: "cover",
                   // #81 Fusiform Face Area safe framing + #87 unified film LUT
-                  objectPosition: "50% 20%",
+                  objectPosition: resolvedObjectPos,
                   filter: "contrast(1.12) saturate(0.92) sepia(0.08)",
                   display: "block",
                 }}

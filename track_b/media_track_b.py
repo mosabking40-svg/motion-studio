@@ -38,6 +38,14 @@ from track_b.cache import (
     sha256_file,
 )
 from track_b.vault_reader import emit_ci_mask, scrub_text
+from track_b.visual_media_matcher import (
+    classify_scene_visual_mode,
+    filter_and_deduplicate_candidates,
+    lookup_wikimedia_archival_person,
+    resolve_episode_visual_media,
+    sanitize_concrete_image_query,
+    score_candidate_deterministic,
+)
 
 ALLOWED_MEDIA_SOURCES: tuple[str, ...] = (
     "unsplash",
@@ -45,6 +53,7 @@ ALLOWED_MEDIA_SOURCES: tuple[str, ...] = (
     "pexels",
     "google_books",
     "open_library",
+    "wikimedia",
     "procedural_fallback",
 )
 
@@ -540,18 +549,52 @@ class TrackBMediaResolver:
         return None
 
     def _fetch_landscape_stock(
-        self, query: str
+        self,
+        query: str,
+        *,
+        visual_mode: str = "photo",
+        entity_name: str | None = None,
+        episode_visual_world: dict[str, Any] | None = None,
+        used_ids: set[str] | None = None,
     ) -> tuple[bytes, str, int, int, str] | None:
-        clean_q = query.strip()
+        clean_q = sanitize_concrete_image_query(query, episode_visual_world)
         if not clean_q:
             return None
 
-        # 1. Unsplash (16:9 crop with focal-point preservation)
+        world = episode_visual_world if isinstance(episode_visual_world, dict) else {}
+        forbidden_motifs = (
+            world.get("forbidden_motifs")
+            if isinstance(world.get("forbidden_motifs"), list)
+            else []
+        )
+        seen_ids = used_ids if used_ids is not None else set()
+
+        # 0. 4-second capped Wikimedia Commons archival lookup for named persons / experiments
+        if visual_mode == "archival_person":
+            wiki_res = lookup_wikimedia_archival_person(
+                (entity_name or "").strip() or clean_q,
+                used_ids=seen_ids,
+                forbidden_motifs=forbidden_motifs,
+                http_opener=self.http_opener,
+            )
+            if wiki_res.get("ok"):
+                for cand in wiki_res.get("candidates") or []:
+                    cand_url = str(cand.get("fullUrl") or "").strip()
+                    if not cand_url:
+                        continue
+                    dl = self._try_download_valid_image(
+                        cand_url, min_width=600, min_height=400
+                    )
+                    if dl:
+                        seen_ids.add(str(cand.get("id") or cand_url))
+                        return (*dl, "wikimedia")
+
+        # 1. Unsplash (16:9 crop with focal-point preservation, per_page=8 + 0ms hex mood & blocklist gate)
         if self.unsplash_key:
             u_url = (
                 "https://api.unsplash.com/search/photos?"
                 f"query={urllib.parse.quote(clean_q)}&orientation=landscape"
-                "&content_filter=high&per_page=5"
+                "&content_filter=high&per_page=8"
             )
             u_data = self._http_get_json(
                 u_url,
@@ -561,7 +604,19 @@ class TrackBMediaResolver:
                 },
             )
             if u_data:
-                for item in u_data.get("results") or []:
+                filtered = filter_and_deduplicate_candidates(
+                    u_data.get("results") or [],
+                    used_ids=seen_ids,
+                    forbidden_motifs=forbidden_motifs,
+                )
+                ranked_items = sorted(
+                    filtered["accepted"],
+                    key=lambda item: score_candidate_deterministic(
+                        item, {"image_query": clean_q, "visual_mode": visual_mode}, world, "landscape"
+                    )["score"],
+                    reverse=True,
+                )
+                for item in ranked_items:
                     urls = (item or {}).get("urls") or {}
                     raw_u = urls.get("raw")
                     candidate = (
@@ -575,6 +630,7 @@ class TrackBMediaResolver:
                             candidate, min_width=960, min_height=540
                         )
                         if res:
+                            seen_ids.add(str(item.get("id") or candidate))
                             return (*res, "unsplash")
 
         # 2. Pixabay
@@ -582,7 +638,7 @@ class TrackBMediaResolver:
             px_url = (
                 "https://pixabay.com/api/?"
                 f"key={urllib.parse.quote(self.pixabay_key)}&q={urllib.parse.quote(clean_q)}"
-                "&orientation=horizontal&image_type=photo&safesearch=true&per_page=5"
+                "&orientation=horizontal&image_type=photo&safesearch=true&per_page=8"
             )
             px_data = self._http_get_json(px_url)
             if px_data:
@@ -600,7 +656,7 @@ class TrackBMediaResolver:
         if self.pexels_key:
             pe_url = (
                 "https://api.pexels.com/v1/search?"
-                f"query={urllib.parse.quote(clean_q)}&orientation=landscape&per_page=5"
+                f"query={urllib.parse.quote(clean_q)}&orientation=landscape&per_page=8"
             )
             pe_data = self._http_get_json(
                 pe_url, headers={"Authorization": self.pexels_key}
@@ -619,6 +675,148 @@ class TrackBMediaResolver:
 
         return None
 
+    def resolve_episode_assets(
+        self,
+        *,
+        scenes: list[dict[str, Any]],
+        episode_visual_world: dict[str, Any] | None = None,
+        gemini_key: str = "",
+    ) -> dict[str, dict[str, Any]]:
+        """Batch-resolve an entire chapter/episode with Wikimedia 4s, mood/blocklist & Vision rerank."""
+        resolved: dict[str, dict[str, Any]] = {}
+        world = episode_visual_world if isinstance(episode_visual_world, dict) else {}
+        stock_scenes: list[dict[str, Any]] = []
+        stock_indices: list[int] = []
+
+        for idx, sc in enumerate(scenes):
+            scene_id = str(sc.get("scene_id") or f"scene_{idx}")
+            component = str(sc.get("component") or "")
+            v_mode = classify_scene_visual_mode(sc)
+            query = str(sc.get("image_query") or sc.get("media_query") or "").strip()
+            fallback_motif = str(sc.get("fallback_motif") or "grid_radar")
+            book_title = sc.get("book_title")
+            book_author = sc.get("book_author")
+
+            # Book citations or explicit graphic-only diagrams resolve directly without awkward stock fetches.
+            if component in ("HighlightedDocument", "BookCitationCard") and book_title:
+                resolved[scene_id] = self.resolve_scene_asset(
+                    scene_id=scene_id,
+                    query=query,
+                    component=component,
+                    fallback_motif=fallback_motif,
+                    book_title=str(book_title),
+                    book_author=str(book_author) if book_author else None,
+                    visual_mode=v_mode,
+                    entity_name=sc.get("entity_name"),
+                    episode_visual_world=world,
+                )
+                continue
+
+            if v_mode == "graphic_only":
+                resolved[scene_id] = self.resolve_scene_asset(
+                    scene_id=scene_id,
+                    query=None,
+                    component=component,
+                    fallback_motif=fallback_motif,
+                    book_title=None,
+                    book_author=None,
+                    visual_mode="graphic_only",
+                    episode_visual_world=world,
+                )
+                continue
+
+            stock_indices.append(idx)
+            stock_scenes.append(dict(sc, visual_mode=v_mode, image_query=query))
+
+        if not stock_scenes:
+            return resolved
+
+        batch_out = resolve_episode_visual_media(
+            scenes=stock_scenes,
+            episode_visual_world=world,
+            unsplash_key=self.unsplash_key,
+            gemini_key=gemini_key,
+            orientation="landscape",
+            is_short=False,
+            http_opener=self.http_opener,
+        )
+
+        used_ids: set[str] = set()
+        for local_i, dec in enumerate(batch_out["decisions"]):
+            orig_sc = stock_scenes[local_i]
+            scene_id = str(orig_sc.get("scene_id") or f"scene_{local_i}")
+            component = str(orig_sc.get("component") or "")
+            fallback_motif = str(orig_sc.get("fallback_motif") or "grid_radar")
+            eff_mode = dec.get("effective_visual_mode") or "photo"
+            media_url = str(dec.get("media_url") or "").strip()
+            cand = dec.get("candidate") if isinstance(dec.get("candidate"), dict) else {}
+
+            if eff_mode != "graphic_only" and media_url:
+                min_w = 600 if cand.get("source") == "wikimedia" else 960
+                min_h = 400 if cand.get("source") == "wikimedia" else 540
+                dl = self._try_download_valid_image(media_url, min_width=min_w, min_height=min_h)
+                if dl:
+                    raw_bytes, ext, w, h = dl
+                    src_name = "wikimedia" if cand.get("source") == "wikimedia" else "unsplash"
+                    payload = {
+                        "component": component,
+                        "query": dec.get("image_query") or media_url,
+                        "visual_mode": eff_mode,
+                        "fallback_motif": fallback_motif.strip(),
+                    }
+                    meta_key = build_stage_cache_key("media_asset", payload)
+                    bin_key = build_stage_cache_key("media_asset_bin", payload)
+                    safe_scene = re.sub(r"[^A-Za-z0-9_-]+", "_", scene_id.strip() or "scene")
+                    dest_path = self.assets_dir / f"{safe_scene}_{meta_key[-10:]}.{ext}"
+                    _atomic_write_bytes(dest_path, raw_bytes)
+                    file_sha = sha256_file(dest_path)
+                    self.cache.put_file(
+                        bin_key,
+                        dest_path,
+                        metadata={"stage": "media_asset_bin", "source": src_name},
+                    )
+                    self.cache.put_json(
+                        meta_key,
+                        {
+                            "source": src_name,
+                            "width": w,
+                            "height": h,
+                            "is_fallback": False,
+                            "focal_point": dec.get("focal_point"),
+                        },
+                        metadata={"stage": "media_asset", "source": src_name},
+                    )
+                    used_ids.add(str(cand.get("id") or media_url))
+                    resolved[scene_id] = {
+                        "asset_ref": str(dest_path),
+                        "source": src_name,
+                        "sha256": file_sha,
+                        "width": w,
+                        "height": h,
+                        "is_fallback": False,
+                        "cache_hit": False,
+                        "focal_point": dec.get("focal_point"),
+                        "visual_mode": eff_mode,
+                    }
+                    continue
+
+            resolved[scene_id] = self.resolve_scene_asset(
+                scene_id=scene_id,
+                query=orig_sc.get("image_query") if eff_mode != "graphic_only" else None,
+                component=component,
+                fallback_motif=fallback_motif,
+                book_title=orig_sc.get("book_title"),
+                book_author=orig_sc.get("book_author"),
+                visual_mode=eff_mode,
+                entity_name=orig_sc.get("entity_name"),
+                episode_visual_world=world,
+                used_ids=used_ids,
+            )
+            if isinstance(dec.get("focal_point"), dict):
+                resolved[scene_id]["focal_point"] = dec["focal_point"]
+
+        return resolved
+
     def resolve_scene_asset(
         self,
         scene_id: str,
@@ -627,15 +825,23 @@ class TrackBMediaResolver:
         fallback_motif: str,
         book_title: str | None = None,
         book_author: str | None = None,
+        *,
+        visual_mode: str = "photo",
+        entity_name: str | None = None,
+        episode_visual_world: dict[str, Any] | None = None,
+        used_ids: set[str] | None = None,
     ) -> dict[str, Any]:
         """Resolve, validate, and SHA-256 cache a scene visual asset with SVG fallback."""
         safe_scene = re.sub(r"[^A-Za-z0-9_-]+", "_", scene_id.strip() or "scene")
+        effective_query = "" if visual_mode == "graphic_only" else (query or "").strip()
         payload = {
             "component": component,
-            "query": (query or "").strip(),
+            "query": effective_query,
             "book_title": (book_title or "").strip(),
             "book_author": (book_author or "").strip(),
             "fallback_motif": fallback_motif.strip(),
+            **({"visual_mode": visual_mode} if visual_mode != "photo" else {}),
+            **({"entity_name": entity_name.strip()} if entity_name and entity_name.strip() else {}),
         }
         meta_key = build_stage_cache_key("media_asset", payload)
         bin_key = build_stage_cache_key("media_asset_bin", payload)
@@ -654,13 +860,20 @@ class TrackBMediaResolver:
                 "height": int(cached_meta["height"]),
                 "is_fallback": bool(cached_meta["is_fallback"]),
                 "cache_hit": True,
+                **({"focal_point": cached_meta["focal_point"]} if cached_meta.get("focal_point") else {}),
             }
 
         fetched: tuple[bytes, str, int, int, str] | None = None
         if component in ("HighlightedDocument", "BookCitationCard") and book_title and book_title.strip():
             fetched = self._fetch_book_cover(book_title, book_author)
-        if fetched is None and query and query.strip():
-            fetched = self._fetch_landscape_stock(query)
+        if fetched is None and visual_mode != "graphic_only" and effective_query:
+            fetched = self._fetch_landscape_stock(
+                effective_query,
+                visual_mode=visual_mode,
+                entity_name=entity_name,
+                episode_visual_world=episode_visual_world,
+                used_ids=used_ids,
+            )
 
         if fetched is not None:
             raw_bytes, ext, w, h, source_name = fetched

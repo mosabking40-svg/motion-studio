@@ -38,6 +38,7 @@ import {
   resolveScenePayload,
   tokenizeBidiStatSegments,
 } from "./tokens";
+import { resolveFocalObjectPosition } from "./authorityPrimitives";
 import type {
   ArchetypeRenderProps,
   DocumentaryArchetypeComponent,
@@ -399,6 +400,7 @@ type FallbackIllustrationKind = "portrait" | "evidence" | "map" | "archive";
 
 const ArchivalMediaSlot: React.FC<{
   mediaUrl?: string;
+  focalPoint?: { x: number; y: number };
   alt: string;
   fallbackKind?: FallbackIllustrationKind;
   accentColor: string;
@@ -408,6 +410,7 @@ const ArchivalMediaSlot: React.FC<{
   style?: React.CSSProperties;
 }> = ({
   mediaUrl,
+  focalPoint,
   alt,
   fallbackKind = "evidence",
   accentColor,
@@ -418,6 +421,10 @@ const ArchivalMediaSlot: React.FC<{
 }) => {
   const [failed, setFailed] = useState(false);
   const fonts = getTypographicHierarchy(direction);
+  const resolvedObjectPos = resolveFocalObjectPosition(
+    focalPoint,
+    fallbackKind === "portrait" ? "50% 22%" : "50% 50%",
+  );
 
   if (mediaUrl && !failed) {
     return (
@@ -441,6 +448,7 @@ const ArchivalMediaSlot: React.FC<{
             width: "100%",
             height: "100%",
             objectFit: "cover",
+            objectPosition: resolvedObjectPos,
             display: "block",
           }}
         />
@@ -701,6 +709,7 @@ export const EvidenceFileFolder: DocumentaryArchetypeComponent = (props) => {
               />
               <ArchivalMediaSlot
                 mediaUrl={resolved.mediaUrl}
+                focalPoint={resolved.focalPoint}
                 alt={resolved.headline}
                 fallbackKind="archive"
                 accentColor={accent}
@@ -1160,6 +1169,7 @@ export const MapCoordinateDossier: DocumentaryArchetypeComponent = (props) => {
         >
           <ArchivalMediaSlot
             mediaUrl={resolved.mediaUrl}
+            focalPoint={resolved.focalPoint}
             alt={resolved.locationLabel}
             fallbackKind="map"
             accentColor={accent}
@@ -1248,6 +1258,7 @@ export const ArchivalPhotoPinboard: DocumentaryArchetypeComponent = (props) => {
           <GazeAlignedFrame direction={direction}>
             <ArchivalMediaSlot
               mediaUrl={resolved.mediaUrl}
+              focalPoint={resolved.focalPoint}
               alt={resolved.headline}
               fallbackKind="portrait"
               accentColor={accent}
@@ -1488,6 +1499,7 @@ export const SubjectBriefCard: DocumentaryArchetypeComponent = (props) => {
           <GazeAlignedFrame direction={direction} style={{ width: isVertical ? "100%" : 280 }}>
             <ArchivalMediaSlot
               mediaUrl={resolved.mediaUrl}
+              focalPoint={resolved.focalPoint}
               alt={resolved.headline}
               fallbackKind="portrait"
               accentColor={accent}
@@ -2270,6 +2282,7 @@ export const SideBySidePortraitPair: DocumentaryArchetypeComponent = (props) => 
             <GazeAlignedFrame direction={direction} textSide="end">
               <ArchivalMediaSlot
                 mediaUrl={resolved.mediaUrl}
+                focalPoint={resolved.focalPoint}
                 alt={resolved.comparison.leftTitle}
                 fallbackKind="portrait"
                 accentColor={accent}
@@ -2305,6 +2318,7 @@ export const SideBySidePortraitPair: DocumentaryArchetypeComponent = (props) => 
             <GazeAlignedFrame direction={direction} textSide="start" mirrorArtworkTowardText>
               <ArchivalMediaSlot
                 mediaUrl={resolved.mediaUrl}
+                focalPoint={resolved.focalPoint}
                 alt={resolved.comparison.rightTitle}
                 fallbackKind="portrait"
                 accentColor={DOSSIER_PALETTE.investigationRed}

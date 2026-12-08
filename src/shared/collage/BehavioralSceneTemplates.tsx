@@ -100,11 +100,23 @@ export const ComparisonScene: React.FC<BehavioralTemplateProps> = ({
     config: { damping: 11, stiffness: 220, mass: 0.7 },
   });
 
+  const rawClauses = stripDiacritics(scene.displayText || "")
+    .split(/[،؛.!؟\n]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
   const comp = scene.comparisonData;
-  const sideALabel = stripDiacritics(comp?.sideALabel || scene.strikeWord || "الوهم الشائع");
-  const sideAText = stripDiacritics(comp?.sideAText || (scene.steps?.[0] ?? ""));
-  const sideBLabel = stripDiacritics(comp?.sideBLabel || scene.secondaryText || "الحقيقة الخفية");
-  const sideBText = stripDiacritics(comp?.sideBText || (scene.steps?.[1] ?? ""));
+  const sideALabel = stripDiacritics(
+    comp?.sideALabel || scene.strikeWord || rawClauses[0] || scene.hookHeadline || "",
+  );
+  const sideAText = stripDiacritics(
+    comp?.sideAText || scene.steps?.[0] || rawClauses[0] || scene.displayText || "",
+  );
+  const sideBLabel = stripDiacritics(
+    comp?.sideBLabel || scene.secondaryText || rawClauses[1] || scene.hookHeadline || "",
+  );
+  const sideBText = stripDiacritics(
+    comp?.sideBText || scene.steps?.[1] || rawClauses[1] || scene.secondaryText || "",
+  );
 
   const sideASrc = comp?.sideAMediaPath || resolvedAssets.heroCutout;
   const sideBSrc = comp?.sideBMediaPath || resolvedAssets.secondaryCutout || resolvedAssets.heroCutout;
@@ -474,7 +486,7 @@ export const StatTimelineScene: React.FC<BehavioralTemplateProps> = ({
   const prefix = stat?.prefix ?? ka?.prefix ?? "";
   const suffix = stat?.suffix ?? ka?.suffix ?? (targetVal <= 100 && !stat?.isYear ? "%" : "");
   const unitLabel = stripDiacritics(
-    stat?.unitLabel || stat?.subtitle || ka?.label || scene.secondaryText || "مؤشر الأثر",
+    stat?.unitLabel || stat?.subtitle || ka?.label || scene.secondaryText || scene.hookHeadline || "",
   );
   const ticks =
     stat?.timelineTicks && stat.timelineTicks.length > 0
@@ -851,7 +863,25 @@ export const PeakQuoteScene: React.FC<BehavioralTemplateProps> = ({
               showTape={false}
               shadowDepth="low"
               style={{ width: "100%", height: "100%", opacity: 0.22 }}
-              imgStyle={{ objectFit: "cover", objectPosition: "50% 18%", filter: "grayscale(1) contrast(1.25)" }}
+              imgStyle={{
+                objectFit: "cover",
+                objectPosition: (() => {
+                  const fp = scene.visual_payload?.focalPoint || scene.focalPoint || scene.focal_point;
+                  if (
+                    fp &&
+                    typeof fp.x === "number" &&
+                    Number.isFinite(fp.x) &&
+                    typeof fp.y === "number" &&
+                    Number.isFinite(fp.y)
+                  ) {
+                    const cx = Math.min(90, Math.max(10, Math.round(fp.x)));
+                    const cy = Math.min(90, Math.max(10, Math.round(fp.y)));
+                    return `${cx}% ${cy}%`;
+                  }
+                  return "50% 18%";
+                })(),
+                filter: "grayscale(1) contrast(1.25)",
+              }}
             />
           ) : null}
           {/* Faint Archival Paper/Grain Texture Overlay */}
@@ -1087,28 +1117,32 @@ export const PauseDossierScene: React.FC<BehavioralTemplateProps> = ({
     config: { damping: 11, stiffness: 260, mass: 0.65 },
   });
 
+  const narrationClauses = stripDiacritics(scene.displayText || "")
+    .split(/[،؛.!؟\n]+/)
+    .map((part) => part.trim())
+    .filter((part) => part.split(/\s+/).length >= 2);
+  const fallbackDossierClues = [
+    stripDiacritics(scene.hookHeadline || ""),
+    ...narrationClauses,
+    stripDiacritics(scene.secondaryText || ""),
+  ].filter(Boolean);
   const rawItems =
     scene.dossier_items && scene.dossier_items.length > 0
       ? scene.dossier_items
       : scene.steps && scene.steps.length > 0
         ? scene.steps
-        : [
-            stripDiacritics(scene.hookHeadline || scene.secondaryText || "العلامة الأولى في لغة الجسد"),
-            "التناقض الصامت بين النبرة والفعل",
-            "اختبار ردة فعلك في اللحظة الحرجة",
-            "إخفاء النية الحقيقية خلف اللطف الزائد",
-          ];
+        : fallbackDossierClues;
   const clues = rawItems.slice(0, 4).map((item) => stripDiacritics(item)).filter(Boolean);
   const rawHookTitle = stripDiacritics(scene.hookHeadline || scene.secondaryText || "")
     .replace(/(?:—|-)?\s*أوقف\s+الشاشة(?:\s+للقراءة)?/g, "")
     .trim();
-  const sheetTitle = rawHookTitle || `ملف سري • ${clues.length} علامات`;
+  const sheetTitle = rawHookTitle || clues[0] || stripDiacritics(scene.bookTitle || scene.displayText || "");
   const rawStamp = stripDiacritics(scene.stampText || scene.dossierTag || "")
     .replace(/(?:—|-)?\s*إيقاف\s+مؤقت/g, "")
     .trim();
-  const stampLabel = rawStamp || "ملف سري • مصنّف";
+  const stampLabel = rawStamp || stripDiacritics(scene.bookTitle || scene.hookHeadline || "");
   const marginNote = stripDiacritics(
-    scene.margin_note || "ملاحظة هامشية: النقطة الرابعة وحدها تكشف 90% من المتلاعبين.",
+    scene.margin_note || scene.fieldNoteAction || scene.secondaryText || clues[clues.length - 1] || "",
   );
 
   return (

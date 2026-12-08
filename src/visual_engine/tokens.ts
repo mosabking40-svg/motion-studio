@@ -509,85 +509,92 @@ export const resolveScenePayload = (
   const isRtl = direction === "rtl";
   const raw = payload ?? {};
 
+  const baseHeadline =
+    raw.headline?.trim() ||
+    (isRtl ? "القانون الخفي وراء القرار" : "The Hidden Architecture of Choice");
+
+  const derivedClause = raw.subheadline?.trim() || raw.body?.trim() || baseHeadline;
+
   const fallbackItems = isRtl
     ? [
-        "تحليل الإشارة الأولى في السجل الوثائقي",
-        "مقارنة الفجوة الإدراكية تحت الضغط الزمني",
-        "استخلاص القاعدة الحاكمة للسلوك البشري",
+        raw.subheadline?.trim() || baseHeadline,
+        raw.body?.trim() || baseHeadline,
+        raw.quote?.trim() || derivedClause,
       ]
     : [
-        "Verify primary archival record and behavioral baseline",
-        "Cross-reference cognitive distortion under pressure",
-        "Extract operational principle from field observation",
+        raw.subheadline?.trim() || baseHeadline,
+        raw.body?.trim() || baseHeadline,
+        raw.quote?.trim() || derivedClause,
       ];
 
   const fallbackTimeline = isRtl
     ? [
-        { date: "1954", label: "بداية الرصد الميداني", detail: "الملاحظة التأسيسية" },
-        { date: "1979", label: "التحول المعرفي", detail: "توثيق الانحياز الإدراكي", highlighted: true },
-        { date: "2024", label: "الأثر المعاصر", detail: "تطبيق النموذج التحليلي" },
+        { date: "01", label: baseHeadline, detail: raw.subheadline?.trim() || "" },
+        { date: "02", label: raw.body?.trim() || baseHeadline, detail: raw.quote?.trim() || "", highlighted: true },
       ]
     : [
-        { date: "1954", label: "Baseline Study", detail: "Initial observation" },
-        { date: "1979", label: "Cognitive Shift", detail: "Bias documented", highlighted: true },
-        { date: "2024", label: "Modern Dossier", detail: "Applied pattern" },
+        { date: "01", label: baseHeadline, detail: raw.subheadline?.trim() || "" },
+        { date: "02", label: raw.body?.trim() || baseHeadline, detail: raw.quote?.trim() || "", highlighted: true },
       ];
 
   const fallbackComparison = isRtl
     ? {
-        leftTitle: "النمط الظاهر",
-        leftItems: ["انطباع سريع", "تفاعل عاطفي", "تشتت الانتباه"],
-        rightTitle: "الآلية الخفية",
-        rightItems: ["تحيز إدراكي", "ثبات مرجعي", "تركيز انتقائي"],
+        leftTitle: baseHeadline,
+        leftItems: [raw.subheadline?.trim() || baseHeadline],
+        rightTitle: raw.body?.trim() || baseHeadline,
+        rightItems: [raw.quote?.trim() || derivedClause],
         badge: "مقابل",
       }
     : {
-        leftTitle: "Surface Signal",
-        leftItems: ["Immediate reaction", "Emotional framing", "Attention drift"],
-        rightTitle: "Hidden Mechanism",
-        rightItems: ["Cognitive anchor", "Structural bias", "Selective focus"],
+        leftTitle: baseHeadline,
+        leftItems: [raw.subheadline?.trim() || baseHeadline],
+        rightTitle: raw.body?.trim() || baseHeadline,
+        rightItems: [raw.quote?.trim() || derivedClause],
         badge: "VS",
       };
 
-  const headline =
-    raw.headline?.trim() ||
-    (isRtl ? "القانون الخفي وراء القرار" : "The Hidden Architecture of Choice");
+  const headline = baseHeadline;
 
   return {
     headline,
     subheadline:
-      raw.subheadline?.trim() ||
-      (isRtl
-        ? "ملف تحليلي موثق يكشف كيف يعيد العقل صياغة الإدراك في اللحظات الحاسمة"
-        : "Documented behavioral evidence revealing how perception reshapes judgment under pressure."),
+      raw.subheadline?.trim() || headline,
     body:
       raw.body?.trim() ||
-      (isRtl
-        ? "تشير السجلات الميدانية إلى أن التفاصيل الهامشية غالباً ما توجه الانتباه قبل تشكل القرار الواعي بوقت طويل."
-        : "Field dossiers consistently show peripheral cues steering attention long before conscious reasoning catches up."),
+      raw.subheadline?.trim() ||
+      headline,
     eyebrow:
       raw.eyebrow?.trim() ||
-      (isRtl ? "ملف تحقيقي" : "BEHAVIORAL DOSSIER"),
+      raw.chapterLabel?.trim() ||
+      (isRtl ? "السجل الوثائقي" : "BEHAVIORAL DOSSIER"),
     statValue: raw.statValue?.trim() || "74%",
     statLabel:
       raw.statLabel?.trim() ||
-      (isRtl ? "نسبة التأثير الإدراكي غير الواعي" : "Unconscious Framing Variance"),
+      raw.subheadline?.trim() ||
+      headline,
     items:
       Array.isArray(raw.items) && raw.items.length > 0
         ? raw.items.filter((entry) => entry.trim().length > 0)
         : fallbackItems,
     quote:
       raw.quote?.trim() ||
-      (isRtl
-        ? "ما تظنه اختياراً حراً هو في الغالب استجابةٌ لتصميمٍ لم تنتبه لوجوده."
-        : "What feels like spontaneous choice is often an architecture you never noticed."),
+      raw.body?.trim() ||
+      headline,
     author:
       raw.author?.trim() ||
-      (isRtl ? "أرشيف علم النفس السلوكي" : "Behavioral Archive Monograph"),
+      raw.sourceLabel?.trim() ||
+      (isRtl ? "مصدر موثق" : "Verified Source"),
     sourceLabel:
       raw.sourceLabel?.trim() ||
-      (isRtl ? "وثيقة مرجعية • سجل رقم 04" : "ARCHIVAL RECORD • FOLIO 04"),
+      raw.bookTitle?.trim() ||
+      (isRtl ? "سجل موثق" : "ARCHIVAL RECORD"),
     mediaUrl: raw.mediaUrl?.trim() ? raw.mediaUrl.trim() : undefined,
+    focalPoint:
+      raw.focalPoint &&
+      typeof raw.focalPoint.x === "number" &&
+      typeof raw.focalPoint.y === "number"
+        ? { x: raw.focalPoint.x, y: raw.focalPoint.y }
+        : undefined,
     comparison: raw.comparison ?? fallbackComparison,
     timeline:
       Array.isArray(raw.timeline) && raw.timeline.length >= 2

@@ -212,7 +212,13 @@ def sanitize_visual_query(
     For Scene 1 (`hook`), strictly requires a human face, classical statue, dramatic
     silhouette, or clear human workplace/psychological interaction (never walls/fences/buildings).
     """
-    cleaned = re.sub(r"[^A-Za-z0-9\s\-']", " ", str(raw_query or "")).strip()
+    cleaned = re.sub(
+        r"\b(?:silent\s+danger|mental\s+trap|unspoken\s+decision|dark\s+psychology|cognitive\s+bias|inner\s+turmoil|hidden\s+truth|emotional\s+barrier)\b",
+        " ",
+        str(raw_query or ""),
+        flags=re.IGNORECASE,
+    )
+    cleaned = re.sub(r"[^A-Za-z0-9\s\-']", " ", cleaned).strip()
     words = [
         w
         for w in cleaned.split()
@@ -745,11 +751,17 @@ ATHAR BEHAVIORAL SCIENCE DIRECTOR CONSTITUTION (8 NON-NEGOTIABLE PRINCIPLES):
      * `"peak_quote"` (Peak-End dramatic dark spotlight on one pivotal sentence)
      * `"practical"` (Actionable application / steps / real-world payoff)
    - STRICTLY FORBIDDEN: Never assign the exact same `"template"` to two consecutive scenes (`scene[i].template != scene[i-1].template`). Alternate pacing dynamically instead of repeating flat bullet cards.
-4. REAL VISUAL QUERY GROUNDING, FACE-CENTERED FRAMING & DARK DOSSIER MOOD:
-   - Always supply accurate top-level `"book_title_ar"`, `"book_title_en"`, `"author_ar"`, `"author_en"`, and `"cover_search_query_en"`.
-   - SCENE 1 HOOK IMAGE RULE (STRICT): For Scene01 (`hook`), `"visual_search_query_en"` MUST request a clear close/medium human portrait or focal subject (e.g., `"close up portrait dramatic lighting serious face"`, `"classical marble bust dark studio"`, `"executive silhouette office window"`). NEVER request empty walls, bricks, fences, signs, or vague clothing descriptions like `"man black shirt office"`.
-   - EVERY scene (Scene01..Final) MUST have a concrete, unique, moody, realistic 2-6 word `"visual_search_query_en"` matching the scene's emotional tension (e.g. `"Niccolo Machiavelli oil portrait"`, `"chess king isolated shadow"`, `"stressed executive closeup office portrait"`).
-   - STRICTLY FORBIDDEN: Never use mismatched cheerful/smiling/laughing stock photos, surreal/fantasy imagery, repeated `visual_search_query_en` values, or vague abstract buzzwords (`"success"`, `"mindset"`, `"motivation"`, `"happiness"`, `"philosophy"`, `"growth"`).
+4. EPISODE VISUAL WORLD, REAL QUERY GROUNDING & FACE-CENTERED FRAMING:
+   - Always output top-level `"book_title_ar"`, `"book_title_en"`, `"author_ar"`, `"author_en"`, `"cover_search_query_en"`, AND `"episode_visual_world"`:
+     `{"setting": "one cohesive physical environment for the episode (e.g. dark executive negotiation room, dimly lit psychology lab)", "concrete_motifs": ["3-5 filmable real-world objects/subjects"], "forbidden_motifs": ["off-topic visuals banned for this episode"]}`.
+   - EVERY scene (Scene01..Final) MUST explicitly emit:
+     * `"visual_mode"`: `"photo"` | `"archival_person"` | `"graphic_only"`.
+       - Use `"archival_person"` when featuring a real named person, historical event, or university experiment (+ `"entity_name"`).
+       - Use `"graphic_only"` ONLY for pure `VS` comparison duels, numbered 1-2-3 `practical` steps, book mockups (`book_reveal`), isotype grids, and closing `peak_quote` maxims (while keeping >=50% of Short scenes as `"photo"` / `"archival_person"`).
+       - Use `"photo"` for concrete real-world scenes/subjects (MANDATORY for Scene01 hook unless `"archival_person"`).
+     * `"image_query"` (mirrored to `"visual_search_query_en"`): 3-5 concrete filmable English words grounded inside `episode_visual_world` (or `""` if `"graphic_only"`). STRICTLY FORBIDDEN: abstract psychological phrases (`"silent danger"`, `"mental trap"`, `"unspoken decision"`, `"dark psychology"`, `"mindset"`, `"success"`), cheerful/smiling/wedding/flower/pet stock clichés, or repeated queries.
+     * `"entity_name"` (optional): exact real person or university experiment name when `"visual_mode": "archival_person"`.
+   - SCENE 1 HOOK IMAGE RULE (STRICT): Scene01 MUST request a clear close/medium human portrait or concrete focal subject (`"close up portrait dramatic lighting serious face"`, `"classical marble bust dark studio"`, `"executive silhouette office window"`). NEVER request empty walls, bricks, fences, or blurry signs.
 5. SELF-REFERENCE + ONE CONCRETE 1-LINE PRACTICAL EXAMPLE:
    - Include a relatable second-person everyday micro-scenario AND **ONE crisp, concrete 1-line real-world practical example sentence** (showing verbatim what to say or do in that exact situation, e.g. `"قُل بهدوء: يبدو أن لديك سبباً وجيهاً لهذا..."`) while maintaining tight 28-35s pacing.
 6. COMPLETE PUNCHY ENDING & COGNITIVE DISSONANCE DEBATE PIN (NEVER TRUNCATE MID-SENTENCE):
@@ -1137,9 +1149,9 @@ NON-NEGOTIABLE DUAL-TRACK ARABIC & FULL TASHKEEL RULES:
      * NEVER recite classical case endings at pauses like an old textbook or newsreader!
 4. SCENE ARCHITECTURE & REQUIRED FIELDS:
    - {archetype_guide}
-   - Top-level book metadata (required when discussing any book or thinker):
-     * `book_title_ar`, `book_title_en`, `author_ar`, `author_en`, `cover_search_query_en`.
-   - Every scene (Scene01..Final) MUST include unique concrete 2-6 word `"visual_search_query_en"` with clear close/medium portrait or subject framing (e.g., `"close up portrait dramatic lighting serious face"` instead of `"man black shirt office"`) AND 1-2 `assets` (`[]` ONLY if `youtube` `signature-outro`):
+   - Top-level book & visual-world metadata (required when discussing any book or thinker):
+     * `book_title_ar`, `book_title_en`, `author_ar`, `author_en`, `cover_search_query_en`, `episode_visual_world` (`{{"setting": str, "concrete_motifs": [str], "forbidden_motifs": [str]}}`).
+   - Every scene (Scene01..Final) MUST include `"visual_mode"` (`"photo" | "archival_person" | "graphic_only"`), concrete 3-5 word `"image_query"` / `"visual_search_query_en"` grounded inside `episode_visual_world` (or `""` if `"graphic_only"`), optional `"entity_name"` (when `"archival_person"`), AND 1-2 `assets` (`[]` if `"graphic_only"` or `youtube` `signature-outro`):
      `id` (kebab-case ASCII), `filename` (`<id>.png`), `prompt`, `type` (`"cutout"`), `motif` (`bust`, `watch`, `hourglass`, `compass`, `scale`, `book`, `chess`, `handshake`, `pen`, `brain`, `pillar`, `lantern`, `key`, `crown`, `scroll`, `ship`, `mirror`, `mountain`, `eye`, `heart`).
    - Clean Arabic visual card fields by archetype/template (CRITICAL OVERLAP RULE: keep `hookHeadline`, `secondaryText`, and `fieldNoteAction` ultra-concise 2-5 punchy keywords summarizing the idea — NEVER repeat verbatim `displayText`!):
      * `hook-card`: `hookHeadline` (3-6 words, Loss Aversion!), `stampText`, optional `strikeWord` or `hookKeyword`
@@ -1177,6 +1189,11 @@ OUTPUT STRICTLY VALID JSON MATCHING THIS SCHEMA (NO markdown fences, NO commenta
   "author_ar": "...",
   "author_en": "...",
   "cover_search_query_en": "...",
+  "episode_visual_world": {{
+    "setting": "dimly lit behavioral psychology studio",
+    "concrete_motifs": ["leather notebook", "desk lamp shadow", "vintage stopwatch"],
+    "forbidden_motifs": ["flowers", "wedding", "bright beach", "cartoon"]
+  }},
   "caption": "...",
   "pinned_comment": "...",
   "hashtags": ["#أثر", "#علم_النفس", "#تطوير_الذات", "#ملخص_كتاب", "#كتب"],
@@ -1283,13 +1300,13 @@ SOURCE YOUTUBE SCRIPT SCENES:
 
 CAMPAIGN REQUIREMENTS FOR ALL 3 EXTRACTED SHORTS:
 1. Return JSON strictly matching `{{"shorts": [ <Short 1>, <Short 2>, <Short 3> ]}}` (exact length: 3 distinct Shorts).
-2. Each Short MUST follow the exact single-episode JSON schema (`theme`, `title`, `cover_headline`, `cover_a_headline`, `cover_b_headline`, `subtitle`, `book_title_ar`, `book_title_en`, `author_ar`, `author_en`, `cover_search_query_en`, `caption`, `pinned_comment`, `hashtags`, `publish_kit`, `coverPrompt`, `scenes`) with `"seamless_loop": true`.
+2. Each Short MUST follow the exact single-episode JSON schema (`theme`, `title`, `cover_headline`, `cover_a_headline`, `cover_b_headline`, `subtitle`, `book_title_ar`, `book_title_en`, `author_ar`, `author_en`, `cover_search_query_en`, `episode_visual_world`, `caption`, `pinned_comment`, `hashtags`, `publish_kit`, `coverPrompt`, `scenes`) with `"seamless_loop": true`.
 3. Every Short targets `28-35 seconds` at urgent `150 WPM` documentary pace: **7-9 rapid scenes (Scene01..Scene08/09)** and **68-85 Arabic narration words total** (~8-11 words/scene, ~3.0-3.8s/scene — zero 5-6s sluggish scenes!). Include ONE crisp 1-line real-world practical example sentence and ZERO generic filler card copy.
 4. Each Short MUST stand completely on its own with a tight complete closing arc:
-   - Scene01 (`template: "hook"`, `archetype: "hook-card"`, `sfxCue: "bass-boom"`): unique mid-consequence Loss-Aversion / Zeigarnik paradox hook (NO `"في كتاب..."` opening).
-   - Scene02 (`template: "book_reveal"`, `archetype: "book-card"`): inherits authentic `book_title_ar`, `book_title_en`, `author_ar`, `author_en`.
-   - Scene03..Penultimate: rapid visual orienting response using varied non-consecutive templates (`cutout_story`, `comparison`, `stat_timeline`, `pause_dossier`, `practical`), concrete 1-line real-world scenario, zero boilerplate filler bullets, and moody realistic 2-6 word `visual_search_query_en` (e.g. `"close up portrait dramatic lighting serious face"` — never cheerful/smiling stock photos).
-   - Final Scene (`template: "peak_quote"`, `archetype: "peak_quote"`, ~2.5-3.4s): MUST have moody visual query + asset and deliver a **complete, punchy closing maxim (+ short attribution)** that NEVER truncates mid-sentence (NO `signature-outro`, NO black outro screen). Place the debate trigger inside `publish_kit.pinned_comment`!
+   - Scene01 (`template: "hook"`, `visual_mode: "photo"` or `"archival_person"`, `archetype: "hook-card"`, `sfxCue: "bass-boom"`): unique mid-consequence Loss-Aversion / Zeigarnik paradox hook (NO `"في كتاب..."` opening).
+   - Scene02 (`template: "book_reveal"`, `visual_mode: "graphic_only"`, `archetype: "book-card"`): inherits authentic `book_title_ar`, `book_title_en`, `author_ar`, `author_en`.
+   - Scene03..Penultimate: rapid visual orienting response using varied non-consecutive templates (`cutout_story`, `comparison`, `stat_timeline`, `pause_dossier`, `practical`), concrete 1-line real-world scenario, zero boilerplate filler bullets, explicit `"visual_mode"` (`"photo" | "archival_person" | "graphic_only"`), optional `"entity_name"`, and concrete 3-5 word `"image_query"`/`"visual_search_query_en"` grounded in `episode_visual_world` (never cheerful/smiling stock photos or abstract phrases like `"silent danger"`).
+   - Final Scene (`template: "peak_quote"`, `archetype: "peak_quote"`, ~2.5-3.4s): delivers a **complete, punchy closing maxim (+ short attribution)** that NEVER truncates mid-sentence (NO `signature-outro`, NO black outro screen). Place the debate trigger inside `publish_kit.pinned_comment`!
 5. ARABIC PRONUNCIATION SAFETY & PAUSAL SUKOON (`الوقوف على سكون`): Output BOTH `"narration"` (ZERO diacritics, clean Word-Pop captions) and `"narration_tashkeel"` (EXACT same words in same order adding minimal phonetic diacritics ONLY on foreign names and easily mispronounced Arabic words like `كْرِيس فُوس` and `اجتماعٍ حادّ`, plus Pausal Sukoon `ْ` before pauses `، — . ؟ …`). Spell numbers in Arabic words inside narration while keeping crisp digits on card visuals.
 
 OUTPUT STRICTLY VALID JSON `{{"shorts": [...]}}` WITH NO MARKDOWN FENCES OR COMMENTARY."""
@@ -1913,8 +1930,8 @@ def postprocess_director_output(
                         else (title if ARABIC_CHAR_RE.search(title) else "ملخص الكتاب")
                     )
                 )
-            if not scene_obj.get("bookSubtitle"):
-                scene_obj["bookSubtitle"] = author_ar or "ملف الكتاب"
+            if not scene_obj.get("bookSubtitle") and author_ar:
+                scene_obj["bookSubtitle"] = author_ar
 
         # Guarantee author-quote highlightPhrase matches words in quoteText (preferring final line)
         if archetype in ("author-quote", "AuthorQuoteScene") and scene_obj.get("quoteText"):
@@ -2063,10 +2080,12 @@ def postprocess_director_output(
                 scene_obj["dossier_items"] = scene_obj["dossier_items"][:4]
             if not scene_obj.get("margin_note") and scene_obj.get("fieldNoteAction"):
                 scene_obj["margin_note"] = clean_label(str(scene_obj["fieldNoteAction"]))
-            if not scene_obj.get("dossierTag"):
-                scene_obj["dossierTag"] = "ملف سري • مصنّف"
+            if not scene_obj.get("dossierTag") and book_title_ar:
+                scene_obj["dossierTag"] = book_title_ar
             if not scene_obj.get("stampText"):
-                scene_obj["stampText"] = "ملف سري • مصنّف"
+                derived_stamp = clean_label(str(scene_obj.get("hookHeadline") or book_title_ar or ""))
+                if derived_stamp:
+                    scene_obj["stampText"] = " ".join(derived_stamp.split()[:3])
 
         if is_last and platform != "youtube":
             # End 9:16 vertical videos cleanly on a rapid peak_quote visual without black outro screens
@@ -2101,16 +2120,39 @@ def postprocess_director_output(
         prev_template = cand_tpl
         scene_obj["template"] = cand_tpl
 
-        # Guarantee concrete, unique 2-5 word English visual query on EVERY scene
-        scene_obj["visual_search_query_en"] = sanitize_visual_query(
-            sc.get("visual_search_query_en"),
-            idx,
-            episode_queries,
-            fallback_motif=primary_motif,
-            author_en=author_en,
-            book_title_en=book_title_en,
-            is_hook_scene=(idx == 0 or cand_tpl == "hook"),
-        )
+        raw_mode_sc = str(sc.get("visual_mode") or "").strip().lower()
+        entity_name_sc = str(sc.get("entity_name") or "").strip()
+        if raw_mode_sc in ("photo", "archival_person", "graphic_only"):
+            resolved_visual_mode = raw_mode_sc
+        elif entity_name_sc:
+            resolved_visual_mode = "archival_person"
+        elif (is_last and cand_tpl == "peak_quote") or cand_tpl in ("book_reveal", "comparison", "practical"):
+            resolved_visual_mode = "graphic_only"
+        else:
+            resolved_visual_mode = "photo"
+        if is_first and resolved_visual_mode == "graphic_only":
+            resolved_visual_mode = "photo"
+
+        scene_obj["visual_mode"] = resolved_visual_mode
+        if entity_name_sc:
+            scene_obj["entity_name"] = entity_name_sc
+
+        if resolved_visual_mode == "graphic_only":
+            scene_obj["image_query"] = ""
+            scene_obj["visual_search_query_en"] = ""
+            scene_obj["assets"] = []
+        else:
+            concrete_q = sanitize_visual_query(
+                sc.get("image_query") or sc.get("visual_search_query_en") or entity_name_sc,
+                idx,
+                episode_queries,
+                fallback_motif=primary_motif,
+                author_en=author_en,
+                book_title_en=book_title_en,
+                is_hook_scene=(idx == 0 or cand_tpl == "hook"),
+            )
+            scene_obj["image_query"] = concrete_q
+            scene_obj["visual_search_query_en"] = concrete_q
 
         # Guarantee unique visual card headlines without repeating verbatim narration sentences
         for card_key, lim in (("hookHeadline", 5), ("secondaryText", 5), ("fieldNoteAction", 5)):
@@ -2251,6 +2293,22 @@ def postprocess_director_output(
     resolved_fps = 60 if platform != "youtube" else (int(raw_fps) if raw_fps in (30, 60) else 30)
 
     resolved_handle = normalize_channel_handle(channel_handle or raw.get("channel_handle"))
+    raw_world = raw.get("episode_visual_world") if isinstance(raw.get("episode_visual_world"), dict) else {}
+    episode_visual_world = {
+        "setting": str(raw_world.get("setting") or "dark investigative dossier room").strip(),
+        "concrete_motifs": [
+            str(m).strip()
+            for m in (raw_world.get("concrete_motifs") or [])
+            if str(m or "").strip()
+        ][:5]
+        or ["dark wooden desk", "manila dossier folder", "dramatic studio spotlight"],
+        "forbidden_motifs": [
+            str(m).strip()
+            for m in (raw_world.get("forbidden_motifs") or [])
+            if str(m or "").strip()
+        ][:8],
+    }
+
     raw_dna = raw.get("episode_dna") if isinstance(raw.get("episode_dna"), dict) else {}
     script_json: Dict[str, Any] = {
         "slug": slug,
@@ -2261,6 +2319,7 @@ def postprocess_director_output(
         "channel_handle": resolved_handle,
         "auto_generated": bool(auto_generated),
         "targetDurationSec": int(target_duration_sec),
+        "episode_visual_world": episode_visual_world,
         "title": title,
         "coverHeadline": cover_headline,
         "cover_a_headline": cover_a_headline,
@@ -2646,9 +2705,10 @@ OUTPUT STRICTLY VALID JSON matching this schema (NO markdown fences, NO Arabic d
                 if not isinstance(item, dict):
                     continue
                 sid = str(item.get("id") or "").strip()
-                q_en = sanitize_visual_query(item.get("visual_search_query_en"), 0, set(), is_hook_scene=(sid == "Scene01"))
+                raw_q_upg = item.get("image_query") or item.get("visual_search_query_en")
+                q_en = sanitize_visual_query(raw_q_upg, 0, set(), is_hook_scene=(sid == "Scene01"))
                 if sid and q_en:
-                    upgrades_clean.append({"id": sid, "visual_search_query_en": q_en})
+                    upgrades_clean.append({"id": sid, "image_query": q_en, "visual_search_query_en": q_en})
 
             jury = {
                 "winning_title": win_title,

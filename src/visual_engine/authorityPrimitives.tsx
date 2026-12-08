@@ -139,8 +139,27 @@ export const HighlighterSweep: React.FC<HighlighterSweepProps> = ({
 /* ============================================================================
  * 3. SelectiveDesaturationMedia (#32, #81, #87)
  * ============================================================================ */
+export const resolveFocalObjectPosition = (
+  focalPoint?: { x?: number; y?: number } | null,
+  defaultPosition = "50% 22%",
+): string => {
+  if (
+    focalPoint &&
+    typeof focalPoint.x === "number" &&
+    Number.isFinite(focalPoint.x) &&
+    typeof focalPoint.y === "number" &&
+    Number.isFinite(focalPoint.y)
+  ) {
+    const cx = Math.min(90, Math.max(10, Math.round(focalPoint.x)));
+    const cy = Math.min(90, Math.max(10, Math.round(focalPoint.y)));
+    return `${cx}% ${cy}%`;
+  }
+  return defaultPosition;
+};
+
 export interface SelectiveDesaturationMediaProps {
   mediaUrl?: string;
+  focalPoint?: { x: number; y: number };
   alt: string;
   direction: TextDirection;
   accentColor?: string;
@@ -153,6 +172,7 @@ export const SelectiveDesaturationMedia: React.FC<
   SelectiveDesaturationMediaProps
 > = ({
   mediaUrl,
+  focalPoint,
   alt,
   direction,
   accentColor = DOSSIER_PALETTE.editorialGold,
@@ -171,8 +191,11 @@ export const SelectiveDesaturationMedia: React.FC<
     config: SPRING_MOOD_CONFIGS.editorial,
   });
 
-  // Fusiform Face Area Safe Framing (#81) + unified film LUT (#87)
-  const objectPos = faceSafe ? "50% 22%" : "50% 50%";
+  // Focal-point safe framing when Vision provided [x, y], else Fusiform Face Area Safe Framing (#81: 50% 22%)
+  const objectPos = resolveFocalObjectPosition(
+    focalPoint,
+    faceSafe ? "50% 22%" : "50% 50%",
+  );
   const lutFilter = "contrast(1.06) saturate(0.86) sepia(0.08)";
 
   if (mediaUrl && !failed) {
@@ -740,6 +763,7 @@ export const SubjectProfileCard: React.FC<{
   role: string;
   caseNumber: string;
   mediaUrl?: string;
+  focalPoint?: { x: number; y: number };
   direction: TextDirection;
   accentColor?: string;
 }> = ({
@@ -747,6 +771,7 @@ export const SubjectProfileCard: React.FC<{
   role,
   caseNumber,
   mediaUrl,
+  focalPoint,
   direction,
   accentColor = DOSSIER_PALETTE.editorialGold,
 }) => {
@@ -762,6 +787,7 @@ export const SubjectProfileCard: React.FC<{
       <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
         <SelectiveDesaturationMedia
           mediaUrl={mediaUrl}
+          focalPoint={focalPoint}
           alt={name}
           direction={direction}
           accentColor={accentColor}

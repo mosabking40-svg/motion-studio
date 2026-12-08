@@ -1,3 +1,8 @@
+import {
+  classifySceneVisualMode,
+  sanitizeConcreteImageQuery,
+} from "../../../../scripts/visual-media-matcher.mjs";
+
 const DIACRITICS_RE = /[\u064B-\u065F\u0670\u06D6-\u06ED\u0640]/g;
 const TRAILING_HARAKA_BEFORE_PUNCT_RE = /([^\u0627\u0649\s])[\u064E\u064F\u0650\u064C\u064D]+([،,.:؛!؟]+)$/;
 const TRAILING_HARAKA_AT_END_RE = /([^\u0627\u0649\s])[\u064E\u064F\u0650\u064C\u064D]+$/;
@@ -464,7 +469,13 @@ CONSTITUTION RULES:
 1. Scene01 ("hook", archetype "hook-card", sfxCue "bass-boom"): open inside a sharp paradox/hidden cost (NEVER "في كتاب..."). Delay book_reveal to Scene02. Keep scenes urgent at 28-35s total (7-9 scenes, ~3.0-3.8s per scene) — ZERO 5-6s sluggish holds.
 2. NEVER repeat consecutive scene templates. Use varied templates across 7-9 scenes: hook, book_reveal, cutout_story, comparison (Side A vs Side B), stat_timeline (concrete digit+unit like "3 ثوان"), pause_dossier (3-4 concise scene-derived clues), practical (concrete 1-2-3 steps), peak_quote.
 3. ZERO GENERIC FILLER CARD COPY & OVERLAP PREVENTION: Keep "hookHeadline", "secondaryText", "steps", "dossier_items", "comparisonData", and "fieldNoteAction" crisp and SPECIFIC to the exact argument/fact spoken in THAT scene — NEVER invent vague boilerplate filler like "مؤشر الخطر الصامت", "القرار غير المعلن", or "نقطة الانكسار الأولى", and never copy raw narration verbatim.
-4. CONCRETE 1-LINE PRACTICAL EXAMPLE + CONTEXTUAL DARK-DOSSIER VISUALS: Weave ONE crisp, natural 1-line real-world example sentence into the script showing exactly what to say or do. Every "visual_search_query_en" MUST specify moody, realistic dark-dossier photography matching the scene's emotional tension ("close up portrait dramatic lighting serious face", "dimly lit negotiation table shadow", NOT cheerful/smiling stock photos or surreal unrelated imagery).
+4. EPISODE VISUAL WORLD, VISUAL MODE & CONCRETE PHOTO QUERIES:
+   - Define top-level "episode_visual_world": { "setting": one cohesive physical environment for the entire episode (e.g. "dark executive negotiation room", "dimly lit psychology lab", "noir investigative desk"), "concrete_motifs": [3-5 filmable real-world objects/subjects tied to the topic], "forbidden_motifs": [off-topic visuals banned for this episode] }.
+   - Every scene MUST emit:
+     * "visual_mode": "photo" | "archival_person" | "graphic_only" ("archival_person" for real named people, historical events, or named university experiments with "entity_name"; "graphic_only" for pure VS duels, numbered 1-2-3 steps, book mockups, isotype human grids, and closing maxims; "photo" for concrete real-world scenes).
+     * "image_query": 3-5 concrete filmable English words inside episode_visual_world (or "" when visual_mode === "graphic_only"). STRICTLY FORBIDDEN: abstract psychological phrases ("silent danger", "mental trap", "unspoken decision", "dark psychology", "cognitive bias"). Also mirror into "visual_search_query_en".
+     * "entity_name": exact real person or experiment name when visual_mode === "archival_person".
+   - Weave ONE crisp 1-line real-world example sentence into the script showing exactly what to say or do.
 5. ${!isYt || plan.seamless_loop ? "COMPLETE PUNCHY ENDING (ZERO TRUNCATION / ZERO BLANK OUTRO): Final scene MUST use template \"peak_quote\" and archetype \"peak_quote\" (~2.5-3.4s) delivering a complete, punchy closing maxim (+ short attribution when relevant) that NEVER cuts off mid-sentence. Put the debate/confession trigger in publish_kit.pinned_comment." : "ENDING: Final scene (archetype signature-outro) and pinned_comment end with a binary either/or debate question (... أم ...؟)."}
 6. PRONUNCIATION SAFETY & MINIMAL TASHKEEL: Output BOTH "narration" (clean captions, zero diacritics) AND "narration_tashkeel" (identical words/order adding minimal phonetic diacritics ONLY on foreign names and easily mispronounced Arabic words like كْرِيس فُوس and اجتماعٍ حادّ, plus Pausal Sukoon ْ before pauses ، — . ؟ …). Spell numbers in words in narration, crisp digits on card visuals.
 
@@ -481,6 +492,11 @@ OUTPUT STRICT JSON:
   "author_ar": "${plan.author_ar}",
   "author_en": "${plan.author_en}",
   "cover_search_query_en": "...",
+  "episode_visual_world": {
+    "setting": "dark executive negotiation room",
+    "concrete_motifs": ["mahogany conference table", "brass fountain pen", "case dossier folder"],
+    "forbidden_motifs": ["flowers", "smiling corporate group", "bright beach"]
+  },
   "caption": "... + 5 Arabic hashtags",
   "pinned_comment": "...",
   "hashtags": ["#أثر", "#علم_النفس", "#تطوير_الذات", "#ملخص_كتاب", "#كتب"],
@@ -519,6 +535,19 @@ OUTPUT STRICT JSON:
     );
   }
 
+  const rawWorld = rawScript.episode_visual_world && typeof rawScript.episode_visual_world === "object"
+    ? rawScript.episode_visual_world
+    : {};
+  const episode_visual_world = {
+    setting: String(rawWorld.setting || "dark investigative dossier room").trim(),
+    concrete_motifs: Array.isArray(rawWorld.concrete_motifs) && rawWorld.concrete_motifs.length > 0
+      ? rawWorld.concrete_motifs.map((m) => String(m || "").trim()).filter(Boolean).slice(0, 5)
+      : ["dark wooden desk", "manila case file", "dramatic studio spotlight"],
+    forbidden_motifs: Array.isArray(rawWorld.forbidden_motifs)
+      ? rawWorld.forbidden_motifs.map((m) => String(m || "").trim()).filter(Boolean).slice(0, 8)
+      : [],
+  };
+
   // Normalize scenes cleanly (force final 9:16 scene to non-repeating peak_quote, zero blank outro cards)
   const usedQueries = new Set();
   const scenes = rawScript.scenes.map((sc, idx, arr) => {
@@ -536,12 +565,26 @@ OUTPUT STRICT JSON:
       sc.narration || sc.displayText,
       sc.narration_tashkeel || sc.spokenText,
     );
-    let qEn = String(sc.visual_search_query_en || "").replace(/[^a-zA-Z0-9\s-]/g, " ").replace(/\s+/g, " ").trim();
-    const isCheerfulOrSurreal = /\b(smile|smiling|laugh|laughing|happy|cheerful|party|celebration|beach|vacation|cartoon|anime|alien|spaceship|fantasy|surreal|unicorn|rainbow|joyful|grinning)\b/i.test(qEn);
-    if (!qEn || isCheerfulOrSurreal || usedQueries.has(qEn.toLowerCase())) {
-      qEn = idx === 0 ? "close up portrait dramatic lighting serious face" : `dramatic dark dossier study desk ${idx + 1}`;
+    const visual_mode = classifySceneVisualMode({
+      ...sc,
+      template,
+      archetype: !isYt && isLast ? "peak_quote" : sc.archetype,
+    });
+    const entity_name = String(sc.entity_name || "").trim();
+    let qEn = "";
+    if (visual_mode !== "graphic_only") {
+      qEn = sanitizeConcreteImageQuery(
+        sc.image_query || sc.visual_search_query_en || entity_name,
+        episode_visual_world,
+      );
+      if (!qEn || usedQueries.has(qEn.toLowerCase())) {
+        qEn = sanitizeConcreteImageQuery(
+          `${episode_visual_world.concrete_motifs[idx % episode_visual_world.concrete_motifs.length] || "dark dossier"} ${episode_visual_world.setting}`,
+          episode_visual_world,
+        );
+      }
+      usedQueries.add(qEn.toLowerCase());
     }
-    usedQueries.add(qEn.toLowerCase());
     const outSc = {
       ...sc,
       id: sid,
@@ -553,7 +596,10 @@ OUTPUT STRICT JSON:
       narration_tashkeel: parity.narration_tashkeel,
       displayText: parity.displayText,
       spokenText: parity.spokenText,
+      visual_mode,
+      image_query: qEn,
       visual_search_query_en: qEn,
+      ...(entity_name ? { entity_name } : {}),
       ...(template === "peak_quote" && !sc.quoteText ? { quoteText: parity.displayText } : {}),
       ...(sc.hookHeadline ? { hookHeadline: condenseCardLabel(sc.hookHeadline, parity.displayText, 5) } : {}),
       ...(sc.secondaryText ? { secondaryText: condenseCardLabel(sc.secondaryText, parity.displayText, 5) } : {}),
@@ -632,8 +678,11 @@ Output STRICT JSON:
   }
   for (const upg of juryDecision.scene_query_upgrades || []) {
     const targetSc = scenes.find((s) => s.id === upg.id);
-    if (targetSc && upg.visual_search_query_en) {
-      targetSc.visual_search_query_en = String(upg.visual_search_query_en).trim();
+    const upgradedQ = String(upg.image_query || upg.visual_search_query_en || "").trim();
+    if (targetSc && upgradedQ && targetSc.visual_mode !== "graphic_only") {
+      const cleanQ = sanitizeConcreteImageQuery(upgradedQ, episode_visual_world);
+      targetSc.image_query = cleanQ;
+      targetSc.visual_search_query_en = cleanQ;
     }
   }
 
@@ -701,6 +750,7 @@ Output STRICT JSON:
     author_ar: cleanLabel(rawScript.author_ar || plan.author_ar || ""),
     author_en: String(rawScript.author_en || plan.author_en || "").trim(),
     cover_search_query_en: String(rawScript.cover_search_query_en || "").trim(),
+    episode_visual_world,
     episode_dna: rawScript.episode_dna || {
       hook_pattern: "تجنب الخسارة + فجوة فضول",
       psychological_angle: plan.prompt,

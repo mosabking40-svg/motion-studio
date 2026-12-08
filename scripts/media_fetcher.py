@@ -32,6 +32,15 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 from factory_paths import derive_book_slug, get_episode_workspace, write_episode_workspace
 
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+from track_b.visual_media_matcher import (  # noqa: E402
+    classify_scene_visual_mode,
+    resolve_episode_visual_media,
+    sanitize_concrete_image_query,
+)
+
 try:
     from PIL import Image, ImageEnhance, ImageFilter, ImageOps  # type: ignore
     HAS_PIL = True
@@ -1252,9 +1261,9 @@ def fetch_contextual_image(
 
 
 def derive_query_from_scene(scene: Dict[str, Any]) -> str:
-    explicit = str(scene.get("visual_search_query_en") or "").strip()
+    explicit = str(scene.get("image_query") or scene.get("visual_search_query_en") or "").strip()
     if explicit:
-        return explicit
+        return sanitize_concrete_image_query(explicit)
 
     for asset in scene.get("assets") or []:
         if not isinstance(asset, dict):
@@ -1550,7 +1559,50 @@ def fetch_media_for_script(
     if "book_cover" in script:
         script["book_cover"] = resolved_book_rel
 
-    # 2. Contextual Scene Images & Comparison Cutouts
+    # 2. Batched Visual Relevance Resolution (Wikimedia 4s + Unsplash 8-candidate mood/blocklist + <=12 Gemini Vision + >=50% Photo Floor)
+    episode_visual_world = (
+        script.get("episode_visual_world")
+        if isinstance(script.get("episode_visual_world"), dict)
+        else {}
+    )
+    batch_decisions_by_idx: Dict[int, Dict[str, Any]] = {}
+    all_scenes = script.get("scenes") or []
+    if all_scenes and (unsplash_access_key or any(classify_scene_visual_mode(s) == "archival_person" for s in all_scenes if isinstance(s, dict))):
+        batch_input_scenes: List[Dict[str, Any]] = []
+        idx_map: List[int] = []
+        for idx, sc in enumerate(all_scenes):
+            if not isinstance(sc, dict):
+                continue
+            arch = str(sc.get("archetype") or sc.get("type") or "").lower()
+            tpl = str(sc.get("template") or "").lower()
+            is_book_scene = arch in ("book-card", "bookcardscene") or tpl == "book_reveal"
+            has_override = bool(str(sc.get("customMediaDataUrl") or sc.get("selectedMediaUrl") or "").strip())
+            if is_book_scene or has_override:
+                continue
+            v_mode = classify_scene_visual_mode(sc)
+            sc_copy = dict(sc)
+            sc_copy["visual_mode"] = v_mode
+            if v_mode != "graphic_only" and not (sc_copy.get("image_query") or sc_copy.get("visual_search_query_en")):
+                derived_q = derive_query_from_scene(sc)
+                if derived_q:
+                    sc_copy["image_query"] = derived_q
+            idx_map.append(idx)
+            batch_input_scenes.append(sc_copy)
+
+        if batch_input_scenes:
+            batch_res = resolve_episode_visual_media(
+                scenes=batch_input_scenes,
+                episode_visual_world=episode_visual_world,
+                unsplash_key=unsplash_access_key,
+                gemini_key=gemini_api_key,
+                orientation=("landscape" if platform == "youtube" else "portrait"),
+                is_short=(platform != "youtube"),
+            )
+            for local_i, orig_i in enumerate(idx_map):
+                if local_i < len(batch_res["decisions"]):
+                    batch_decisions_by_idx[orig_i] = batch_res["decisions"][local_i]
+
+    # 2b. Contextual Scene Images & Comparison Cutouts
     first_scene_hero_rel: Optional[str] = None
     for idx, sc in enumerate(script.get("scenes") or []):
         if not isinstance(sc, dict):
@@ -1686,6 +1738,52 @@ def fetch_media_for_script(
         query = derive_query_from_scene(sc)
         is_hook_scene = idx == 0 or tpl == "hook"
         must_have_real_photo = is_hook_scene
+        batch_dec = batch_decisions_by_idx.get(idx)
+        if isinstance(batch_dec, dict):
+            eff_mode = batch_dec.get("effective_visual_mode") or "photo"
+            sc["visual_mode"] = eff_mode
+            if eff_mode == "graphic_only" and not is_hook_scene:
+                sc["assets"] = []
+                sc["mediaRelevanceSkipped"] = False
+                sc.pop("focalPoint", None)
+                _sync_scene_image_fields(sc, None)
+                report["scenes"].setdefault(scene_id, {})["visual_mode"] = "graphic_only"
+                continue
+
+            batched_url = str(batch_dec.get("media_url") or "").strip()
+            if batched_url:
+                adopted_batched = _adopt_existing_or_remote_image(
+                    batched_url,
+                    asset_dir,
+                    ws_media_dir,
+                    slug,
+                    f"{scene_id.lower()}-media",
+                    used_urls,
+                    used_hashes,
+                    max_axis=1280,
+                )
+                if adopted_batched:
+                    sc["mediaRelevanceSkipped"] = False
+                    if isinstance(batch_dec.get("focal_point"), dict):
+                        sc["focalPoint"] = batch_dec["focal_point"]
+                    _sync_scene_image_fields(sc, adopted_batched, is_real_photo=True)
+                    if first_scene_hero_rel is None:
+                        first_scene_hero_rel = adopted_batched
+                    report["scenes"].setdefault(scene_id, {}).update(
+                        {
+                            "mediaPath": adopted_batched,
+                            "source": (batch_dec.get("candidate") or {}).get("source", "batched_matcher"),
+                            "relevanceScore": batch_dec.get("relevance_score"),
+                            "focalPoint": batch_dec.get("focal_point"),
+                            "floorPromoted": bool(batch_dec.get("floor_promoted")),
+                        }
+                    )
+                    print(
+                        f"[media-fetcher] {scene_id} (batched:{eff_mode} score={batch_dec.get('relevance_score')}) -> {adopted_batched}",
+                        flush=True,
+                    )
+                    continue
+
         if query or must_have_real_photo:
             res = fetch_contextual_image(
                 query,
