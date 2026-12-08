@@ -591,35 +591,87 @@ function wrapPcm16BufferToWav(pcmBuf, sampleRate = 24000) {
 }
 
 async function synthesizeGeminiTtsNode(text, rawAudioOut, apiKey, voiceName = DEFAULT_GEMINI_TTS_VOICE) {
-  const res = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key=${encodeURIComponent(apiKey)}`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        contents: [{ parts: [{ text: `${GEMINI_DOC_PERFORMANCE_PROMPT}:\n\n${stripSsmlTags(text)}` }] }],
-        generationConfig: {
-          responseModalities: ["AUDIO"],
-          speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName } } },
-        },
-      }),
-    },
-  );
-  if (!res.ok) throw new Error(`Gemini TTS HTTP ${res.status}`);
-  const data = await res.json();
-  const parts = data?.candidates?.[0]?.content?.parts || [];
-  const inline = parts.find((p) => p?.inlineData?.data)?.inlineData;
-  if (!inline) throw new Error("Gemini TTS returned no inlineData");
-  const raw = Buffer.from(inline.data, "base64");
-  const mime = String(inline.mimeType || "audio/L16;rate=24000").toLowerCase();
-  if (raw.subarray(0, 4).toString("ascii") === "RIFF" || mime.includes("wav") || mime.includes("mp3") || mime.includes("mpeg") || mime.includes("ogg")) {
-    fs.writeFileSync(rawAudioOut, raw);
-  } else {
-    const rateM = /rate=(\d+)/.exec(mime);
-    const sr = rateM ? Number(rateM[1]) : 24000;
-    fs.writeFileSync(rawAudioOut, wrapPcm16BufferToWav(raw, sr));
+  const models = ["gemini-2.5-flash-preview-tts", "gemini-2.5-pro-preview-tts"];
+  const retryDelaysMs = [2000, 5000, 10000];
+  const maxAttempts = 4;
+  const retryableStatuses = new Set([429, 500, 502, 503, 504]);
+  let lastErr = null;
+
+  for (const modelName of models) {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const body = JSON.stringify({
+      contents: [{ parts: [{ text: `${GEMINI_DOC_PERFORMANCE_PROMPT}:\n\n${stripSsmlTags(text)}` }] }],
+      generationConfig: {
+        responseModalities: ["AUDIO"],
+        speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName } } },
+      },
+    });
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 60000);
+      try {
+        const res = await fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body,
+          signal: controller.signal,
+        });
+        clearTimeout(timeoutId);
+
+        if (!res.ok) {
+          const errTxt = (await res.text().catch(() => "")).slice(0, 300);
+          const err = new Error(`Gemini TTS (${modelName}) HTTP ${res.status}${errTxt ? `: ${errTxt}` : ""}`);
+          if (retryableStatuses.has(res.status) && attempt < maxAttempts) {
+            const waitMs = retryDelaysMs[Math.min(attempt - 1, retryDelaysMs.length - 1)];
+            console.log(
+              `[TTS] Retry ${attempt}/${maxAttempts} provider=gemini-tts voice=${voiceName} model=${modelName} status=${res.status} wait=${waitMs / 1000}s`,
+            );
+            lastErr = err;
+            await new Promise((r) => setTimeout(r, waitMs));
+            continue;
+          }
+          throw err;
+        }
+
+        const data = await res.json();
+        const parts = data?.candidates?.[0]?.content?.parts || [];
+        const inline = parts.find((p) => p?.inlineData?.data)?.inlineData;
+        if (!inline) throw new Error(`Gemini TTS (${modelName}) returned no inlineData`);
+        const raw = Buffer.from(inline.data, "base64");
+        if (raw.length < 512) {
+          throw new Error(`Gemini TTS (${modelName}) returned tiny audio (${raw.length}B)`);
+        }
+        const mime = String(inline.mimeType || "audio/L16;rate=24000").toLowerCase();
+        if (raw.subarray(0, 4).toString("ascii") === "RIFF" || mime.includes("wav") || mime.includes("mp3") || mime.includes("mpeg") || mime.includes("ogg")) {
+          fs.writeFileSync(rawAudioOut, raw);
+        } else {
+          const rateM = /rate=(\d+)/.exec(mime);
+          const sr = rateM ? Number(rateM[1]) : 24000;
+          fs.writeFileSync(rawAudioOut, wrapPcm16BufferToWav(raw, sr));
+        }
+        return `gemini-tts:${modelName}:${voiceName}`;
+      } catch (err) {
+        clearTimeout(timeoutId);
+        lastErr = err;
+        const isRetryableHttp = /^Gemini TTS .* HTTP (429|500|502|503|504)\b/.test(err?.message || "");
+        const isNetworkOrTimeout =
+          err?.name === "AbortError" ||
+          err?.name === "TypeError" ||
+          /fetch|network|timeout|ECONNRESET|ETIMEDOUT|ENOTFOUND|UND_ERR/i.test(err?.message || "");
+        if ((isRetryableHttp || isNetworkOrTimeout) && attempt < maxAttempts) {
+          const waitMs = retryDelaysMs[Math.min(attempt - 1, retryDelaysMs.length - 1)];
+          console.log(
+            `[TTS] Retry ${attempt}/${maxAttempts} provider=gemini-tts voice=${voiceName} model=${modelName} err=${err?.name || "Error"} wait=${waitMs / 1000}s`,
+          );
+          await new Promise((r) => setTimeout(r, waitMs));
+          continue;
+        }
+        break;
+      }
+    }
   }
-  return `gemini-tts:gemini-2.5-flash-preview-tts:${voiceName}`;
+  throw lastErr || new Error("Gemini Native Audio TTS synthesis failed");
 }
 
 async function synthesizeEdgeSceneNode(
@@ -1520,13 +1572,17 @@ async function main() {
         };
 
         fs.writeFileSync(timingsPath, JSON.stringify(timings, null, 2), "utf8");
+        const ttsParts = String(resolvedVoiceLabel || "").split(":");
+        const ttsProvider = ttsParts[0] || tierName;
+        const ttsVoice = ttsParts.length >= 2 ? ttsParts[ttsParts.length - 1] : tierName;
+        console.log(`[TTS] Active provider=${ttsProvider} voice=${ttsVoice} label=${resolvedVoiceLabel}`);
         console.log(
           `[generate-voice] Saved ${finalVoicePath} (${audioDurationMs}ms, ${resolvedVoiceLabel}) & ${timingsPath} (${totalFrames} frames @ ${FPS}fps)`,
         );
         return;
       } catch (err) {
         lastTierErr = err;
-        console.warn(`[generate-voice] Tier '${tierName}' failed (${err.message}); falling back...`);
+        console.warn(`[TTS] Tier '${tierName}' failed (${err.message}); falling back...`);
       }
     }
     throw lastTierErr || new Error("All TTS tiers failed");

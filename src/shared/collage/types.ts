@@ -232,6 +232,10 @@ export interface VideoSceneSpec {
   entity_name?: string;
   visual_search_query_en?: string;
   mediaPath?: string | null;
+  imageUrl?: string | null;
+  mediaUrl?: string | null;
+  backgroundImage?: string | null;
+  photoUrl?: string | null;
   bookCoverPath?: string | null;
   focalPoint?: { x: number; y: number };
   focal_point?: { x: number; y: number };

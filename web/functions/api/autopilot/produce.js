@@ -257,17 +257,8 @@ function planNextEpisode({ playbook, episodes, coveredTitles, studioSettings }) 
     }
   }
 
-  let shortsSinceLoop = 0;
-  for (const ep of recent) {
-    if (ep.platform === "youtube") continue;
-    const pm = String(ep.production_mode || ep.script_json?.production_mode || "");
-    if (pm === "loop_shock_15s") break;
-    shortsSinceLoop += 1;
-  }
-
-  const useLoop = shortsSinceLoop >= 3;
-  const production_mode = useLoop ? "loop_shock_15s" : "standard_30s";
-  const target_duration_sec = useLoop ? 15 : 28;
+  const production_mode = "standard_30s";
+  const target_duration_sec = 30;
 
   const historyText = [
     ...(Array.isArray(coveredTitles) ? coveredTitles : []),
@@ -410,8 +401,16 @@ export async function onRequest(context) {
   const plan = body.customPrompt
     ? {
         platform: body.platform === "youtube" ? "youtube" : "tiktok",
-        production_mode: body.production_mode || (body.platform === "youtube" ? "youtube_long" : "standard_30s"),
-        target_duration_sec: Number(body.target_duration_sec || (body.platform === "youtube" ? 240 : 28)),
+        production_mode:
+          body.platform === "youtube"
+            ? "youtube_long"
+            : body.production_mode && body.production_mode !== "loop_shock_15s"
+              ? body.production_mode
+              : "standard_30s",
+        target_duration_sec:
+          body.platform === "youtube"
+            ? Number(body.target_duration_sec || 240)
+            : Math.max(28, Math.min(35, Number(body.target_duration_sec || 30))),
         seamless_loop: body.platform === "youtube" ? false : body.seamless_loop !== false,
         tone_intensity: body.tone_intensity || (body.platform === "youtube" ? "balanced" : "sharp"),
         theme: VALID_THEMES.has(String(body.theme || "")) ? body.theme : "power",
@@ -445,13 +444,10 @@ export async function onRequest(context) {
   }, 0);
   const nextFileNumber = maxFileNum + 1;
   const isYt = plan.platform === "youtube";
-  const isLoop = plan.production_mode === "loop_shock_15s";
-  const sceneCount = isYt ? 16 : isLoop ? 5 : 8;
+  const sceneCount = isYt ? 16 : 8;
   const wordBudget = isYt
     ? "~580 Arabic words across 16 scenes in 5 chapters"
-    : isLoop
-      ? "strictly 36-46 Arabic words across 4-5 rapid scenes (~2.4-3.5s each, 150 WPM)"
-      : "strictly 68-85 Arabic words across 7-9 rapid scenes (~3.0-3.8s each, 28-35s total, finishing cleanly on a complete closing maxim)";
+    : "strictly 75-95 Arabic words across 7-9 rapid scenes (~3.1-4.0s each, 28-35s total, including one concrete real-world example and finishing cleanly on a complete closing sentence)";
 
   const directorPrompt = `You are the Lead Director & Behavioral Psychologist for "أَثَر" (${channelHandle}).
 Produce a complete viral documentary script JSON for:
@@ -522,6 +518,38 @@ OUTPUT STRICT JSON:
     rawScript = await callGeminiJson(geminiKey, directorPrompt, 0.65);
     if (!rawScript || !Array.isArray(rawScript.scenes) || rawScript.scenes.length === 0) {
       throw new Error("Missing scenes in autopilot script");
+    }
+    if (!isYt) {
+      const countArabicWordsInScenes = (arr) =>
+        arr.reduce(
+          (sum, sc) =>
+            sum +
+            String(sc?.narration || sc?.displayText || sc?.spokenText || "")
+              .trim()
+              .split(/\s+/)
+              .filter(Boolean).length,
+          0,
+        );
+      const firstWordCount = countArabicWordsInScenes(rawScript.scenes);
+      if (rawScript.scenes.length < 7 || rawScript.scenes.length > 9 || firstWordCount < 75) {
+        const expandPrompt = `${directorPrompt}
+
+CRITICAL LENGTH CORRECTION:
+Your draft had ${rawScript.scenes.length} scenes and ${firstWordCount} words, which fails the 28-35s benchmark.
+Rewrite the full JSON with strictly 7 to 9 scenes and 75 to 95 total Arabic words across scenes, keeping one concrete real-world example and ending cleanly on a complete sentence.`;
+        const expanded = await callGeminiJson(geminiKey, expandPrompt, 0.55).catch(() => null);
+        if (
+          expanded &&
+          Array.isArray(expanded.scenes) &&
+          expanded.scenes.length >= 7 &&
+          countArabicWordsInScenes(expanded.scenes) >= Math.max(70, firstWordCount)
+        ) {
+          rawScript = expanded;
+        }
+      }
+      if (rawScript.scenes.length > 9) {
+        rawScript.scenes = rawScript.scenes.slice(0, 9);
+      }
     }
   } catch (err) {
     return new Response(
@@ -729,7 +757,6 @@ Output STRICT JSON:
     subtitle: cleanLabel(rawScript.subtitle) || scenes[0]?.displayText || finalTitle,
     voice: "ar-SA-HamedNeural",
     voice_locked: true,
-    use_retention_engine: true,
     voice_config: {
       voice_engine: studioSettings?.analytics_config?.voice_engine || "auto",
       voice_locked: true,

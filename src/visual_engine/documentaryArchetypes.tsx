@@ -59,10 +59,16 @@ const resolveAccent = (
   return getChannelVisualTokens(channelDna, template.accentRole).accent;
 };
 
-const extractNumber = (raw: string): { num: number; suffix: string; prefix: string } => {
-  const match = raw.match(/^([^0-9.-]*)(-?\d+(?:\.\d+)?)(.*)$/);
+const extractNumber = (
+  raw: string,
+): { num: number; suffix: string; prefix: string } | null => {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return null;
+  }
+  const match = trimmed.match(/^([^0-9.-]*)(-?\d+(?:\.\d+)?)(.*)$/);
   if (!match) {
-    return { prefix: "", num: 74, suffix: "%" };
+    return null;
   }
   return {
     prefix: match[1] ?? "",
@@ -1313,15 +1319,15 @@ export const KeyStatMonolith: DocumentaryArchetypeComponent = (props) => {
     config: SPRING_MOOD_CONFIGS[template.defaultSpring],
   });
   const parsed = extractNumber(resolved.statValue);
-  const currentVal = Math.round(parsed.num * countSpring);
-  const formatted = formatRtlStatText(
-    `${parsed.prefix}${currentVal}${parsed.suffix}`,
-    direction,
-  );
-  const formattedHasArabic = direction === "rtl" && containsArabicScript(formatted);
-  const formattedSegments = formattedHasArabic
-    ? tokenizeBidiStatSegments(formatted)
-    : null;
+  const formatted = parsed
+    ? formatRtlStatText(
+        `${parsed.prefix}${Math.round(parsed.num * countSpring)}${parsed.suffix}`,
+        direction,
+      )
+    : "";
+  const formattedHasArabic = Boolean(formatted && direction === "rtl" && containsArabicScript(formatted));
+  const formattedSegments =
+    formatted && formattedHasArabic ? tokenizeBidiStatSegments(formatted) : null;
 
   return (
     <DossierSceneShell props={props} ctx={ctx} cueVariant="arrow">
@@ -1341,41 +1347,47 @@ export const KeyStatMonolith: DocumentaryArchetypeComponent = (props) => {
             gap: isVertical ? 22 : 46,
           }}
         >
-          <ClosureBracketFrame color={accent} padding={24}>
-            <div
-              dir={formattedHasArabic ? "rtl" : "ltr"}
-              style={{
-                fontFamily: formattedHasArabic ? ctx.fonts.bodySans : ctx.fonts.dataMono,
-                fontSize: formattedHasArabic
-                  ? Math.round(layout.typography.statPx * 0.62)
-                  : layout.typography.statPx,
-                fontWeight: 700,
-                lineHeight: formattedHasArabic ? 1.15 : 1,
-                color: accent,
-                whiteSpace: "nowrap",
-                unicodeBidi: "isolate",
-              }}
-            >
-              {formattedSegments
-                ? formattedSegments.map((seg, sIdx) =>
-                    seg.isNumericLtr ? (
-                      <span
-                        key={`knum-${sIdx}`}
-                        dir="ltr"
-                        style={{ unicodeBidi: "isolate", display: "inline-block" }}
-                      >
-                        {seg.text}
-                      </span>
-                    ) : (
-                      <React.Fragment key={`ktxt-${sIdx}`}>{seg.text}</React.Fragment>
-                    ),
-                  )
-                : formatted}
-            </div>
-          </ClosureBracketFrame>
+          {parsed && formatted ? (
+            <ClosureBracketFrame color={accent} padding={24}>
+              <div
+                dir={formattedHasArabic ? "rtl" : "ltr"}
+                style={{
+                  fontFamily: formattedHasArabic ? ctx.fonts.bodySans : ctx.fonts.dataMono,
+                  fontSize: formattedHasArabic
+                    ? Math.round(layout.typography.statPx * 0.62)
+                    : layout.typography.statPx,
+                  fontWeight: 700,
+                  lineHeight: formattedHasArabic ? 1.15 : 1,
+                  color: accent,
+                  whiteSpace: "nowrap",
+                  unicodeBidi: "isolate",
+                }}
+              >
+                {formattedSegments
+                  ? formattedSegments.map((seg, sIdx) =>
+                      seg.isNumericLtr ? (
+                        <span
+                          key={`knum-${sIdx}`}
+                          dir="ltr"
+                          style={{ unicodeBidi: "isolate", display: "inline-block" }}
+                        >
+                          {seg.text}
+                        </span>
+                      ) : (
+                        <React.Fragment key={`ktxt-${sIdx}`}>{seg.text}</React.Fragment>
+                      ),
+                    )
+                  : formatted}
+              </div>
+            </ClosureBracketFrame>
+          ) : null}
 
           <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 14 }}>
-            <EyebrowTag label={resolved.statLabel} direction={direction} accentColor={accent} />
+            <EyebrowTag
+              label={parsed ? resolved.statLabel : resolved.eyebrow}
+              direction={direction}
+              accentColor={accent}
+            />
             <MaskedKineticHeadline
               text={resolved.headline}
               direction={direction}

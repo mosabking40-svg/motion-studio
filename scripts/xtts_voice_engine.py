@@ -728,6 +728,9 @@ def synthesize_gemini_scene(
     if not api_key:
         raise RuntimeError("Missing GEMINI_API_KEY")
 
+    retry_delays = (2, 5, 10)
+    max_attempts = 4
+    retryable_codes = {429, 500, 502, 503, 504}
     models = _discover_gemini_tts_models(api_key)
     prompt_text = f"{GEMINI_DOC_PERFORMANCE_PROMPT}:\n\n{text}"
     last_err: Optional[Exception] = None
@@ -751,7 +754,7 @@ def synthesize_gemini_scene(
             },
         }
         payload = json.dumps(body, ensure_ascii=False).encode("utf-8")
-        for attempt in range(1, 3):
+        for attempt in range(1, max_attempts + 1):
             req = urllib.request.Request(
                 url,
                 data=payload,
@@ -792,17 +795,24 @@ def synthesize_gemini_scene(
             except urllib.error.HTTPError as exc:
                 err_txt = exc.read().decode("utf-8", errors="replace")[:350]
                 last_err = RuntimeError(f"Gemini TTS {model_name} HTTP {exc.code}: {err_txt}")
-                if exc.code in (500, 502, 503, 504) and attempt == 1:
-                    time.sleep(1.2)
+                if exc.code in retryable_codes and attempt < max_attempts:
+                    delay_s = retry_delays[min(attempt - 1, len(retry_delays) - 1)]
+                    print(
+                        f"[TTS] Retry {attempt}/{max_attempts} provider=gemini-tts voice={voice_name} model={model_name} status={exc.code} wait={delay_s}s",
+                        flush=True,
+                    )
+                    time.sleep(delay_s)
                     continue
-                if exc.code == 429:
-                    # Quota exhausted — jump immediately to next model or Tier 3
-                    break
                 break
             except Exception as exc:
                 last_err = exc
-                if attempt == 1:
-                    time.sleep(0.9)
+                if attempt < max_attempts:
+                    delay_s = retry_delays[min(attempt - 1, len(retry_delays) - 1)]
+                    print(
+                        f"[TTS] Retry {attempt}/{max_attempts} provider=gemini-tts voice={voice_name} model={model_name} err={type(exc).__name__} wait={delay_s}s",
+                        flush=True,
+                    )
+                    time.sleep(delay_s)
                     continue
                 break
 
@@ -1217,6 +1227,13 @@ def synthesize_tiered_scenes(
                     ]
                 )
 
+            tts_parts = resolved_label.split(":")
+            tts_provider = tts_parts[0] if tts_parts else tier_name
+            tts_voice = tts_parts[-1] if len(tts_parts) >= 2 else tier_name
+            print(
+                f"[TTS] Active provider={tts_provider} voice={tts_voice} label={resolved_label}",
+                flush=True,
+            )
             print(
                 f"[voice-engine] Synthesized {len(scenes)} scenes cleanly via {resolved_label} ({cursor_ms}ms).",
                 flush=True,
@@ -1226,7 +1243,7 @@ def synthesize_tiered_scenes(
         except Exception as exc:
             last_tier_err = exc
             print(
-                f"[voice-engine] Tier '{tier_name}' failed ({exc}); falling back to next tier...",
+                f"[TTS] Tier '{tier_name}' failed ({exc}); falling back to next tier...",
                 flush=True,
             )
 

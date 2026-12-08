@@ -86,7 +86,26 @@ export const AnticipatoryOdometer: React.FC<AnticipatoryOdometerProps> = ({
     config: SPRING_MOOD_CONFIGS[mood],
   });
 
-  const cleanValue = formatRtlStatText(value.trim() || "74%", direction) || "74%";
+  const rawValue = value.trim();
+  if (!rawValue) {
+    return label ? (
+      <div
+        dir={direction}
+        style={{
+          fontFamily: isArabicLabel ? fonts.bodySans : fonts.dataMono,
+          fontSize: isArabicLabel ? 26 : 18,
+          fontWeight: 700,
+          color: DOSSIER_PALETTE.mutedInk,
+          letterSpacing: isArabicLabel ? "0em" : "0.08em",
+          textAlign: "center",
+        }}
+      >
+        {label}
+      </div>
+    ) : null;
+  }
+
+  const cleanValue = formatRtlStatText(rawValue, direction);
   const hasArabicUnit = containsArabicScript(cleanValue);
   const segments = tokenizeBidiStatSegments(cleanValue);
   const cellHeight = Math.round(fontSize * 1.15);
@@ -504,24 +523,26 @@ export const VisualAnchorCompare: React.FC<VisualAnchorCompareProps> = ({
         }}
       >
         <div style={{ textAlign: "center" }}>
-          <RtlBidiStatSpan
-            value={anchorValue}
-            direction={direction}
-            style={{
-              fontFamily: containsArabicScript(anchorValue)
-                ? fonts.bodySans
-                : fonts.dataMono,
-              fontSize: isVertical
-                ? containsArabicScript(anchorValue)
-                  ? 52
-                  : 64
-                : containsArabicScript(anchorValue)
-                  ? 62
-                  : 78,
-              fontWeight: 700,
-              color: DOSSIER_PALETTE.mutedInk,
-            }}
-          />
+          {anchorValue.trim() ? (
+            <RtlBidiStatSpan
+              value={anchorValue}
+              direction={direction}
+              style={{
+                fontFamily: containsArabicScript(anchorValue)
+                  ? fonts.bodySans
+                  : fonts.dataMono,
+                fontSize: isVertical
+                  ? containsArabicScript(anchorValue)
+                    ? 52
+                    : 64
+                  : containsArabicScript(anchorValue)
+                    ? 62
+                    : 78,
+                fontWeight: 700,
+                color: DOSSIER_PALETTE.mutedInk,
+              }}
+            />
+          ) : null}
           <div
             style={{
               fontFamily: containsArabicScript(anchorLabel)
@@ -549,24 +570,26 @@ export const VisualAnchorCompare: React.FC<VisualAnchorCompareProps> = ({
         }}
       >
         <div style={{ textAlign: "center" }}>
-          <RtlBidiStatSpan
-            value={shockValue}
-            direction={direction}
-            style={{
-              fontFamily: containsArabicScript(shockValue)
-                ? fonts.bodySans
-                : fonts.dataMono,
-              fontSize: isVertical
-                ? containsArabicScript(shockValue)
-                  ? 58
-                  : 76
-                : containsArabicScript(shockValue)
-                  ? 72
-                  : 96,
-              fontWeight: 700,
-              color: accentColor,
-            }}
-          />
+          {shockValue.trim() ? (
+            <RtlBidiStatSpan
+              value={shockValue}
+              direction={direction}
+              style={{
+                fontFamily: containsArabicScript(shockValue)
+                  ? fonts.bodySans
+                  : fonts.dataMono,
+                fontSize: isVertical
+                  ? containsArabicScript(shockValue)
+                    ? 58
+                    : 76
+                  : containsArabicScript(shockValue)
+                    ? 72
+                    : 96,
+                fontWeight: 700,
+                color: accentColor,
+              }}
+            />
+          ) : null}
           <div
             style={{
               fontFamily: containsArabicScript(shockLabel)
@@ -631,19 +654,21 @@ export const LossAversionCard: React.FC<LossAversionCardProps> = ({
         }}
       >
         <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 10 }}>
-          <RtlBidiStatSpan
-            value={lossStat}
-            direction={direction}
-            style={{
-              fontFamily: containsArabicScript(lossStat)
-                ? fonts.bodySans
-                : fonts.dataMono,
-              fontSize: containsArabicScript(lossStat) ? 48 : 64,
-              fontWeight: 700,
-              color: dangerColor,
-              lineHeight: 1.08,
-            }}
-          />
+          {lossStat.trim() ? (
+            <RtlBidiStatSpan
+              value={lossStat}
+              direction={direction}
+              style={{
+                fontFamily: containsArabicScript(lossStat)
+                  ? fonts.bodySans
+                  : fonts.dataMono,
+                fontSize: containsArabicScript(lossStat) ? 48 : 64,
+                fontWeight: 700,
+                color: dangerColor,
+                lineHeight: 1.08,
+              }}
+            />
+          ) : null}
           <div
             style={{
               fontFamily: fonts.displaySerif,

@@ -697,37 +697,30 @@ def compute_scene_plan(
 ) -> Tuple[int, int]:
     """
     Returns (target_scenes, target_total_words) enforcing high-tension 150 WPM documentary density:
-    - 36-46 Arabic words across 4-5 rapid scenes (~2.4-3.5s each, ~13-17s total) for Loop-Shock 15s (9:16)
-    - 58-74 Arabic words across 6-8 rapid scenes (~2.5-3.9s each, ~22-29s total) for Standard 30s Shorts (9:16)
+    - 75-95 Arabic words across 7-9 rapid scenes (~3.1-4.0s each, ~28-35s total) for Track-A Shorts (9:16)
     - ~135 words/minute (2.25 wps) for YouTube (16:9) long-form documentaries
-    - Never truncating user-provided long scripts (>= 85 Arabic words)
+    - Never truncating user-provided long scripts (>= 96 Arabic words)
     """
-    dur = max(12, min(1800, int(target_duration_sec)))
-    is_loop_shock = production_mode == "loop_shock_15s" or (platform == "tiktok" and dur <= 18)
+    dur = max(28 if platform != "youtube" else 12, min(1800, int(target_duration_sec)))
 
-    if is_loop_shock:
-        scenes = 5 if dur >= 14 else 4
-        target_words = 42 if dur >= 15 else 38
-    elif platform != "youtube" and 20 <= dur <= 35:
-        scenes = 7 if dur <= 28 else (8 if dur <= 32 else 9)
-        target_words = 70 if dur <= 28 else (78 if dur <= 32 else 85)
+    if platform != "youtube":
+        clamped_dur = max(28, min(35, dur))
+        scenes = 7 if clamped_dur <= 28 else (8 if clamped_dur <= 32 else 9)
+        target_words = max(75, min(95, 76 if clamped_dur <= 28 else (84 if clamped_dur <= 32 else 92)))
     else:
-        words_per_sec = (135.0 / 60.0) if platform == "youtube" else (150.0 / 60.0)
+        words_per_sec = 135.0 / 60.0
         target_words = max(36, int(round(dur * words_per_sec)))
-        if platform == "youtube":
-            if dur >= 150:
-                scenes = max(16, min(30, int(round(dur / 15))))
-            else:
-                scenes = max(6, min(15, int(round(dur / 12))))
+        if dur >= 150:
+            scenes = max(16, min(30, int(round(dur / 15))))
         else:
-            scenes = max(6, min(14, int(round(dur / 3.6))))
+            scenes = max(6, min(15, int(round(dur / 12))))
 
     # Never silently truncate user-provided long scripts
     prompt_ar_words = len([w for w in (user_prompt or "").split() if ARABIC_CHAR_RE.search(w)])
-    if prompt_ar_words >= 85:
+    if prompt_ar_words >= 96:
         target_words = max(target_words, int(round(prompt_ar_words * 0.98)))
         needed_scenes = (target_words + 21) // 22
-        scenes = max(scenes, min(42, max(6, needed_scenes)))
+        scenes = max(scenes, min(42, max(7, needed_scenes)))
 
     return scenes, target_words
 
@@ -1002,15 +995,11 @@ def build_prompt(
 ) -> str:
     resolved_mode = (
         production_mode
-        if production_mode in ("standard_30s", "loop_shock_15s", "youtube_long")
+        if production_mode in ("standard_30s", "youtube_long")
         else ("youtube_long" if platform == "youtube" else "standard_30s")
     )
-    is_loop_shock = resolved_mode == "loop_shock_15s" or (platform == "tiktok" and target_duration_sec <= 18)
     # Seamless infinite loop is the mandatory default for ALL 9:16 vertical videos
     is_seamless = (platform != "youtube") if seamless_loop is None else (bool(seamless_loop) and platform != "youtube")
-    if platform != "youtube" and seamless_loop is False:
-        # Preserve explicit override only if really requested; vertical still uses fast peak_quote ending instead of black outro
-        is_seamless = True if is_loop_shock else False
     resolved_tone = (
         tone_intensity
         if tone_intensity in ("sharp", "balanced")
@@ -1021,7 +1010,7 @@ def build_prompt(
         platform,
         target_duration_sec,
         user_prompt=user_prompt,
-        production_mode="loop_shock_15s" if is_loop_shock else resolved_mode,
+        production_mode=resolved_mode,
     )
     words_per_scene = max(7, int(round(total_words / scene_count)))
     is_youtube = platform == "youtube"
@@ -1050,15 +1039,11 @@ def build_prompt(
         '`"habits"` (discipline/productivity/atomic habits/emerald+charcoal).'
     )
 
-    if is_loop_shock:
-        duration_guide = (
-            f"- LOOP-SHOCK 15s HIGH-TENSION PACING (~150 WPM): Strictly {total_words} Arabic words TOTAL (36-46 words) across {scene_count} rapid scenes (~{words_per_scene} words/scene, ~2.4-3.5s/scene, ~13-17s total). Never hold Scene01 static or stall for 5-6s! Include ONE crisp `pause_dossier` scene (Scene03), and end Final Scene with `template: \"peak_quote\"` (~2.2-3.0s)."
-        )
-    elif is_youtube:
+    if is_youtube:
         duration_guide = f"- Target narration budget: ~{total_words} Arabic words (~135 words/minute across {scene_count} scenes, ~{words_per_scene} words/scene)."
     else:
         duration_guide = (
-            f"- STANDARD 28-35s BENCHMARK PACING (~150 WPM): Strictly {total_words} Arabic words TOTAL across {scene_count} (7-9) rapid scenes (~3.0-3.8s/scene, ~28-35s total — NEVER slow 38-44s drift or 5-6s holds!). Include ONE crisp 1-line real-world practical example sentence, ZERO generic filler bullets, and finish Final Scene with a complete punchy closing maxim (`template: \"peak_quote\"`, ~2.5-3.4s) that NEVER truncates mid-sentence."
+            f"- STANDARD 28-35s BENCHMARK PACING (~150 WPM): Strictly {total_words} Arabic words TOTAL (75-95 words) across {scene_count} (7-9) rapid scenes (~3.1-4.0s/scene, ~28-35s total — NEVER shrink below 7 scenes or slow 40s drag!). Include ONE crisp 1-line real-world practical example sentence, ZERO generic filler bullets, and finish Final Scene with a complete punchy closing sentence (`template: \"peak_quote\"`, ~2.5-3.4s) that NEVER truncates mid-sentence."
         )
 
     dangling_guard_note = (
@@ -1635,8 +1620,7 @@ def postprocess_director_output(
     theme_mode = "manual" if preferred_theme in VALID_THEMES else "resolved"
 
     raw_mode = str(production_mode or raw.get("production_mode") or "").strip()
-    if raw_mode not in ("standard_30s", "loop_shock_15s", "youtube_long"):
-        raw_mode = "youtube_long" if platform == "youtube" else ("loop_shock_15s" if target_duration_sec <= 18 else "standard_30s")
+    raw_mode = "youtube_long" if platform == "youtube" else "standard_30s"
     is_seamless = (
         False
         if platform == "youtube"
@@ -2197,8 +2181,8 @@ def postprocess_director_output(
                 nxt_sc["highlightWords"] = pick_highlight_words(nxt_sc["displayText"], nxt_sc.get("highlightWords"))
     # Split any oversized vertical intermediate scene (> 12 words) to prevent sluggish 5-6s holds
     prompt_ar_words_cnt = len([w for w in (user_prompt or "").split() if ARABIC_CHAR_RE.search(w)])
-    if platform != "youtube" and prompt_ar_words_cnt < 85:
-        max_vertical_scenes = 5 if raw_mode == "loop_shock_15s" else 9
+    if platform != "youtube" and prompt_ar_words_cnt < 96:
+        max_vertical_scenes = 9
         split_scenes: List[Dict[str, Any]] = []
         for idx_p, sc in enumerate(prelim_scenes):
             d_words = [t for t in sc["displayText"].split() if _is_word_token(t)]
@@ -2327,7 +2311,6 @@ def postprocess_director_output(
         "subtitle": subtitle or clean_label(scenes[0]["displayText"]),
         "voice": DEFAULT_EDGE_VOICE,
         "voice_locked": True,
-        "use_retention_engine": True,
         "voice_config": {
             "voice_engine": "auto",
             "voice_locked": True,
@@ -2532,18 +2515,8 @@ def plan_next_autopilot_episode(
             "channel_handle": handle,
         }
 
-    shorts_since_loop = 0
-    for ep in recent:
-        if ep.get("platform") == "youtube":
-            continue
-        ep_mode = str(ep.get("production_mode") or (ep.get("script_json") or {}).get("production_mode") or "")
-        if ep_mode == "loop_shock_15s":
-            break
-        shorts_since_loop += 1
-
-    use_loop = shorts_since_loop >= 3
-    chosen_mode = "loop_shock_15s" if use_loop else "standard_30s"
-    target_duration_sec = 15 if use_loop else 28
+    chosen_mode = "standard_30s"
+    target_duration_sec = 30
 
     used_blobs: List[str] = []
     for item in content_memory:
@@ -3279,7 +3252,9 @@ def main() -> None:
     duration = args.duration
     slug = args.slug.strip()
     preferred_theme = ""
-    production_mode = "youtube_long" if platform == "youtube" else ("loop_shock_15s" if duration <= 18 else "standard_30s")
+    production_mode = "youtube_long" if platform == "youtube" else "standard_30s"
+    if platform != "youtube" and duration < 28:
+        duration = 30
     seamless_loop = platform != "youtube"
     tone_intensity = "sharp" if platform == "tiktok" else "balanced"
     file_number: Optional[int] = None
@@ -3306,12 +3281,11 @@ def main() -> None:
                 preferred_theme = cand_theme
 
         raw_pm = str(ep.get("production_mode") or sj.get("production_mode") or "").strip()
-        if raw_pm in ("standard_30s", "loop_shock_15s", "youtube_long"):
-            production_mode = raw_pm
+        if platform == "youtube":
+            production_mode = "youtube_long"
         else:
-            production_mode = "youtube_long" if platform == "youtube" else ("loop_shock_15s" if duration <= 18 else "standard_30s")
-        if production_mode == "loop_shock_15s" and platform == "tiktok":
-            duration = min(duration, 15) if duration > 18 else max(12, duration)
+            production_mode = "standard_30s"
+            duration = max(28, min(35, int(duration or 30)))
         explicit_loop = ep.get("seamless_loop") if ep.get("seamless_loop") is not None else sj.get("seamless_loop")
         seamless_loop = (platform != "youtube") if explicit_loop is None else (bool(explicit_loop) and platform != "youtube")
         raw_tone = str(ep.get("tone_intensity") or sj.get("tone_intensity") or "").strip().lower()
@@ -3397,6 +3371,29 @@ def main() -> None:
         flush=True,
     )
     raw = call_gemini_flash(director_prompt, api_key)
+    if platform != "youtube":
+        def _count_short_words(payload: Dict[str, Any]) -> Tuple[int, int]:
+            sc_list = payload.get("scenes") if isinstance(payload.get("scenes"), list) else []
+            wc_sum = sum(
+                len([t for t in str(s.get("narration") or s.get("displayText") or s.get("spokenText") or "").split() if _is_word_token(t)])
+                for s in sc_list
+                if isinstance(s, dict)
+            )
+            return len(sc_list), wc_sum
+
+        sc_cnt, wc_cnt = _count_short_words(raw)
+        if sc_cnt < 7 or sc_cnt > 9 or wc_cnt < 75:
+            expand_prompt = (
+                director_prompt
+                + f"\n\nCRITICAL LENGTH ENFORCEMENT: Your draft contained {sc_cnt} scenes and {wc_cnt} Arabic words, which falls short of the mandatory 28-35s standard. Rewrite the full JSON to strictly 7-9 scenes and 75-95 total Arabic words across scenes, with one concrete real-world example and a complete closing sentence."
+            )
+            try:
+                expanded_raw = call_gemini_flash(expand_prompt, api_key)
+                ex_cnt, ex_wc = _count_short_words(expanded_raw)
+                if ex_cnt >= 7 and ex_wc >= max(70, wc_cnt):
+                    raw = expanded_raw
+            except Exception:
+                pass
     meta = postprocess_director_output(
         raw,
         slug,

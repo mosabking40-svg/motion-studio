@@ -36,7 +36,7 @@ export const computeTrackADurationWithVisualTail = (
 
 export const isTrackARetentionEnabled = (
   props: Pick<UniversalVideoProps, "use_retention_engine" | "script">,
-): boolean => (props.use_retention_engine ?? props.script?.use_retention_engine) !== false;
+): boolean => (props.use_retention_engine ?? props.script?.use_retention_engine) === true;
 
 /**
  * Computes exact composition dimensions (9:16 TikTok/Reels/Shorts @ 60fps vs 16:9 YouTube @ 30fps default)

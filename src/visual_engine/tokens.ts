@@ -537,19 +537,37 @@ export const resolveScenePayload = (
         { date: "02", label: raw.body?.trim() || baseHeadline, detail: raw.quote?.trim() || "", highlighted: true },
       ];
 
+  const compLeftTitle = raw.subheadline?.trim() || baseHeadline;
+  const candidateRightTitle = raw.body?.trim() || raw.quote?.trim() || "";
+  const compRightTitle =
+    candidateRightTitle && candidateRightTitle !== compLeftTitle
+      ? candidateRightTitle
+      : "";
   const fallbackComparison = isRtl
     ? {
-        leftTitle: baseHeadline,
-        leftItems: [raw.subheadline?.trim() || baseHeadline],
-        rightTitle: raw.body?.trim() || baseHeadline,
-        rightItems: [raw.quote?.trim() || derivedClause],
+        leftTitle: compLeftTitle,
+        leftItems:
+          raw.subheadline?.trim() && raw.subheadline.trim() !== compLeftTitle
+            ? [raw.subheadline.trim()]
+            : [],
+        rightTitle: compRightTitle,
+        rightItems:
+          raw.quote?.trim() && raw.quote.trim() !== compLeftTitle
+            ? [raw.quote.trim()]
+            : [],
         badge: "مقابل",
       }
     : {
-        leftTitle: baseHeadline,
-        leftItems: [raw.subheadline?.trim() || baseHeadline],
-        rightTitle: raw.body?.trim() || baseHeadline,
-        rightItems: [raw.quote?.trim() || derivedClause],
+        leftTitle: compLeftTitle,
+        leftItems:
+          raw.subheadline?.trim() && raw.subheadline.trim() !== compLeftTitle
+            ? [raw.subheadline.trim()]
+            : [],
+        rightTitle: compRightTitle,
+        rightItems:
+          raw.quote?.trim() && raw.quote.trim() !== compLeftTitle
+            ? [raw.quote.trim()]
+            : [],
         badge: "VS",
       };
 
@@ -567,7 +585,7 @@ export const resolveScenePayload = (
       raw.eyebrow?.trim() ||
       raw.chapterLabel?.trim() ||
       (isRtl ? "السجل الوثائقي" : "BEHAVIORAL DOSSIER"),
-    statValue: raw.statValue?.trim() || "74%",
+    statValue: raw.statValue?.trim() || "",
     statLabel:
       raw.statLabel?.trim() ||
       raw.subheadline?.trim() ||

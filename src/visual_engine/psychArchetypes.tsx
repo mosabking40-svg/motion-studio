@@ -103,14 +103,17 @@ const usePsychContext = (props: ArchetypeRenderProps): PsychSceneContext => {
   };
 };
 
-const parsePercent = (statValue: string, fallback = 74): number => {
+const parsePercent = (statValue: string): number | null => {
   const m = statValue.match(/(\d+(?:\.\d+)?)/);
   if (!m) {
-    return fallback;
+    return null;
   }
   const n = Math.round(Number(m[1]));
-  return Number.isFinite(n) ? Math.max(5, Math.min(99, n)) : fallback;
+  return Number.isFinite(n) ? Math.max(5, Math.min(99, n)) : null;
 };
+
+const normalizeComparisonText = (val: string): string =>
+  val.replace(/[\u064B-\u065F\u0670]/g, "").replace(/\s+/g, " ").trim();
 
 const isSlotFlipped = (
   slot: TemplateDefinition["layoutSlot"],
@@ -450,14 +453,16 @@ export const OdometerShockStat: PsychArchetypeComponent = (props) => {
       >
         <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 22 }}>
           <PsychEyebrow label={resolved.eyebrow} direction={direction} accent={accent} />
-          <AnticipatoryOdometer
-            value={resolved.statValue}
-            label={resolved.statLabel}
-            direction={direction}
-            accentColor={accent}
-            fontSize={isVertical ? 76 : 92}
-            mood={template.defaultSpring}
-          />
+          {resolved.statValue.trim() ? (
+            <AnticipatoryOdometer
+              value={resolved.statValue}
+              label={resolved.statLabel}
+              direction={direction}
+              accentColor={accent}
+              fontSize={isVertical ? 76 : 92}
+              mood={template.defaultSpring}
+            />
+          ) : null}
           <MaskedKineticHeadline
             text={resolved.headline}
             direction={direction}
@@ -780,6 +785,43 @@ export const MythVsRealitySplitWipe: PsychArchetypeComponent = (props) => {
     config: SPRING_MOOD_CONFIGS[template.defaultSpring],
   });
 
+  const leftNorm = normalizeComparisonText(resolved.comparison.leftTitle || "");
+  const rightNorm = normalizeComparisonText(resolved.comparison.rightTitle || "");
+  const hasDistinctComparison =
+    Boolean(leftNorm && rightNorm && leftNorm !== rightNorm);
+
+  if (!hasDistinctComparison) {
+    const cleanBody =
+      normalizeComparisonText(resolved.body) !== normalizeComparisonText(resolved.headline)
+        ? resolved.body
+        : resolved.subheadline;
+    return (
+      <PsychSceneShell props={props} ctx={ctx} cueVariant="tape_strip">
+        <DossierSurface
+          mood={template.defaultSpring}
+          direction={direction}
+          accentColor={accent}
+          padding={isVertical ? 28 : 40}
+        >
+          <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+            <PsychEyebrow label={resolved.eyebrow} direction={direction} accent={accent} />
+            <MaskedKineticHeadline
+              text={resolved.headline}
+              direction={direction}
+              mood={template.defaultSpring}
+              fontSize={layout.typography.displayPx * 0.8}
+              emphasisWord={resolved.emphasisWord}
+              emphasisColor={accent}
+            />
+            {cleanBody && normalizeComparisonText(cleanBody) !== normalizeComparisonText(resolved.headline) ? (
+              <PsychBody text={cleanBody} ctx={ctx} color={DOSSIER_PALETTE.warmIvory} />
+            ) : null}
+          </div>
+        </DossierSurface>
+      </PsychSceneShell>
+    );
+  }
+
   return (
     <PsychSceneShell props={props} ctx={ctx} cueVariant="tape_strip">
       <div style={{ display: "flex", flexDirection: isVertical ? "column" : "row", gap: 20 }}>
@@ -822,7 +864,10 @@ export const MythVsRealitySplitWipe: PsychArchetypeComponent = (props) => {
               fontSize={layout.typography.displayPx * 0.74}
               emphasisColor={accent}
             />
-            <PsychBody text={resolved.subheadline} ctx={ctx} color={DOSSIER_PALETTE.warmIvory} />
+            {resolved.comparison.rightItems[0] &&
+            normalizeComparisonText(resolved.comparison.rightItems[0]) !== rightNorm ? (
+              <PsychBody text={resolved.comparison.rightItems[0]} ctx={ctx} color={DOSSIER_PALETTE.warmIvory} />
+            ) : null}
           </div>
         </DossierSurface>
       </div>
@@ -919,7 +964,7 @@ export const MagnifierDocumentScan: PsychArchetypeComponent = (props) => {
           </div>
 
           <MovingMagnifierLoupe
-            focusLabel={resolved.statValue}
+            focusLabel={resolved.statValue.trim() || resolved.emphasisWord || resolved.eyebrow}
             direction={direction}
             accentColor={DOSSIER_PALETTE.investigationRed}
           />
@@ -1038,18 +1083,28 @@ export const VisualAnchorContrast: PsychArchetypeComponent = (props) => {
           accentColor={accent}
           fontSize={layout.typography.displayPx * 0.82}
         />
-        <VisualAnchorCompare
-          anchorValue={props.payload.anchorValue || "100%"}
-          anchorLabel={
-            props.payload.anchorLabel ||
-            (isRtl ? "التقدير المتوقع" : "BASELINE EXPECTATION")
-          }
-          shockValue={resolved.statValue}
-          shockLabel={resolved.statLabel}
-          direction={direction}
-          isVertical={isVertical}
-          accentColor={accent}
-        />
+        {resolved.statValue.trim() ? (
+          <VisualAnchorCompare
+            anchorValue={props.payload.anchorValue?.trim() || ""}
+            anchorLabel={
+              props.payload.anchorLabel ||
+              (isRtl ? "التقدير المتوقع" : "BASELINE EXPECTATION")
+            }
+            shockValue={resolved.statValue}
+            shockLabel={resolved.statLabel}
+            direction={direction}
+            isVertical={isVertical}
+            accentColor={accent}
+          />
+        ) : (
+          <DossierSurface
+            direction={direction}
+            accentColor={accent}
+            padding={isVertical ? 26 : 36}
+          >
+            <PsychBody text={resolved.body} ctx={ctx} color={DOSSIER_PALETTE.warmIvory} />
+          </DossierSurface>
+        )}
       </div>
     </PsychSceneShell>
   );
@@ -1083,8 +1138,14 @@ export const ProportionalGapShock: PsychArchetypeComponent = (props) => {
   const ctx = usePsychContext(props);
   const { template, direction } = props;
   const { layout, resolved, accent, isVertical } = ctx;
-  const rightPct = parsePercent(resolved.statValue, 82);
-  const leftPct = Math.max(8, 100 - rightPct);
+  const rightPct = parsePercent(resolved.statValue);
+  const leftPct = rightPct !== null ? Math.max(8, 100 - rightPct) : null;
+  const hasCompTitles = Boolean(
+    resolved.comparison.leftTitle.trim() &&
+      resolved.comparison.rightTitle.trim() &&
+      normalizeComparisonText(resolved.comparison.leftTitle) !==
+        normalizeComparisonText(resolved.comparison.rightTitle),
+  );
 
   return (
     <PsychSceneShell props={props} ctx={ctx} cueVariant="arrow">
@@ -1106,15 +1167,19 @@ export const ProportionalGapShock: PsychArchetypeComponent = (props) => {
             emphasisWord={resolved.emphasisWord}
             emphasisColor={accent}
           />
-          <ProportionalScaleShock
-            leftValue={leftPct}
-            leftLabel={resolved.comparison.leftTitle}
-            rightValue={rightPct}
-            rightLabel={resolved.comparison.rightTitle}
-            direction={direction}
-            variant={template.layoutSlot === "split" ? "bars" : "circles"}
-            accentColor={accent}
-          />
+          {rightPct !== null && leftPct !== null && hasCompTitles ? (
+            <ProportionalScaleShock
+              leftValue={leftPct}
+              leftLabel={resolved.comparison.leftTitle}
+              rightValue={rightPct}
+              rightLabel={resolved.comparison.rightTitle}
+              direction={direction}
+              variant={template.layoutSlot === "split" ? "bars" : "circles"}
+              accentColor={accent}
+            />
+          ) : (
+            <PsychBody text={resolved.body} ctx={ctx} color={DOSSIER_PALETTE.warmIvory} />
+          )}
         </div>
       </DossierSurface>
     </PsychSceneShell>
@@ -1268,7 +1333,7 @@ export const ProbabilityGaugeDial: PsychArchetypeComponent = (props) => {
   const ctx = usePsychContext(props);
   const { template, direction } = props;
   const { layout, resolved, accent, isVertical } = ctx;
-  const pct = parsePercent(resolved.statValue, 78);
+  const pct = parsePercent(resolved.statValue);
 
   return (
     <PsychSceneShell props={props} ctx={ctx} cueVariant="arrow">
@@ -1288,13 +1353,15 @@ export const ProbabilityGaugeDial: PsychArchetypeComponent = (props) => {
             gap: isVertical ? 20 : 38,
           }}
         >
-          <RadialProbabilityRing
-            percentage={pct}
-            label={resolved.statLabel}
-            direction={direction}
-            accentColor={accent}
-            size={isVertical ? 190 : 220}
-          />
+          {pct !== null ? (
+            <RadialProbabilityRing
+              percentage={pct}
+              label={resolved.statLabel}
+              direction={direction}
+              accentColor={accent}
+              size={isVertical ? 190 : 220}
+            />
+          ) : null}
           <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 14 }}>
             <PsychEyebrow label={resolved.eyebrow} direction={direction} accent={accent} />
             <MaskedKineticHeadline

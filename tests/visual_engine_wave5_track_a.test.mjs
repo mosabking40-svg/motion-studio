@@ -796,7 +796,7 @@ test("Wave 5 Part 4d: ZERO audio changes, ZERO Math.random, ZERO CSS transition/
 
 test("Wave 5 Part 4e: Track-A 28s benchmark RTL stat order, retention default & variety, +15f tail hold & voice lock", async () => {
   ensureTsxHooks();
-  const { formatRtlStatText, tokenizeBidiStatSegments } = await import(
+  const { formatRtlStatText, resolveScenePayload, tokenizeBidiStatSegments } = await import(
     pathToFileURL(path.join(REPO_ROOT, "src/visual_engine/tokens.ts")).href
   );
   const { AnticipatoryOdometer } = await import(
@@ -804,6 +804,18 @@ test("Wave 5 Part 4e: Track-A 28s benchmark RTL stat order, retention default & 
   );
   const { KeyStatMonolith } = await import(
     pathToFileURL(path.join(REPO_ROOT, "src/visual_engine/documentaryArchetypes.tsx")).href
+  );
+  const {
+    MythVsRealitySplitWipe,
+    OdometerShockStat,
+    ProbabilityGaugeDial,
+    ProportionalGapShock,
+    VisualAnchorContrast,
+  } = await import(
+    pathToFileURL(path.join(REPO_ROOT, "src/visual_engine/psychArchetypes.tsx")).href
+  );
+  const { SceneTransitionShell } = await import(
+    pathToFileURL(path.join(REPO_ROOT, "src/visual_engine/motionPrimitives.tsx")).href
   );
   const { StatTimelineScene } = await import(
     pathToFileURL(path.join(REPO_ROOT, "src/shared/collage/BehavioralSceneTemplates.tsx")).href
@@ -819,7 +831,7 @@ test("Wave 5 Part 4e: Track-A 28s benchmark RTL stat order, retention default & 
   } = await import(
     pathToFileURL(path.join(REPO_ROOT, "src/shared/collage/UniversalVideo.tsx")).href
   );
-  const { shouldUseRetentionEngine } = await import(
+  const { resolveSceneAssetPaths, shouldUseRetentionEngine } = await import(
     pathToFileURL(path.join(REPO_ROOT, "src/shared/collage/SceneArchetypes.tsx")).href
   );
   const { ThemeProvider } = await import(
@@ -920,14 +932,135 @@ test("Wave 5 Part 4e: Track-A 28s benchmark RTL stat order, retention default & 
   assert.ok(kaHtml.includes("unicode-bidi:isolate"));
   assert.ok(kaHtml.includes("دقائق"));
 
-  // 2) Default Wave 5 Retention Activation + 8-scene Short Structural Diversity
+  // 2) Restored Photo-Rich Track-A Default (Opt-in Wave 5) + 8-scene Short Structural Diversity
   const benScript = JSON.parse(
     fs.readFileSync(path.join(REPO_ROOT, "src/videos/ben-franklin-effect/script.json"), "utf8"),
   );
-  assert.equal(isTrackARetentionEnabled({ script: benScript }), true);
-  assert.equal(isTrackARetentionEnabled({ script: { ...benScript, use_retention_engine: false } }), false);
-  assert.equal(isTrackARetentionEnabled({ use_retention_engine: false, script: benScript }), false);
+  assert.equal(isTrackARetentionEnabled({ script: benScript }), false, "Track-A must default to proven photo-rich SceneArchetypes");
+  assert.equal(isTrackARetentionEnabled({ use_retention_engine: true, script: benScript }), true);
+  assert.equal(isTrackARetentionEnabled({ script: { ...benScript, use_retention_engine: true } }), true);
+  assert.equal(isTrackARetentionEnabled({ use_retention_engine: false, script: { ...benScript, use_retention_engine: true } }), false);
+  assert.equal(shouldUseRetentionEngine(benScript.scenes[0]), false);
+  assert.equal(shouldUseRetentionEngine({ ...benScript.scenes[0], template_id: "T101" }), true, "Explicit valid LLM template_id must still opt into Wave 5");
   assert.equal(shouldUseRetentionEngine({ ...benScript.scenes[0], template_id: "T101", use_retention_engine: false }), false);
+
+  // Image asset display path resolution across imageUrl / mediaUrl / backgroundImage / photoUrl
+  const resImageUrl = resolveSceneAssetPaths("ben-franklin-effect", { id: "s1", displayText: "اختبار", imageUrl: "https://example.com/a.jpg" });
+  assert.equal(resImageUrl.heroCutout, "https://example.com/a.jpg");
+  assert.equal(resImageUrl.backdrop, "https://example.com/a.jpg");
+  const resMediaUrl = resolveSceneAssetPaths("ben-franklin-effect", { id: "s2", displayText: "اختبار", mediaUrl: "https://example.com/b.jpg" });
+  assert.equal(resMediaUrl.heroCutout, "https://example.com/b.jpg");
+  assert.equal(resMediaUrl.backdrop, "https://example.com/b.jpg");
+  const resPhotoUrl = resolveSceneAssetPaths("ben-franklin-effect", { id: "s3", displayText: "اختبار", photoUrl: "https://example.com/c.jpg", backgroundImage: "https://example.com/bg.jpg" });
+  assert.equal(resPhotoUrl.heroCutout, "https://example.com/c.jpg");
+  assert.equal(resPhotoUrl.backdrop, "https://example.com/bg.jpg");
+
+  // Zero fake '74%' / '82%' / '78%' / '100%' fallback when statValue is omitted
+  const emptyResolved = resolveScenePayload({ headline: "لا ترفع صوتك في النقاش", body: "الصمت المدروس يكسب الجولة" }, "rtl");
+  assert.equal(emptyResolved.statValue, "", "Must never invent fake 74% when statValue is omitted");
+
+  const tplList = Object.values(TEMPLATE_BY_ID);
+  const findTpl = (arch) => tplList.find((t) => t.archetypeId === arch);
+  for (const [Comp, archId] of [
+    [OdometerShockStat, "OdometerShockStat"],
+    [KeyStatMonolith, "KeyStatMonolith"],
+    [ProbabilityGaugeDial, "ProbabilityGaugeDial"],
+    [ProportionalGapShock, "ProportionalGapShock"],
+    [VisualAnchorContrast, "VisualAnchorContrast"],
+  ]) {
+    const htmlNoStat = renderWithRemotionContext(
+      React.createElement(Comp, {
+        template: findTpl(archId),
+        payload: { headline: "التأثير الصامت في الحوار", body: "الهدوء يفرض هيبة الحضور" },
+        viewportMode: "9:16",
+        direction: "rtl",
+        dna: "athar_dossier",
+        durationInFrames: 180,
+      }),
+      { width: 1080, height: 1920, fps: 60, durationInFrames: 180, frame: 90 },
+    );
+    const textNoStat = htmlNoStat.replace(/<[^>]+>/g, " ");
+    assert.equal(textNoStat.includes("74%"), false, `${archId} rendered fake 74%`);
+    assert.equal(textNoStat.includes("82%"), false, `${archId} rendered fake 82%`);
+    assert.equal(textNoStat.includes("78%"), false, `${archId} rendered fake 78%`);
+    assert.equal(textNoStat.includes("100%"), false, `${archId} rendered fake 100%`);
+  }
+
+  // Never duplicate identical clauses or slice a single sentence into Myth vs Reality VS cards
+  const singleClauseShort = [
+    { id: "Scene01", template: "hook", displayText: "لماذا يبتعد الناس عن الشخص كثير التبرير؟", estimatedDurationSec: 3.1 },
+    { id: "Scene02", template: "cutout_story", displayText: "التبرير المفرط يظهر ضعف الموقف أمام الحاضرين", estimatedDurationSec: 3.4 },
+    { id: "Scene03", template: "cutout_story", displayText: "أغلب المتحدثين يظنون أن كثرة الشرح تقنع الخصم", estimatedDurationSec: 3.5 },
+    { id: "Scene04", template: "comparison", displayText: "جملة قصيرة واحدة بلا طرفين للمقارنة", estimatedDurationSec: 3.4 },
+    { id: "Scene05", template: "cutout_story", displayText: "احتمال فوزك يرتفع عندما تلتزم بالهدوء التام", estimatedDurationSec: 3.4 },
+    { id: "Scene06", template: "cutout_story", displayText: "راقب رد الفعل أولاً قبل إضافة أي كلمة", estimatedDurationSec: 3.4 },
+    { id: "Scene07", template: "peak_quote", displayText: "هيبتك تبدأ من الجملة التي قررت ألا تقولها", estimatedDurationSec: 3.2 },
+  ];
+  const enrichedNoFake = enrichTrackAVisualScenes(singleClauseShort, {
+    direction: "rtl",
+    viewportMode: "9:16",
+    dna: "athar_dossier",
+    fps: 60,
+    preserveSceneCount: true,
+  });
+  for (const sc of enrichedNoFake) {
+    assert.notEqual(sc.visual_payload?.statValue, "74%", `Scene ${sc.id} fabricated 74%`);
+    if (sc.visual_payload?.comparison) {
+      assert.notEqual(
+        sc.visual_payload.comparison.leftTitle,
+        sc.visual_payload.comparison.rightTitle,
+        `Scene ${sc.id} duplicated comparison leftTitle === rightTitle`,
+      );
+      if (sc.visual_payload.comparison.leftItems?.length && sc.visual_payload.comparison.rightItems?.length) {
+        assert.notEqual(
+          sc.visual_payload.comparison.leftItems[0],
+          sc.visual_payload.comparison.rightItems[0],
+          `Scene ${sc.id} duplicated comparison items`,
+        );
+      }
+    }
+    assert.equal(
+      ["MythVsRealitySplitWipe", "SymmetricSplitDuel", "OdometerShockStat", "ProbabilityGaugeDial"].includes(
+        TEMPLATE_BY_ID[sc.template_id].archetypeId,
+      ),
+      false,
+      `Statless/comparisonless scene ${sc.id} must not route to fake VS/Stat archetype (${TEMPLATE_BY_ID[sc.template_id].archetypeId})`,
+    );
+  }
+  const mythDupFallbackHtml = renderWithRemotionContext(
+    React.createElement(MythVsRealitySplitWipe, {
+      template: findTpl("MythVsRealitySplitWipe"),
+      payload: {
+        headline: "جملة واحدة مكررة",
+        comparison: {
+          leftTitle: "الصمت قوة",
+          leftItems: ["الصمت قوة"],
+          rightTitle: "الصمت قوة",
+          rightItems: ["الصمت قوة"],
+        },
+      },
+      viewportMode: "9:16",
+      direction: "rtl",
+      dna: "athar_dossier",
+      durationInFrames: 180,
+    }),
+    { width: 1080, height: 1920, fps: 60, durationInFrames: 180, frame: 90 },
+  );
+  assert.equal(mythDupFallbackHtml.includes("خرافة"), false, "Identical comparison sides must not stamp خرافة");
+
+  // Clipped dark rotated square fix in SceneTransitionShell at frame 0
+  for (const styleType of ["geometric_mask_wipe", "file_folder_slide"]) {
+    const transHtml = renderWithRemotionContext(
+      React.createElement(
+        SceneTransitionShell,
+        { styleType, direction: "rtl", mood: "editorial", accentColor: "#C99A2E" },
+        React.createElement("div", { style: { width: "100%", height: "100%" } }, "Test Scene"),
+      ),
+      { width: 1080, height: 1920, fps: 60, durationInFrames: 180, frame: 0 },
+    );
+    assert.ok(transHtml.includes("overflow:hidden"), `${styleType} must clip via overflow:hidden`);
+    assert.equal(/rotate\(-?\d+(?:\.\d+)?deg\)/.test(transHtml), false, `${styleType} must not rotate frame corners`);
+  }
 
   const eightSceneShort = [
     { id: "Scene01", template: "hook", displayText: "لماذا يخسر الأذكى غالباً في أول ثلاث ثوان من المفاوضة؟", estimatedDurationSec: 3.0 },
@@ -1020,4 +1153,10 @@ test("Wave 5 Part 4e: Track-A 28s benchmark RTL stat order, retention default & 
   assert.equal(directorSrc.includes("البند الثالث يكشف الحقيقة الصامتة"), false);
   assert.equal(exploitSrc.includes('outScene.dossier_items = ["مؤشر الخطر الصامت"'), false);
   assert.equal(exploitSrc.includes("البند الثالث يكشف الحقيقة الصامتة"), false);
+  assert.equal(produceSrc.includes("use_retention_engine: true"), false, "produce.js must not override Track-A photo-rich default");
+  assert.equal(directorSrc.includes('"use_retention_engine": True'), false, "cloud_director.py must not override Track-A photo-rich default");
+  assert.ok(produceSrc.includes("75-95 Arabic words"), "produce.js must enforce 75-95 Arabic words for 7-9 scenes");
+  assert.ok(directorSrc.includes("75-95 words"), "cloud_director.py must enforce 75-95 words for 7-9 scenes");
+  assert.ok(voicePySrc.includes("(2, 5, 10)") && voicePySrc.includes("[TTS] Active provider="), "Python TTS must retry Charon 4x (2/5/10s) and log active provider");
+  assert.ok(voiceMjsSrc.includes("[2000, 5000, 10000]") && voiceMjsSrc.includes("[TTS] Active provider="), "Node TTS must retry Charon 4x (2/5/10s) and log active provider");
 });

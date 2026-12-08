@@ -1,6 +1,6 @@
 import React from "react";
-import { AbsoluteFill, useCurrentFrame, useVideoConfig } from "remotion";
-import { PaperCutout } from "./PaperCutout";
+import { AbsoluteFill, interpolate, useCurrentFrame, useVideoConfig } from "remotion";
+import { SafeImg } from "./SafeImg";
 import { useTheme } from "./ThemeContext";
 
 /**
@@ -32,6 +32,10 @@ export const EditorialBackdrop: React.FC<{
   const resolvedSpotY = Number.isFinite(baseSpotYNum)
     ? `${(baseSpotYNum + spotDriftYOffset).toFixed(1)}%`
     : spotlightY;
+  const photoScale = interpolate(timeSec, [0, 6], [1.0, 1.07], {
+    extrapolateLeft: "clamp",
+    extrapolateRight: "clamp",
+  });
 
   return (
     <AbsoluteFill
@@ -45,16 +49,40 @@ export const EditorialBackdrop: React.FC<{
           `linear-gradient(90deg, transparent 78px, rgba(212,175,55,0.045) 78px, rgba(212,175,55,0.045) 79px, transparent 79px)`,
         ].join(", "),
         backgroundSize: "100% 100%, 100% 100%, 120px 120px, 120px 120px, 100% 100%",
+        overflow: "hidden",
       }}
     >
       {src ? (
-        <PaperCutout
-          src={src}
-          delayFrames={0}
-          shadowDepth="low"
-          style={{ width: "100%", height: "100%", opacity: 0.28 }}
-          imgStyle={{ objectFit: "cover" }}
-        />
+        <>
+          <SafeImg
+            src={src}
+            alt="Archival documentary backdrop"
+            fallback={null}
+            style={{
+              position: "absolute",
+              inset: 0,
+              width: "100%",
+              height: "100%",
+              objectFit: "cover",
+              objectPosition: "50% 24%",
+              opacity: 0.42,
+              transform: `scale(${photoScale.toFixed(4)})`,
+              filter: "contrast(1.08) saturate(0.68) brightness(0.76)",
+            }}
+          />
+          <div
+            aria-hidden
+            style={{
+              position: "absolute",
+              inset: 0,
+              background: [
+                "linear-gradient(180deg, rgba(11, 9, 7, 0.56) 0%, rgba(11, 9, 7, 0.34) 44%, rgba(11, 9, 7, 0.78) 100%)",
+                "radial-gradient(ellipse at 50% 42%, transparent 32%, rgba(11, 9, 7, 0.64) 100%)",
+              ].join(", "),
+              pointerEvents: "none",
+            }}
+          />
+        </>
       ) : null}
     </AbsoluteFill>
   );

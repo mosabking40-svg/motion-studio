@@ -86,7 +86,7 @@ ${sourceLines || episode.user_prompt || titleAr}
 8 BEHAVIORAL & VIRAL PACING RULES (28-35s BENCHMARK + SAFE TASHKEEL + ZERO FILLER):
 1. Zeigarnik Hook: Scene01 opens mid-consequence with a paradox/hidden cost (NEVER "في كتاب كذا..."); delay book_reveal to Scene02.
 2. Loss Aversion: Frame hookHeadline, title, cover_a_headline, cover_b_headline around hidden loss/mistake.
-3. Rapid Orienting Response & Complete Ending: 7-9 crisp rapid scenes (~3.0-3.8s each, 68-85 Arabic words total, 28-35s total — NEVER slow 40s drag). Alternate varied non-repeating templates from hook, book_reveal, comparison, stat_timeline, cutout_story, pause_dossier, peak_quote, practical.
+3. Rapid Orienting Response & Complete Ending: strictly 7-9 crisp rapid scenes (~3.1-4.0s each, 75-95 Arabic words total, 28-35s total — NEVER under 7 scenes or slow 40s drag). Alternate varied non-repeating templates from hook, book_reveal, comparison, stat_timeline, cutout_story, pause_dossier, peak_quote, practical.
 4. Contextual Dark-Dossier Visual Queries: Unique concrete, moody, realistic 2-6 word visual_search_query_en on every scene matching the emotional tension ("close up portrait dramatic lighting serious face", NOT cheerful/smiling stock photos or surreal unrelated imagery).
 5. Concrete 1-Line Practical Example & Zero Generic Filler Copy: Include ONE crisp 1-line real-world example sentence showing what to say or do. Every bullet in steps, dossier_items, and comparisonData MUST reflect facts spoken in THAT exact scene (NEVER generic filler like "مؤشر الخطر الصامت" or "القرار غير المعلن").
 6. Complete Punchy Closing Maxim (ZERO Truncation / ZERO Blank Outro): Final Scene MUST use template "peak_quote" and archetype "peak_quote" (~2.5-3.4s) finishing with a complete punchy closing maxim (+ short attribution when relevant) that NEVER cuts off mid-sentence. Move debate trigger into publish_kit.pinned_comment.
@@ -117,7 +117,7 @@ Return ONLY valid JSON:
         "caption": "...",
         "pinned_comment": "..."
       },
-      "scenes": [ ...6-7 rapid scenes... ]
+      "scenes": [ ...7-9 rapid scenes (75-95 Arabic words total)... ]
     }
   ]
 }`;
@@ -139,7 +139,7 @@ function normalizeShort(raw, parentEp, idx, usedQueries) {
   const rawScenes = Array.isArray(raw.scenes) ? raw.scenes : [];
   let prevTpl = "";
 
-  const scenes = rawScenes.slice(0, 8).map((sc, sIdx, arr) => {
+  const scenes = rawScenes.slice(0, 9).map((sc, sIdx, arr) => {
     const isLast = sIdx === arr.length - 1;
     const rawSpoken = enforcePausalSukoon(
       String(sc.narration_tashkeel || sc.spokenText || sc.narration || sc.displayText || "")
@@ -210,7 +210,7 @@ function normalizeShort(raw, parentEp, idx, usedQueries) {
     themeMode: "resolved",
     production_mode: "standard_30s",
     seamless_loop: true,
-    targetDurationSec: 28,
+    targetDurationSec: 30,
     parentEpisodeId: parentEp.id,
     extractIndex: idx + 1,
     title,
@@ -220,7 +220,6 @@ function normalizeShort(raw, parentEp, idx, usedQueries) {
     subtitle: cleanLabel(raw.subtitle) || scenes[0]?.displayText || title,
     voice: "ar-SA-HamedNeural",
     voice_locked: true,
-    use_retention_engine: true,
     voice_config: {
       voice_engine: "auto",
       voice_locked: true,

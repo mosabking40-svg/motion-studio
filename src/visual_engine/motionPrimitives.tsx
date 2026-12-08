@@ -473,32 +473,33 @@ export const SceneTransitionShell: React.FC<SceneTransitionShellProps> = ({
       extrapolateRight: "clamp",
     });
     const ease = 1 - Math.pow(1 - t, 2.8);
-    const sweep = ease * 116;
-    const angleShift = 12;
-
+    // Keep clip strictly axis-aligned inside overflow:hidden with opacity ease so no unclipped diagonal/dark corner appears
+    const wipeEdgePct = Math.min(100, Math.max(12, 12 + ease * 88));
     const clipPath =
       t >= 1
         ? undefined
         : isRtl
-          ? `polygon(${Math.max(0, 100 - sweep).toFixed(1)}% 0%, 100% 0%, 100% 100%, ${Math.max(0, 100 - (sweep - angleShift)).toFixed(1)}% 100%)`
-          : `polygon(0% 0%, ${Math.min(100, sweep).toFixed(1)}% 0%, ${Math.min(100, Math.max(0, sweep - angleShift)).toFixed(1)}% 100%, 0% 100%)`;
-
-    const edgeLeftPct = isRtl ? 100 - sweep : sweep - angleShift * 0.5;
+          ? `inset(0% 0% 0% ${Math.max(0, 100 - wipeEdgePct).toFixed(1)}%)`
+          : `inset(0% ${Math.max(0, 100 - wipeEdgePct).toFixed(1)}% 0% 0%)`;
+    const edgeLeftPct = isRtl ? Math.max(0, 100 - wipeEdgePct) : Math.min(100, wipeEdgePct);
+    const wipeOpacity = interpolate(t, [0, 0.25, 1], [0.76, 0.96, 1], {
+      extrapolateLeft: "clamp",
+      extrapolateRight: "clamp",
+    });
 
     return (
       <AbsoluteFill style={{ overflow: "hidden" }}>
-        <AbsoluteFill style={{ clipPath }}>{children}</AbsoluteFill>
-        {t < 0.98 ? (
+        <AbsoluteFill style={{ clipPath, opacity: wipeOpacity }}>{children}</AbsoluteFill>
+        {t < 0.96 ? (
           <div
             style={{
               position: "absolute",
-              top: -40,
-              bottom: -40,
+              top: 0,
+              bottom: 0,
               left: `${edgeLeftPct.toFixed(2)}%`,
               width: 2,
               backgroundColor: accentColor,
-              transform: `rotate(${isRtl ? -7 : 7}deg)`,
-              opacity: 1 - ease * 0.5,
+              opacity: 1 - ease * 0.65,
               pointerEvents: "none",
               zIndex: 90,
             }}
@@ -508,28 +509,30 @@ export const SceneTransitionShell: React.FC<SceneTransitionShellProps> = ({
     );
   }
 
-  // file_folder_slide (#50)
+  // file_folder_slide (#50) — clipped container + slight overscale settle (no frame rotation/corner gap)
   const slideSpring = spring({
     frame,
     fps,
     config: SPRING_MOOD_CONFIGS[mood],
   });
   const invSlide = 1 - slideSpring;
-  const slideX = invSlide * 96 * dirSign;
-  const slideY = invSlide * 54;
-  const slideRot = invSlide * -1.8 * dirSign;
+  const slideX = invSlide * 36 * dirSign;
+  const overscale = 1 + invSlide * 0.028;
 
   return (
-    <AbsoluteFill
-      style={{
-        opacity: interpolate(slideSpring, [0, 0.25, 1], [0.5, 0.95, 1], {
-          extrapolateLeft: "clamp",
-          extrapolateRight: "clamp",
-        }),
-        transform: `translate3d(${slideX.toFixed(2)}px, ${slideY.toFixed(2)}px, 0px) rotate(${slideRot.toFixed(2)}deg)`,
-      }}
-    >
-      {children}
+    <AbsoluteFill style={{ overflow: "hidden" }}>
+      <AbsoluteFill
+        style={{
+          opacity: interpolate(slideSpring, [0, 0.28, 1], [0.74, 0.96, 1], {
+            extrapolateLeft: "clamp",
+            extrapolateRight: "clamp",
+          }),
+          transformOrigin: "50% 50%",
+          transform: `translate3d(${slideX.toFixed(2)}px, 0px, 0px) scale(${overscale.toFixed(4)})`,
+        }}
+      >
+        {children}
+      </AbsoluteFill>
     </AbsoluteFill>
   );
 };

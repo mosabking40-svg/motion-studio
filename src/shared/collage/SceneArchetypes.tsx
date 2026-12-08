@@ -116,9 +116,24 @@ export const resolveSceneAssetPaths = (
   };
 
   const skipHeroMedia = Boolean(scene.mediaRelevanceSkipped);
+  const explicitBackdrop =
+    keepIfPresent(scene.backgroundImage) || toPublicPath(backdropAsset);
+  const primaryImageCandidate =
+    keepIfPresent(scene.mediaPath) ||
+    keepIfPresent(scene.imageUrl) ||
+    keepIfPresent(scene.mediaUrl) ||
+    keepIfPresent(scene.photoUrl) ||
+    keepIfPresent(scene.visual_payload?.mediaUrl) ||
+    toPublicPath(heroCutoutAsset);
+
   const heroCutout = skipHeroMedia
     ? undefined
-    : keepIfPresent(scene.mediaPath) || toPublicPath(heroCutoutAsset);
+    : primaryImageCandidate || explicitBackdrop;
+  const resolvedBookCover =
+    keepIfPresent(scene.bookCoverPath) || keepIfPresent(episodeBookCoverPath);
+  const resolvedBackdrop =
+    explicitBackdrop ||
+    (skipHeroMedia ? undefined : primaryImageCandidate || resolvedBookCover);
 
   const heroBottomFeather =
     heroCutoutAsset?.bottomFeather ??
@@ -131,11 +146,11 @@ export const resolveSceneAssetPaths = (
 
   return {
     heroCutout,
-    backdrop: toPublicPath(backdropAsset),
+    backdrop: resolvedBackdrop,
     secondaryCutout: skipHeroMedia ? undefined : toPublicPath(secondaryCutoutAsset),
     heroMotif: heroCutoutAsset?.motif ?? "bust",
     heroBottomFeather,
-    bookCoverPath: keepIfPresent(scene.bookCoverPath) || keepIfPresent(episodeBookCoverPath),
+    bookCoverPath: resolvedBookCover,
   };
 };
 
@@ -1477,6 +1492,10 @@ export const TrackARetentionSceneView: React.FC<
     resolvedAssets.bookCoverPath ||
     resolvedAssets.backdrop ||
     activeScene.mediaPath ||
+    activeScene.imageUrl ||
+    activeScene.mediaUrl ||
+    activeScene.photoUrl ||
+    activeScene.backgroundImage ||
     activeScene.bookCoverPath;
   const resolvedMediaUrl = rawMediaCandidate
     ? resolvePublicStaticFile(rawMediaCandidate)

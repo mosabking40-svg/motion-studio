@@ -418,10 +418,127 @@ const extractNumericStatValue = (
     return `${ratioMatch[1]}/${ratioMatch[2]}`;
   }
   const numMatch = combinedText.match(/\b(\d{1,4})\b/);
-  if (numMatch) {
+  if (numMatch && !/^(?:1[5-9]|20)\d{2}$/.test(numMatch[1])) {
     return numMatch[1];
   }
   return undefined;
+};
+
+const normalizeComparisonKey = (val?: string | null): string =>
+  stripArabicDiacritics(val || "")
+    .replace(/[\u060C\u061B\u061F.,!?;:()[\]"'«»—–-]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+
+const STAT_NUMERIC_ONLY_ARCHETYPES = new Set<AllArchetypeId>([
+  "OdometerShockStat",
+  "KeyStatMonolith",
+  "ProbabilityGaugeDial",
+  "IsotypeHumanStatGrid",
+  "ProportionalGapShock",
+  "VisualAnchorContrast",
+]);
+
+const hasRealNumericStat = (scene: TrackAEnrichableScene): boolean => {
+  const combinedText = `${scene.displayText || ""} ${scene.secondaryText || ""} ${scene.quoteText || ""}`;
+  return Boolean(
+    scene.visual_payload?.statValue?.trim() ||
+      scene.statData?.value !== undefined ||
+      (scene.kineticAccent?.type === "counter" && scene.kineticAccent.to !== undefined) ||
+      extractNumericStatValue(scene, combinedText, "rtl"),
+  );
+};
+
+const extractDistinctComparisonParts = (
+  scene: TrackAEnrichableScene,
+  maxItems = 4,
+  direction: TextDirection = "rtl",
+): VisualSceneComparison | null => {
+  const badge = direction === "rtl" ? "مقابل" : "VS";
+  const existing = scene.visual_payload?.comparison;
+  if (existing) {
+    const leftTitle = stripArabicDiacritics(existing.leftTitle || "");
+    const rightTitle = stripArabicDiacritics(existing.rightTitle || "");
+    const leftKey = normalizeComparisonKey(leftTitle);
+    const rightKey = normalizeComparisonKey(rightTitle);
+    if (leftKey && rightKey && leftKey !== rightKey) {
+      return {
+        ...existing,
+        leftTitle,
+        rightTitle,
+        leftItems: (existing.leftItems || []).map((x) => stripArabicDiacritics(x)).filter(Boolean).slice(0, maxItems),
+        rightItems: (existing.rightItems || []).map((x) => stripArabicDiacritics(x)).filter(Boolean).slice(0, maxItems),
+        badge: existing.badge ? translateStampToArabic(existing.badge, direction) : badge,
+      };
+    }
+    return null;
+  }
+
+  if (scene.comparisonData) {
+    const cd = scene.comparisonData;
+    const rawSideA = stripArabicDiacritics(cd.sideAText || cd.sideALabel || "");
+    const rawSideB = stripArabicDiacritics(cd.sideBText || cd.sideBLabel || "");
+    const keyA = normalizeComparisonKey(rawSideA);
+    const keyB = normalizeComparisonKey(rawSideB);
+    if (!keyA || !keyB || keyA === keyB) {
+      return null;
+    }
+    const leftTitle = stripArabicDiacritics(cd.sideALabel || "") || toConciseArabicHeadline(rawSideA, rawSideA, 4);
+    const rightTitle = stripArabicDiacritics(cd.sideBLabel || "") || toConciseArabicHeadline(rawSideB, rawSideB, 4);
+    if (!leftTitle || !rightTitle || normalizeComparisonKey(leftTitle) === normalizeComparisonKey(rightTitle)) {
+      return null;
+    }
+    const leftItems = splitDenseArabicText(cd.sideAText || cd.sideALabel || "", 8, maxItems);
+    const rightItems = splitDenseArabicText(cd.sideBText || cd.sideBLabel || "", 8, maxItems);
+    if (
+      leftItems.length > 0 &&
+      rightItems.length > 0 &&
+      normalizeComparisonKey(leftItems[0]) === normalizeComparisonKey(rightItems[0])
+    ) {
+      return null;
+    }
+    return {
+      leftTitle,
+      leftItems: leftItems.length > 0 ? leftItems : [rawSideA],
+      rightTitle,
+      rightItems: rightItems.length > 0 ? rightItems : [rawSideB],
+      badge,
+    };
+  }
+
+  const contrastRaw = stripArabicDiacritics(
+    scene.secondaryText || scene.displayText || "",
+  );
+  const contrastMatch = contrastRaw.match(
+    /^(.{8,}?)\s+(?:بينما|بعكس|على عكس|عكس|بدلا? من|مقابل|أما)\s+(.{8,})$/,
+  );
+  if (contrastMatch) {
+    const rawLeft = contrastMatch[1].trim();
+    const rawRight = contrastMatch[2].trim();
+    const leftKey = normalizeComparisonKey(rawLeft);
+    const rightKey = normalizeComparisonKey(rawRight);
+    const leftTitle = toConciseArabicHeadline(rawLeft, rawLeft, 4);
+    const rightTitle = toConciseArabicHeadline(rawRight, rawRight, 4);
+    if (
+      leftKey &&
+      rightKey &&
+      leftKey !== rightKey &&
+      normalizeComparisonKey(leftTitle) !== normalizeComparisonKey(rightTitle) &&
+      countWords(rawLeft) >= 2 &&
+      countWords(rawRight) >= 2
+    ) {
+      return {
+        leftTitle,
+        leftItems: [rawLeft],
+        rightTitle,
+        rightItems: [rawRight],
+        badge,
+      };
+    }
+  }
+
+  return null;
 };
 
 const containsAny = (haystack: string, needles: readonly string[]): boolean => {
@@ -525,28 +642,9 @@ const rankArabicArchetypes = (
     ];
   }
 
-  // 2. Comparison / Myth vs Reality / Contrast -> VS Duel / Split-Wipe
-  if (
-    tpl === "comparison" ||
-    arch === "comparison" ||
-    Boolean(scene.comparisonData) ||
-    containsAny(text, [
-      "مقارنة",
-      "مقابل",
-      "خرافة",
-      "حقيقة",
-      "الواقع",
-      "بينما",
-      "بعكس",
-      "عكس",
-      "ضد",
-      "بدلا",
-      "تظن",
-      "myth",
-      "reality",
-      "vs",
-    ])
-  ) {
+  // 2. Comparison / Myth vs Reality / Contrast -> ONLY when two distinct contrasting sides exist
+  const hasDistinctComp = Boolean(extractDistinctComparisonParts(scene, 4, "rtl"));
+  if (hasDistinctComp) {
     return [
       "MythVsRealitySplitWipe",
       "SymmetricSplitDuel",
@@ -557,41 +655,20 @@ const rankArabicArchetypes = (
     ];
   }
 
-  // 3. Human Statistics / Percentage / Ratio -> Isotype Human Grid / Odometer
+  // 3. Human Statistics / Percentage / Ratio -> ONLY when a genuine numeric stat exists
+  const extractedStat = extractNumericStatValue(scene, rawJoined, "rtl");
   const hasHumanStatCue = containsAny(text, [
-    "بشر",
-    "شخص",
-    "أشخاص",
-    "اشخاص",
-    "ناس",
-    "الناس",
-    "من كل",
-    "من اصل",
     "مشارك",
     "متطوع",
-    "أغلب",
-    "اغلب",
-    "معظم",
+    "من كل",
+    "من اصل",
   ]);
   const hasQuantCue =
     tpl === "stat_timeline" ||
     arch === "stat_timeline" ||
     Boolean(scene.statData) ||
     scene.kineticAccent?.type === "counter" ||
-    /%|٪|\b\d{1,3}\b/.test(text) ||
-    containsAny(text, [
-      "إحصائية",
-      "احصائية",
-      "إحصاء",
-      "احصاء",
-      "نسبة",
-      "بالمئة",
-      "في المئة",
-      "معدل",
-      "احتمال",
-      "مليون",
-      "ألف",
-    ]);
+    Boolean(extractedStat);
 
   if (hasQuantCue) {
     return hasHumanStatCue
@@ -628,7 +705,7 @@ const rankArabicArchetypes = (
     ];
   }
 
-  if (ctx.beatHint === "vs") {
+  if (ctx.beatHint === "vs" && hasDistinctComp) {
     return [
       "MythVsRealitySplitWipe",
       "SymmetricSplitDuel",
@@ -637,12 +714,19 @@ const rankArabicArchetypes = (
     ];
   }
   if (ctx.beatHint === "stat") {
-    return [
-      "OdometerShockStat",
-      "KeyStatMonolith",
-      "ProbabilityGaugeDial",
-      "CauseEffectMechanismFlow",
-    ];
+    return hasQuantCue
+      ? [
+          "OdometerShockStat",
+          "KeyStatMonolith",
+          "ProbabilityGaugeDial",
+          "CauseEffectMechanismFlow",
+        ]
+      : [
+          "CauseEffectMechanismFlow",
+          "EvidenceFileFolder",
+          "ThreeCardProximityGrid",
+          "ChecklistEvidenceSheet",
+        ];
   }
   if (ctx.beatHint === "steps") {
     return [
@@ -913,6 +997,8 @@ const selectArabicTemplate = (params: {
   }
 
   const ranked = rankArabicArchetypes(scene, ctx);
+  const allowVsTemplates = Boolean(extractDistinctComparisonParts(scene, 4, "rtl"));
+  const allowNumericStatTemplates = hasRealNumericStat(scene);
   const archScore = new Map<AllArchetypeId, number>();
   for (let i = 0; i < ranked.length; i += 1) {
     archScore.set(ranked[i], (ranked.length - i) * 14);
@@ -931,6 +1017,10 @@ const selectArabicTemplate = (params: {
     for (let i = 0; i < TEMPLATE_REGISTRY.length; i += 1) {
       const tpl = TEMPLATE_REGISTRY[i];
       if (!tpl.supportsVertical9x16 || !tpl.supportsRtl) continue;
+      if (!allowVsTemplates && VS_BEAT_ARCHETYPES.has(tpl.archetypeId)) continue;
+      if (!allowNumericStatTemplates && STAT_NUMERIC_ONLY_ARCHETYPES.has(tpl.archetypeId)) {
+        continue;
+      }
       if (recentSet.has(tpl.id)) continue;
       if (lastFamily !== null && tpl.family === lastFamily) continue;
       if (enforcePsych && requirePsychGroup && tpl.group !== "psychological") {
@@ -1078,36 +1168,8 @@ export const buildTrackAVisualPayload = (
     .filter(Boolean)
     .slice(0, maxItems);
 
-  let comparison: VisualSceneComparison | undefined = override.comparison;
-  if (!comparison && scene.comparisonData) {
-    const cd = scene.comparisonData;
-    const baseClauses = splitDenseArabicText(scene.displayText || scene.secondaryText || "", 8, maxItems);
-    const leftFallbackText = baseClauses[0] || stripArabicDiacritics(scene.hookHeadline || scene.displayText || "");
-    const rightFallbackText =
-      baseClauses[1] || stripArabicDiacritics(scene.fieldNoteAction || scene.secondaryText || scene.displayText || "");
-    comparison = {
-      leftTitle:
-        stripArabicDiacritics(cd.sideALabel) ||
-        toConciseArabicHeadline(cd.sideAText, leftFallbackText, 3),
-      leftItems: splitDenseArabicText(cd.sideAText || cd.sideALabel || leftFallbackText, 8, maxItems),
-      rightTitle:
-        stripArabicDiacritics(cd.sideBLabel) ||
-        toConciseArabicHeadline(cd.sideBText, rightFallbackText, 3),
-      rightItems: splitDenseArabicText(cd.sideBText || cd.sideBLabel || rightFallbackText, 8, maxItems),
-      badge: direction === "rtl" ? "مقابل" : "VS",
-    };
-  } else if (comparison) {
-    comparison = {
-      ...comparison,
-      leftItems: comparison.leftItems.slice(0, maxItems),
-      rightItems: comparison.rightItems.slice(0, maxItems),
-      badge: comparison.badge
-        ? translateStampToArabic(comparison.badge, direction)
-        : direction === "rtl"
-          ? "مقابل"
-          : "VS",
-    };
-  }
+  const comparison =
+    extractDistinctComparisonParts(scene, maxItems, direction) ?? undefined;
 
   let timeline: VisualTimelineEntry[] | undefined = override.timeline;
   if (!timeline && Array.isArray(scene.statData?.timelineTicks) && scene.statData!.timelineTicks!.length >= 2) {
@@ -1128,11 +1190,12 @@ export const buildTrackAVisualPayload = (
 
   const combinedForStat = `${scene.displayText || ""} ${scene.secondaryText || ""} ${scene.quoteText || ""}`;
   const statValue = extractNumericStatValue(scene, combinedForStat, direction);
-  const statLabel =
-    override.statLabel ||
-    stripArabicDiacritics(scene.statData?.unitLabel || scene.statData?.subtitle || scene.kineticAccent?.label || "") ||
-    toConciseArabicHeadline(scene.secondaryText, scene.displayText, 4) ||
-    undefined;
+  const statLabel = statValue
+    ? override.statLabel ||
+      stripArabicDiacritics(scene.statData?.unitLabel || scene.statData?.subtitle || scene.kineticAccent?.label || "") ||
+      toConciseArabicHeadline(scene.secondaryText, scene.displayText, 4) ||
+      undefined
+    : override.statLabel || undefined;
 
   const rawStamp = override.stampLabel || scene.stampText;
   const stampLabel = rawStamp
@@ -1466,6 +1529,25 @@ export const enrichTrackAVisualScenes = <T extends TrackAEnrichableScene>(
     ];
     for (const item of desiredOrder) {
       if (fulfilled.has(item.role)) continue;
+      const isCandidateEligible = (cIdx: number): boolean => {
+        if (
+          cIdx < 1 ||
+          cIdx > total - 2 ||
+          breatherFlags[cIdx] ||
+          beatHintByIndex.has(cIdx)
+        ) {
+          return false;
+        }
+        const cand = expanded[cIdx];
+        if (item.role === "vs") {
+          return Boolean(extractDistinctComparisonParts(cand, maxListItems, direction));
+        }
+        if (item.role === "stat") {
+          return hasRealNumericStat(cand);
+        }
+        return true;
+      };
+
       const targetIdx = Math.max(
         1,
         Math.min(total - 2, Math.round((total - 1) * item.idealFrac)),
@@ -1474,13 +1556,7 @@ export const enrichTrackAVisualScenes = <T extends TrackAEnrichableScene>(
       for (let offset = 0; offset <= total - 2; offset += 1) {
         const cands = [targetIdx + offset, targetIdx - offset];
         for (const cIdx of cands) {
-          if (
-            cIdx >= 1 &&
-            cIdx <= total - 2 &&
-            !breatherFlags[cIdx] &&
-            !beatHintByIndex.has(cIdx) &&
-            cIdx !== climaxIdx
-          ) {
+          if (isCandidateEligible(cIdx) && cIdx !== climaxIdx) {
             chosenIdx = cIdx;
             break;
           }
@@ -1489,7 +1565,7 @@ export const enrichTrackAVisualScenes = <T extends TrackAEnrichableScene>(
       }
       if (chosenIdx === -1) {
         for (let cIdx = 1; cIdx <= total - 2; cIdx += 1) {
-          if (!breatherFlags[cIdx] && !beatHintByIndex.has(cIdx)) {
+          if (isCandidateEligible(cIdx)) {
             chosenIdx = cIdx;
             break;
           }
@@ -1588,38 +1664,33 @@ export const enrichTrackAVisualScenes = <T extends TrackAEnrichableScene>(
       bookTitle: options?.bookTitle,
       authorName: options?.authorName,
     });
-    let payload = basePayload;
-    if (VS_BEAT_ARCHETYPES.has(tpl.archetypeId) && !basePayload.comparison) {
-      const clauses = splitDenseArabicText(
-        scene.secondaryText || scene.displayText || "",
-        8,
-        4,
-      );
-      const half = Math.max(1, Math.ceil(clauses.length / 2));
-      const leftClauses = clauses.slice(0, half);
-      const rightClauses = clauses.slice(half);
-      payload = {
-        ...basePayload,
-        comparison: {
-          leftTitle:
-            toConciseArabicHeadline(scene.hookHeadline, leftClauses[0] || scene.displayText, 4) ||
-            basePayload.headline ||
-            "",
-          leftItems: leftClauses.length ? leftClauses : [basePayload.headline || scene.displayText],
-          rightTitle:
-            toConciseArabicHeadline(
-              scene.fieldNoteAction,
-              rightClauses[0] || scene.secondaryText || scene.displayText,
-              4,
-            ) ||
-            basePayload.subheadline ||
-            basePayload.headline ||
-            "",
-          rightItems: rightClauses.length ? rightClauses : basePayload.items ?? [basePayload.body || scene.displayText],
-          badge: direction === "rtl" ? "مقابل" : "VS",
-        },
-      };
+    let resolvedTpl = tpl;
+    const distinctComparison =
+      basePayload.comparison ??
+      extractDistinctComparisonParts(scene, maxListItems, direction) ??
+      undefined;
+    if (VS_BEAT_ARCHETYPES.has(resolvedTpl.archetypeId) && !distinctComparison) {
+      const prevFam = idx > 0 ? TEMPLATE_BY_ID[usedTemplateIds[usedTemplateIds.length - 1]]?.family : null;
+      resolvedTpl =
+        TEMPLATE_REGISTRY.find(
+          (candidate) =>
+            candidate.supportsVertical9x16 &&
+            candidate.supportsRtl &&
+            !VS_BEAT_ARCHETYPES.has(candidate.archetypeId) &&
+            !STAT_NUMERIC_ONLY_ARCHETYPES.has(candidate.archetypeId) &&
+            candidate.family !== prevFam &&
+            (candidate.archetypeId === "ThreeCardProximityGrid" ||
+              candidate.archetypeId === "EvidenceFileFolder"),
+        ) ?? resolvedTpl;
+      if (usedTemplateIds.length > 0) {
+        usedTemplateIds[usedTemplateIds.length - 1] = resolvedTpl.id;
+        lastFamily = resolvedTpl.family;
+      }
     }
+
+    const payload = distinctComparison
+      ? { ...basePayload, comparison: distinctComparison }
+      : basePayload;
 
     // Attach clean Arabic editorial callout when salient
     let callout = scene.editorial_callout;
@@ -1630,7 +1701,7 @@ export const enrichTrackAVisualScenes = <T extends TrackAEnrichableScene>(
         callout = "نقطة التحول";
       } else if (isClosing) {
         callout = "الخلاصة";
-      } else if (tpl.group === "psychological" && scene.stampText) {
+      } else if (resolvedTpl.group === "psychological" && scene.stampText) {
         callout = translateStampToArabic(scene.stampText, direction);
       }
     } else if (callout && !containsArabicScript(callout) && direction === "rtl") {
@@ -1639,7 +1710,7 @@ export const enrichTrackAVisualScenes = <T extends TrackAEnrichableScene>(
 
     return {
       ...scene,
-      template_id: tpl.id,
+      template_id: resolvedTpl.id,
       visual_payload: payload,
       emotion_tone: emotionTone,
       is_story_moment: isStoryMoment,
