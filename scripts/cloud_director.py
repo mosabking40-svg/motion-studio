@@ -998,6 +998,7 @@ def build_prompt(
         if production_mode in ("standard_30s", "youtube_long")
         else ("youtube_long" if platform == "youtube" else "standard_30s")
     )
+    is_loop_shock = resolved_mode == "loop_shock_15s"
     # Seamless infinite loop is the mandatory default for ALL 9:16 vertical videos
     is_seamless = (platform != "youtube") if seamless_loop is None else (bool(seamless_loop) and platform != "youtube")
     resolved_tone = (
@@ -2562,9 +2563,7 @@ def plan_next_autopilot_episode(
         "prompt": best_law["prompt"],
         "law_id": best_law["id"],
         "strategy_reason_ar": (
-            f"تفعيل وضع صدمة 15 ثانية الدائري تلقائياً (دورية كل {shorts_since_loop + 1} مقاطع) لرفع معدل إعادة المشاهدة."
-            if use_loop
-            else "اختيار قانون نفسي جديد مع حلقة لانهائية إلزامية وإيقاع 150 كلمة/دقيقة لتعظيم الإكمال."
+            "اختيار قانون نفسي جديد بإيقاع 28–35 ثانية (7–9 مشاهد) وحلقة لانهائية لتعظيم الإكمال."
         ),
         "channel_handle": handle,
     }
