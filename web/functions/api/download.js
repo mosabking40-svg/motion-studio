@@ -383,9 +383,10 @@ export async function handleDownloadRequest(request, env, fetchImpl = fetch) {
     outHeaders.set("Accept-Ranges", acceptRanges);
   }
 
+  const isInline = reqUrl.searchParams.get("inline") === "1";
   outHeaders.set(
     "Content-Disposition",
-    `attachment; filename="${asciiFallback}"; filename*=UTF-8''${encodeRFC5987(fullFilename)}`,
+    `${isInline ? "inline" : "attachment"}; filename="${asciiFallback}"; filename*=UTF-8''${encodeRFC5987(fullFilename)}`,
   );
   outHeaders.set("Cache-Control", "private, no-cache");
 
@@ -399,5 +400,15 @@ export async function handleDownloadRequest(request, env, fetchImpl = fetch) {
  * Cloudflare Pages Function entry point for /api/download.
  */
 export async function onRequest(context) {
-  return handleDownloadRequest(context.request, context.env, fetch);
+  try {
+    return await handleDownloadRequest(context.request, context.env, fetch);
+  } catch (err) {
+    return new Response(
+      JSON.stringify({
+        ok: false,
+        error: err instanceof Error ? err.message : String(err || "Unexpected download proxy error"),
+      }),
+      { status: 500, headers: { "Content-Type": "application/json; charset=utf-8" } },
+    );
+  }
 }

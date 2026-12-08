@@ -1,4 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { safeReadJsonResponse } from "./http";
 import type {
   AnalyticsMetrics,
   ChannelPlaybook,
@@ -267,7 +268,10 @@ export async function fetchMediaCandidatesClient(payload: {
       body: JSON.stringify(payload),
     });
     if (res.ok) {
-      const json = (await res.json()) as { ok?: boolean; candidates?: MediaCandidate[] };
+      const json = await safeReadJsonResponse<{ ok?: boolean; candidates?: MediaCandidate[] }>(
+        res,
+        "/api/media-candidates",
+      );
       if (json.ok && Array.isArray(json.candidates)) {
         return json.candidates;
       }

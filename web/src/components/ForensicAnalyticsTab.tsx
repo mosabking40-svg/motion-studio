@@ -26,6 +26,7 @@ import {
   uploadEpisodeAssetOrFallback,
 } from "../lib/factory";
 import { supabase } from "../lib/supabase";
+import { safeReadJsonResponse } from "../lib/http";
 import type {
   AnalyticsMetrics,
   ChannelPlaybook,
@@ -152,7 +153,10 @@ export const ForensicAnalyticsTab: React.FC<ForensicAnalyticsTabProps> = ({
         }),
       });
       if (res.ok) {
-        const json = (await res.json()) as { ok?: boolean; metrics?: AnalyticsMetrics };
+        const json = await safeReadJsonResponse<{ ok?: boolean; metrics?: AnalyticsMetrics }>(
+          res,
+          "/api/analyze-analytics",
+        );
         if (json.ok && json.metrics) {
           setMetricsDraft({
             ...json.metrics,
@@ -226,11 +230,11 @@ export const ForensicAnalyticsTab: React.FC<ForensicAnalyticsTabProps> = ({
       });
 
       if (res.ok) {
-        const json = (await res.json()) as {
+        const json = await safeReadJsonResponse<{
           ok?: boolean;
           diagnosis?: ForensicDiagnosis;
           playbook?: ChannelPlaybook;
-        };
+        }>(res, "/api/analyze-analytics");
         if (json.ok && json.diagnosis) {
           await saveEpisodeAnalyticsAndDiagnosis(
             supabase,

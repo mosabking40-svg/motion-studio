@@ -3,7 +3,7 @@ import {
   findBlockedTerm,
   lookupWikimediaArchivalPerson,
   sanitizeConcreteImageQuery,
-} from "../../../scripts/visual-media-matcher.mjs";
+} from "../_shared/visual-media-helpers.js";
 
 const USER_AGENT = "AtharDocumentaryStudio/2.0 (https://github.com/mosabking40-svg/motion-studio; web-media-picker)";
 const WIKI_BLOCKLIST =
@@ -260,6 +260,21 @@ async function searchSceneImageCandidates(
 }
 
 export async function onRequest(context) {
+  try {
+    return await handleMediaCandidatesRequest(context);
+  } catch (err) {
+    return new Response(
+      JSON.stringify({
+        ok: false,
+        candidates: [],
+        error: err instanceof Error ? err.message : String(err || "Unexpected server error"),
+      }),
+      { status: 500, headers: { "Content-Type": "application/json; charset=utf-8" } },
+    );
+  }
+}
+
+async function handleMediaCandidatesRequest(context) {
   const { request, env } = context;
   if (request.method !== "POST") {
     return new Response(JSON.stringify({ ok: false, error: "Method Not Allowed" }), {

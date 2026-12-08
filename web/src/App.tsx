@@ -17,6 +17,7 @@ import { LoginScreen } from "./components/LoginScreen";
 import { SettingsView } from "./components/SettingsView";
 import { TrackBStudioPage } from "./track_b/TrackBStudioPage";
 import { buildEpisodeSlug, formatNetworkErrorAr } from "./lib/arabic";
+import { safeReadJsonResponse } from "./lib/http";
 import {
   computeNextFileNumber,
   deriveBookFolderInfo,
@@ -242,7 +243,7 @@ export const App: React.FC = () => {
         }),
       });
 
-      const json = (await res.json()) as {
+      const json = await safeReadJsonResponse<{
         ok?: boolean;
         fallbackToActions?: boolean;
         plan?: {
@@ -282,7 +283,7 @@ export const App: React.FC = () => {
         };
         jury_decision?: JuryDecision;
         error?: string;
-      };
+      }>(res, "/api/autopilot/produce");
 
       if (res.ok && json.ok && json.draft) {
         const d = json.draft;
@@ -637,10 +638,10 @@ export const App: React.FC = () => {
           }),
         });
         if (edgeRes.ok) {
-          const edgeJson = (await edgeRes.json()) as {
+          const edgeJson = await safeReadJsonResponse<{
             ok?: boolean;
             shorts?: ExtractedShortPayload[];
-          };
+          }>(edgeRes, "/api/extract-shorts");
           if (edgeJson.ok && Array.isArray(edgeJson.shorts) && edgeJson.shorts.length > 0) {
             edgeShorts = edgeJson.shorts;
           }
@@ -825,7 +826,10 @@ export const App: React.FC = () => {
         }),
       });
       if (res.ok) {
-        const json = (await res.json()) as { ok?: boolean; ideas?: ClonedWinnerIdea[] };
+        const json = await safeReadJsonResponse<{ ok?: boolean; ideas?: ClonedWinnerIdea[] }>(
+          res,
+          "/api/clone-winner",
+        );
         if (json.ok && Array.isArray(json.ideas) && json.ideas.length > 0) {
           if (supabase) {
             const nextScript: ScriptJson = {
@@ -887,7 +891,7 @@ export const App: React.FC = () => {
       });
 
       if (res.ok) {
-        const json = (await res.json()) as {
+        const json = await safeReadJsonResponse<{
           ok?: boolean;
           draft?: {
             slug: string;
@@ -911,7 +915,7 @@ export const App: React.FC = () => {
             episode_dna: Episode["episode_dna"];
             script_json: ScriptJson;
           };
-        };
+        }>(res, "/api/exploit-winner");
         if (json.ok && json.draft) {
           const d = json.draft;
           const insertedEp = await insertEpisodeWithGrowthFallback(

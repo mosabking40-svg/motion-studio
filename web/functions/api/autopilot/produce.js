@@ -1,7 +1,7 @@
 import {
   classifySceneVisualMode,
   sanitizeConcreteImageQuery,
-} from "../../../../scripts/visual-media-matcher.mjs";
+} from "../../_shared/visual-media-helpers.js";
 
 const DIACRITICS_RE = /[\u064B-\u065F\u0670\u06D6-\u06ED\u0640]/g;
 const TRAILING_HARAKA_BEFORE_PUNCT_RE = /([^\u0627\u0649\s])[\u064E\u064F\u0650\u064C\u064D]+([،,.:؛!؟]+)$/;
@@ -315,9 +315,8 @@ function planNextEpisode({ playbook, episodes, coveredTitles, studioSettings }) 
     author_en: bestLaw.author_en,
     law_id: bestLaw.id,
     prompt: bestLaw.prompt,
-    strategy_reason_ar: useLoop
-      ? `تفعيل وضع صدمة 15 ثانية الدائري تلقائياً (دورية كل ${shortsSinceLoop + 1} مقاطع) لرفع إعادة المشاهدة.`
-      : "اختيار قانون نفسي جديد مع حلقة لانهائية إلزامية وإيقاع 150 كلمة/دقيقة لتعظيم الإكمال.",
+    strategy_reason_ar:
+      "اختيار قانون نفسي جديد بإيقاع 28–35 ثانية (7–9 مشاهد) وحلقة لانهائية لتعظيم الإكمال.",
     channel_handle: channelHandle,
   };
 }
@@ -377,6 +376,21 @@ function buildFallbackJury(raw, scenes) {
 }
 
 export async function onRequest(context) {
+  try {
+    return await handleProduceRequest(context);
+  } catch (err) {
+    return new Response(
+      JSON.stringify({
+        ok: false,
+        fallbackToActions: true,
+        error: err instanceof Error ? err.message : String(err || "Unexpected server error"),
+      }),
+      { status: 500, headers: { "Content-Type": "application/json; charset=utf-8" } },
+    );
+  }
+}
+
+async function handleProduceRequest(context) {
   const { request, env } = context;
   if (request.method !== "POST") {
     return new Response(JSON.stringify({ ok: false, error: "Method Not Allowed" }), {

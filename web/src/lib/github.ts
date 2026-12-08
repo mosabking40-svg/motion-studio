@@ -1,4 +1,5 @@
 import { formatNetworkErrorAr } from "./arabic";
+import { safeReadJsonResponse } from "./http";
 import type { GitHubSettings, WorkflowMode } from "../types";
 
 const STORAGE_KEY = "athar_studio_github_settings";
@@ -82,8 +83,8 @@ export async function testGitHubConnection(settings: GitHubSettings): Promise<vo
   }
 
   if (!res.ok) {
-    const data = await res.json().catch(() => ({}));
-    const msg = (data as { message?: string }).message || `HTTP ${res.status}`;
+    const data = await safeReadJsonResponse<{ message?: string }>(res, "GitHub Actions").catch(() => ({} as { message?: string }));
+    const msg = data.message || `HTTP ${res.status}`;
     throw new Error(`فشل الاتصال بـ GitHub (${msg}). تأكد من صلاحية Actions: Read & Write.`);
   }
 }
@@ -132,8 +133,8 @@ export async function triggerAtharWorkflow(
   }
 
   if (!res.ok) {
-    const data = await res.json().catch(() => ({}));
-    const msg = (data as { message?: string }).message || `HTTP ${res.status}`;
+    const data = await safeReadJsonResponse<{ message?: string }>(res, "GitHub Dispatch").catch(() => ({} as { message?: string }));
+    const msg = data.message || `HTTP ${res.status}`;
     throw new Error(`تعذّر تشغيل GitHub Actions: ${msg}`);
   }
 }

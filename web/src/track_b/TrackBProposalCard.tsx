@@ -5,10 +5,9 @@ import {
   ChevronUp,
   Loader2,
   PenLine,
-  RefreshCw,
   Rocket,
   Settings,
-  Sparkles,
+  Zap,
 } from "lucide-react";
 import {
   type TrackBChannelProfile,
@@ -29,9 +28,16 @@ interface TrackBProposalCardProps {
   loadingProposal: boolean;
   proposing: boolean;
   launching: boolean;
+  autoProducing?: boolean;
+  autoProduceStep?: string | null;
   unlocked: boolean;
   githubReady: boolean;
   proposalError: string | null;
+  onOneClickAutoProduce: (options?: {
+    optionalSeed?: string;
+    whisperModel?: TrackBWhisperModel;
+    dryRunOnly?: boolean;
+  }) => Promise<boolean>;
   onGenerateProposal: (optionalSeed: string) => void;
   onLaunchEpisode: (payload: TrackBProducePayload) => Promise<boolean>;
   onOpenChannelSettings: () => void;
@@ -44,10 +50,13 @@ export const TrackBProposalCard: React.FC<TrackBProposalCardProps> = ({
   loadingProposal,
   proposing,
   launching,
+  autoProducing = false,
+  autoProduceStep = null,
   unlocked,
   githubReady,
   proposalError,
-  onGenerateProposal,
+  onOneClickAutoProduce,
+  onGenerateProposal: _onGenerateProposal,
   onLaunchEpisode,
   onOpenChannelSettings,
   onRequestUnlockFocus,
@@ -85,12 +94,18 @@ export const TrackBProposalCard: React.FC<TrackBProposalCardProps> = ({
     manualSlug.trim() || slugifyTopicToEpisodeSlug(trimmedManualTopic);
   const manualSlugValid = isValidTrackBSlug(effectiveManualSlug);
 
-  const handleProposalClick = () => {
+  const anyBusy = autoProducing || launching || proposing;
+
+  const handleOneClickClick = () => {
     if (!unlocked) {
       onRequestUnlockFocus();
       return;
     }
-    onGenerateProposal(optionalSeed);
+    void onOneClickAutoProduce({
+      optionalSeed,
+      whisperModel,
+      dryRunOnly,
+    });
   };
 
   const handleApproveAndLaunch = async () => {
@@ -144,6 +159,44 @@ export const TrackBProposalCard: React.FC<TrackBProposalCardProps> = ({
 
   return (
     <section className="rounded-xl bg-[#111114] border border-white/[0.06] p-6 sm:p-10 space-y-6">
+      {/* Subtle Channel Constitution Pill Strip */}
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#8A8A93]">
+        <button
+          type="button"
+          onClick={onOpenChannelSettings}
+          className="inline-flex items-center gap-2 hover:text-[#F4F4F5] transition-colors cursor-pointer"
+        >
+          <span
+            className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+              githubReady ? "bg-emerald-400/80" : "bg-[#8A8A93]/70"
+            }`}
+          />
+          <span dir="ltr">{channel.name}</span>
+          <span>•</span>
+          <span>16:9 YouTube</span>
+          <span>•</span>
+          <span dir="ltr">{formatVoiceLabelAr(channelVoice)}</span>
+          <span>•</span>
+          <span>{formatDurationShortAr(channelDuration)}</span>
+          {learnedRulesCount > 0 ? (
+            <>
+              <span>•</span>
+              <span>{learnedRulesCount} قواعد نشطة</span>
+            </>
+          ) : null}
+        </button>
+
+        {!unlocked ? (
+          <button
+            type="button"
+            onClick={onRequestUnlockFocus}
+            className="text-[11px] text-[#8A8A93] hover:text-[#F4F4F5] underline cursor-pointer transition-colors"
+          >
+            فتح الجلسة برمز الحماية
+          </button>
+        ) : null}
+      </div>
+
       {proposalError ? (
         <div className="p-3 rounded-lg bg-red-500/[0.08] border border-red-500/20 text-xs text-red-200/90">
           {proposalError}
@@ -156,258 +209,127 @@ export const TrackBProposalCard: React.FC<TrackBProposalCardProps> = ({
         </div>
       ) : null}
 
-      {loadingProposal ? (
-        <div className="py-12 flex items-center justify-center gap-2.5 text-sm text-[#8A8A93]">
-          <Loader2 className="w-4 h-4 animate-spin text-[#F4F4F5]" />
-          <span>جاري تحميل مقترحات القناة...</span>
+      {/* Track-A-Matching Quiet Luxury 1-Click Auto-Produce Hero */}
+      <div className="space-y-4">
+        <div className="space-y-2 max-w-2xl">
+          <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-[#F4F4F5] leading-snug">
+            أنتج الحلقة القادمة بضغطة واحدة
+          </h1>
+          <p className="text-sm text-[#8A8A93] leading-relaxed">
+            تختار لجنة التحليل الموضوع والأغلفة الأنسب وفق دستور القناة وترسل حلقة اليوتيوب (16:9) مباشرةً للرندر السحابي.
+          </p>
         </div>
-      ) : proposal ? (
-        /* Active Proposal Preview (Flat Hairline Layout) */
-        <div className="space-y-6">
-          <div className="flex flex-wrap items-start justify-between gap-4">
-            <div className="space-y-1.5 flex-1 min-w-0">
-              <div className="flex items-center gap-2 text-xs text-[#8A8A93]">
-                <span>مقترح جاهز</span>
-                <span>•</span>
-                <button
-                  type="button"
-                  onClick={onOpenChannelSettings}
-                  className="hover:text-[#F4F4F5] transition-colors cursor-pointer"
-                >
-                  <span dir="ltr">{channel.name}</span>
-                </button>
-              </div>
-              <h2
-                dir="ltr"
-                className="text-lg sm:text-xl font-semibold tracking-tight text-[#F4F4F5] text-left leading-snug"
-              >
-                {proposal.topic}
-              </h2>
-            </div>
 
-            {typeof critic?.overall_score === "number" ? (
-              <span className="px-2.5 py-1 rounded-full bg-emerald-500/[0.08] border border-emerald-500/20 text-xs font-medium text-emerald-300/90 inline-flex items-center gap-1.5 shrink-0">
-                <CheckCircle2 className="w-3.5 h-3.5" />
-                <span>التقييم {critic.overall_score}/100</span>
-              </span>
+        <div className="flex flex-wrap items-center gap-3 pt-1">
+          <button
+            type="button"
+            disabled={anyBusy}
+            onClick={handleOneClickClick}
+            className="h-11 px-6 rounded-lg bg-[#F4F4F5] hover:bg-white disabled:opacity-50 text-[#09090B] font-semibold text-sm inline-flex items-center justify-center gap-2 cursor-pointer transition-colors"
+          >
+            {autoProducing ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin stroke-[1.75]" />
+                <span>{autoProduceStep || "جاري اختيار الفكرة والغلاف..."}</span>
+              </>
+            ) : (
+              <>
+                <Zap className="w-4 h-4 stroke-[1.75]" />
+                <span>أنتج الحلقة القادمة بضغطة واحدة</span>
+              </>
+            )}
+          </button>
+
+          {!autoProducing && autoProduceStep ? (
+            <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-300/90">
+              <CheckCircle2 className="w-4 h-4" />
+              <span>{autoProduceStep}</span>
+            </span>
+          ) : null}
+        </div>
+      </div>
+
+      {/* Inline Step Progress Pills While Auto-Producing */}
+      {autoProducing ? (
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2">
+          <div className="px-3.5 py-2.5 rounded-lg bg-[#09090B]/70 border border-white/[0.1] text-xs flex items-center justify-between gap-2 text-[#F4F4F5]">
+            <span>1. جاري اختيار الفكرة والغلاف...</span>
+            {autoProduceStep?.includes("الإرسال") ? (
+              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+            ) : (
+              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+            )}
+          </div>
+          <div
+            className={`px-3.5 py-2.5 rounded-lg border text-xs flex items-center justify-between gap-2 ${
+              autoProduceStep?.includes("الإرسال")
+                ? "bg-[#09090B]/70 border-white/[0.14] text-[#F4F4F5]"
+                : "bg-[#09090B]/40 border-white/[0.05] text-[#8A8A93]"
+            }`}
+          >
+            <span>2. تم الإرسال للرندر السحابي</span>
+            {autoProduceStep?.includes("جاري الإرسال") ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+            ) : autoProduceStep?.includes("تم الإرسال") ? (
+              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
             ) : null}
           </div>
+        </div>
+      ) : null}
 
-          {/* Hook Preview */}
-          {proposal.hook_preview ? (
-            <div className="border-r-2 border-white/[0.14] pr-4 py-0.5 space-y-1">
-              <span className="block text-[11px] font-medium text-[#8A8A93]">
-                معاينة الافتتاحية
+      {/* Optional Saved Pending Proposal Quick Review (if an unlaunched draft already exists) */}
+      {!loadingProposal && proposal ? (
+        <details className="pt-3 border-t border-white/[0.06] text-xs group">
+          <summary className="cursor-pointer select-none font-medium text-[#8A8A93] hover:text-[#F4F4F5] list-none flex items-center justify-between transition-colors">
+            <span className="inline-flex items-center gap-2">
+              <span>مقترح محفوظ سابقاً جاهز للإطلاق:</span>
+              <span dir="ltr" className="text-[#F4F4F5]/90 truncate max-w-[320px]">
+                {proposal.topic}
               </span>
-              <p
-                dir="ltr"
-                className="text-sm text-[#F4F4F5]/90 text-left leading-relaxed"
-              >
+            </span>
+            {typeof critic?.overall_score === "number" ? (
+              <span className="text-[11px] font-mono text-emerald-300/90">
+                {critic.overall_score}/100
+              </span>
+            ) : null}
+          </summary>
+
+          <div className="mt-4 space-y-4">
+            {proposal.hook_preview ? (
+              <p dir="ltr" className="text-xs text-[#F4F4F5]/85 text-left leading-relaxed border-l-2 border-white/[0.14] pl-3">
                 “{proposal.hook_preview}”
               </p>
-            </div>
-          ) : null}
-
-          {/* Outline Chapters */}
-          {chapters.length > 0 ? (
-            <div className="space-y-3 pt-4 border-t border-white/[0.06]">
-              <span className="block text-xs font-medium text-[#8A8A93]">
-                خطة الفصول ({chapters.length})
-              </span>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+            ) : null}
+            {chapters.length > 0 ? (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
                 {chapters.map((ch, idx) => (
                   <div
                     key={`${ch.chapter_index}-${idx}`}
                     dir="ltr"
-                    className="rounded-lg bg-[#09090B]/60 border border-white/[0.05] p-3.5 text-left space-y-1"
+                    className="rounded-lg bg-[#09090B]/60 border border-white/[0.05] p-3 text-left"
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-medium text-[#F4F4F5]">
-                        <span className="text-[#8A8A93] font-mono mr-1.5">
-                          {ch.chapter_index || idx + 1}.
-                        </span>
-                        {ch.title}
-                      </span>
-                      {ch.key_visual ? (
-                        <span className="text-[10px] font-mono text-[#8A8A93] shrink-0">
-                          {ch.key_visual}
-                        </span>
-                      ) : null}
-                    </div>
-                    {ch.beat_summary ? (
-                      <p className="text-[11px] text-[#8A8A93] leading-relaxed">
-                        {ch.beat_summary}
-                      </p>
-                    ) : null}
+                    <span className="text-xs font-medium text-[#F4F4F5]">
+                      {ch.chapter_index || idx + 1}. {ch.title}
+                    </span>
                   </div>
                 ))}
               </div>
-            </div>
-          ) : null}
-
-          {/* Critic Summary (Flat Hairline Columns) */}
-          {critic &&
-          (critic.hook_retention_critic ||
-            critic.pacing_clarity_critic ||
-            critic.ctr_packaging_critic) ? (
-            <div className="space-y-3 pt-4 border-t border-white/[0.06]">
-              <span className="block text-xs font-medium text-[#8A8A93]">
-                مراجعة الجودة
-              </span>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                {critic.hook_retention_critic ? (
-                  <div className="space-y-1">
-                    <span className="block text-[11px] font-medium text-[#8A8A93]">
-                      الافتتاحية والاحتفاظ
-                    </span>
-                    <p dir="ltr" className="text-xs text-[#F4F4F5]/85 text-left leading-relaxed">
-                      {critic.hook_retention_critic}
-                    </p>
-                  </div>
-                ) : null}
-                {critic.pacing_clarity_critic ? (
-                  <div className="space-y-1">
-                    <span className="block text-[11px] font-medium text-[#8A8A93]">
-                      الإيقاع والوضوح
-                    </span>
-                    <p dir="ltr" className="text-xs text-[#F4F4F5]/85 text-left leading-relaxed">
-                      {critic.pacing_clarity_critic}
-                    </p>
-                  </div>
-                ) : null}
-                {critic.ctr_packaging_critic ? (
-                  <div className="space-y-1">
-                    <span className="block text-[11px] font-medium text-[#8A8A93]">
-                      العنوان والجاذبية
-                    </span>
-                    <p dir="ltr" className="text-xs text-[#F4F4F5]/85 text-left leading-relaxed">
-                      {critic.ctr_packaging_critic}
-                    </p>
-                  </div>
-                ) : null}
-              </div>
-            </div>
-          ) : null}
-
-          {/* Launch Actions + Regenerate Command Bar */}
-          <div className="pt-5 border-t border-white/[0.06] space-y-3">
-            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
-              <button
-                type="button"
-                disabled={launching || proposing}
-                onClick={() => void handleApproveAndLaunch()}
-                className="flex-1 h-11 px-6 rounded-lg bg-[#F4F4F5] hover:bg-white disabled:opacity-40 text-[#09090B] text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors"
-              >
-                {launching ? (
-                  <>
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                    <span>جاري إطلاق الإنتاج...</span>
-                  </>
-                ) : (
-                  <>
-                    <Rocket className="w-4 h-4" />
-                    <span>موافق — ابدأ الإنتاج</span>
-                  </>
-                )}
-              </button>
-
-              <button
-                type="button"
-                disabled={proposing || launching}
-                onClick={handleProposalClick}
-                className="h-11 px-4 rounded-lg bg-white/[0.04] border border-white/[0.06] hover:bg-white/[0.08] disabled:opacity-40 text-xs font-medium text-[#F4F4F5] inline-flex items-center justify-center gap-2 cursor-pointer transition-colors"
-              >
-                {proposing ? (
-                  <>
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    <span>جاري التبديل...</span>
-                  </>
-                ) : (
-                  <>
-                    <RefreshCw className="w-3.5 h-3.5 text-[#8A8A93]" />
-                    <span>اقترح فكرة أخرى</span>
-                  </>
-                )}
-              </button>
-            </div>
-
-            <input
-              type="text"
-              dir="auto"
-              value={optionalSeed}
-              onChange={(e) => setOptionalSeed(e.target.value)}
-              placeholder="تلميح اختياري للفكرة القادمة عند التبديل..."
-              className="w-full h-9 px-3.5 rounded-lg bg-[#09090B] border border-white/[0.06] focus:border-white/20 text-xs text-[#F4F4F5] placeholder:text-[#8A8A93]/55 outline-none transition-colors"
-            />
-          </div>
-        </div>
-      ) : (
-        /* Centered Serene Hero Command Bar */
-        <div className="max-w-2xl mx-auto text-center space-y-6 py-2">
-          <div className="space-y-2">
-            <h2 className="text-xl sm:text-2xl font-semibold tracking-tight text-[#F4F4F5]">
-              جاهز لإعداد الحلقة القادمة
-            </h2>
-            <p className="text-xs text-[#8A8A93]/80">
-              <button
-                type="button"
-                onClick={onOpenChannelSettings}
-                className="hover:text-[#F4F4F5] transition-colors cursor-pointer"
-              >
-                <span dir="ltr">{channel.name}</span>
-                {" • "}
-                <span dir="ltr">{formatVoiceLabelAr(channelVoice)}</span>
-                {" • "}
-                <span>{formatDurationShortAr(channelDuration)}</span>
-                {learnedRulesCount > 0 ? (
-                  <span>
-                    {" • "}
-                    {learnedRulesCount} قواعد نشطة
-                  </span>
-                ) : null}
-              </button>
-            </p>
-          </div>
-
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 p-1.5 rounded-xl bg-[#09090B] border border-white/[0.06] focus-within:border-white/[0.16] transition-colors text-right">
-            <input
-              type="text"
-              dir="auto"
-              value={optionalSeed}
-              onChange={(e) => setOptionalSeed(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !proposing) {
-                  e.preventDefault();
-                  handleProposalClick();
-                }
-              }}
-              placeholder="تلميح أو محور اختياري (اتركه فارغاً للاقتراح التلقائي)..."
-              className="flex-1 h-10 px-3.5 bg-transparent text-sm text-[#F4F4F5] placeholder:text-[#8A8A93]/55 outline-none"
-            />
+            ) : null}
             <button
               type="button"
-              disabled={proposing}
-              onClick={handleProposalClick}
-              className="h-10 px-5 rounded-lg bg-[#F4F4F5] hover:bg-white disabled:opacity-50 text-[#09090B] text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 shrink-0 cursor-pointer transition-colors"
+              disabled={anyBusy}
+              onClick={() => void handleApproveAndLaunch()}
+              className="h-9 px-4 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] border border-white/[0.1] disabled:opacity-40 text-xs font-semibold text-[#F4F4F5] inline-flex items-center gap-1.5 cursor-pointer transition-colors"
             >
-              {proposing ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                  <span>جاري الاقتراح...</span>
-                </>
-              ) : (
-                <>
-                  <Sparkles className="w-3.5 h-3.5" />
-                  <span>اقترح الحلقة القادمة</span>
-                </>
-              )}
+              <Rocket className="w-3.5 h-3.5" />
+              <span>إطلاق المقترح المحفوظ الآن</span>
             </button>
           </div>
-        </div>
-      )}
+        </details>
+      ) : null}
 
       {/* Quietly Collapsed Manual Entry & Advanced Settings */}
-      <div className={proposal ? "pt-2 space-y-4" : "max-w-2xl mx-auto space-y-4"}>
+      <div className="pt-2 border-t border-white/[0.06] space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <button
             type="button"
@@ -415,7 +337,7 @@ export const TrackBProposalCard: React.FC<TrackBProposalCardProps> = ({
             className="text-xs text-[#8A8A93] hover:text-[#F4F4F5] inline-flex items-center gap-1.5 cursor-pointer transition-colors"
           >
             <PenLine className="w-3.5 h-3.5" />
-            <span>أو اكتب موضوعك يدوياً</span>
+            <span>+ كتابة موضوع أو تلميح مخصص يدوياً</span>
             {showManual ? (
               <ChevronUp className="w-3.5 h-3.5" />
             ) : (
@@ -471,78 +393,105 @@ export const TrackBProposalCard: React.FC<TrackBProposalCardProps> = ({
         ) : null}
 
         {showManual ? (
-          <form
-            onSubmit={(e) => void handleManualSubmit(e)}
-            className="pt-4 border-t border-white/[0.06] space-y-3 text-right"
-          >
+          <div className="pt-4 border-t border-white/[0.06] space-y-4 text-right">
             <div className="space-y-1.5">
               <label className="block text-xs font-medium text-[#F4F4F5]">
-                موضوع الحلقة بالإنجليزية
+                تلميح اختياري لتوجيه الاختيار التلقائي
               </label>
-              <input
-                type="text"
-                dir="ltr"
-                value={manualTopic}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  setManualTopic(val);
-                  if (!slugEdited) {
-                    setManualSlug(slugifyTopicToEpisodeSlug(val));
-                  }
-                }}
-                placeholder="e.g. Why Modern Stoicism Backfires Under Burnout"
-                className="w-full h-10 px-3.5 rounded-lg bg-[#09090B] border border-white/[0.06] focus:border-white/20 text-sm text-[#F4F4F5] placeholder:text-[#8A8A93]/45 outline-none transition-colors"
-              />
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  type="text"
+                  dir="auto"
+                  value={optionalSeed}
+                  onChange={(e) => setOptionalSeed(e.target.value)}
+                  placeholder="مثال: سيكولوجية المماطلة أو كتاب محدد..."
+                  className="flex-1 h-9 px-3 rounded-lg bg-[#09090B] border border-white/[0.06] focus:border-white/20 text-xs text-[#F4F4F5] placeholder:text-[#8A8A93]/50 outline-none transition-colors"
+                />
+                <button
+                  type="button"
+                  disabled={anyBusy}
+                  onClick={handleOneClickClick}
+                  className="h-9 px-4 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] border border-white/[0.08] disabled:opacity-40 text-xs font-medium text-[#F4F4F5] inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors shrink-0"
+                >
+                  <Zap className="w-3.5 h-3.5" />
+                  <span>إنتاج تلقائي بهذا التلميح</span>
+                </button>
+              </div>
             </div>
 
-            {showAdvanced ? (
+            <form
+              onSubmit={(e) => void handleManualSubmit(e)}
+              className="pt-3 border-t border-white/[0.06] space-y-3"
+            >
               <div className="space-y-1.5">
-                <label className="block text-xs font-medium text-[#8A8A93]">
-                  المعرّف المختصر
+                <label className="block text-xs font-medium text-[#F4F4F5]">
+                  أو اكتب موضوع الحلقة بالإنجليزية مباشرةً
                 </label>
                 <input
                   type="text"
                   dir="ltr"
-                  value={manualSlug}
+                  value={manualTopic}
                   onChange={(e) => {
-                    setSlugEdited(true);
-                    setManualSlug(e.target.value.toLowerCase().replace(/\s+/g, "-"));
+                    const val = e.target.value;
+                    setManualTopic(val);
+                    if (!slugEdited) {
+                      setManualSlug(slugifyTopicToEpisodeSlug(val));
+                    }
                   }}
-                  placeholder="why-modern-stoicism-backfires"
-                  className={`w-full h-9 px-3 rounded-lg bg-[#09090B] border font-mono text-xs text-[#F4F4F5] outline-none transition-colors ${
-                    manualSlug && !manualSlugValid
-                      ? "border-red-500/40"
-                      : "border-white/[0.06] focus:border-white/20"
-                  }`}
+                  placeholder="e.g. Why Modern Stoicism Backfires Under Burnout"
+                  className="w-full h-10 px-3.5 rounded-lg bg-[#09090B] border border-white/[0.06] focus:border-white/20 text-sm text-[#F4F4F5] placeholder:text-[#8A8A93]/45 outline-none transition-colors"
                 />
               </div>
-            ) : null}
 
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-              <span className="text-xs text-[#8A8A93]">
-                <span dir="ltr">{formatVoiceLabelAr(channelVoice)}</span>
-                {" • "}
-                {formatDurationShortAr(channelDuration)}
-              </span>
-              <button
-                type="submit"
-                disabled={launching || !manualTopicValid || !manualSlugValid}
-                className="h-9 px-4 rounded-lg bg-[#F4F4F5] hover:bg-white disabled:opacity-40 text-[#09090B] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
-              >
-                {launching ? (
-                  <>
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    <span>جاري الإطلاق...</span>
-                  </>
-                ) : (
-                  <>
-                    <Rocket className="w-3.5 h-3.5" />
-                    <span>بدء الإنتاج يدوياً</span>
-                  </>
-                )}
-              </button>
-            </div>
-          </form>
+              {showAdvanced ? (
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-medium text-[#8A8A93]">
+                    المعرّف المختصر
+                  </label>
+                  <input
+                    type="text"
+                    dir="ltr"
+                    value={manualSlug}
+                    onChange={(e) => {
+                      setSlugEdited(true);
+                      setManualSlug(e.target.value.toLowerCase().replace(/\s+/g, "-"));
+                    }}
+                    placeholder="why-modern-stoicism-backfires"
+                    className={`w-full h-9 px-3 rounded-lg bg-[#09090B] border font-mono text-xs text-[#F4F4F5] outline-none transition-colors ${
+                      manualSlug && !manualSlugValid
+                        ? "border-red-500/40"
+                        : "border-white/[0.06] focus:border-white/20"
+                    }`}
+                  />
+                </div>
+              ) : null}
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <span className="text-xs text-[#8A8A93]">
+                  <span dir="ltr">{formatVoiceLabelAr(channelVoice)}</span>
+                  {" • "}
+                  {formatDurationShortAr(channelDuration)}
+                </span>
+                <button
+                  type="submit"
+                  disabled={anyBusy || !manualTopicValid || !manualSlugValid}
+                  className="h-9 px-4 rounded-lg bg-[#F4F4F5] hover:bg-white disabled:opacity-40 text-[#09090B] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                >
+                  {launching ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>جاري الإطلاق...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Rocket className="w-3.5 h-3.5" />
+                      <span>بدء الإنتاج يدوياً</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </form>
+          </div>
         ) : null}
       </div>
     </section>

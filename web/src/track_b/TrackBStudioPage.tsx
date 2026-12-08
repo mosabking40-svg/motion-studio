@@ -21,6 +21,8 @@ import {
   type TrackBErrorSummary,
   type TrackBProducePayload,
   type TrackBProposal,
+  type TrackBVoiceEngine,
+  type TrackBWhisperModel,
   TrackBApiError,
   clearSavedTrackBPin,
   fetchTrackBAnalyticsReviews,
@@ -95,6 +97,8 @@ export const TrackBStudioPage: React.FC<TrackBStudioPageProps> = ({
   >({});
   const [loadingProposal, setLoadingProposal] = useState(false);
   const [proposing, setProposing] = useState(false);
+  const [autoProducing, setAutoProducing] = useState(false);
+  const [autoProduceStep, setAutoProduceStep] = useState<string | null>(null);
   const [proposalError, setProposalError] = useState<string | null>(null);
 
   // Episode production & cleanup state
@@ -480,6 +484,100 @@ export const TrackBStudioPage: React.FC<TrackBStudioPageProps> = ({
     }
   };
 
+  const handleOneClickAutoProduce = async (options?: {
+    optionalSeed?: string;
+    whisperModel?: TrackBWhisperModel;
+    dryRunOnly?: boolean;
+  }): Promise<boolean> => {
+    if (!activeChannel) return false;
+    if (!unlocked || !passphrase) {
+      focusUnlockBar();
+      return false;
+    }
+
+    setAutoProducing(true);
+    setAutoProduceStep("جاري اختيار الفكرة والغلاف...");
+    setProposalError(null);
+    setDispatchSuccess(null);
+    setDispatchFailure(null);
+
+    try {
+      const propRes = await proposeTrackBEpisode(passphrase, {
+        channel_id: activeChannel.id,
+        optional_seed: options?.optionalSeed?.trim() || "",
+      });
+      const proposal = propRes.proposal;
+      if (!proposal) {
+        throw new Error("تعذر اختيار موضوع جاهز للحلقة.");
+      }
+
+      setAutoProduceStep("جاري الإرسال للرندر السحابي...");
+      const channelVoice = (activeChannel.default_voice_engine || "kokoro") as TrackBVoiceEngine;
+      const channelDuration = Number(activeChannel.default_target_duration_sec || 600);
+      const prodRes = await produceTrackBEpisode(passphrase, {
+        channel_id: activeChannel.id,
+        channel_slug: activeChannel.slug,
+        proposal_id: proposal.id,
+        topic: proposal.topic,
+        episode_slug: proposal.episode_slug,
+        voice_engine: channelVoice,
+        target_duration_sec: channelDuration,
+        whisper_model: options?.whisperModel || "small.en",
+        dry_run_only: Boolean(options?.dryRunOnly),
+      });
+
+      if (prodRes.episode) {
+        const created = prodRes.episode;
+        setStateData((prev) => ({
+          ...prev,
+          episodes: [created, ...prev.episodes.filter((item) => item.slug !== created.slug)],
+        }));
+      }
+      setProposalsByChannelId((prev) => ({
+        ...prev,
+        [activeChannel.id]: null,
+      }));
+      setViewingUnassigned(false);
+      setAutoProduceStep("تم الإرسال للرندر السحابي");
+      setDispatchSuccess(
+        `تم اختيار الفكرة وإرسال حلقة اليوتيوب «${prodRes.episode?.topic || proposal.topic}» مباشرةً للرندر السحابي ✓`,
+      );
+      void refreshAll(true);
+      return true;
+    } catch (err) {
+      if (err instanceof TrackBApiError && err.episode) {
+        const failedEp = err.episode;
+        setStateData((prev) => ({
+          ...prev,
+          episodes: [failedEp, ...prev.episodes.filter((item) => item.slug !== failedEp.slug)],
+        }));
+      }
+      const summary = formatTrackBErrorAr(err, "تعذر إتمام الإنتاج التلقائي للحلقة.");
+      if (
+        summary.isAuthError ||
+        (summary.isConfigError && /TRACK_B_ADMIN_PIN/i.test(summary.detail))
+      ) {
+        handleAuthError(err);
+      } else if (
+        summary.dispatchStatus === "dispatch_failed" ||
+        summary.dispatchStatus === "not_dispatched"
+      ) {
+        setDispatchFailure({
+          dispatchStatus: summary.dispatchStatus,
+          detail: summary.detail,
+        });
+      } else {
+        setProposalError(summary.detail);
+      }
+      return false;
+    } finally {
+      setAutoProducing(false);
+      window.setTimeout(() => {
+        setAutoProduceStep(null);
+      }, 1600);
+    }
+  };
+
   const handleCleanupDispatched = (slug: string) => {
     setPendingCleanupSlugs((prev) => (prev.includes(slug) ? prev : [...prev, slug]));
     setDispatchSuccess(
@@ -731,9 +829,12 @@ export const TrackBStudioPage: React.FC<TrackBStudioPageProps> = ({
               loadingProposal={loadingProposal}
               proposing={proposing}
               launching={launching}
+              autoProducing={autoProducing}
+              autoProduceStep={autoProduceStep}
               unlocked={unlocked}
               githubReady={stateData.github_ready}
               proposalError={proposalError}
+              onOneClickAutoProduce={handleOneClickAutoProduce}
               onGenerateProposal={(seed) => void handleGenerateProposal(seed)}
               onLaunchEpisode={handleLaunchEpisode}
               onOpenChannelSettings={() => setChannelSettingsOpen(true)}

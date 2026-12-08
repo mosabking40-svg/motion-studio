@@ -36,6 +36,10 @@ import {
   saveTrackBPin,
 } from "../src/track_b/api.ts";
 import { handleDownloadRequest } from "../functions/api/download.js";
+import { onRequest as handleAutopilotProduceRequest } from "../functions/api/autopilot/produce.js";
+import { onRequest as handleMediaCandidatesRequest } from "../functions/api/media-candidates.js";
+import { safeReadJsonResponse } from "../src/lib/http.ts";
+import { buildTrackBVideoPlayUrl } from "../src/track_b/api.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "../..");
@@ -2838,4 +2842,144 @@ test("episodes_delete_pin_guard_single_and_bulk_failed_cleanup", async () => {
   } finally {
     globalThis.fetch = prevFetch;
   }
+});
+
+test("Cloudflare Pages Functions hygiene: zero Node-only or cross-boundary imports outside web/", async () => {
+  const functionsRoot = path.join(REPO_ROOT, "web", "functions");
+  const webRoot = path.join(REPO_ROOT, "web");
+
+  async function walk(dir) {
+    const entries = await readdir(dir, { withFileTypes: true });
+    const out = [];
+    for (const ent of entries) {
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) {
+        out.push(...(await walk(full)));
+      } else if (/\.(js|mjs|ts)$/.test(ent.name)) {
+        out.push(full);
+      }
+    }
+    return out;
+  }
+
+  const files = await walk(functionsRoot);
+  assert.ok(files.length >= 10, `Expected Pages functions files under ${functionsRoot}`);
+
+  const importRe = /(?:import|export)\s+(?:[^'"]*?\s+from\s+)?['"]([^'"]+)['"]|require\(\s*['"]([^'"]+)['"]\s*\)/g;
+  const nodeBuiltinRe = /^(?:node:|fs|path|child_process|os|crypto|http|https|stream|util|zlib|net|tls|dns|readline|worker_threads|vm|v8|module|process)(?:\/|$)/;
+
+  for (const file of files) {
+    const src = await readFile(file, "utf8");
+    for (const match of src.matchAll(importRe)) {
+      const spec = match[1] || match[2] || "";
+      assert.equal(
+        nodeBuiltinRe.test(spec),
+        false,
+        `Forbidden Node-only import '${spec}' in Cloudflare Function: ${path.relative(REPO_ROOT, file)}`,
+      );
+      if (spec.startsWith(".")) {
+        const resolved = path.resolve(path.dirname(file), spec);
+        const relToWeb = path.relative(webRoot, resolved);
+        assert.equal(
+          relToWeb.startsWith("..") || path.isAbsolute(relToWeb),
+          false,
+          `Cross-boundary import escaping web/ (${spec} -> ${relToWeb}) in ${path.relative(REPO_ROOT, file)}`,
+        );
+      }
+    }
+  }
+});
+
+test("Track-A safeReadJsonResponse & JSON-only Pages handlers never expose <!DOCTYPE HTML", async () => {
+  const htmlRes = new Response("<!DOCTYPE html><html><body>SPA Fallback</body></html>", {
+    status: 200,
+    headers: { "Content-Type": "text/html" },
+  });
+  await assert.rejects(
+    safeReadJsonResponse(htmlRes, "/api/autopilot/produce"),
+    (err) => {
+      assert.ok(err instanceof Error);
+      assert.ok(err.message.includes("/api/autopilot/produce"));
+      assert.ok(err.message.includes("HTML"));
+      assert.equal(err.message.includes("Unexpected token"), false);
+      return true;
+    },
+  );
+
+  const okRes = new Response(JSON.stringify({ ok: true, id: 42 }), {
+    status: 200,
+    headers: { "Content-Type": "application/json" },
+  });
+  const parsedOk = await safeReadJsonResponse(okRes, "/api/autopilot/produce");
+  assert.deepEqual(parsedOk, { ok: true, id: 42 });
+
+  const produceGetRes = await handleAutopilotProduceRequest({
+    request: new Request("https://example.pages.dev/api/autopilot/produce", { method: "GET" }),
+    env: {},
+  });
+  assert.equal(produceGetRes.status, 405);
+  assert.match(produceGetRes.headers.get("content-type") || "", /application\/json/);
+  assert.deepEqual(await produceGetRes.json(), { ok: false, error: "Method Not Allowed" });
+
+  const produceFallbackRes = await handleAutopilotProduceRequest({
+    request: new Request("https://example.pages.dev/api/autopilot/produce", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ episodes: [], coveredTitles: [], playbook: {} }),
+    }),
+    env: {},
+  });
+  assert.equal(produceFallbackRes.status, 501);
+  assert.match(produceFallbackRes.headers.get("content-type") || "", /application\/json/);
+  const produceFallbackJson = await produceFallbackRes.json();
+  assert.equal(produceFallbackJson.ok, false);
+  assert.equal(produceFallbackJson.fallbackToActions, true);
+
+  const mediaGetRes = await handleMediaCandidatesRequest({
+    request: new Request("https://example.pages.dev/api/media-candidates", { method: "GET" }),
+    env: {},
+  });
+  assert.equal(mediaGetRes.status, 405);
+  assert.match(mediaGetRes.headers.get("content-type") || "", /application\/json/);
+  assert.deepEqual(await mediaGetRes.json(), { ok: false, error: "Method Not Allowed" });
+});
+
+test("Track-B delivery: inline /api/download video streaming, 1-click UI, and dual 1280x720 thumbnail workflow", async () => {
+  const upstreamUrl =
+    "https://github.com/mosabking40-svg/motion-studio/releases/download/track-b-demo/demo.mp4";
+  const mockFetch = async () =>
+    new Response("MP4DATA", {
+      status: 200,
+      headers: { "content-length": "7", "accept-ranges": "bytes" },
+    });
+
+  const inlineRes = await handleDownloadRequest(
+    new Request(
+      `https://example.pages.dev/api/download?url=${encodeURIComponent(upstreamUrl)}&name=demo&ext=mp4&inline=1`,
+    ),
+    {},
+    mockFetch,
+  );
+  assert.equal(inlineRes.status, 200);
+  assert.match(inlineRes.headers.get("content-disposition") || "", /^inline;/);
+
+  const playUrl = buildTrackBVideoPlayUrl(upstreamUrl, "demo");
+  assert.match(playUrl, /^\/api\/download\?/);
+  assert.match(playUrl, /inline=1/);
+
+  const wfSrc = await readFile(path.join(REPO_ROOT, ".github/workflows/track-b-render.yml"), "utf8");
+  assert.ok(wfSrc.includes("thumbnail_a.png"));
+  assert.ok(wfSrc.includes("thumbnail_b.png"));
+  assert.ok(wfSrc.includes("continue-on-error: true"));
+  assert.ok(wfSrc.includes("thumbnail_a_url"));
+  assert.ok(wfSrc.includes("thumbnail_b_url"));
+
+  const studioSrc = await readFile(path.join(REPO_ROOT, "web/src/track_b/TrackBStudioPage.tsx"), "utf8");
+  const proposalCardSrc = await readFile(path.join(REPO_ROOT, "web/src/track_b/TrackBProposalCard.tsx"), "utf8");
+  const episodeListSrc = await readFile(path.join(REPO_ROOT, "web/src/track_b/TrackBEpisodeList.tsx"), "utf8");
+  assert.ok(studioSrc.includes("track_b_saved_pin") || studioSrc.includes("saveTrackBPin"));
+  assert.ok(proposalCardSrc.includes("أنتج الحلقة القادمة بضغطة واحدة"));
+  assert.ok(episodeListSrc.includes("تحميل الغلاف PNG"));
+  assert.ok(episodeListSrc.includes("الكلمات المفتاحية (YouTube Tags)"));
+  assert.ok(episodeListSrc.includes("أول تعليق مثبّت (Pinned Comment)"));
 });

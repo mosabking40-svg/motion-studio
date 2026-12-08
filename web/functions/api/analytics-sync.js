@@ -276,6 +276,20 @@ async function syncTikTokStats(env, handle, episodes) {
 }
 
 export async function onRequest(context) {
+  try {
+    return await handleAnalyticsSyncRequest(context);
+  } catch (err) {
+    return new Response(
+      JSON.stringify({
+        ok: false,
+        error: err instanceof Error ? err.message : String(err || "Unexpected server error"),
+      }),
+      { status: 500, headers: { "Content-Type": "application/json; charset=utf-8" } },
+    );
+  }
+}
+
+async function handleAnalyticsSyncRequest(context) {
   const { request, env } = context;
 
   if (request.method === "GET") {

@@ -15,6 +15,7 @@ import {
   saveSyncedSnapshotSafe,
 } from "../lib/factory";
 import { supabase } from "../lib/supabase";
+import { safeReadJsonResponse } from "../lib/http";
 import { ChannelPlaybookView } from "./ChannelPlaybookView";
 import type {
   AnalyticsMetrics,
@@ -56,8 +57,8 @@ export const AnalyticsAndPlaybookView: React.FC<AnalyticsAndPlaybookViewProps> =
 
   useEffect(() => {
     fetch("/api/analytics-sync")
-      .then((r) => (r.ok ? r.json() : null))
-      .then((j: { ok?: boolean; capabilities?: Record<string, boolean> } | null) => {
+      .then((r) => (r.ok ? safeReadJsonResponse<{ ok?: boolean; capabilities?: Record<string, boolean> }>(r, "/api/analytics-sync") : null))
+      .then((j) => {
         if (j?.ok && j.capabilities) setCapabilities(j.capabilities);
       })
       .catch(() => {
@@ -102,11 +103,11 @@ export const AnalyticsAndPlaybookView: React.FC<AnalyticsAndPlaybookViewProps> =
         }),
       });
       if (res.ok) {
-        const json = (await res.json()) as {
+        const json = await safeReadJsonResponse<{
           ok?: boolean;
           diagnoses?: Array<{ episode_id: string; diagnosis: ForensicDiagnosis }>;
           playbook?: ChannelPlaybook | null;
-        };
+        }>(res, "/api/analyze-analytics");
         if (json.ok && Array.isArray(json.diagnoses)) {
           for (const entry of json.diagnoses) {
             const match = items.find((i) => i.episode.id === entry.episode_id);
@@ -161,7 +162,7 @@ export const AnalyticsAndPlaybookView: React.FC<AnalyticsAndPlaybookViewProps> =
           episodes,
         }),
       });
-      const json = (await res.json()) as {
+      const json = await safeReadJsonResponse<{
         ok?: boolean;
         matchedSnapshots?: Array<{
           episode_id: string;
@@ -176,7 +177,7 @@ export const AnalyticsAndPlaybookView: React.FC<AnalyticsAndPlaybookViewProps> =
         youtubeMessage?: string;
         tiktokMessage?: string;
         tiktokBlocked?: boolean;
-      };
+      }>(res, "/api/analytics-sync");
       const matches = (json.matchedSnapshots || [])
         .map((m): { episode: Episode; metrics: AnalyticsMetrics } | null => {
           const ep = episodes.find((e) => e.id === m.episode_id);

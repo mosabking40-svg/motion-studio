@@ -15,6 +15,7 @@ import { formatNetworkErrorAr } from "../lib/arabic";
 import { saveStudioSettingsSafe } from "../lib/factory";
 import { saveGitHubSettings, testGitHubConnection } from "../lib/github";
 import { supabase } from "../lib/supabase";
+import { safeReadJsonResponse } from "../lib/http";
 import type {
   GitHubSettings,
   StudioSettings,
@@ -60,8 +61,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   useEffect(() => {
     fetch("/api/analytics-sync")
-      .then((r) => (r.ok ? r.json() : null))
-      .then((j: { ok?: boolean; capabilities?: Record<string, boolean> } | null) => {
+      .then((r) => (r.ok ? safeReadJsonResponse<{ ok?: boolean; capabilities?: Record<string, boolean> }>(r, "/api/analytics-sync") : null))
+      .then((j) => {
         if (j?.ok && j.capabilities) setCapabilities(j.capabilities);
       })
       .catch(() => {

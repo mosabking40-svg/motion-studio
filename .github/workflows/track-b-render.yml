@@ -345,32 +345,134 @@ jobs:
           path: shard_out/shard_*.mp4
           key: ${{ matrix.shard.shard_cache_key }}
 
-      - name: Render Track-B thumbnail still from PackagingKit blueprint
+      - name: Render Track-B A/B 1280x720 thumbnails from PackagingKit (fail-open)
         if: matrix.shard.start_frame == 0 || (matrix.shard.chapter_index == 1 && matrix.shard.start_frame == 0)
+        continue-on-error: true
         shell: bash
         run: |
-          set -euo pipefail
+          set +e
           mkdir -p shard_out
+          python3 - <<'PY' >/tmp/track_b_thumb_http.log 2>&1 &
+          import functools
+          from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+
+          class CORSAssetHandler(SimpleHTTPRequestHandler):
+              def end_headers(self):
+                  self.send_header("Access-Control-Allow-Origin", "*")
+                  self.send_header("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
+                  self.send_header("Access-Control-Allow-Headers", "*")
+                  self.send_header("Cache-Control", "no-store")
+                  super().end_headers()
+
+              def do_OPTIONS(self):
+                  self.send_response(204)
+                  self.end_headers()
+
+          handler = functools.partial(CORSAssetHandler, directory="handoff_ws")
+          ThreadingHTTPServer(("127.0.0.1", 8766), handler).serve_forever()
+          PY
+          THUMB_HTTP_PID=$!
+          trap 'kill $THUMB_HTTP_PID 2>/dev/null || true' EXIT
+
+          for _i in $(seq 1 20); do
+            if python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8766/visual_ir.json', timeout=1)" >/dev/null 2>&1; then
+              break
+            fi
+            sleep 0.2
+          done
+
           python3 - <<'PY'
           import json
+          import os
 
           with open("handoff_ws/packaging_kit.json", "r", encoding="utf-8") as fh:
               pkg = json.load(fh)
           with open("handoff_ws/visual_ir.json", "r", encoding="utf-8") as fh:
               visual_ir = json.load(fh)
+
           blueprints = pkg.get("thumbnail_blueprints") or []
           if not blueprints:
               raise RuntimeError("packaging_kit.json missing thumbnail_blueprints")
-          thumb_props = {
-              "blueprint": blueprints[0],
-              "topic": (visual_ir.get("config") or {}).get("topic") or "",
-              "episodeSlug": visual_ir.get("episode_slug") or "",
+
+          titles = pkg.get("titles") or []
+          topic = (visual_ir.get("config") or {}).get("topic") or ""
+          ep_slug = visual_ir.get("episode_slug") or ""
+
+          def to_media_url(raw_ref):
+              val = str(raw_ref or "").strip()
+              if not val:
+                  return ""
+              if val.startswith(("http://", "https://", "data:")):
+                  return val
+              rel = val.lstrip("./").replace("\\", "/")
+              if os.path.isfile(os.path.join("handoff_ws", rel)):
+                  return f"http://127.0.0.1:8766/{rel}"
+              return ""
+
+          media_urls = []
+          scenes = visual_ir.get("scenes") or []
+          prioritized = sorted(
+              scenes,
+              key=lambda sc: (0 if sc.get("is_story_moment") else 1, int(sc.get("start_frame") or 0)),
+          )
+          for sc in prioritized:
+              vp = sc.get("visual_payload") if isinstance(sc.get("visual_payload"), dict) else {}
+              cand = to_media_url(vp.get("mediaUrl") or sc.get("asset_ref"))
+              if cand and cand not in media_urls:
+                  media_urls.append(cand)
+              if len(media_urls) >= 2:
+                  break
+
+          bp_a = blueprints[0]
+          bp_b = blueprints[1] if len(blueprints) > 1 else {
+              "concept_name": "CONCEPT B",
+              "focal_subject": topic[:90] or "Hidden Mechanism",
+              "contrast_scheme": "Gold & Slate Documentary Split",
+              "overlay_text": " ".join(str((titles[1] if len(titles) > 1 else None) or topic or "THE HIDDEN RULE").split()[:3]),
           }
-          with open("/tmp/track-b-thumb-props.json", "w", encoding="utf-8") as fh:
-              json.dump(thumb_props, fh)
+
+          palette = ((visual_ir.get("config") or {}).get("channel_profile") or {}).get("color_palette") or {}
+          accent_a = "#C83228"
+          accent_b = str(palette.get("accent") or "#D4A44C")
+
+          props_a = {
+              "blueprint": bp_a,
+              "topic": topic,
+              "episodeSlug": ep_slug,
+              "title": bp_a.get("overlay_text") or "",
+              "hookBadge": bp_a.get("concept_name") or "OPTION A",
+              "kicker": bp_a.get("focal_subject") or topic,
+              "accentColor": accent_a,
+              **({"mediaUrl": media_urls[0]} if media_urls else {}),
+          }
+          props_b = {
+              "blueprint": bp_b,
+              "topic": topic,
+              "episodeSlug": ep_slug,
+              "title": bp_b.get("overlay_text") or "",
+              "hookBadge": bp_b.get("concept_name") or "OPTION B",
+              "kicker": bp_b.get("focal_subject") or topic,
+              "accentColor": accent_b,
+              **({"mediaUrl": media_urls[1] if len(media_urls) > 1 else media_urls[0]} if media_urls else {}),
+          }
+          with open("/tmp/track-b-thumb-a-props.json", "w", encoding="utf-8") as fh:
+              json.dump(props_a, fh)
+          with open("/tmp/track-b-thumb-b-props.json", "w", encoding="utf-8") as fh:
+              json.dump(props_b, fh)
           PY
-          npx remotion still src/track_b/index.ts TrackBThumbnail "shard_out/thumb_0.png" \
-            --props="/tmp/track-b-thumb-props.json"
+
+          if ! npx remotion still src/track_b/index.ts TrackBThumbnail "shard_out/thumbnail_a.png" \
+            --props="/tmp/track-b-thumb-a-props.json"; then
+            echo "::warning::Track-B thumbnail_a.png render failed (fail-open)"
+          fi
+          if ! npx remotion still src/track_b/index.ts TrackBThumbnail "shard_out/thumbnail_b.png" \
+            --props="/tmp/track-b-thumb-b-props.json"; then
+            echo "::warning::Track-B thumbnail_b.png render failed (fail-open)"
+          fi
+          if [ -f "shard_out/thumbnail_a.png" ]; then
+            cp -f "shard_out/thumbnail_a.png" "shard_out/thumb_0.png"
+          fi
+          exit 0
 
       - name: Upload rendered shard output
         uses: actions/upload-artifact@v4
@@ -461,6 +563,8 @@ jobs:
             "master_out/packaging_kit.json" \
             "master_out/storyboard_preview.html" \
             "master_out/dry_run_preview.mp4" \
+            "shards_ws/thumbnail_a.png" \
+            "shards_ws/thumbnail_b.png" \
             "shards_ws/thumb_0.png" \
             "master_out/master_manifest.json" \
             "master_out/ab_compare_kokoro.wav" \
@@ -677,16 +781,88 @@ jobs:
           if [ -f "master_out/storyboard_preview.html" ]; then
             PATCH_ARGS+=(--storyboard-url "${RELEASE_DL_BASE}/storyboard_preview.html")
           fi
-          if [ -f "shards_ws/thumb_0.png" ]; then
+          if [ -f "shards_ws/thumbnail_a.png" ]; then
+            PATCH_ARGS+=(--thumb-url "${RELEASE_DL_BASE}/thumbnail_a.png")
+          elif [ -f "shards_ws/thumb_0.png" ]; then
             PATCH_ARGS+=(--thumb-url "${RELEASE_DL_BASE}/thumb_0.png")
           fi
-          if [ -f "master_out/packaging_kit.json" ]; then
+
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+
+          base = f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/releases/download/track-b-{os.environ['EPISODE_SLUG']}"
+          has_a = os.path.isfile("shards_ws/thumbnail_a.png")
+          has_b = os.path.isfile("shards_ws/thumbnail_b.png")
+          thumb_a_url = f"{base}/thumbnail_a.png" if has_a else ""
+          thumb_b_url = f"{base}/thumbnail_b.png" if has_b else ""
+
+          pkg = {}
+          if os.path.isfile("master_out/packaging_kit.json"):
+              with open("master_out/packaging_kit.json", "r", encoding="utf-8") as fh:
+                  pkg = json.load(fh)
+          if isinstance(pkg, dict):
+              if thumb_a_url:
+                  pkg["thumbnail_a_url"] = thumb_a_url
+              if thumb_b_url:
+                  pkg["thumbnail_b_url"] = thumb_b_url
+              if not pkg.get("youtube_tags"):
+                  titles = [str(t) for t in (pkg.get("titles") or []) if str(t).strip()]
+                  chapters = [str(c.get("title") or "") for c in (pkg.get("youtube_chapters") or []) if isinstance(c, dict)]
+                  raw_phrases = titles[:2] + chapters[:6]
+                  tags = []
+                  seen = set()
+                  for ph in raw_phrases:
+                      clean = re.sub(r"[^A-Za-z0-9\s-]", " ", ph).strip()
+                      for tok in [clean] + clean.split():
+                          t = tok.strip()
+                          if len(t) >= 3 and t.lower() not in seen:
+                              seen.add(t.lower())
+                              tags.append(t)
+                          if len(tags) >= 18:
+                              break
+                      if len(tags) >= 18:
+                          break
+                  for base_tag in ("psychology", "documentary", "behavioral science", "human behavior"):
+                      if base_tag not in seen and len(tags) < 20:
+                          tags.append(base_tag)
+                          seen.add(base_tag)
+                  pkg["youtube_tags"] = tags
+              if not pkg.get("pinned_comment"):
+                  topic_title = str((pkg.get("titles") or [""])[0] or os.environ.get("EPISODE_SLUG", "").replace("-", " ")).strip()
+                  pkg["pinned_comment"] = (
+                      f"Which part of «{topic_title}» hit closest to your own experience — and what would you challenge first?"
+                      if topic_title
+                      else "Which mechanism in this documentary changed how you see everyday choices?"
+                  )
+              with open("/tmp/packaging_kit_patched.json", "w", encoding="utf-8") as fh:
+                  json.dump(pkg, fh, ensure_ascii=False, indent=2)
+
+          manifest = {}
+          if os.path.isfile("master_out/master_manifest.json"):
+              with open("master_out/master_manifest.json", "r", encoding="utf-8") as fh:
+                  manifest = json.load(fh)
+          if isinstance(manifest, dict) and (thumb_a_url or thumb_b_url):
+              if thumb_a_url:
+                  manifest["thumbnail_a_url"] = thumb_a_url
+              if thumb_b_url:
+                  manifest["thumbnail_b_url"] = thumb_b_url
+              with open("/tmp/master_manifest_patched.json", "w", encoding="utf-8") as fh:
+                  json.dump(manifest, fh, ensure_ascii=False, indent=2)
+          PY
+
+          if [ -f "/tmp/packaging_kit_patched.json" ]; then
+            PATCH_ARGS+=(--packaging-kit-file "/tmp/packaging_kit_patched.json")
+          elif [ -f "master_out/packaging_kit.json" ]; then
             PATCH_ARGS+=(--packaging-kit-file "master_out/packaging_kit.json")
           fi
           if [ -f "master_out/chapters.txt" ]; then
             PATCH_ARGS+=(--chapters-file "master_out/chapters.txt")
           fi
-          if [ -f "master_out/master_manifest.json" ]; then
+          if [ -f "/tmp/master_manifest_patched.json" ]; then
+            PATCH_ARGS+=(--master-manifest-file "/tmp/master_manifest_patched.json")
+          elif [ -f "master_out/master_manifest.json" ]; then
             PATCH_ARGS+=(--master-manifest-file "master_out/master_manifest.json")
           fi
 

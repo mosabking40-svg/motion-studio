@@ -28,6 +28,9 @@ export interface ThumbnailDataPayload {
 export interface ThumbnailCompositionProps {
   title?: string;
   badge?: string;
+  hookBadge?: string;
+  kicker?: string;
+  accentColor?: string;
   mediaUrl?: string;
   focalPoint?: { x: number; y: number };
   accentStat?: string;
@@ -83,6 +86,9 @@ const computeHeadlineFontSize = (headline: string, isArabic: boolean): number =>
 export const ThumbnailComposition: React.FC<ThumbnailCompositionProps> = ({
   title,
   badge,
+  hookBadge,
+  kicker,
+  accentColor,
   mediaUrl,
   focalPoint,
   accentStat,
@@ -98,6 +104,7 @@ export const ThumbnailComposition: React.FC<ThumbnailCompositionProps> = ({
   const isVertical = viewportMode === "9:16";
   const canvasWidth = isVertical ? 1080 : 1280;
   const canvasHeight = isVertical ? 1920 : 720;
+  const primaryAccent = accentColor?.trim() || DOSSIER_PALETTE.investigationRed;
 
   const rawHeadline =
     thumbnail?.title || title || blueprint?.overlay_text || "2X LOSS PAIN";
@@ -120,6 +127,7 @@ export const ThumbnailComposition: React.FC<ThumbnailCompositionProps> = ({
   const rawBadge =
     thumbnail?.badge ||
     badge ||
+    hookBadge ||
     blueprint?.concept_name ||
     (resolvedArabic ? "ملف سري" : "CASE DOSSIER");
   const resolvedBadge = localizeEditorialStamp(rawBadge, resolvedDirection);
@@ -128,6 +136,7 @@ export const ThumbnailComposition: React.FC<ThumbnailCompositionProps> = ({
   const resolvedStamp = localizeEditorialStamp(rawStamp, resolvedDirection);
   const resolvedStat = thumbnail?.accentStat || accentStat;
   const focalCaption =
+    kicker ||
     blueprint?.focal_subject ||
     topic ||
     (resolvedArabic ? "تحليل نفسي موثق" : "EVIDENCE EXHIBIT");
@@ -242,7 +251,7 @@ export const ThumbnailComposition: React.FC<ThumbnailCompositionProps> = ({
               gap: 10,
               padding: "9px 18px",
               backgroundColor: "rgba(200, 50, 40, 0.22)",
-              border: `2px solid ${DOSSIER_PALETTE.investigationRed}`,
+              border: `2px solid ${primaryAccent}`,
             }}
           >
             <span
@@ -250,7 +259,7 @@ export const ThumbnailComposition: React.FC<ThumbnailCompositionProps> = ({
                 width: 10,
                 height: 10,
                 borderRadius: "50%",
-                backgroundColor: DOSSIER_PALETTE.investigationRed,
+                backgroundColor: primaryAccent,
               }}
             />
             <span
@@ -291,7 +300,7 @@ export const ThumbnailComposition: React.FC<ThumbnailCompositionProps> = ({
                       isFinalAccent
                         ? {
                             color: DOSSIER_PALETTE.editorialGold,
-                            borderBottom: `6px solid ${DOSSIER_PALETTE.investigationRed}`,
+                            borderBottom: `6px solid ${primaryAccent}`,
                             paddingBottom: 2,
                           }
                         : undefined
@@ -320,7 +329,7 @@ export const ThumbnailComposition: React.FC<ThumbnailCompositionProps> = ({
                     alignItems: "center",
                     gap: 14,
                     padding: "10px 22px",
-                    backgroundColor: DOSSIER_PALETTE.investigationRed,
+                    backgroundColor: primaryAccent,
                     color: DOSSIER_PALETTE.warmIvory,
                     fontFamily: statHasArabic ? fonts.bodySans : fonts.dataMono,
                     fontSize: 34,
@@ -361,7 +370,7 @@ export const ThumbnailComposition: React.FC<ThumbnailCompositionProps> = ({
                 style={{
                   width: 56,
                   height: 4,
-                  backgroundColor: DOSSIER_PALETTE.investigationRed,
+                  backgroundColor: primaryAccent,
                 }}
               />
               <span
@@ -551,7 +560,7 @@ export const ThumbnailComposition: React.FC<ThumbnailCompositionProps> = ({
                 rx={122}
                 ry={116}
                 fill="none"
-                stroke={DOSSIER_PALETTE.investigationRed}
+                stroke={primaryAccent}
                 strokeWidth={7}
                 strokeDasharray="680 28"
                 transform="rotate(-8 274 234)"
@@ -565,9 +574,9 @@ export const ThumbnailComposition: React.FC<ThumbnailCompositionProps> = ({
                 bottom: 28,
                 right: 24,
                 padding: "8px 20px",
-                border: `4px solid ${DOSSIER_PALETTE.investigationRed}`,
+                border: `4px solid ${primaryAccent}`,
                 backgroundColor: "rgba(11, 9, 7, 0.86)",
-                color: DOSSIER_PALETTE.investigationRed,
+                color: primaryAccent,
                 fontFamily: resolvedArabic ? fonts.bodySans : fonts.dataMono,
                 fontSize: isVertical ? 32 : 28,
                 fontWeight: 900,

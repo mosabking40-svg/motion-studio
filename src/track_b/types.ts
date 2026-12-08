@@ -175,6 +175,9 @@ export type TrackBThumbnailProps = {
   episodeSlug?: string;
   title?: string;
   badge?: string;
+  hookBadge?: string;
+  kicker?: string;
+  accentColor?: string;
   mediaUrl?: string;
   accentStat?: string;
   thumbnail?: TrackBThumbnailEpisodeMeta;

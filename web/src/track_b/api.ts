@@ -1,3 +1,5 @@
+import { safeReadJsonResponse } from "../lib/http.ts";
+
 export const TRACK_B_EPISODE_SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 export const TRACK_B_VAULT_KEY_NAME_RE = /^[a-z0-9_-]{3,40}$/;
 export const TRACK_B_MIN_PASSPHRASE_LENGTH = 16;
@@ -57,6 +59,11 @@ export interface TrackBPackagingKit {
   first_5s_alignment_verdict?: boolean;
   youtube_description?: string;
   youtube_chapters?: TrackBYouTubeChapterMark[];
+  thumbnail_a_url?: string | null;
+  thumbnail_b_url?: string | null;
+  youtube_tags?: string[] | string | null;
+  tags?: string[] | string | null;
+  pinned_comment?: string | null;
 }
 
 export interface TrackBMasterManifest {
@@ -76,6 +83,8 @@ export interface TrackBMasterManifest {
   ab_compare_kokoro_wav?: string | null;
   ab_compare_edge_andrew_wav?: string | null;
   release_url?: string | null;
+  thumbnail_a_url?: string | null;
+  thumbnail_b_url?: string | null;
 }
 
 export type TrackBAbCompareUrls =
@@ -536,13 +545,28 @@ export function buildTrackBDownloadUrl(
   url: string,
   name: string,
   ext: "mp4" | "png",
+  inline = false,
 ): string {
   const params = new URLSearchParams({
     url: (url || "").trim(),
     name: (name || "track-b-episode").trim(),
     ext,
   });
+  if (inline) {
+    params.set("inline", "1");
+  }
   return `/api/download?${params.toString()}`;
+}
+
+export function buildTrackBVideoPlayUrl(
+  url: string,
+  name: string,
+): string {
+  const clean = (url || "").trim();
+  if (!clean) return "";
+  return canProxyThroughDownloadApi(clean)
+    ? buildTrackBDownloadUrl(clean, name, "mp4", true)
+    : clean;
 }
 
 export function formatLockoutDurationAr(totalSec: number): string {
@@ -743,10 +767,14 @@ export function formatTrackBErrorAr(
   };
 }
 
-async function parseJsonSafe<T>(res: Response): Promise<T | null> {
+async function parseJsonSafe<T>(res: Response, endpointLabel = "/api/track-b"): Promise<T | null> {
   try {
-    return (await res.json()) as T;
-  } catch {
+    return await safeReadJsonResponse<T>(res, endpointLabel);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "";
+    if (msg.includes("HTML بدلاً من JSON")) {
+      throw new TrackBApiError(msg, { status: res.status || 502 });
+    }
     return null;
   }
 }
@@ -771,7 +799,7 @@ async function sendTrackBJson<TResponse>(
 
   const res = await fetch(endpoint, init);
 
-  const data = await parseJsonSafe<RawApiErrorPayload & TResponse>(res);
+  const data = await parseJsonSafe<RawApiErrorPayload & TResponse>(res, endpoint);
   if (!res.ok || !data || data.ok === false) {
     const errText =
       (data && typeof data.error === "string" && data.error) ||
@@ -805,7 +833,7 @@ export async function fetchTrackBState(): Promise<TrackBActionsStateResponse> {
     headers: { Accept: "application/json" },
     cache: "no-store",
   });
-  const data = await parseJsonSafe<TrackBActionsStateResponse>(res);
+  const data = await parseJsonSafe<TrackBActionsStateResponse>(res, "/api/track-b/actions");
   if (!data) {
     throw new TrackBApiError(`HTTP ${res.status}`, { status: res.status });
   }
@@ -866,7 +894,7 @@ export async function fetchTrackBChannels(): Promise<TrackBChannelProfile[]> {
     headers: { Accept: "application/json" },
     cache: "no-store",
   });
-  const data = await parseJsonSafe<TrackBChannelsResponse>(res);
+  const data = await parseJsonSafe<TrackBChannelsResponse>(res, "/api/track-b/channels");
   if (!data) {
     throw new TrackBApiError(`HTTP ${res.status}`, { status: res.status });
   }
@@ -917,7 +945,7 @@ export async function fetchTrackBProposals(channelId?: string): Promise<TrackBPr
     headers: { Accept: "application/json" },
     cache: "no-store",
   });
-  const data = await parseJsonSafe<TrackBProposalsResponse>(res);
+  const data = await parseJsonSafe<TrackBProposalsResponse>(res, "/api/track-b/propose");
   if (!data) {
     throw new TrackBApiError(`HTTP ${res.status}`, { status: res.status });
   }
@@ -963,7 +991,7 @@ export async function fetchTrackBAnalyticsReviews(params: {
     headers: { Accept: "application/json" },
     cache: "no-store",
   });
-  const data = await parseJsonSafe<TrackBAnalyticsListResponse>(res);
+  const data = await parseJsonSafe<TrackBAnalyticsListResponse>(res, "/api/track-b/analytics");
   if (!data) {
     throw new TrackBApiError(`HTTP ${res.status}`, { status: res.status });
   }

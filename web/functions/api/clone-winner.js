@@ -1,4 +1,19 @@
 export async function onRequest(context) {
+  try {
+    return await handleCloneWinnerRequest(context);
+  } catch (err) {
+    return new Response(
+      JSON.stringify({
+        ok: false,
+        fallbackToActions: true,
+        error: err instanceof Error ? err.message : String(err || "Unexpected server error"),
+      }),
+      { status: 500, headers: { "Content-Type": "application/json; charset=utf-8" } },
+    );
+  }
+}
+
+async function handleCloneWinnerRequest(context) {
   const { request, env } = context;
   if (request.method !== "POST") {
     return new Response(JSON.stringify({ ok: false, error: "Method Not Allowed" }), {
