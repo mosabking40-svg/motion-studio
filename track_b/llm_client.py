@@ -9,9 +9,13 @@ validation with bounded schema auto-repair, and secret-scrubbed error reporting.
 from __future__ import annotations
 
 from collections.abc import Iterable as AbcIterable, Mapping, Sequence as AbcSequence
+import http.client
 import inspect
 import json
 import logging
+import math
+import os
+import random
 import re
 import time
 import types
@@ -31,12 +35,19 @@ GEMINI_MODELS: tuple[str, ...] = (
     "gemini-3.5-flash-lite",
     "gemini-3.5-flash",
     "gemini-3-flash-preview",
+    "gemini-2.5-flash",
+    "gemini-2.5-flash-lite",
 )
 GROQ_MODELS: tuple[str, ...] = (
     "llama-3.3-70b-versatile",
     "llama-3.1-8b-instant",
 )
 GROQ_CHAT_COMPLETIONS_URL = "https://api.groq.com/openai/v1/chat/completions"
+
+DEFAULT_LLM_TIMEOUT_SEC: float = 180.0
+DEFAULT_BACKOFF_SCHEDULE: tuple[float, ...] = (2.0, 5.0)
+DEFAULT_MAX_ATTEMPTS_PER_MODEL: int = 3
+DEFAULT_MAX_BACKOFF_SEC: float = 30.0
 
 _TRANSIENT_HTTP_CODES = frozenset({429, 500, 502, 503, 504})
 _AUTH_HTTP_CODES = frozenset({401, 403})
@@ -67,6 +78,40 @@ class _HTTPStatusError(Exception):
         super().__init__(detail)
         self.status = status
         self.detail = detail
+
+
+def _default_sleep(seconds: float) -> None:
+    time.sleep(seconds)
+
+
+def _default_clock() -> float:
+    return time.monotonic()
+
+
+def _default_jitter(base_delay_sec: float) -> float:
+    if base_delay_sec <= 0.0:
+        return 0.0
+    return random.uniform(0.0, min(0.5, base_delay_sec * 0.2))
+
+
+def _resolve_llm_timeout_sec(explicit_timeout: float | None = None) -> float:
+    if explicit_timeout is not None:
+        val = float(explicit_timeout)
+        return val if (math.isfinite(val) and val > 0.0) else DEFAULT_LLM_TIMEOUT_SEC
+    raw = os.getenv("TRACK_B_LLM_TIMEOUT_SEC", "").strip()
+    if raw:
+        try:
+            env_val = float(raw)
+            if math.isfinite(env_val) and env_val > 0.0:
+                return env_val
+        except ValueError:
+            pass
+        _LOGGER.warning(
+            "Ignoring invalid TRACK_B_LLM_TIMEOUT_SEC=%r; using %.1fs",
+            raw,
+            DEFAULT_LLM_TIMEOUT_SEC,
+        )
+    return DEFAULT_LLM_TIMEOUT_SEC
 
 
 def _models_for_provider(provider: str) -> tuple[str, ...]:
@@ -427,22 +472,28 @@ class TrackBLLMClient:
         credentials: Sequence[ProviderCredential],
         *,
         min_interval_sec: float = 6.0,
-        backoff_schedule: tuple[float, ...] = (15.0, 30.0, 60.0),
+        backoff_schedule: tuple[float, ...] = DEFAULT_BACKOFF_SCHEDULE,
+        max_attempts_per_model: int = DEFAULT_MAX_ATTEMPTS_PER_MODEL,
+        max_backoff_sec: float = DEFAULT_MAX_BACKOFF_SEC,
         max_total_calls: int = 80,
         max_token_budget: int = 600_000,
-        request_timeout_sec: float = 90.0,
-        sleep_fn: Callable[[float], None] = time.sleep,
-        clock_fn: Callable[[], float] = time.monotonic,
+        request_timeout_sec: float | None = None,
+        sleep_fn: Callable[[float], None] | None = None,
+        clock_fn: Callable[[], float] | None = None,
+        jitter_fn: Callable[[float], float] | None = None,
         transport_fn: Callable[..., Any] | None = None,
     ) -> None:
         self.credentials: list[ProviderCredential] = list(credentials)
         self.min_interval_sec = float(min_interval_sec)
         self.backoff_schedule = tuple(float(s) for s in backoff_schedule)
+        self.max_attempts_per_model = max(1, int(max_attempts_per_model))
+        self.max_backoff_sec = max(0.0, float(max_backoff_sec))
         self.max_total_calls = int(max_total_calls)
         self.max_token_budget = int(max_token_budget)
-        self.request_timeout_sec = float(request_timeout_sec)
-        self._sleep_fn = sleep_fn
-        self._clock_fn = clock_fn
+        self.request_timeout_sec = _resolve_llm_timeout_sec(request_timeout_sec)
+        self._sleep_fn = sleep_fn if sleep_fn is not None else _default_sleep
+        self._clock_fn = clock_fn if clock_fn is not None else _default_clock
+        self._jitter_fn = jitter_fn if jitter_fn is not None else _default_jitter
         self._transport_fn = transport_fn
 
         self.calls_made: int = 0
@@ -739,6 +790,31 @@ class TrackBLLMClient:
 
         raise ValueError(f"Unsupported provider {provider!r}")
 
+    def _compute_backoff_delay(self, retry_idx: int) -> float | None:
+        if not self.backoff_schedule:
+            return None
+        if retry_idx < len(self.backoff_schedule):
+            base = max(0.0, self.backoff_schedule[retry_idx])
+        else:
+            last = max(0.0, self.backoff_schedule[-1])
+            step = retry_idx - len(self.backoff_schedule) + 1
+            base = min(self.max_backoff_sec, last * (2.0 ** step)) if last > 0.0 else 0.0
+        if base <= 0.0:
+            return 0.0
+        jitter = max(0.0, float(self._jitter_fn(base)))
+        cap = max(self.max_backoff_sec, base)
+        return min(cap, base + jitter)
+
+    def _maybe_backoff_retry(self, attempts_on_model: int) -> float | None:
+        if attempts_on_model >= self.max_attempts_per_model:
+            return None
+        delay = self._compute_backoff_delay(attempts_on_model - 1)
+        if delay is None:
+            return None
+        if delay > 0.0:
+            self._sleep_fn(delay)
+        return delay
+
     def _call_with_failover(self, system_prompt: str, user_prompt: str) -> str:
         if not self.credentials:
             raise LLMClientError(
@@ -756,16 +832,14 @@ class TrackBLLMClient:
                 continue
 
             models = _models_for_provider(cred.provider)
-            cred_backoff_idx = 0
             cred_auth_failed = False
 
-            for model_idx, model_name in enumerate(models):
+            for model_name in models:
                 if had_failure:
                     self.failovers_triggered += 1
                     had_failure = False
 
-                is_last_model = model_idx == len(models) - 1
-                model_retries_used = 0
+                attempts_on_model = 0
                 backoff_credited = 0.0
 
                 while True:
@@ -777,6 +851,7 @@ class TrackBLLMClient:
                         cred, model_name, system_prompt, user_prompt
                     )
                     self.calls_made += 1
+                    attempts_on_model += 1
                     self._last_call_ts_by_cred[cred_idx] = self._clock_fn()
 
                     try:
@@ -805,17 +880,9 @@ class TrackBLLMClient:
                             break
 
                         if exc.status in _TRANSIENT_HTTP_CODES:
-                            can_retry_model = (
-                                cred_backoff_idx < len(self.backoff_schedule)
-                                and (is_last_model or model_retries_used < 1)
-                            )
-                            if can_retry_model:
-                                delay = self.backoff_schedule[cred_backoff_idx]
-                                cred_backoff_idx += 1
-                                model_retries_used += 1
-                                if delay > 0.0:
-                                    self._sleep_fn(delay)
-                                    backoff_credited = delay
+                            slept = self._maybe_backoff_retry(attempts_on_model)
+                            if slept is not None:
+                                backoff_credited = slept
                                 continue
                             break
 
@@ -824,7 +891,9 @@ class TrackBLLMClient:
                     except (
                         urllib.error.URLError,
                         TimeoutError,
+                        ConnectionError,
                         OSError,
+                        http.client.HTTPException,
                         json.JSONDecodeError,
                         ValueError,
                     ) as exc:
@@ -835,17 +904,9 @@ class TrackBLLMClient:
                         errors.append(safe_err)
                         had_failure = True
 
-                        can_retry_model = (
-                            cred_backoff_idx < len(self.backoff_schedule)
-                            and (is_last_model or model_retries_used < 1)
-                        )
-                        if can_retry_model:
-                            delay = self.backoff_schedule[cred_backoff_idx]
-                            cred_backoff_idx += 1
-                            model_retries_used += 1
-                            if delay > 0.0:
-                                self._sleep_fn(delay)
-                                backoff_credited = delay
+                        slept = self._maybe_backoff_retry(attempts_on_model)
+                        if slept is not None:
+                            backoff_credited = slept
                             continue
                         break
 
@@ -979,6 +1040,9 @@ class TrackBLLMClient:
 
 __all__ = [
     "CircuitBreakerTrippedError",
+    "DEFAULT_BACKOFF_SCHEDULE",
+    "DEFAULT_LLM_TIMEOUT_SEC",
+    "DEFAULT_MAX_ATTEMPTS_PER_MODEL",
     "GEMINI_MODELS",
     "GROQ_CHAT_COMPLETIONS_URL",
     "GROQ_MODELS",

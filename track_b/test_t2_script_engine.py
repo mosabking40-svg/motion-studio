@@ -24,6 +24,8 @@ if __package__ is None or __package__ == "":
 from track_b.cache import ContentAddressedCache
 from track_b.llm_client import (
     CircuitBreakerTrippedError,
+    DEFAULT_BACKOFF_SCHEDULE,
+    DEFAULT_LLM_TIMEOUT_SEC,
     GEMINI_MODELS,
     GROQ_MODELS,
     RateLimitExhaustedError,
@@ -417,6 +419,7 @@ class TestTrackBT2ScriptEngine(unittest.TestCase):
             max_total_calls=40,
             sleep_fn=fake_sleep,
             clock_fn=lambda: virtual_clock[0],
+            jitter_fn=lambda _: 0.0,
             transport_fn=fake_transport,
         )
         ast = client.generate_structured("sys", "usr", NarrativeAST, max_schema_repairs=2)
@@ -426,38 +429,32 @@ class TestTrackBT2ScriptEngine(unittest.TestCase):
         self.assertEqual(client.last_provider, "groq")
         self.assertEqual(client.last_model, GROQ_MODELS[0])
 
-        # Verify Gemini #1 waterfall -> Gemini #2 waterfall -> Groq order.
+        # Verify Gemini #1 waterfall (3.x -> 2.5 tail) -> Gemini #2 waterfall -> Groq order.
         self.assertEqual(
             GEMINI_MODELS,
             (
                 "gemini-3.5-flash-lite",
                 "gemini-3.5-flash",
                 "gemini-3-flash-preview",
+                "gemini-2.5-flash",
+                "gemini-2.5-flash-lite",
             ),
         )
         gemini1_models = [m for p, k, m in observed_calls if p == "gemini" and k == "AIza-primary-secret-111"]
         gemini2_models = [m for p, k, m in observed_calls if p == "gemini" and k == "AIza-secondary-secret-222"]
         groq_models = [m for p, _, m in observed_calls if p == "groq"]
-        self.assertEqual(
-            gemini1_models,
-            [
-                GEMINI_MODELS[0], GEMINI_MODELS[0],
-                GEMINI_MODELS[1], GEMINI_MODELS[1],
-                GEMINI_MODELS[2], GEMINI_MODELS[2],
-            ],
-        )
-        self.assertEqual(gemini2_models, gemini1_models)
+        expected_gemini_seq = [m for m in GEMINI_MODELS for _ in range(3)]
+        self.assertEqual(gemini1_models, expected_gemini_seq)
+        self.assertEqual(gemini2_models, expected_gemini_seq)
         self.assertEqual(groq_models, [GROQ_MODELS[0]])
 
-        # Verify exponential backoff (15 -> 30 -> 60) and 6s per-credential pacing.
-        self.assertEqual(
-            sleeps,
-            [15.0, 6.0, 30.0, 6.0, 60.0, 15.0, 6.0, 30.0, 6.0, 60.0],
-        )
+        # Verify per-model backoff (15 -> 30 across 3 attempts) and 6s per-credential pacing.
+        expected_cred_sleeps = [15.0, 30.0, 6.0, 15.0, 30.0, 6.0, 15.0, 30.0, 6.0, 15.0, 30.0, 6.0, 15.0, 30.0]
+        self.assertEqual(sleeps, expected_cred_sleeps * 2)
 
         telemetry = client.get_telemetry()
-        self.assertEqual(telemetry["calls_made"], 13)
-        self.assertGreaterEqual(telemetry["failovers_triggered"], 6)
+        self.assertEqual(telemetry["calls_made"], 31)
+        self.assertGreaterEqual(telemetry["failovers_triggered"], 10)
         telemetry_json = json.dumps(telemetry)
         for cred in creds:
             self.assertNotIn(cred.api_key, telemetry_json)
@@ -540,6 +537,148 @@ class TestTrackBT2ScriptEngine(unittest.TestCase):
         self.assertEqual(client.last_model, "gemini-3-flash-preview")
         self.assertEqual(client.failovers_triggered, 2)
         self.assertEqual(sleeps, [6.0, 6.0])
+
+    def test_transient_503_timeout_and_reset_backoff_recovery(self) -> None:
+        creds = [ProviderCredential("gemini", "env_gemini_primary", "AIza-transient-key-111", 10)]
+
+        # 1. Default timeout >= 120s and TRACK_B_LLM_TIMEOUT_SEC env override works.
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("TRACK_B_LLM_TIMEOUT_SEC", None)
+            default_client = TrackBLLMClient(creds)
+            self.assertGreaterEqual(default_client.request_timeout_sec, 120.0)
+            self.assertEqual(default_client.request_timeout_sec, DEFAULT_LLM_TIMEOUT_SEC)
+            self.assertEqual(default_client.backoff_schedule, DEFAULT_BACKOFF_SCHEDULE)
+
+        observed_timeouts: list[float] = []
+        attempts = {"count": 0}
+
+        def recovering_transport(req: object, timeout: float) -> tuple[int, dict[str, str], str]:
+            observed_timeouts.append(timeout)
+            attempts["count"] += 1
+            if attempts["count"] == 1:
+                return (
+                    503,
+                    {},
+                    json.dumps({"error": {"code": 503, "status": "UNAVAILABLE", "message": "high demand"}}),
+                )
+            if attempts["count"] == 2:
+                raise TimeoutError("The read operation timed out")
+            return (200, {}, _gemini_envelope(_sample_ast_dict(2)))
+
+        # Use patched time.sleep (no explicit sleep_fn) to verify instantaneous patchability & jitter.
+        with patch.dict(os.environ, {"TRACK_B_LLM_TIMEOUT_SEC": "240"}, clear=False), patch(
+            "track_b.llm_client.time.sleep"
+        ) as mock_sleep:
+            client = TrackBLLMClient(
+                creds,
+                min_interval_sec=0.0,
+                transport_fn=recovering_transport,
+            )
+            ast = client.generate_structured("sys", "usr", NarrativeAST)
+
+        self.assertEqual(len(ast.chapters), 2)
+        self.assertEqual(observed_timeouts, [240.0, 240.0, 240.0])
+        self.assertEqual(client.calls_made, 3)
+        self.assertEqual(client.failovers_triggered, 0)
+        self.assertEqual(client.last_model, "gemini-3.5-flash-lite")
+
+        sleep_durations = [float(call.args[0]) for call in mock_sleep.call_args_list]
+        self.assertEqual(len(sleep_durations), 2)
+        self.assertGreaterEqual(sleep_durations[0], 2.0)
+        self.assertLessEqual(sleep_durations[0], 2.5)
+        self.assertGreaterEqual(sleep_durations[1], 5.0)
+        self.assertLessEqual(sleep_durations[1], 5.5)
+
+        # 2. ConnectionResetError also retries cleanly with backoff and succeeds.
+        reset_attempts = {"count": 0}
+
+        def reset_then_ok_transport(req: object, timeout: float) -> tuple[int, dict[str, str], str]:
+            reset_attempts["count"] += 1
+            if reset_attempts["count"] == 1:
+                raise ConnectionResetError("Connection reset by peer")
+            return (200, {}, _gemini_envelope(_sample_ast_dict(2)))
+
+        reset_sleeps: list[float] = []
+        reset_client = TrackBLLMClient(
+            creds,
+            min_interval_sec=0.0,
+            sleep_fn=reset_sleeps.append,
+            jitter_fn=lambda _: 0.1,
+            transport_fn=reset_then_ok_transport,
+        )
+        reset_ast = reset_client.generate_structured("sys", "usr", NarrativeAST)
+        self.assertEqual(len(reset_ast.chapters), 2)
+        self.assertEqual(reset_client.calls_made, 2)
+        self.assertEqual(reset_sleeps, [2.1])
+
+    def test_all_3x_503_falls_back_to_gemini_25_flash(self) -> None:
+        creds = [ProviderCredential("gemini", "env_gemini_primary", "AIza-fallback-25-key", 10)]
+        observed_models: list[str] = []
+        sleeps: list[float] = []
+        virtual_clock = [1000.0]
+
+        def fake_sleep(sec: float) -> None:
+            sleeps.append(sec)
+            virtual_clock[0] += sec
+
+        def waterfall_transport(req: object, timeout: float) -> tuple[int, dict[str, str], str]:
+            self.assertGreaterEqual(timeout, 120.0)
+            url = str(req.full_url)  # type: ignore[attr-defined]
+            model_match = re.search(r"/models/([^:]+):generateContent", url)
+            model_name = model_match.group(1) if model_match else "unknown"
+            observed_models.append(model_name)
+            if model_name in (
+                "gemini-3.5-flash-lite",
+                "gemini-3.5-flash",
+                "gemini-3-flash-preview",
+            ):
+                return (
+                    503,
+                    {},
+                    json.dumps(
+                        {
+                            "error": {
+                                "code": 503,
+                                "status": "UNAVAILABLE",
+                                "message": f"{model_name} experiencing high demand",
+                            }
+                        }
+                    ),
+                )
+            if model_name == "gemini-2.5-flash":
+                return (200, {}, _gemini_envelope(_sample_ast_dict(2)))
+            raise AssertionError(f"Unexpected fallback model after 2.5-flash: {model_name}")
+
+        client = TrackBLLMClient(
+            creds,
+            min_interval_sec=0.0,
+            sleep_fn=fake_sleep,
+            clock_fn=lambda: virtual_clock[0],
+            jitter_fn=lambda _: 0.0,
+            transport_fn=waterfall_transport,
+        )
+        ast = client.generate_structured("sys", "usr", NarrativeAST)
+
+        self.assertEqual(len(ast.chapters), 2)
+        self.assertEqual(
+            observed_models,
+            [
+                "gemini-3.5-flash-lite",
+                "gemini-3.5-flash-lite",
+                "gemini-3.5-flash-lite",
+                "gemini-3.5-flash",
+                "gemini-3.5-flash",
+                "gemini-3.5-flash",
+                "gemini-3-flash-preview",
+                "gemini-3-flash-preview",
+                "gemini-3-flash-preview",
+                "gemini-2.5-flash",
+            ],
+        )
+        self.assertEqual(client.last_model, "gemini-2.5-flash")
+        self.assertEqual(client.calls_made, 10)
+        self.assertEqual(client.failovers_triggered, 3)
+        self.assertEqual(sleeps, [2.0, 5.0, 2.0, 5.0, 2.0, 5.0])
 
     def test_circuit_breaker_and_schema_repair_cliche_recovery(self) -> None:
         creds = [ProviderCredential("gemini", "env_gemini_primary", "AIza-repair-key-777", 10)]

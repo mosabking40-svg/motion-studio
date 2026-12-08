@@ -367,6 +367,19 @@ export interface TrackBCleanupResponse {
   attemptsRemaining?: number;
 }
 
+export interface TrackBDeleteEpisodeResponse {
+  ok: boolean;
+  deleted_ids: string[];
+  error?: string;
+}
+
+export interface TrackBClearFailedEpisodesResponse {
+  ok: boolean;
+  deleted_count: number;
+  deleted_ids?: string[];
+  error?: string;
+}
+
 export interface TrackBVaultKey {
   id: string | null;
   provider: TrackBVaultProvider;
@@ -739,21 +752,24 @@ async function parseJsonSafe<T>(res: Response): Promise<T | null> {
 }
 
 async function sendTrackBJson<TResponse>(
-  method: "POST" | "PATCH",
+  method: "POST" | "PATCH" | "DELETE",
   endpoint: string,
   passphrase: string,
-  payload: Record<string, unknown>,
+  payload?: Record<string, unknown>,
   extraHeaders?: Record<string, string>,
 ): Promise<TResponse> {
-  const res = await fetch(endpoint, {
-    method,
-    headers: {
-      "Content-Type": "application/json; charset=utf-8",
-      "X-Track-B-Passphrase": passphrase,
-      ...(extraHeaders || {}),
-    },
-    body: JSON.stringify(payload),
-  });
+  const headers: Record<string, string> = {
+    Accept: "application/json",
+    "X-Track-B-Passphrase": passphrase,
+    ...(extraHeaders || {}),
+  };
+  const init: RequestInit = { method, headers };
+  if (payload !== undefined) {
+    headers["Content-Type"] = "application/json; charset=utf-8";
+    init.body = JSON.stringify(payload);
+  }
+
+  const res = await fetch(endpoint, init);
 
   const data = await parseJsonSafe<RawApiErrorPayload & TResponse>(res);
   if (!res.ok || !data || data.ok === false) {
@@ -1051,4 +1067,42 @@ export async function deleteTrackBVaultKey(
     { action: "delete", id },
   );
   return data.id || id;
+}
+
+export async function deleteTrackBEpisode(
+  episodeId: string,
+  pin: string,
+): Promise<TrackBDeleteEpisodeResponse> {
+  const params = new URLSearchParams({ episode_id: episodeId });
+  const data = await sendTrackBJson<TrackBDeleteEpisodeResponse>(
+    "DELETE",
+    `/api/track-b/episodes?${params.toString()}`,
+    pin,
+  );
+  return {
+    ok: Boolean(data.ok),
+    deleted_ids: Array.isArray(data.deleted_ids) ? data.deleted_ids : [episodeId],
+    error: data.error,
+  };
+}
+
+export async function clearFailedTrackBEpisodes(
+  channelId: string | null | undefined,
+  pin: string,
+): Promise<TrackBClearFailedEpisodesResponse> {
+  const params = new URLSearchParams({ status: "failed" });
+  if (channelId && channelId.trim()) {
+    params.set("channel_id", channelId.trim());
+  }
+  const data = await sendTrackBJson<TrackBClearFailedEpisodesResponse>(
+    "DELETE",
+    `/api/track-b/episodes?${params.toString()}`,
+    pin,
+  );
+  return {
+    ok: Boolean(data.ok),
+    deleted_count: typeof data.deleted_count === "number" ? data.deleted_count : 0,
+    deleted_ids: Array.isArray(data.deleted_ids) ? data.deleted_ids : undefined,
+    error: data.error,
+  };
 }

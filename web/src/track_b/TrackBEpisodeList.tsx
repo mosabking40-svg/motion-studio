@@ -26,6 +26,8 @@ import {
   buildTrackBDownloadUrl,
   canProxyThroughDownloadApi,
   cleanupTrackBEpisode,
+  clearFailedTrackBEpisodes,
+  deleteTrackBEpisode,
   formatDurationShortAr,
   formatTrackBErrorAr,
   formatVoiceLabelAr,
@@ -39,10 +41,13 @@ interface TrackBEpisodeListProps {
   isPolling: boolean;
   passphrase: string;
   unlocked: boolean;
+  activeChannelId: string | null;
   pendingCleanupSlugs: string[];
   reviewsByEpisodeId: Record<string, TrackBAnalyticsReview | null>;
   onRefresh: () => void;
   onCleanupDispatched: (episodeSlug: string) => void;
+  onEpisodeDeleted: (episodeId: string) => void;
+  onFailedEpisodesCleared: (channelId: string, deletedIds?: string[]) => void;
   onAuthError: (err: unknown) => void;
   onRequestUnlockFocus: () => void;
   onOpenAnalytics: (episode: TrackBEpisode) => void;
@@ -236,6 +241,26 @@ function resolveEpisodeAssets(episode: TrackBEpisode): ResolvedEpisodeAssets {
   };
 }
 
+function formatEpisodeFailureReasonAr(episode: TrackBEpisode): string {
+  if (episode.stage === "dispatch_failed") {
+    return "تعذر إرسال أمر التشغيل إلى GitHub Actions";
+  }
+  const log = (episode.error_log || "").trim();
+  if (/\b503\b|UNAVAILABLE|high demand|overloaded/i.test(log)) {
+    return "ضغط مؤقت على خوادم Gemini — أعد المحاولة بعد قليل";
+  }
+  if (/TimeoutError|timed out|read operation timed out|ETIMEDOUT/i.test(log)) {
+    return "انتهت مهلة الاستجابة من النموذج — أعد المحاولة";
+  }
+  if (/\b429\b|RESOURCE_EXHAUSTED|RateLimitExhausted|quota|rate limit/i.test(log)) {
+    return "تم بلوغ الحد المؤقت لطلبات الذكاء الاصطناعي — أعد المحاولة بعد قليل";
+  }
+  if (/401|403|api_key_invalid|Unauthorized/i.test(log)) {
+    return "تعذر التحقق من مفتاح Gemini API — راجع مفاتيح القناة";
+  }
+  return "توقّف الإنتاج أثناء المعالجة";
+}
+
 function buildChaptersText(episode: TrackBEpisode): string {
   if (typeof episode.chapters_txt === "string" && episode.chapters_txt.trim()) {
     return episode.chapters_txt.trim();
@@ -289,10 +314,13 @@ export const TrackBEpisodeList: React.FC<TrackBEpisodeListProps> = ({
   isPolling,
   passphrase,
   unlocked,
+  activeChannelId,
   pendingCleanupSlugs,
   reviewsByEpisodeId,
   onRefresh,
   onCleanupDispatched,
+  onEpisodeDeleted,
+  onFailedEpisodesCleared,
   onAuthError,
   onRequestUnlockFocus,
   onOpenAnalytics,
@@ -304,6 +332,13 @@ export const TrackBEpisodeList: React.FC<TrackBEpisodeListProps> = ({
   const [deleteStageCaches, setDeleteStageCaches] = useState(false);
   const [cleanupBusyId, setCleanupBusyId] = useState<string | null>(null);
   const [cleanupErrorById, setCleanupErrorById] = useState<Record<string, string>>({});
+  const [deletingEpisodeId, setDeletingEpisodeId] = useState<string | null>(null);
+  const [deleteErrorById, setDeleteErrorById] = useState<Record<string, string>>({});
+  const [clearingFailed, setClearingFailed] = useState(false);
+  const [clearFailedError, setClearFailedError] = useState<string | null>(null);
+
+  const failedEpisodes = episodes.filter((ep) => ep.status === "failed");
+  const canClearFailed = Boolean(activeChannelId) && failedEpisodes.length >= 1;
 
   const handleCopy = async (key: string, text: string) => {
     const ok = await copyTextSafe(text);
@@ -351,6 +386,62 @@ export const TrackBEpisodeList: React.FC<TrackBEpisodeListProps> = ({
     }
   };
 
+  const handleDeleteFailedEpisode = async (episode: TrackBEpisode) => {
+    if (!unlocked || !passphrase) {
+      onRequestUnlockFocus();
+      return;
+    }
+    setDeletingEpisodeId(episode.id);
+    setDeleteErrorById((prev) => {
+      if (!(episode.id in prev)) return prev;
+      const next = { ...prev };
+      delete next[episode.id];
+      return next;
+    });
+    setClearFailedError(null);
+
+    try {
+      await deleteTrackBEpisode(episode.id, passphrase);
+      onEpisodeDeleted(episode.id);
+    } catch (err) {
+      const summary = formatTrackBErrorAr(err, "تعذر حذف الحلقة الفاشلة.");
+      if (summary.isAuthError || summary.isConfigError) {
+        onAuthError(err);
+      } else {
+        setDeleteErrorById((prev) => ({
+          ...prev,
+          [episode.id]: summary.detail,
+        }));
+      }
+    } finally {
+      setDeletingEpisodeId(null);
+    }
+  };
+
+  const handleClearFailed = async () => {
+    if (!activeChannelId) return;
+    if (!unlocked || !passphrase) {
+      onRequestUnlockFocus();
+      return;
+    }
+    setClearingFailed(true);
+    setClearFailedError(null);
+
+    try {
+      const res = await clearFailedTrackBEpisodes(activeChannelId, passphrase);
+      onFailedEpisodesCleared(activeChannelId, res.deleted_ids);
+    } catch (err) {
+      const summary = formatTrackBErrorAr(err, "تعذر حذف الحلقات الفاشلة.");
+      if (summary.isAuthError || summary.isConfigError) {
+        onAuthError(err);
+      } else {
+        setClearFailedError(summary.detail);
+      }
+    } finally {
+      setClearingFailed(false);
+    }
+  };
+
   return (
     <section className="space-y-5">
       <div className="flex items-center justify-between gap-3">
@@ -367,17 +458,50 @@ export const TrackBEpisodeList: React.FC<TrackBEpisodeListProps> = ({
           ) : null}
         </div>
 
-        <button
-          type="button"
-          disabled={loading}
-          onClick={onRefresh}
-          title="تحديث الحالات"
-          aria-label="تحديث الحالات"
-          className="h-8 w-8 rounded-lg text-[#8A8A93] hover:text-[#F4F4F5] hover:bg-white/[0.04] disabled:opacity-50 inline-flex items-center justify-center cursor-pointer transition-colors"
-        >
-          <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin text-[#F4F4F5]" : ""}`} />
-        </button>
+        <div className="flex items-center gap-1.5">
+          {canClearFailed ? (
+            <button
+              type="button"
+              disabled={clearingFailed || Boolean(deletingEpisodeId)}
+              onClick={() => void handleClearFailed()}
+              title={`حذف الفاشلة (${failedEpisodes.length})`}
+              aria-label={`حذف الفاشلة (${failedEpisodes.length})`}
+              className="h-8 px-2.5 rounded-lg border border-white/[0.06] text-[#8A8A93] hover:text-red-300 hover:border-red-500/25 hover:bg-red-500/[0.06] disabled:opacity-50 inline-flex items-center gap-1.5 text-xs font-medium cursor-pointer transition-colors"
+            >
+              {clearingFailed ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-[#F4F4F5]" />
+              ) : (
+                <Trash2 className="w-3.5 h-3.5" />
+              )}
+              <span>حذف الفاشلة ({failedEpisodes.length})</span>
+            </button>
+          ) : null}
+
+          <button
+            type="button"
+            disabled={loading}
+            onClick={onRefresh}
+            title="تحديث الحالات"
+            aria-label="تحديث الحالات"
+            className="h-8 w-8 rounded-lg text-[#8A8A93] hover:text-[#F4F4F5] hover:bg-white/[0.04] disabled:opacity-50 inline-flex items-center justify-center cursor-pointer transition-colors"
+          >
+            <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin text-[#F4F4F5]" : ""}`} />
+          </button>
+        </div>
       </div>
+
+      {clearFailedError ? (
+        <div className="p-3 rounded-lg bg-red-500/[0.08] border border-red-500/20 text-xs text-red-200/90 flex items-center justify-between gap-2">
+          <span>{clearFailedError}</span>
+          <button
+            type="button"
+            onClick={() => setClearFailedError(null)}
+            className="text-[#8A8A93] hover:text-[#F4F4F5] font-medium cursor-pointer transition-colors"
+          >
+            إخفاء
+          </button>
+        </div>
+      ) : null}
 
       {loading && episodes.length === 0 ? (
         <div className="rounded-xl bg-[#111114] border border-white/[0.06] py-14 flex items-center justify-center gap-2.5 text-sm text-[#8A8A93]">
@@ -424,6 +548,8 @@ export const TrackBEpisodeList: React.FC<TrackBEpisodeListProps> = ({
             const confirmingCleanup = confirmCleanupId === ep.id;
             const cleanupBusy = cleanupBusyId === ep.id;
             const cleanupErr = cleanupErrorById[ep.id];
+            const deletingThis = deletingEpisodeId === ep.id;
+            const deleteErr = deleteErrorById[ep.id];
 
             const statusBadge =
               ep.status === "ready"
@@ -512,9 +638,28 @@ export const TrackBEpisodeList: React.FC<TrackBEpisodeListProps> = ({
                     </h3>
                   </div>
 
-                  <span dir="ltr" className="font-mono text-xs text-[#8A8A93]/75 shrink-0">
-                    {new Date(ep.created_at).toLocaleDateString("en-GB")}
-                  </span>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span dir="ltr" className="font-mono text-xs text-[#8A8A93]/75">
+                      {new Date(ep.created_at).toLocaleDateString("en-GB")}
+                    </span>
+                    {isFailed ? (
+                      <button
+                        type="button"
+                        disabled={deletingThis || clearingFailed}
+                        onClick={() => void handleDeleteFailedEpisode(ep)}
+                        title="حذف"
+                        aria-label="حذف"
+                        className="h-7 px-2 rounded-lg text-[#8A8A93] hover:text-red-300 hover:bg-red-500/[0.08] disabled:opacity-50 inline-flex items-center gap-1 text-[11px] font-medium cursor-pointer transition-colors"
+                      >
+                        {deletingThis ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin text-[#F4F4F5]" />
+                        ) : (
+                          <Trash2 className="w-3.5 h-3.5" />
+                        )}
+                        <span>حذف</span>
+                      </button>
+                    ) : null}
+                  </div>
                 </div>
 
                 {/* In-Progress 4-Step Progress Bar */}
@@ -548,24 +693,28 @@ export const TrackBEpisodeList: React.FC<TrackBEpisodeListProps> = ({
                   </div>
                 ) : null}
 
-                {/* Failure Notice */}
+                {/* Failure Notice (Quiet 1-Line Reason + Collapsed Technical Log) */}
                 {isFailed ? (
-                  <div className="rounded-lg bg-red-500/[0.06] border border-red-500/20 p-4 space-y-2.5 text-red-200/90">
-                    <div className="flex items-center gap-2 text-xs font-medium">
-                      <AlertTriangle className="w-4 h-4 text-red-300/90 shrink-0" />
-                      <span>
-                        {isDispatchError
-                          ? "تعذر إرسال أمر التشغيل إلى GitHub Actions"
-                          : "توقّف الإنتاج أثناء المعالجة أو الرندر"}
-                      </span>
+                  <div className="rounded-lg bg-[#09090B]/70 border border-white/[0.06] px-3.5 py-3 space-y-2.5">
+                    <div className="flex items-center gap-2 text-xs font-medium text-red-300/90">
+                      <AlertTriangle className="w-3.5 h-3.5 text-red-400/80 shrink-0" />
+                      <span>{formatEpisodeFailureReasonAr(ep)}</span>
                     </div>
+                    {deleteErr ? (
+                      <p className="text-[11px] text-red-300/90">{deleteErr}</p>
+                    ) : null}
                     {ep.error_log ? (
-                      <pre
-                        dir="ltr"
-                        className="p-3 rounded-lg bg-[#09090B] border border-white/[0.06] text-[11px] font-mono text-[#F4F4F5]/80 text-left whitespace-pre-wrap break-words max-h-40 overflow-y-auto"
-                      >
-                        {ep.error_log}
-                      </pre>
+                      <details className="pt-2 border-t border-white/[0.06] text-xs group">
+                        <summary className="cursor-pointer select-none text-[11px] font-medium text-[#8A8A93] hover:text-[#F4F4F5] list-none inline-flex items-center gap-1.5 transition-colors">
+                          <span>عرض السجل التقني</span>
+                        </summary>
+                        <pre
+                          dir="ltr"
+                          className="mt-2.5 p-3 rounded-lg bg-[#09090B] border border-white/[0.06] text-[11px] font-mono text-[#8A8A93] text-left whitespace-pre-wrap break-words max-h-40 overflow-y-auto"
+                        >
+                          {ep.error_log}
+                        </pre>
+                      </details>
                     ) : null}
                   </div>
                 ) : null}

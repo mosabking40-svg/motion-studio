@@ -13,6 +13,7 @@ import {
 import { handleVaultRequest } from "../functions/api/track-b/vault.js";
 import { handleActionsRequest } from "../functions/api/track-b/actions.js";
 import { handleChannelsRequest } from "../functions/api/track-b/channels.ts";
+import { handleEpisodesRequest } from "../functions/api/track-b/episodes.ts";
 import {
   GEMINI_MODEL_WATERFALL,
   handleProposeRequest,
@@ -27,7 +28,9 @@ import {
 import {
   TRACK_B_SAVED_PIN_STORAGE_KEY,
   TrackBApiError,
+  clearFailedTrackBEpisodes,
   clearSavedTrackBPin,
+  deleteTrackBEpisode,
   formatTrackBErrorAr,
   loadSavedTrackBPin,
   saveTrackBPin,
@@ -213,12 +216,18 @@ function createMockBackend({
       }
 
       if (table === "track_b_episodes") {
-        if (method === "GET") {
-          let rows = [...episodes];
+        const matchesEpisodeFilters = (row) => {
           const idParam = url.searchParams.get("id") || "";
-          if (idParam.startsWith("eq.")) {
-            rows = rows.filter((r) => r.id === idParam.slice(3));
-          }
+          if (idParam.startsWith("eq.") && row.id !== idParam.slice(3)) return false;
+          const chParam = url.searchParams.get("channel_id") || "";
+          if (chParam.startsWith("eq.") && row.channel_id !== chParam.slice(3)) return false;
+          const statusParam = url.searchParams.get("status") || "";
+          if (statusParam.startsWith("eq.") && row.status !== statusParam.slice(3)) return false;
+          return true;
+        };
+
+        if (method === "GET") {
+          const rows = episodes.filter(matchesEpisodeFilters);
           const limit = Number(url.searchParams.get("limit") || "30");
           const ordered = rows
             .sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")))
@@ -252,6 +261,17 @@ function createMockBackend({
           if (idx < 0) return jsonRes([], 200);
           episodes[idx] = { ...episodes[idx], ...parsedBody };
           return jsonRes([structuredClone(episodes[idx])], 200);
+        }
+
+        if (method === "DELETE") {
+          const removed = [];
+          for (let i = episodes.length - 1; i >= 0; i -= 1) {
+            if (matchesEpisodeFilters(episodes[i])) {
+              removed.unshift(episodes[i]);
+              episodes.splice(i, 1);
+            }
+          }
+          return jsonRes(removed.map((r) => structuredClone(r)), 200);
         }
       }
 
@@ -377,6 +397,32 @@ function createMockBackend({
           if (idx < 0) return jsonRes([], 200);
           analyticsReviews[idx] = { ...analyticsReviews[idx], ...parsedBody };
           return jsonRes([structuredClone(analyticsReviews[idx])], 200);
+        }
+
+        if (method === "DELETE") {
+          const epParam = url.searchParams.get("episode_id") || "";
+          let targetIds = null;
+          if (epParam.startsWith("eq.")) {
+            targetIds = new Set([epParam.slice(3)]);
+          } else if (epParam.startsWith("in.(") && epParam.endsWith(")")) {
+            targetIds = new Set(
+              epParam
+                .slice(4, -1)
+                .split(",")
+                .map((s) => decodeURIComponent(s.trim()))
+                .filter(Boolean),
+            );
+          }
+          const removed = [];
+          if (targetIds) {
+            for (let i = analyticsReviews.length - 1; i >= 0; i -= 1) {
+              if (targetIds.has(analyticsReviews[i].episode_id)) {
+                removed.unshift(analyticsReviews[i]);
+                analyticsReviews.splice(i, 1);
+              }
+            }
+          }
+          return jsonRes(removed.map((r) => structuredClone(r)), 200);
         }
       }
     }
@@ -1038,7 +1084,14 @@ test("workers_bundle_hygiene_zero_node_imports", async () => {
 
   // (b) _auth.js removed from web/functions/ and moved to web/_shared/track-b-auth.js
   const trackBEntries = (await readdir(trackBFunctionsDir)).sort();
-  assert.deepEqual(trackBEntries, ["actions.js", "analytics.ts", "channels.ts", "propose.ts", "vault.js"]);
+  assert.deepEqual(trackBEntries, [
+    "actions.js",
+    "analytics.ts",
+    "channels.ts",
+    "episodes.ts",
+    "propose.ts",
+    "vault.js",
+  ]);
   assert.ok(
     sharedFiles.some((f) => path.basename(f) === "track-b-auth.js"),
     "web/_shared/track-b-auth.js must exist",
@@ -1093,17 +1146,20 @@ test("workers_bundle_hygiene_zero_node_imports", async () => {
   // Verify shared auth import paths, shared Gemini key resolver, & zero-buffering contract
   const vaultSource = await readFile(path.join(trackBFunctionsDir, "vault.js"), "utf8");
   const actionsSource = await readFile(path.join(trackBFunctionsDir, "actions.js"), "utf8");
+  const episodesSource = await readFile(path.join(trackBFunctionsDir, "episodes.ts"), "utf8");
   const proposeSource = await readFile(path.join(trackBFunctionsDir, "propose.ts"), "utf8");
   const analyticsSource = await readFile(path.join(trackBFunctionsDir, "analytics.ts"), "utf8");
   const downloadSource = await readFile(path.join(functionsDir, "api/download.js"), "utf8");
 
   assert.match(vaultSource, /from\s+"..\/..\/..\/_shared\/track-b-auth\.js"/);
   assert.match(actionsSource, /from\s+"..\/..\/..\/_shared\/track-b-auth\.js"/);
+  assert.match(episodesSource, /from\s+"..\/..\/..\/_shared\/track-b-auth\.js"/);
   assert.match(proposeSource, /from\s+"..\/..\/..\/_shared\/track-b-auth\.js"/);
   assert.match(analyticsSource, /from\s+"..\/..\/..\/_shared\/track-b-auth\.js"/);
   assert.match(analyticsSource, /resolveTrackBGeminiKeys[\s\S]*from\s+"\.\/propose\.ts"/);
   assert.equal(/function\s+collectGeminiApiKeys/.test(analyticsSource), false);
   assert.equal(/\bBuffer\b/.test(analyticsSource), false, "analytics.ts must NOT use Node Buffer");
+  assert.equal(/\bBuffer\b/.test(episodesSource), false, "episodes.ts must NOT use Node Buffer");
   assert.equal(/\.(?:arrayBuffer|blob|text)\s*\(/.test(downloadSource), false);
 });
 
@@ -2520,10 +2576,266 @@ test("unified_gemini_key_resolution_and_device_pin_persistence", async () => {
   assert.match(studioPageSrc, /loadSavedTrackBPin/);
   assert.match(studioPageSrc, /saveTrackBPin/);
   assert.match(studioPageSrc, /clearSavedTrackBPin/);
-  assert.match(studioPageSrc, /تم حفظ الدخول على هذا الجهاز/);
+  assert.match(studioPageSrc, /مفعّلة على هذا الجهاز/);
   assert.match(studioPageSrc, /قفل الجلسة/);
-  assert.match(drawersSrc, /مفتاح احتياطي \(اختياري\)/);
+  assert.match(drawersSrc, /المفاتيح الاحتياطية/);
   assert.equal(vaultPanelSrc.includes("في الذاكرة فقط"), false);
   assert.equal(vaultPanelSrc.includes("لن يتم حفظ الرمز في المتصفح أبداً"), false);
   assert.match(vaultPanelSrc, /تم حفظ الدخول على هذا الجهاز/);
+
+  const episodeListSrc = await readFile(
+    path.join(REPO_ROOT, "web/src/track_b/TrackBEpisodeList.tsx"),
+    "utf8",
+  );
+  assert.match(episodeListSrc, /deleteTrackBEpisode/);
+  assert.match(episodeListSrc, /clearFailedTrackBEpisodes/);
+  assert.match(episodeListSrc, /حذف الفاشلة/);
+  assert.match(episodeListSrc, /عرض السجل التقني/);
+  assert.match(episodeListSrc, /ضغط مؤقت على خوادم Gemini/);
+  assert.equal(/\bwindow\.alert\s*\(/.test(episodeListSrc), false);
+});
+
+test("episodes_delete_pin_guard_single_and_bulk_failed_cleanup", async () => {
+  const backend = createMockBackend();
+  const chA = "11111111-1111-4111-8111-111111111111";
+  const chB = "22222222-2222-4222-8222-222222222222";
+  const epFailA1 = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1";
+  const epFailA2 = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2";
+  const epReadyA3 = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3";
+  const epFailB1 = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1";
+  const epCancelB2 = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2";
+
+  backend.episodes.push(
+    {
+      id: epFailA1,
+      slug: "fail-a-1",
+      topic: "Failed Episode A1",
+      channel_id: chA,
+      status: "failed",
+      error_log: "HTTP 503 UNAVAILABLE",
+      created_at: "2026-12-08T01:00:00.000Z",
+    },
+    {
+      id: epFailA2,
+      slug: "fail-a-2",
+      topic: "Failed Episode A2",
+      channel_id: chA,
+      status: "failed",
+      error_log: "TimeoutError: The read operation timed out",
+      created_at: "2026-12-08T02:00:00.000Z",
+    },
+    {
+      id: epReadyA3,
+      slug: "ready-a-3",
+      topic: "Ready Episode A3",
+      channel_id: chA,
+      status: "ready",
+      created_at: "2026-12-08T03:00:00.000Z",
+    },
+    {
+      id: epFailB1,
+      slug: "fail-b-1",
+      topic: "Failed Episode B1",
+      channel_id: chB,
+      status: "failed",
+      error_log: "HTTP 503 UNAVAILABLE",
+      created_at: "2026-12-08T04:00:00.000Z",
+    },
+    {
+      id: epCancelB2,
+      slug: "cancel-b-2",
+      topic: "Cancelled Episode B2",
+      channel_id: chB,
+      status: "cancelled",
+      created_at: "2026-12-08T05:00:00.000Z",
+    },
+  );
+
+  backend.analyticsReviews.push(
+    {
+      id: "cccccccc-cccc-4ccc-8ccc-ccccccccccc1",
+      episode_id: epFailA1,
+      channel_id: chA,
+      status: "pending_review",
+      created_at: "2026-12-08T01:10:00.000Z",
+    },
+    {
+      id: "cccccccc-cccc-4ccc-8ccc-ccccccccccc2",
+      episode_id: epFailB1,
+      channel_id: chB,
+      status: "pending_review",
+      created_at: "2026-12-08T04:10:00.000Z",
+    },
+  );
+
+  // 1. Non-DELETE method rejected with 405
+  const getRes = await handleEpisodesRequest(
+    new Request("https://example.pages.dev/api/track-b/episodes", { method: "GET" }),
+    TEST_ENV_BASE,
+    backend.fetchImpl,
+  );
+  assert.equal(getRes.status, 405);
+
+  // 2. Missing or wrong passphrase must fail closed with 401 and delete nothing
+  const unauthRes = await handleEpisodesRequest(
+    new Request(`https://example.pages.dev/api/track-b/episodes?episode_id=${epFailA1}`, {
+      method: "DELETE",
+    }),
+    TEST_ENV_BASE,
+    backend.fetchImpl,
+  );
+  assert.equal(unauthRes.status, 401);
+  assert.equal(backend.episodes.length, 5);
+
+  const wrongPinRes = await handleEpisodesRequest(
+    new Request(`https://example.pages.dev/api/track-b/episodes?channel_id=${chA}&status=failed`, {
+      method: "DELETE",
+      headers: { "X-Track-B-Passphrase": "wrong-pin-attempt-1" },
+    }),
+    TEST_ENV_BASE,
+    backend.fetchImpl,
+  );
+  assert.equal(wrongPinRes.status, 401);
+  assert.equal(backend.episodes.length, 5);
+
+  // 3. Guard prevents permanently deleting non-failed/non-cancelled (ready) episodes
+  const readyGuardRes = await handleEpisodesRequest(
+    new Request(`https://example.pages.dev/api/track-b/episodes?episode_id=${epReadyA3}`, {
+      method: "DELETE",
+      headers: { "X-Track-B-Passphrase": TEST_ENV_BASE.TRACK_B_ADMIN_PIN },
+    }),
+    TEST_ENV_BASE,
+    backend.fetchImpl,
+  );
+  assert.equal(readyGuardRes.status, 409);
+  assert.equal(backend.episodes.some((ep) => ep.id === epReadyA3), true);
+
+  // 4. Single failed episode deletion via query param removes episode + dependent reviews
+  const singleDelRes = await handleEpisodesRequest(
+    new Request(`https://example.pages.dev/api/track-b/episodes?episode_id=${epFailA1}`, {
+      method: "DELETE",
+      headers: { "X-Track-B-Passphrase": TEST_ENV_BASE.TRACK_B_ADMIN_PIN },
+    }),
+    TEST_ENV_BASE,
+    backend.fetchImpl,
+  );
+  assert.equal(singleDelRes.status, 200);
+  const singleDelData = await singleDelRes.json();
+  assert.deepEqual(singleDelData, { ok: true, deleted_ids: [epFailA1] });
+  assert.equal(backend.episodes.some((ep) => ep.id === epFailA1), false);
+  assert.equal(backend.analyticsReviews.some((r) => r.episode_id === epFailA1), false);
+
+  // 5. Single cancelled episode deletion via JSON body { episode_id }
+  const cancelBodyDelRes = await handleEpisodesRequest(
+    new Request("https://example.pages.dev/api/track-b/episodes", {
+      method: "DELETE",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Track-B-Passphrase": TEST_ENV_BASE.TRACK_B_ADMIN_PIN,
+      },
+      body: JSON.stringify({ episode_id: epCancelB2 }),
+    }),
+    TEST_ENV_BASE,
+    backend.fetchImpl,
+  );
+  assert.equal(cancelBodyDelRes.status, 200);
+  assert.deepEqual(await cancelBodyDelRes.json(), { ok: true, deleted_ids: [epCancelB2] });
+  assert.equal(backend.episodes.some((ep) => ep.id === epCancelB2), false);
+
+  // 6. Bulk failed cleanup for channel A deletes ONLY failed episodes in channel A
+  const bulkChARes = await handleEpisodesRequest(
+    new Request(`https://example.pages.dev/api/track-b/episodes?channel_id=${chA}&status=failed`, {
+      method: "DELETE",
+      headers: { "X-Track-B-Passphrase": TEST_ENV_BASE.TRACK_B_ADMIN_PIN },
+    }),
+    TEST_ENV_BASE,
+    backend.fetchImpl,
+  );
+  assert.equal(bulkChARes.status, 200);
+  const bulkChAData = await bulkChARes.json();
+  assert.equal(bulkChAData.ok, true);
+  assert.equal(bulkChAData.deleted_count, 1);
+  assert.equal(backend.episodes.some((ep) => ep.id === epFailA2), false);
+  assert.equal(backend.episodes.some((ep) => ep.id === epReadyA3), true);
+  assert.equal(backend.episodes.some((ep) => ep.id === epFailB1), true);
+
+  // 7. Bulk failed cleanup across all channels via JSON body { delete_all_failed: true }
+  const bulkAllRes = await handleEpisodesRequest(
+    new Request("https://example.pages.dev/api/track-b/episodes", {
+      method: "DELETE",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Track-B-Passphrase": TEST_ENV_BASE.TRACK_B_ADMIN_PIN,
+      },
+      body: JSON.stringify({ delete_all_failed: true }),
+    }),
+    TEST_ENV_BASE,
+    backend.fetchImpl,
+  );
+  assert.equal(bulkAllRes.status, 200);
+  const bulkAllData = await bulkAllRes.json();
+  assert.equal(bulkAllData.ok, true);
+  assert.equal(bulkAllData.deleted_count, 1);
+  assert.equal(backend.episodes.some((ep) => ep.id === epFailB1), false);
+  assert.equal(backend.analyticsReviews.some((r) => r.episode_id === epFailB1), false);
+  assert.deepEqual(backend.episodes.map((ep) => ep.id), [epReadyA3]);
+
+  // 8. Subsequent bulk cleanup returns deleted_count: 0 cleanly
+  const emptyBulkRes = await handleEpisodesRequest(
+    new Request(`https://example.pages.dev/api/track-b/episodes?channel_id=${chA}&status=failed`, {
+      method: "DELETE",
+      headers: { "X-Track-B-Passphrase": TEST_ENV_BASE.TRACK_B_ADMIN_PIN },
+    }),
+    TEST_ENV_BASE,
+    backend.fetchImpl,
+  );
+  assert.equal(emptyBulkRes.status, 200);
+  assert.equal((await emptyBulkRes.json()).deleted_count, 0);
+
+  // 9. Client helpers deleteTrackBEpisode(episodeId, pin) and clearFailedTrackBEpisodes(channelId, pin)
+  const prevFetch = globalThis.fetch;
+  const clientCalls = [];
+  globalThis.fetch = async (url, init = {}) => {
+    clientCalls.push({ url: String(url), method: init.method, headers: init.headers });
+    const req = new Request(new URL(String(url), "https://example.pages.dev").toString(), init);
+    return handleEpisodesRequest(req, TEST_ENV_BASE, backend.fetchImpl);
+  };
+  try {
+    backend.episodes.push(
+      {
+        id: epFailA1,
+        slug: "fail-a-client-1",
+        topic: "Client Delete Single",
+        channel_id: chA,
+        status: "failed",
+        created_at: "2026-12-08T06:00:00.000Z",
+      },
+      {
+        id: epFailA2,
+        slug: "fail-a-client-2",
+        topic: "Client Delete Bulk",
+        channel_id: chA,
+        status: "failed",
+        created_at: "2026-12-08T07:00:00.000Z",
+      },
+    );
+
+    const singleClientRes = await deleteTrackBEpisode(epFailA1, TEST_ENV_BASE.TRACK_B_ADMIN_PIN);
+    assert.equal(singleClientRes.ok, true);
+    assert.deepEqual(singleClientRes.deleted_ids, [epFailA1]);
+
+    const clearClientRes = await clearFailedTrackBEpisodes(chA, TEST_ENV_BASE.TRACK_B_ADMIN_PIN);
+    assert.equal(clearClientRes.ok, true);
+    assert.equal(clearClientRes.deleted_count, 1);
+
+    assert.equal(clientCalls[0].method, "DELETE");
+    assert.match(clientCalls[0].url, new RegExp(`^/api/track-b/episodes\\?episode_id=${epFailA1}$`));
+    assert.equal(clientCalls[0].headers["X-Track-B-Passphrase"], TEST_ENV_BASE.TRACK_B_ADMIN_PIN);
+
+    assert.equal(clientCalls[1].method, "DELETE");
+    assert.match(clientCalls[1].url, /^\/api\/track-b\/episodes\?status=failed&channel_id=/);
+    assert.equal(clientCalls[1].headers["X-Track-B-Passphrase"], TEST_ENV_BASE.TRACK_B_ADMIN_PIN);
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
 });

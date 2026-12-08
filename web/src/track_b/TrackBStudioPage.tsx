@@ -488,6 +488,39 @@ export const TrackBStudioPage: React.FC<TrackBStudioPageProps> = ({
     void loadState(true);
   };
 
+  const handleEpisodeDeleted = useCallback(
+    (episodeId: string) => {
+      setStateData((prev) => ({
+        ...prev,
+        episodes: prev.episodes.filter((ep) => ep.id !== episodeId),
+      }));
+      setReviewsByEpisodeId((prev) => {
+        if (!(episodeId in prev)) return prev;
+        const next = { ...prev };
+        delete next[episodeId];
+        return next;
+      });
+      void loadChannels();
+    },
+    [loadChannels],
+  );
+
+  const handleFailedEpisodesCleared = useCallback(
+    (channelId: string, deletedIds?: string[]) => {
+      const idSet =
+        Array.isArray(deletedIds) && deletedIds.length > 0 ? new Set(deletedIds) : null;
+      setStateData((prev) => ({
+        ...prev,
+        episodes: prev.episodes.filter((ep) => {
+          if (idSet) return !idSet.has(ep.id);
+          return !(ep.channel_id === channelId && ep.status === "failed");
+        }),
+      }));
+      void loadChannels();
+    },
+    [loadChannels],
+  );
+
   const handleReviewSaved = useCallback(
     (
       episodeId: string,
@@ -733,10 +766,13 @@ export const TrackBStudioPage: React.FC<TrackBStudioPageProps> = ({
           isPolling={hasActiveJobs}
           passphrase={passphrase}
           unlocked={unlocked}
+          activeChannelId={!viewingUnassigned && activeChannel ? activeChannel.id : null}
           pendingCleanupSlugs={pendingCleanupSlugs}
           reviewsByEpisodeId={reviewsByEpisodeId}
           onRefresh={() => void refreshAll(false)}
           onCleanupDispatched={handleCleanupDispatched}
+          onEpisodeDeleted={handleEpisodeDeleted}
+          onFailedEpisodesCleared={handleFailedEpisodesCleared}
           onAuthError={handleAuthError}
           onRequestUnlockFocus={focusUnlockBar}
           onOpenAnalytics={(ep) => setAnalyticsEpisode(ep)}
