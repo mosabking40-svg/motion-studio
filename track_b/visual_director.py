@@ -43,6 +43,9 @@ from track_b.channel_loader import (
     format_channel_prompt_block,
 )
 from track_b.linter import (
+    ANTI_REPETITION_WINDOW,
+    COMPONENT_TEXT_BUDGETS,
+    DEFAULT_COMPONENT_TEXT_BUDGET,
     HOOK_WINDOW_SEC,
     MAX_CARD_WORDS,
     MAX_CONSECUTIVE_IDENTICAL_COMPONENTS,
@@ -51,6 +54,7 @@ from track_b.linter import (
     MAX_STATIC_NON_BREATHER_SEC,
     MILLERS_LAW_LIST_KEYS,
     MIN_SCENE_FRAMES,
+    NON_DISPLAY_PAYLOAD_KEYS,
     LintReport,
     StaticLintError,
     assert_visual_ir_valid,
@@ -80,6 +84,7 @@ from track_b.schemas import (
 from track_b.template_catalog import (
     CHANNEL_VISUAL_DNA_PRESETS,
     TEMPLATE_CATALOG,
+    TEMPLATE_LIST,
     TemplateSpec,
     resolve_channel_visual_dna,
     select_semantic_psychology_template,
@@ -1157,6 +1162,312 @@ def _prevent_consecutive_component_violation(
     return out
 
 
+GLOBAL_PATTERN_INTERRUPT_THRESHOLD_SEC = 26.0
+
+
+def _trim_text_to_char_limit(text: str, limit: int) -> str:
+    """Deterministically trim display text at sentence or word boundary <= limit chars."""
+    if limit <= 0:
+        return ""
+    raw = str(text)
+    if len(raw) <= limit and len(raw.strip()) <= limit:
+        return raw
+    clean = " ".join(raw.split()).strip()
+    if len(clean) <= limit:
+        return clean
+    if limit == 1:
+        return clean[:1]
+
+    min_sentence_len = max(12, int(limit * 0.55))
+    if min_sentence_len <= limit:
+        window = clean[:limit]
+        best_sentence_end = -1
+        for idx, ch in enumerate(window):
+            if ch in ".!?" and (idx + 1 == len(clean) or clean[idx + 1].isspace()):
+                if ch == "." and idx > 0 and clean[idx - 1].isdigit():
+                    continue
+                if idx + 1 >= min_sentence_len:
+                    best_sentence_end = idx + 1
+        if best_sentence_end > 0:
+            return clean[:best_sentence_end].rstrip()
+
+    max_body = limit - 1
+    if clean[max_body].isspace():
+        body = clean[:max_body].rstrip()
+    else:
+        candidate = clean[:max_body]
+        last_space = candidate.rfind(" ")
+        body = candidate[:last_space].rstrip() if last_space > 0 else candidate.rstrip()
+
+    body = body.rstrip(",;:-—–([{\"' …")
+    if not body:
+        body = clean[:max_body].rstrip()
+    trimmed = f"{body}…"
+    return trimmed[:limit] if len(trimmed) > limit else trimmed
+
+
+def _clamp_payload_value(value: Any, limit: int) -> Any:
+    if isinstance(value, str):
+        return _trim_text_to_char_limit(value, limit)
+    if isinstance(value, dict):
+        out: dict[str, Any] = {}
+        for key, val in value.items():
+            if str(key) in NON_DISPLAY_PAYLOAD_KEYS:
+                out[key] = val
+            else:
+                out[key] = _clamp_payload_value(val, limit)
+        return out
+    if isinstance(value, list):
+        return [_clamp_payload_value(item, limit) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_clamp_payload_value(item, limit) for item in value)
+    return value
+
+
+def _clamp_payload_dict_for_component(
+    payload: dict[str, Any] | None,
+    component: str,
+) -> dict[str, Any]:
+    if not payload:
+        return {}
+    budget = COMPONENT_TEXT_BUDGETS.get(component, DEFAULT_COMPONENT_TEXT_BUDGET)
+    payload_max_chars = int(budget[4])
+    clamped = _clamp_payload_value(dict(payload), payload_max_chars)
+    return clamped if isinstance(clamped, dict) else dict(payload)
+
+
+def _clamp_scene_payloads(scenes: Sequence[VisualSceneNode]) -> list[VisualSceneNode]:
+    """Guarantee every display string in data_payload obeys COMPONENT_TEXT_BUDGETS."""
+    clamped_scenes: list[VisualSceneNode] = []
+    for scene in scenes:
+        clamped_dp = _clamp_payload_dict_for_component(scene.data_payload, scene.component)
+        if clamped_dp != (scene.data_payload or {}):
+            clamped_scenes.append(scene.model_copy(update={"data_payload": clamped_dp}))
+        else:
+            clamped_scenes.append(scene)
+    return clamped_scenes
+
+
+def _select_psychological_interrupt_template(
+    scenes: Sequence[VisualSceneNode],
+    target_idx: int,
+    *,
+    channel_dna: ChannelVisualDNAType,
+) -> TemplateSpec:
+    """Pick a deterministic group=='psychological' template obeying #97 and #74 across neighbors."""
+    scene = scenes[target_idx]
+    cur_tpl = (
+        TEMPLATE_CATALOG.get(scene.template_id.strip().upper())
+        if scene.template_id
+        else None
+    )
+
+    window_start = max(0, target_idx - ANTI_REPETITION_WINDOW)
+    window_end = min(len(scenes), target_idx + ANTI_REPETITION_WINDOW + 1)
+    forbidden_ids = {
+        scenes[j].template_id.strip().upper()
+        for j in range(window_start, window_end)
+        if j != target_idx and scenes[j].template_id
+    }
+
+    prev_tpl = (
+        TEMPLATE_CATALOG.get(scenes[target_idx - 1].template_id.strip().upper())
+        if target_idx > 0 and scenes[target_idx - 1].template_id
+        else None
+    )
+    next_tpl = (
+        TEMPLATE_CATALOG.get(scenes[target_idx + 1].template_id.strip().upper())
+        if target_idx + 1 < len(scenes) and scenes[target_idx + 1].template_id
+        else None
+    )
+    forbidden_families = {t.family for t in (prev_tpl, next_tpl) if t is not None}
+    forbidden_slots = {t.layout_slot for t in (prev_tpl, next_tpl) if t is not None}
+
+    if (
+        cur_tpl is not None
+        and cur_tpl.group == "psychological"
+        and cur_tpl.id not in forbidden_ids
+        and cur_tpl.family not in forbidden_families
+        and cur_tpl.layout_slot not in forbidden_slots
+    ):
+        return cur_tpl
+
+    def _candidates(
+        enforce_slot: bool, enforce_family: bool, enforce_window: bool
+    ) -> list[TemplateSpec]:
+        out: list[TemplateSpec] = []
+        for tpl in TEMPLATE_LIST:
+            if tpl.group != "psychological":
+                continue
+            if enforce_window and tpl.id in forbidden_ids:
+                continue
+            if enforce_family and tpl.family in forbidden_families:
+                continue
+            if enforce_slot and tpl.layout_slot in forbidden_slots:
+                continue
+            out.append(tpl)
+        return out
+
+    candidates = _candidates(enforce_slot=True, enforce_family=True, enforce_window=True)
+    if not candidates:
+        candidates = _candidates(enforce_slot=False, enforce_family=True, enforce_window=True)
+    if not candidates:
+        candidates = _candidates(enforce_slot=False, enforce_family=False, enforce_window=True)
+    if not candidates:
+        candidates = _candidates(enforce_slot=False, enforce_family=False, enforce_window=False)
+
+    preset = CHANNEL_VISUAL_DNA_PRESETS[channel_dna]
+    family_bias: dict[str, float] = preset["family_bias"]
+    archetype_bias: dict[str, float] = preset["archetype_bias"]
+    preferred_springs: tuple[str, ...] = preset["preferred_springs"]
+
+    comp = scene.component
+    preferred_archetypes: tuple[str, ...] = ()
+    if comp in ("SplitComparison", "ContrastCallout"):
+        preferred_archetypes = (
+            "MythVsRealitySplitWipe",
+            "SymmetricSplitDuel",
+            "TwoColumnEvidenceMatrix",
+            "VisualAnchorContrast",
+        )
+    elif comp in ("AnimatedStatCounter", "DataBarChart"):
+        preferred_archetypes = (
+            "OdometerShockStat",
+            "IsotypeHumanStatGrid",
+            "ProportionalGapShock",
+            "ProbabilityGaugeDial",
+            "KeyStatMonolith",
+        )
+    elif comp == "LineTrendGraph":
+        preferred_archetypes = ("CliffhangerCrashGraph", "HorizontalTimelineSweep")
+    elif comp == "HighlightedDocument":
+        preferred_archetypes = ("AcademicAuthorityDossier", "MagnifierDocumentScan")
+    elif comp in ("ProcessSteps", "MindMapDiagram"):
+        preferred_archetypes = (
+            "CauseEffectMechanismFlow",
+            "ProcessFlowChain",
+            "IcebergDepthReveal",
+        )
+    elif comp == "TimelineFlow":
+        preferred_archetypes = ("HorizontalTimelineSweep",)
+    elif comp == "ChapterDivider":
+        preferred_archetypes = ("GoalGradientChapterTrack", "TeaserNextChapterCard")
+
+    arch_rank = {
+        arch: (len(preferred_archetypes) - i)
+        for i, arch in enumerate(preferred_archetypes)
+    }
+
+    def _score(tpl: TemplateSpec) -> tuple[float, int]:
+        score = 0.0
+        if tpl.archetype_id in arch_rank:
+            score += 30.0 + arch_rank[tpl.archetype_id] * 10.0
+        if tpl.accent_role == "red":
+            score += 10.0
+        score += family_bias.get(tpl.family, 0.0) * 3.0
+        score += archetype_bias.get(tpl.archetype_id, 0.0) * 3.5
+        if tpl.default_spring in preferred_springs:
+            score += (3 - preferred_springs.index(tpl.default_spring)) * 1.8
+        t_num = int(tpl.id[1:])
+        tie = -((t_num + target_idx * 7) % 13)
+        return (round(score, 4), tie)
+
+    return max(candidates, key=_score)
+
+
+def _upgrade_scene_to_psych_interrupt(
+    scenes: list[VisualSceneNode],
+    target_idx: int,
+    *,
+    channel_dna: ChannelVisualDNAType,
+) -> None:
+    scene = scenes[target_idx]
+    psych_tpl = _select_psychological_interrupt_template(
+        scenes, target_idx, channel_dna=channel_dna
+    )
+    tone = scene.emotion_tone
+    if tone is None or (psych_tpl.accent_role == "red" and tone in ("analytical", "stark_fact")):
+        tone = "tension"
+    callout = scene.editorial_callout
+    if not callout:
+        dp = scene.data_payload or {}
+        raw_callout = str(
+            dp.get("promise_label") or dp.get("takeaway") or psych_tpl.archetype_id
+        ).strip()
+        callout = " ".join(raw_callout.split()[:4]).upper() if raw_callout else None
+
+    scenes[target_idx] = scene.model_copy(
+        update={
+            "template_id": psych_tpl.id,
+            "pattern_interrupt": True,
+            "emotion_tone": tone,
+            "editorial_callout": callout,
+        }
+    )
+
+
+def _enforce_global_pattern_interrupt_cadence(
+    scenes: Sequence[VisualSceneNode],
+    *,
+    fps: int,
+    channel_dna: ChannelVisualDNAType,
+    max_gap_sec: float = GLOBAL_PATTERN_INTERRUPT_THRESHOLD_SEC,
+) -> list[VisualSceneNode]:
+    """Global cross-chapter scan (#75): prevent any >= 26.0s gap without a psychological interrupt."""
+    if not scenes:
+        return []
+    safe_fps = max(1, int(fps))
+    out = list(scenes)
+    last_psych_start_sec = out[0].start_frame / float(safe_fps)
+    last_eligible_non_breather_idx: int | None = None
+
+    for idx in range(len(out)):
+        sc = out[idx]
+        sc_start_sec = sc.start_frame / float(safe_fps)
+        sc_end_sec = (sc.start_frame + sc.duration_frames) / float(safe_fps)
+
+        if (
+            sc_start_sec - last_psych_start_sec >= max_gap_sec
+            and last_eligible_non_breather_idx is not None
+        ):
+            _upgrade_scene_to_psych_interrupt(
+                out, last_eligible_non_breather_idx, channel_dna=channel_dna
+            )
+            last_psych_start_sec = out[last_eligible_non_breather_idx].start_frame / float(safe_fps)
+            last_eligible_non_breather_idx = None
+
+        tpl = TEMPLATE_CATALOG.get(sc.template_id.strip().upper()) if sc.template_id else None
+        is_psych_interrupt = bool(
+            not sc.is_breather
+            and sc.pattern_interrupt
+            and tpl is not None
+            and tpl.group == "psychological"
+        )
+        if is_psych_interrupt:
+            last_psych_start_sec = sc_start_sec
+            last_eligible_non_breather_idx = None
+            continue
+
+        if not sc.is_breather:
+            if sc_end_sec - last_psych_start_sec >= max_gap_sec:
+                _upgrade_scene_to_psych_interrupt(out, idx, channel_dna=channel_dna)
+                last_psych_start_sec = sc_start_sec
+                last_eligible_non_breather_idx = None
+            else:
+                last_eligible_non_breather_idx = idx
+        elif (
+            sc_end_sec - last_psych_start_sec >= max_gap_sec
+            and last_eligible_non_breather_idx is not None
+        ):
+            _upgrade_scene_to_psych_interrupt(
+                out, last_eligible_non_breather_idx, channel_dna=channel_dna
+            )
+            last_psych_start_sec = out[last_eligible_non_breather_idx].start_frame / float(safe_fps)
+            last_eligible_non_breather_idx = None
+
+    return out
+
+
 def _resolve_chapter_end_indices(
     scenes: list[VisualSceneNode],
     chapter_boundaries: Sequence[int] | None,
@@ -1329,24 +1640,29 @@ def enrich_visual_retention_plan(
     if climax_idx is not None and not breather_flags[climax_idx]:
         interrupt_flags[climax_idx] = True
 
-    last_interrupt_sec = 0.0
-    max_gap_sec = min(28.0, interrupt_interval_sec)
+    last_interrupt_sec = expanded[0].start_frame / float(safe_fps)
+    max_gap_sec = min(GLOBAL_PATTERN_INTERRUPT_THRESHOLD_SEC, interrupt_interval_sec)
+    last_non_breather_idx: int | None = None
     for idx, sc in enumerate(expanded):
         sc_start_sec = sc.start_frame / float(safe_fps)
-        if sc_start_sec - last_interrupt_sec >= max_gap_sec:
-            target_idx = idx
-            if breather_flags[target_idx]:
-                if idx + 1 < len(expanded) and not breather_flags[idx + 1]:
-                    target_idx = idx + 1
-                elif idx - 1 >= 0 and not breather_flags[idx - 1]:
-                    target_idx = idx - 1
-            if not breather_flags[target_idx]:
-                interrupt_flags[target_idx] = True
-                last_interrupt_sec = expanded[target_idx].start_frame / float(safe_fps)
-        elif interrupt_flags[idx]:
+        sc_end_sec = (sc.start_frame + sc.duration_frames) / float(safe_fps)
+        if interrupt_flags[idx] and not breather_flags[idx]:
             last_interrupt_sec = sc_start_sec
+            last_non_breather_idx = None
+            continue
+        if not breather_flags[idx]:
+            if sc_end_sec - last_interrupt_sec >= max_gap_sec:
+                interrupt_flags[idx] = True
+                last_interrupt_sec = sc_start_sec
+                last_non_breather_idx = None
+            else:
+                last_non_breather_idx = idx
+        elif sc_end_sec - last_interrupt_sec >= max_gap_sec and last_non_breather_idx is not None:
+            interrupt_flags[last_non_breather_idx] = True
+            last_interrupt_sec = expanded[last_non_breather_idx].start_frame / float(safe_fps)
+            last_non_breather_idx = None
 
-    total_sec = sum(s.duration_frames for s in expanded) / float(safe_fps)
+    total_sec = (expanded[-1].start_frame + expanded[-1].duration_frames) / float(safe_fps)
     if total_sec - last_interrupt_sec > max_gap_sec:
         for idx in range(len(expanded) - 1, -1, -1):
             if not breather_flags[idx]:
@@ -1430,8 +1746,10 @@ def enrich_visual_retention_plan(
             ).strip()
             callout = " ".join(raw_callout.split()[:4]).upper() if raw_callout else None
 
+        clamped_dp = _clamp_payload_dict_for_component(scene.data_payload, scene.component)
         updated_base = scene.model_copy(
             update={
+                "data_payload": clamped_dp,
                 "pattern_interrupt": is_interrupt,
                 "template_id": tpl.id,
                 "emotion_tone": emotion_tone,
@@ -1453,7 +1771,54 @@ def enrich_visual_retention_plan(
             updated_base.model_copy(update={"visual_payload": visual_payload})
         )
 
-    return enriched
+    # Step 7: Global cross-chapter pattern-interrupt scan (#75) across all chapters, breathers & splits
+    enriched = _enforce_global_pattern_interrupt_cadence(
+        enriched,
+        fps=safe_fps,
+        channel_dna=dna,
+        max_gap_sec=GLOBAL_PATTERN_INTERRUPT_THRESHOLD_SEC,
+    )
+
+    # Step 8: Final deterministic payload char-limit clamp after all splits and hydration
+    return _clamp_scene_payloads(enriched)
+
+
+def _apply_retention_and_payload_clamps(
+    *,
+    chapters: list[ChapterScript],
+    chapter_nodes_map: dict[int, list[VisualSceneNode]],
+    chapter_offsets: dict[int, int],
+    config: TrackBJobConfig,
+    ast: NarrativeAST,
+    active_retention: bool,
+) -> dict[int, list[VisualSceneNode]]:
+    if active_retention:
+        flat_nodes = [
+            node
+            for ch in chapters
+            for node in chapter_nodes_map[ch.chapter_index]
+        ]
+        ch_end_frames = [
+            chapter_offsets[ch.chapter_index]
+            + sum(n.duration_frames for n in chapter_nodes_map[ch.chapter_index])
+            for ch in chapters[:-1]
+        ]
+        enriched_nodes = enrich_visual_retention_plan(
+            flat_nodes,
+            channel_slug=config.channel_slug,
+            chapter_boundaries=ch_end_frames,
+            fps=config.fps,
+            allow_scene_splits=True,
+            ast=ast,
+        )
+        regrouped: dict[int, list[VisualSceneNode]] = {ch.chapter_index: [] for ch in chapters}
+        for node in enriched_nodes:
+            regrouped.setdefault(node.chapter_index, []).append(node)
+        return regrouped
+    return {
+        ch_idx: _clamp_scene_payloads(nodes)
+        for ch_idx, nodes in chapter_nodes_map.items()
+    }
 
 
 def _assemble_visual_ir(
@@ -1617,31 +1982,17 @@ def build_visual_ir(
         chapter_nodes_map[chapter.chapter_index] = nodes
         cursor_frame += sum(n.duration_frames for n in nodes)
 
-    episode_dna: ChannelVisualDNAType | None = None
-    if active_retention:
-        episode_dna = resolve_channel_visual_dna(config.channel_slug)
-        flat_nodes = [
-            node
-            for ch in chapters
-            for node in chapter_nodes_map[ch.chapter_index]
-        ]
-        ch_end_frames = [
-            chapter_offsets[ch.chapter_index]
-            + sum(n.duration_frames for n in chapter_nodes_map[ch.chapter_index])
-            for ch in chapters[:-1]
-        ]
-        enriched_nodes = enrich_visual_retention_plan(
-            flat_nodes,
-            channel_slug=config.channel_slug,
-            chapter_boundaries=ch_end_frames,
-            fps=config.fps,
-            allow_scene_splits=True,
-            ast=ast,
-        )
-        regrouped: dict[int, list[VisualSceneNode]] = {ch.chapter_index: [] for ch in chapters}
-        for node in enriched_nodes:
-            regrouped.setdefault(node.chapter_index, []).append(node)
-        chapter_nodes_map = regrouped
+    episode_dna: ChannelVisualDNAType | None = (
+        resolve_channel_visual_dna(config.channel_slug) if active_retention else None
+    )
+    chapter_nodes_map = _apply_retention_and_payload_clamps(
+        chapters=chapters,
+        chapter_nodes_map=chapter_nodes_map,
+        chapter_offsets=chapter_offsets,
+        config=config,
+        ast=ast,
+        active_retention=active_retention,
+    )
 
     visual_ir, shard_keys = _assemble_visual_ir(
         config=config,
@@ -1688,29 +2039,14 @@ def build_visual_ir(
                     _bypass_cache=True,
                 )
 
-            if active_retention:
-                flat_nodes = [
-                    node
-                    for ch in chapters
-                    for node in chapter_nodes_map[ch.chapter_index]
-                ]
-                ch_end_frames = [
-                    chapter_offsets[ch.chapter_index]
-                    + sum(n.duration_frames for n in chapter_nodes_map[ch.chapter_index])
-                    for ch in chapters[:-1]
-                ]
-                enriched_nodes = enrich_visual_retention_plan(
-                    flat_nodes,
-                    channel_slug=config.channel_slug,
-                    chapter_boundaries=ch_end_frames,
-                    fps=config.fps,
-                    allow_scene_splits=True,
-                    ast=ast,
-                )
-                regrouped = {ch.chapter_index: [] for ch in chapters}
-                for node in enriched_nodes:
-                    regrouped.setdefault(node.chapter_index, []).append(node)
-                chapter_nodes_map = regrouped
+            chapter_nodes_map = _apply_retention_and_payload_clamps(
+                chapters=chapters,
+                chapter_nodes_map=chapter_nodes_map,
+                chapter_offsets=chapter_offsets,
+                config=config,
+                ast=ast,
+                active_retention=active_retention,
+            )
 
             visual_ir, shard_keys = _assemble_visual_ir(
                 config=config,

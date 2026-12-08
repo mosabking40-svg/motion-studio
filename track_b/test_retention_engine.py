@@ -9,14 +9,23 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
+from track_b.cache import ContentAddressedCache
 from track_b.linter import (
+    COMPONENT_TEXT_BUDGETS,
     count_card_words,
     lint_visual_ir,
     lint_visual_retention,
 )
-from track_b.llm_client import _prune_unknown_llm_keys
+from track_b.llm_client import TrackBLLMClient, _prune_unknown_llm_keys
+from track_b.media_track_b import TrackBMediaResolver
 from track_b.schemas import (
     ALL_VISUAL_COMPONENTS,
+    ChapterOutline,
+    ChapterScript,
+    NarrativeAST,
+    QuantizedChapterTimeline,
+    QuantizedSceneTiming,
+    SceneBeat,
     TrackBJobConfig,
     VisualIR,
     VisualSceneNode,
@@ -29,8 +38,12 @@ from track_b.template_catalog import (
     resolve_channel_visual_dna,
     select_semantic_psychology_template,
 )
+from track_b.vault_reader import ProviderCredential
 from track_b.visual_director import (
     ChapterVisualPlanDraft,
+    _clamp_scene_payloads,
+    _enforce_global_pattern_interrupt_cadence,
+    build_visual_ir,
     enrich_visual_retention_plan,
     export_dry_run_storyboard,
 )
@@ -773,6 +786,530 @@ class TestTrackBWave4RetentionEngine(unittest.TestCase):
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
             self.assertEqual(manifest.get("channel_visual_dna"), "deep_psychology")
             self.assertTrue(all(item.get("template_id") for item in manifest.get("scenes", [])))
+
+    def test_regression_stockholm_payload_overflow_clamp_across_split_scenes(self) -> None:
+        promise_244 = (
+            "In August 1973, four bank hostages inside Kreditbanken in Stockholm spent six days "
+            "locked in a vault and walked out defending their captor, refusing to testify against "
+            "an armed robber who had threatened their lives throughout the entire ordeal."
+        )
+        self.assertEqual(len(promise_244), 244)
+
+        raw = [
+            VisualSceneNode(
+                scene_id="ch01_s101",
+                chapter_index=1,
+                start_frame=0,
+                duration_frames=180,  # 6.0s in 0-30s hook -> splits into ch01_s101 + ch01_s101__p2
+                component="KineticTitleCard",
+                headline="Six Days Inside Vault",
+                subtext="Hostages defended their armed captor",
+                data_payload={
+                    "promise_label": "Stockholm Paradox",
+                    "promise_line": promise_244,
+                    "url": "https://example.com/" + ("a" * 200),  # non-display key untouched
+                },
+                fallback_motif="dossier_frame",
+            ),
+            VisualSceneNode(
+                scene_id="ch01_s102",
+                chapter_index=1,
+                start_frame=180,
+                duration_frames=90,
+                component="DataBarChart",
+                headline="Compliance Shift",
+                subtext="Measured response rates",
+                data_payload={
+                    "series": [
+                        {
+                            "label": "Hostages expressing overt hostility toward police officers at exit",
+                            "value": 82,
+                        },
+                        {"label": "Neutral response", "value": 18},
+                    ],
+                    "unit": "%",
+                },
+                fallback_motif="compound_curve",
+            ),
+        ]
+
+        enriched = enrich_visual_retention_plan(raw, channel_slug="deep-psychology-en", fps=30)
+        by_id = {sc.scene_id: sc for sc in enriched}
+        self.assertIn("ch01_s101", by_id)
+        self.assertIn("ch01_s101__p2", by_id)
+
+        kinetic_limit = COMPONENT_TEXT_BUDGETS["KineticTitleCard"][4]
+        for sid in ("ch01_s101", "ch01_s101__p2"):
+            trimmed_line = str(by_id[sid].data_payload.get("promise_line") or "")
+            self.assertGreater(len(trimmed_line), 0)
+            self.assertLessEqual(len(trimmed_line), 90)
+            self.assertLessEqual(len(trimmed_line), kinetic_limit)
+            self.assertTrue(trimmed_line.endswith(("…", ".", "!", "?")))
+
+        # Non-display metadata URL must remain untouched
+        self.assertGreater(len(str(by_id["ch01_s101"].data_payload["url"])), 200)
+
+        # DataBarChart label (limit 42) must also be clamped cleanly
+        chart_label = by_id["ch01_s102"].data_payload["series"][0]["label"]
+        self.assertLessEqual(len(chart_label), COMPONENT_TEXT_BUDGETS["DataBarChart"][4])
+
+        ir = VisualIR(
+            episode_slug="stockholm-clamp-test",
+            config=TrackBJobConfig(
+                topic="Why hostages bonded with their captor in 1973",
+                episode_slug="stockholm-clamp-test",
+                channel_slug="deep-psychology-en",
+            ),
+            channel_visual_dna="deep_psychology",
+            total_frames=sum(s.duration_frames for s in enriched),
+            scenes=enriched,
+        )
+        report = lint_visual_ir(ir, enforce_retention=True)
+        self.assertEqual(
+            [e for e in report.errors if e.code == "LTR_PAYLOAD_OVERFLOW"],
+            [],
+        )
+        self.assertTrue(report.passed, report.errors)
+
+        # Verify standalone _clamp_scene_payloads clamps every component limit directly
+        raw_clamped = _clamp_scene_payloads(raw)
+        self.assertLessEqual(len(raw_clamped[0].data_payload["promise_line"]), 90)
+        self.assertLessEqual(len(raw_clamped[0].data_payload["promise_line"]), kinetic_limit)
+
+    def test_regression_stockholm_cross_chapter_cadence_heals_33s_gap(self) -> None:
+        # Construct a 6-chapter episode timeline where a breather + scene durations would leave
+        # a 33.3s (999-frame) gap without a psychological interrupt reaching ch06_s102.
+        doc_templates = [t.id for t in TEMPLATE_LIST if t.group == "documentary"]
+        scenes_unhealed: list[VisualSceneNode] = []
+        cursor = 0
+        # ch01..ch05 use 90f (3.0s) beats (<= 3.5s hook limit) reaching 900f (30.0s),
+        # ch06_s101 spans 900..999 (99f = 3.3s -> 33.3s), and ch06_s102 starts at frame 999 (33.3s!).
+        specs: list[tuple[str, int, int, str, bool, bool]] = [
+            ("ch01_s101", 1, 90, "KineticTitleCard", False, True),
+            ("ch01_s102", 1, 90, "HighlightedDocument", True, False),
+            ("ch02_s101", 2, 90, "SplitComparison", False, False),
+            ("ch02_s102", 2, 90, "QuoteSpotlight", True, False),
+            ("ch03_s101", 3, 90, "TimelineFlow", False, False),
+            ("ch03_s102", 3, 90, "ContrastCallout", True, False),
+            ("ch04_s101", 4, 90, "AnimatedStatCounter", False, False),
+            ("ch04_s102", 4, 90, "FocusChecklist", True, False),
+            ("ch05_s101", 5, 90, "ProcessSteps", False, False),
+            ("ch05_s102", 5, 90, "MindMapDiagram", True, False),
+            ("ch06_s101", 6, 99, "DataBarChart", False, False),
+            ("ch06_s102", 6, 120, "SummaryTakeawayCard", False, False),
+        ]
+        # Ensure total before ch06_s102 reaches exact frame 999 (33.3s) and > 30s total
+        self.assertEqual(sum(s[2] for s in specs[:-1]), 999)
+
+        for idx, (sid, ch_idx, dur, comp, is_br, is_pi) in enumerate(specs):
+            tpl_id = "T101" if idx == 0 else doc_templates[(idx * 3) % len(doc_templates)]
+            # Pick distinct families consecutively for baseline doc templates
+            if idx > 0:
+                prev_fam = TEMPLATE_CATALOG[scenes_unhealed[-1].template_id or ""].family
+                recent = {s.template_id for s in scenes_unhealed[-10:]}
+                tpl_id = next(
+                    tid
+                    for tid in doc_templates
+                    if tid not in recent and TEMPLATE_CATALOG[tid].family != prev_fam
+                )
+            scenes_unhealed.append(
+                VisualSceneNode(
+                    scene_id=sid,
+                    chapter_index=ch_idx,
+                    start_frame=cursor,
+                    duration_frames=dur,
+                    component=comp,
+                    headline=f"Stockholm Phase {idx + 1}",
+                    subtext="Measured hostage psychology response.",
+                    data_payload=_valid_component_payload(comp),
+                    fallback_motif="dossier_frame",
+                    pattern_interrupt=is_pi,
+                    is_breather=is_br,
+                    template_id=tpl_id,
+                )
+            )
+            cursor += dur
+
+        self.assertEqual(scenes_unhealed[-1].scene_id, "ch06_s102")
+        self.assertAlmostEqual(scenes_unhealed[-1].start_frame / 30.0, 33.3, places=2)
+
+        # Unhealed timeline triggers exact 33.3s PATTERN_INTERRUPT_CADENCE_EXCEEDED at ch06_s102
+        pre_ret = lint_visual_retention(scenes_unhealed, fps=30)
+        self.assertFalse(pre_ret.passed)
+        cadence_errs = [e for e in pre_ret.errors if e.code == "PATTERN_INTERRUPT_CADENCE_EXCEEDED"]
+        self.assertEqual(len(cadence_errs), 1)
+        self.assertEqual(cadence_errs[0].scene_id, "ch06_s102")
+        self.assertIn("33.3s", cadence_errs[0].message)
+
+        # Direct global cross-chapter cadence pass heals it cleanly <= 30s with valid psych template
+        healed_direct = _enforce_global_pattern_interrupt_cadence(
+            scenes_unhealed,
+            fps=30,
+            channel_dna="deep_psychology",
+        )
+        post_direct_ret = lint_visual_retention(healed_direct, fps=30)
+        self.assertTrue(post_direct_ret.passed, post_direct_ret.errors)
+
+        # Full enrich_visual_retention_plan across the same 6-chapter episode also passes cleanly
+        enriched = enrich_visual_retention_plan(
+            [s.model_copy(update={"template_id": None, "pattern_interrupt": False}) for s in scenes_unhealed],
+            channel_slug="deep-psychology-en",
+            fps=30,
+        )
+        full_ret = lint_visual_retention(enriched, fps=30)
+        self.assertTrue(full_ret.passed, full_ret.errors)
+
+        ir = VisualIR(
+            episode_slug="stockholm-cadence-test",
+            config=TrackBJobConfig(
+                topic="Stockholm Syndrome six chapter pacing",
+                episode_slug="stockholm-cadence-test",
+                channel_slug="deep-psychology-en",
+            ),
+            channel_visual_dna="deep_psychology",
+            total_frames=sum(s.duration_frames for s in enriched),
+            scenes=enriched,
+        )
+        ir_report = lint_visual_ir(ir, enforce_retention=True)
+        # Also verify mid-episode multi-chapter 33.3s cross-chapter gap (beyond 30s hook window)
+        # where ch05 scenes (~6s) + chapter-end breather push ch06_s102 to 33.3s (999f) past last interrupt.
+        mid_scenes: list[VisualSceneNode] = []
+        mid_cursor = 0
+        mid_specs: list[tuple[str, int, int, str, bool, bool]] = [
+            ("ch01_s101", 1, 90, "KineticTitleCard", False, True),
+            ("ch01_s102", 1, 90, "HighlightedDocument", False, False),
+            ("ch01_s103", 1, 90, "QuoteSpotlight", False, False),
+            ("ch01_s104", 1, 90, "AnimatedStatCounter", False, False),
+            ("ch01_s105", 1, 90, "SplitComparison", True, False),
+            ("ch02_s101", 2, 90, "TimelineFlow", False, True),
+            ("ch02_s102", 2, 90, "ContrastCallout", False, False),
+            ("ch02_s103", 2, 90, "FocusChecklist", False, False),
+            ("ch02_s104", 2, 90, "ProcessSteps", False, False),
+            ("ch02_s105", 2, 90, "MindMapDiagram", False, False),
+            ("ch02_s106", 2, 90, "DataBarChart", False, False),
+            ("ch02_s107", 2, 90, "LineTrendGraph", True, False),  # ends at 1080f (36.0s)
+            ("ch05_s101", 5, 180, "SplitComparison", False, True),  # psych interrupt at 1080f (36.0s)
+            ("ch05_s102", 5, 180, "QuoteSpotlight", False, False),
+            ("ch05_s103", 5, 180, "TimelineFlow", False, False),
+            ("ch05_s104", 5, 180, "ContrastCallout", False, False),
+            ("ch05_s105", 5, 150, "FocusChecklist", True, False),  # chapter-end breather -> 1950f (65.0s)
+            ("ch06_s101", 6, 129, "DataBarChart", False, False),  # 1950..2079 (gap 29.0s at start)
+            ("ch06_s102", 6, 150, "SummaryTakeawayCard", False, False),  # starts at 2079f -> 2079-1080=999f (33.3s!)
+        ]
+        for idx, (sid, ch_idx, dur, comp, is_br, is_pi) in enumerate(mid_specs):
+            if idx == 0:
+                tid = "T101"
+            elif is_pi:
+                recent = {s.template_id for s in mid_scenes[-10:]}
+                prev_fam = TEMPLATE_CATALOG[mid_scenes[-1].template_id or ""].family
+                tid = next(
+                    t.id
+                    for t in TEMPLATE_LIST
+                    if t.group == "psychological" and t.id not in recent and t.family != prev_fam
+                )
+            else:
+                recent = {s.template_id for s in mid_scenes[-10:]}
+                prev_fam = TEMPLATE_CATALOG[mid_scenes[-1].template_id or ""].family
+                tid = next(
+                    tid_c
+                    for tid_c in doc_templates
+                    if tid_c not in recent and TEMPLATE_CATALOG[tid_c].family != prev_fam
+                )
+            mid_scenes.append(
+                VisualSceneNode(
+                    scene_id=sid,
+                    chapter_index=ch_idx,
+                    start_frame=mid_cursor,
+                    duration_frames=dur,
+                    component=comp,
+                    headline=f"Mid Phase {idx + 1}",
+                    subtext="Hostage escalation pattern.",
+                    data_payload=_valid_component_payload(comp),
+                    fallback_motif="dossier_frame",
+                    pattern_interrupt=is_pi,
+                    is_breather=is_br,
+                    template_id=tid,
+                )
+            )
+            mid_cursor += dur
+
+        mid_pre_ret = lint_visual_retention(mid_scenes, fps=30)
+        mid_cadence_errs = [
+            e for e in mid_pre_ret.errors if e.code == "PATTERN_INTERRUPT_CADENCE_EXCEEDED"
+        ]
+        self.assertEqual(len(mid_cadence_errs), 1)
+        self.assertEqual(mid_cadence_errs[0].scene_id, "ch06_s102")
+        self.assertIn("33.3s", mid_cadence_errs[0].message)
+
+        mid_healed = _enforce_global_pattern_interrupt_cadence(
+            mid_scenes, fps=30, channel_dna="deep_psychology"
+        )
+        self.assertTrue(lint_visual_retention(mid_healed, fps=30).passed)
+
+        mid_enriched = enrich_visual_retention_plan(
+            [s.model_copy(update={"template_id": None, "pattern_interrupt": False}) for s in mid_scenes],
+            channel_slug="deep-psychology-en",
+            fps=30,
+        )
+        self.assertTrue(lint_visual_retention(mid_enriched, fps=30).passed)
+        mid_ir_rep = lint_visual_ir(
+            VisualIR(
+                episode_slug="stockholm-mid-cadence",
+                config=TrackBJobConfig(
+                    topic="Stockholm Syndrome mid-episode pacing",
+                    episode_slug="stockholm-mid-cadence",
+                    channel_slug="deep-psychology-en",
+                ),
+                channel_visual_dna="deep_psychology",
+                total_frames=sum(s.duration_frames for s in mid_enriched),
+                scenes=mid_enriched,
+            ),
+            enforce_retention=True,
+        )
+        self.assertTrue(mid_ir_rep.passed, mid_ir_rep.errors)
+        self.assertEqual(mid_ir_rep.errors, [])
+
+    def test_soft_retention_warnings_and_build_visual_ir_auto_heal(self) -> None:
+        # 1. Renderable VisualIR with soft 33.3s cadence warning passes lint_visual_ir with warning (0 fatal errors),
+        #    while lint_visual_retention still reports the error accurately.
+        soft_scenes = [
+            _make_scene(
+                1,
+                chapter_index=1,
+                start_frame=0,
+                duration_frames=90,
+                component="KineticTitleCard",
+                data_payload=_valid_component_payload("KineticTitleCard"),
+                template_id="T101",
+                pattern_interrupt=True,
+            ),
+            _make_scene(
+                2,
+                chapter_index=1,
+                start_frame=90,
+                duration_frames=360,
+                component="QuoteSpotlight",
+                data_payload=_valid_component_payload("QuoteSpotlight"),
+                template_id="T001",
+                is_breather=True,
+            ),
+            _make_scene(
+                3,
+                chapter_index=2,
+                start_frame=450,
+                duration_frames=360,
+                component="SplitComparison",
+                data_payload=_valid_component_payload("SplitComparison"),
+                template_id="T005",
+                is_breather=True,
+            ),
+            _make_scene(
+                4,
+                chapter_index=2,
+                start_frame=810,
+                duration_frames=189,
+                component="ContrastCallout",
+                data_payload=_valid_component_payload("ContrastCallout"),
+                template_id="T013",
+                is_breather=True,
+            ),
+            _make_scene(
+                5,
+                chapter_index=2,
+                start_frame=999,  # 33.3s
+                duration_frames=150,
+                component="SummaryTakeawayCard",
+                data_payload=_valid_component_payload("SummaryTakeawayCard"),
+                template_id="T105",
+                pattern_interrupt=True,
+            ),
+        ]
+        ret_only = lint_visual_retention(soft_scenes, fps=30)
+        self.assertIn("PATTERN_INTERRUPT_CADENCE_EXCEEDED", {e.code for e in ret_only.errors})
+
+        soft_ir = VisualIR(
+            episode_slug="soft-warning-doc",
+            config=TrackBJobConfig(
+                topic="Soft retention warning policy check",
+                episode_slug="soft-warning-doc",
+                channel_slug="deep-psychology-en",
+            ),
+            total_frames=sum(s.duration_frames for s in soft_scenes),
+            scenes=soft_scenes,
+        )
+        ir_soft_report = lint_visual_ir(soft_ir, enforce_retention=True)
+        self.assertTrue(ir_soft_report.passed, ir_soft_report.errors)
+        self.assertEqual(ir_soft_report.errors, [])
+        self.assertIn(
+            "PATTERN_INTERRUPT_CADENCE_EXCEEDED",
+            {w.code for w in ir_soft_report.warnings},
+        )
+
+        # Verify genuinely broken structures STILL fail lint_visual_ir with hard errors
+        broken_tpl_ir = soft_ir.model_copy(
+            update={
+                "scenes": [
+                    soft_scenes[0].model_copy(update={"template_id": "T999"}),
+                    *soft_scenes[1:],
+                ]
+            }
+        )
+        broken_tpl_rep = lint_visual_ir(broken_tpl_ir, enforce_retention=True)
+        self.assertFalse(broken_tpl_rep.passed)
+        self.assertIn("INVALID_TEMPLATE_ID", {e.code for e in broken_tpl_rep.errors})
+
+        # 2. build_visual_ir auto-heals 244-char promise_line split into __p2 without LLM repair pass
+        promise_244 = (
+            "In August 1973, four bank hostages inside Kreditbanken in Stockholm spent six days "
+            "locked in a vault and walked out defending their captor, refusing to testify against "
+            "an armed robber who had threatened their lives throughout the entire ordeal."
+        )
+        cfg = TrackBJobConfig(
+            episode_slug="stockholm-build-ir",
+            topic="Why hostages bonded with their captor in 1973",
+            target_duration_sec=105,
+            channel_slug="deep-psychology-en",
+        )
+        ast = NarrativeAST(
+            first_5s_promise_hook="Four hostages walked out defending their captor.",
+            hook_0_to_30s="Six days inside a Stockholm vault inverted survival loyalty.",
+            target_wpm=155,
+            chapters=[
+                ChapterOutline(
+                    chapter_index=1,
+                    title="The Vault Bond",
+                    re_hook_open_loop="Why did fear flip into protection?",
+                    estimated_words=60,
+                    key_claims=["Four hostages refused to testify in court."],
+                )
+            ],
+        )
+        ch1 = ChapterScript(
+            chapter_index=1,
+            title="The Vault Bond",
+            beats=[
+                SceneBeat(
+                    scene_id="ch01_s101",
+                    chapter_index=1,
+                    narration_text="Four bank employees defended the man who held them captive.",
+                    pause_after_ms=300,
+                ),
+                SceneBeat(
+                    scene_id="ch01_s102",
+                    chapter_index=1,
+                    narration_text="Psychologists later named that survival pattern Stockholm Syndrome.",
+                    pause_after_ms=500,
+                ),
+            ],
+        )
+        tl1 = QuantizedChapterTimeline(
+            chapter_index=1,
+            fps=30,
+            cumulative_drift_ms=0.0,
+            scenes=[
+                QuantizedSceneTiming(
+                    scene_id="ch01_s101",
+                    chapter_index=1,
+                    audio_sha256="a" * 64,
+                    raw_audio_ms=5500.0,
+                    tail_buffer_ms=160.0,
+                    pause_after_ms=340,
+                    start_frame=0,
+                    duration_frames=180,  # splits into ch01_s101 and ch01_s101__p2
+                    end_frame=180,
+                ),
+                QuantizedSceneTiming(
+                    scene_id="ch01_s102",
+                    chapter_index=1,
+                    audio_sha256="b" * 64,
+                    raw_audio_ms=2500.0,
+                    tail_buffer_ms=160.0,
+                    pause_after_ms=340,
+                    start_frame=180,
+                    duration_frames=90,
+                    end_frame=270,
+                ),
+            ],
+        )
+
+        def stockholm_transport(_req: object, _timeout: float) -> tuple[int, dict[str, str], str]:
+            body = json.dumps(
+                {
+                    "candidates": [
+                        {
+                            "content": {
+                                "parts": [
+                                    {
+                                        "text": json.dumps(
+                                            {
+                                                "chapter_index": 1,
+                                                "scenes": [
+                                                    {
+                                                        "scene_id": "ch01_s101",
+                                                        "component": "KineticTitleCard",
+                                                        "headline": "Six Days Inside Vault",
+                                                        "subtext": "Hostages defended their captor",
+                                                        "data_payload": {
+                                                            "promise_label": "Stockholm Paradox",
+                                                            "promise_line": promise_244,
+                                                        },
+                                                        "fallback_motif": "dossier_frame",
+                                                        "pattern_interrupt": False,
+                                                    },
+                                                    {
+                                                        "scene_id": "ch01_s102",
+                                                        "component": "SummaryTakeawayCard",
+                                                        "headline": "Survival Bond Trigger",
+                                                        "subtext": "Threat plus small kindness",
+                                                        "data_payload": {
+                                                            "takeaways": [
+                                                                "Isolate threat from outside rescue",
+                                                                "Reward small survival mercies",
+                                                            ]
+                                                        },
+                                                        "fallback_motif": "grid_radar",
+                                                        "pattern_interrupt": True,
+                                                    },
+                                                ],
+                                            }
+                                        )
+                                    }
+                                ]
+                            }
+                        }
+                    ]
+                }
+            )
+            return (200, {}, body)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            cache = ContentAddressedCache(root=root / "cache")
+            creds = [ProviderCredential("gemini", "test_gem", "AIza-stockholm-111", 10)]
+            llm = TrackBLLMClient(
+                creds, min_interval_sec=0.0, sleep_fn=lambda _: None, transport_fn=stockholm_transport
+            )
+            res = build_visual_ir(
+                config=cfg,
+                ast=ast,
+                chapters=[ch1],
+                timelines=[tl1],
+                llm=llm,
+                cache=cache,
+                out_dir=root / "out",
+                media_resolver=TrackBMediaResolver(
+                    cache=cache,
+                    assets_dir=root / "out" / "assets",
+                    http_opener=lambda req, timeout=15.0: (_ for _ in ()).throw(OSError("offline")),
+                ),
+            )
+            self.assertEqual(res["repairs_attempted"], 0)
+            self.assertTrue(res["lint_report"].passed, res["lint_report"].errors)
+            built_by_id = {sc.scene_id: sc for sc in res["visual_ir"].scenes}
+            self.assertIn("ch01_s101", built_by_id)
+            self.assertIn("ch01_s101__p2", built_by_id)
+            self.assertLessEqual(len(built_by_id["ch01_s101"].data_payload["promise_line"]), 90)
+            self.assertLessEqual(len(built_by_id["ch01_s101__p2"].data_payload["promise_line"]), 90)
 
 
 if __name__ == "__main__":

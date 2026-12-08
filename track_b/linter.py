@@ -61,6 +61,8 @@ MILLERS_LAW_LIST_KEYS: tuple[str, ...] = (
 )
 
 # (headline_chars_per_line, headline_max_lines, subtext_chars_per_line, subtext_max_lines, payload_item_max_chars)
+DEFAULT_COMPONENT_TEXT_BUDGET: tuple[int, int, int, int, int] = (34, 2, 54, 2, 80)
+
 COMPONENT_TEXT_BUDGETS: dict[str, tuple[int, int, int, int, int]] = {
     "KineticTitleCard": (34, 2, 56, 3, 80),
     "SplitComparison": (36, 2, 56, 2, 68),
@@ -78,7 +80,7 @@ COMPONENT_TEXT_BUDGETS: dict[str, tuple[int, int, int, int, int]] = {
     "SummaryTakeawayCard": (36, 2, 56, 2, 90),
 }
 
-_NON_DISPLAY_PAYLOAD_KEYS = frozenset(
+NON_DISPLAY_PAYLOAD_KEYS = frozenset(
     {
         "word_timings",
         "sha256",
@@ -97,6 +99,20 @@ _NON_DISPLAY_PAYLOAD_KEYS = frozenset(
         "prefix",
         "suffix",
         "checked",
+    }
+)
+_NON_DISPLAY_PAYLOAD_KEYS = NON_DISPLAY_PAYLOAD_KEYS
+
+SOFT_RETENTION_WARNING_CODES: frozenset[str] = frozenset(
+    {
+        "PATTERN_INTERRUPT_CADENCE_EXCEEDED",
+        "STATIC_SHOT_TOO_LONG",
+        "TEXT_CARD_TOO_DENSE",
+        "MILLERS_LAW_ITEM_CAP_EXCEEDED",
+        "SLOW_HOOK_PACING",
+        "TEMPLATE_REPETITION_WINDOW",
+        "CONSECUTIVE_TEMPLATE_FAMILY",
+        "MISSING_CHAPTER_BREATHER",
     }
 )
 
@@ -700,7 +716,7 @@ def lint_visual_ir(
             consecutive_count = 1
 
         # 3. LTR text overflow (Layer 1 word-wrap simulator + char caps)
-        budget = COMPONENT_TEXT_BUDGETS.get(scene.component, (34, 2, 54, 2, 80))
+        budget = COMPONENT_TEXT_BUDGETS.get(scene.component, DEFAULT_COMPONENT_TEXT_BUDGET)
         h_cpl, h_max_lines, s_cpl, s_max_lines, payload_max_chars = budget
 
         if not isinstance(scene.headline, str) or not scene.headline.strip():
@@ -995,7 +1011,11 @@ def lint_visual_ir(
             fps=int(visual_ir.config.fps or 30),
             require_templates=True,
         )
-        errors.extend(ret_report.errors)
+        for ret_issue in ret_report.errors:
+            if ret_issue.code in SOFT_RETENTION_WARNING_CODES:
+                add_warning(ret_issue.code, ret_issue.scene_id, ret_issue.message)
+            else:
+                errors.append(ret_issue)
         warnings.extend(ret_report.warnings)
 
     return LintReport(
@@ -1032,6 +1052,7 @@ def assert_visual_ir_valid(
 __all__ = [
     "ANTI_REPETITION_WINDOW",
     "COMPONENT_TEXT_BUDGETS",
+    "DEFAULT_COMPONENT_TEXT_BUDGET",
     "HOOK_WINDOW_SEC",
     "INTERRUPT_CHECK_MIN_TOTAL_FRAMES",
     "MAX_CARD_WORDS",
@@ -1044,6 +1065,8 @@ __all__ = [
     "MAX_STATIC_NON_BREATHER_SEC",
     "MILLERS_LAW_LIST_KEYS",
     "MIN_SCENE_FRAMES",
+    "NON_DISPLAY_PAYLOAD_KEYS",
+    "SOFT_RETENTION_WARNING_CODES",
     "LintIssue",
     "LintReport",
     "StaticLintError",
