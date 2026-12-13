@@ -23,6 +23,31 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 from factory_paths import build_episode_dna, build_timeline_map, derive_book_slug, write_episode_workspace
 
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+from engine.core.blueprints import get_blueprint  # noqa: E402
+from engine.core.locks import (  # noqa: E402
+    compute_locked_total_frames,
+    enforce_card_copy_constraints,
+    probe_audio_duration_sec,
+    slice_arabic_sentences,
+)
+from engine.core.technique_router import apply_technique_routing_to_scene  # noqa: E402
+from engine.editorial import (  # noqa: E402
+    PILLAR_TAGS,
+    AntiClicheMemory,
+    allocate_next_episode_number,
+    apply_athar_tiktok_metadata_and_repairs,
+    build_constitution_prompt_block,
+    count_script_narration_words,
+    hunt_rare_facts,
+    resolve_approval_mode,
+    run_pitch_court_and_gate,
+    validate_athar_tiktok_script,
+    validate_pillar_tag,
+)
+
 DEFAULT_CHANNEL_HANDLE = "@.athar953"
 DEFAULT_ELEVENLABS_VOICE_ID = "pNInz6obpgDQGcFmaJgB"  # Adam — locked primary documentary voice
 DEFAULT_GEMINI_VOICE = "Charon"
@@ -704,9 +729,9 @@ def compute_scene_plan(
     dur = max(28 if platform != "youtube" else 12, min(1800, int(target_duration_sec)))
 
     if platform != "youtube":
-        clamped_dur = max(28, min(35, dur))
-        scenes = 7 if clamped_dur <= 28 else (8 if clamped_dur <= 32 else 9)
-        target_words = max(75, min(95, 76 if clamped_dur <= 28 else (84 if clamped_dur <= 32 else 92)))
+        clamped_dur = max(26, min(33, dur))
+        scenes = 7 if clamped_dur <= 28 else (8 if clamped_dur <= 31 else 9)
+        target_words = max(65, min(85, 70 if clamped_dur <= 28 else (78 if clamped_dur <= 31 else 84)))
     else:
         words_per_sec = 135.0 / 60.0
         target_words = max(36, int(round(dur * words_per_sec)))
@@ -992,6 +1017,8 @@ def build_prompt(
     file_number: Optional[int] = None,
     cliffhanger_ref_file: Optional[int] = None,
     channel_handle: str = DEFAULT_CHANNEL_HANDLE,
+    pillar_tag: str = "",
+    pitch_context: Optional[Dict[str, Any]] = None,
 ) -> str:
     resolved_mode = (
         production_mode
@@ -1044,7 +1071,9 @@ def build_prompt(
         duration_guide = f"- Target narration budget: ~{total_words} Arabic words (~135 words/minute across {scene_count} scenes, ~{words_per_scene} words/scene)."
     else:
         duration_guide = (
-            f"- STANDARD 28-35s BENCHMARK PACING (~150 WPM): Strictly {total_words} Arabic words TOTAL (75-95 words) across {scene_count} (7-9) rapid scenes (~3.1-4.0s/scene, ~28-35s total — NEVER shrink below 7 scenes or slow 40s drag!). Include ONE crisp 1-line real-world practical example sentence, ZERO generic filler bullets, and finish Final Scene with a complete punchy closing sentence (`template: \"peak_quote\"`, ~2.5-3.4s) that NEVER truncates mid-sentence."
+            f"- STRICT `athar_tiktok_ar` PACING (26-33s): Strictly {total_words} Arabic words TOTAL (HARD RANGE: 65-85 words) across {scene_count} (7-9) rapid scenes (~3.0-3.9s/scene). "
+            "Store author/source name EXCLUSIVELY inside `metadata.author` (STRICTLY FORBIDDEN to speak any author/book-author name inside `narration` or `narration_tashkeel`). "
+            "Finish Final Scene (`template: \"peak_quote\"`) with a short, provocative closing debate question targeting comments (`outro_question`, ending with `؟`)."
         )
 
     dangling_guard_note = (
@@ -1075,7 +1104,7 @@ INTENTIONAL VISUAL FRICTION (`pause_dossier` PAUSE-BAIT CARD):
   * `"dossierTag"` / `"stampText"`: `"ملف سري • مصنّف"`
   * `"dossier_items"`: array of 4 concise Arabic bullet clues (3-5 words each, ZERO diacritics) printed visually on the classified dossier sheet
   * `"margin_note"`: sharp 3-6 word red margin note written beside the list (ZERO diacritics)
-- While the visual sheet shows 4 numbered clues, the narrator's `narration`/`narration_tashkeel` for that scene reads ONLY 1-2 clues (~6-8 words, ~2.5s), triggering natural curiosity pauses without literal instructions.""" + dangling_guard_note
+- Keep numbered card lists to ONLY 2-3 crisp items (never <2 or >3 items) with 3-6 words per item while narration focuses on crisp high-tension meaning without reading boring instructions.""" + dangling_guard_note
 
     dossier_block = ""
     if file_number:
@@ -1105,11 +1134,29 @@ INTENTIONAL VISUAL FRICTION (`pause_dossier` PAUSE-BAIT CARD):
     )
 
     resolved_handle = normalize_channel_handle(channel_handle)
+    editorial_constitution_block = ""
+    if pillar_tag:
+        try:
+            editorial_constitution_block = "\n" + build_constitution_prompt_block(
+                pillar_tag,
+                "athar_youtube_ar" if is_youtube else "athar_tiktok_ar",
+            )
+        except Exception:
+            editorial_constitution_block = ""
+    pitch_block = ""
+    if isinstance(pitch_context, dict) and pitch_context:
+        pitch_block = (
+            "\nAPPROVED EDITORIAL PITCH BRIEF:\n"
+            f"- Story Source: {pitch_context.get('story_source', '')}\n"
+            f"- Hook (First 3s): {pitch_context.get('hook_3s', '')}\n"
+            f"- Angle: {pitch_context.get('angle', '')}\n"
+            f"- Closing Debate Question (`outro_question`): {pitch_context.get('outro_question', '')}\n"
+        )
     return f"""You are the Lead Director & Behavioral Psychologist for "أَثَر" ({resolved_handle}), a premier Arabic editorial philosophy & psychology documentary studio.
 
 TASK:
 Create a complete production JSON script for the following topic/book/idea:
-"{user_prompt}"
+"{user_prompt}"{editorial_constitution_block}{pitch_block}
 
 TARGET FORMAT:
 - slug: "{slug}"
@@ -1615,6 +1662,8 @@ def postprocess_director_output(
     source_episode_id: str = "",
     channel_handle: str = DEFAULT_CHANNEL_HANDLE,
     auto_generated: bool = False,
+    pillar_tag: str = "",
+    outro_question: str = "",
 ) -> Dict[str, Any]:
     raw_theme = str(preferred_theme or raw.get("theme") or "power").strip().lower()
     theme = raw_theme if raw_theme in VALID_THEMES else "power"
@@ -1937,7 +1986,7 @@ def postprocess_director_output(
         if isinstance(sc.get("steps"), list) and sc["steps"]:
             cleaned_steps = [clean_label(str(s)) for s in sc["steps"] if clean_label(str(s))]
             if cleaned_steps:
-                scene_obj["steps"] = cleaned_steps[:3]
+                scene_obj["steps"] = cleaned_steps
 
         if isinstance(sc.get("dossier_items"), list) and sc["dossier_items"]:
             cleaned_items = [clean_label(str(it)) for it in sc["dossier_items"] if clean_label(str(it))]
@@ -2180,7 +2229,7 @@ def postprocess_director_output(
                 nxt_sc["_wordCount"] = len([t for t in nxt_sc["displayText"].split() if _is_word_token(t)])
                 cur_sc["highlightWords"] = pick_highlight_words(cur_sc["displayText"], cur_sc.get("highlightWords"))
                 nxt_sc["highlightWords"] = pick_highlight_words(nxt_sc["displayText"], nxt_sc.get("highlightWords"))
-    # Split any oversized vertical intermediate scene (> 12 words) to prevent sluggish 5-6s holds
+    # Split any oversized vertical intermediate scene (> 12 words) ONLY at clean Arabic sentence/clause boundaries
     prompt_ar_words_cnt = len([w for w in (user_prompt or "").split() if ARABIC_CHAR_RE.search(w)])
     if platform != "youtube" and prompt_ar_words_cnt < 96:
         max_vertical_scenes = 9
@@ -2195,13 +2244,22 @@ def postprocess_director_output(
                 and sc.get("template") not in ("comparison", "stat_timeline", "book_reveal", "pause_dossier")
             ):
                 s_all = sc["spokenText"].split()
-                d_all = sc["displayText"].split()
-                # Only split when token streams align cleanly for half-split
                 s_words = [t for t in s_all if _is_word_token(t)]
-                if len(s_words) == len(d_words):
-                    mid = len(d_words) // 2
-                    d_left, d_right = " ".join(d_words[:mid]), " ".join(d_words[mid:])
-                    s_left, s_right = " ".join(s_words[:mid]), " ".join(s_words[mid:])
+                sentence_slices = slice_arabic_sentences(
+                    sc["displayText"],
+                    max_words_per_slice=max(8, (len(d_words) * 2) // 3),
+                    min_words_per_slice=3,
+                )
+                split_left_wc = 0
+                if len(sentence_slices) >= 2:
+                    split_left_wc = len([t for t in sentence_slices[0].split() if _is_word_token(t)])
+                if (
+                    len(s_words) == len(d_words)
+                    and 3 <= split_left_wc <= len(d_words) - 3
+                ):
+                    d_left = sentence_slices[0]
+                    d_right = " ".join(sentence_slices[1:]).strip()
+                    s_left, s_right = " ".join(s_words[:split_left_wc]), " ".join(s_words[split_left_wc:])
                     ld, ls = enforce_word_parity(d_left, s_left)
                     rd, rs = enforce_word_parity(d_right, s_right)
                     sc["displayText"], sc["spokenText"] = ld, ls
@@ -2242,6 +2300,64 @@ def postprocess_director_output(
                 item_sc["id"] = f"Scene{re_i + 1:02d}"
             prelim_scenes = split_scenes
 
+    blueprint_id = "athar_youtube_ar" if platform == "youtube" else "athar_tiktok_ar"
+    bp = get_blueprint(blueprint_id)
+
+    # Enforce Track-A/B card density (2-3 list items only; 3-6 word concise non-verbatim copy)
+    # & strip accidental author-name mentions from Track-A spoken narration.
+    author_variants = [
+        clean_label(v)
+        for v in (author_ar, author_en)
+        if v and len(clean_label(v)) >= 3
+    ]
+    for idx_c, sc in enumerate(prelim_scenes):
+        if bp.forbid_author_name_in_audio and author_variants:
+            for av in author_variants:
+                for txt_key in ("displayText", "spokenText", "narration", "narration_tashkeel"):
+                    raw_val = str(sc.get(txt_key) or "")
+                    if av in raw_val:
+                        cleaned_val = re.sub(rf"\s*[—\-–:,]?\s*{re.escape(av)}\b", "", raw_val).strip()
+                        cleaned_val = re.sub(r"\s+", " ", cleaned_val).strip()
+                        if cleaned_val:
+                            sc[txt_key] = cleaned_val
+            d_clean, s_clean = enforce_word_parity(
+                str(sc.get("displayText") or ""),
+                str(sc.get("spokenText") or ""),
+            )
+            sc["displayText"], sc["spokenText"] = d_clean, s_clean
+            sc["narration"], sc["narration_tashkeel"] = d_clean, s_clean
+            sc["_wordCount"] = len([t for t in d_clean.split() if _is_word_token(t)])
+
+        raw_steps = sc.get("steps") if isinstance(sc.get("steps"), list) else None
+        if raw_steps is not None:
+            card_res = enforce_card_copy_constraints(
+                str(sc.get("hookHeadline") or sc.get("secondaryText") or ""),
+                subtitle_text=str(sc.get("displayText") or ""),
+                items=[str(x) for x in raw_steps],
+                min_words=bp.min_card_words,
+                max_words=bp.max_card_words,
+            )
+            if not card_res["list_allowed"]:
+                # Forbid numbered list template when item count < 2 or > 3
+                sc["steps"] = []
+                if str(sc.get("template") or "").lower() == "practical":
+                    sc["template"] = "cutout_story"
+                if str(sc.get("archetype") or "") == "PracticalBlueprintScene":
+                    sc["archetype"] = "RealWorldCardScene"
+            else:
+                sc["steps"] = card_res["items"]
+
+        for hl_key in ("hookHeadline", "secondaryText", "headline", "cardHeadline"):
+            if sc.get(hl_key):
+                max_w = 4 if (idx_c == 0 and hl_key == "hookHeadline") else bp.max_card_words
+                hl_res = enforce_card_copy_constraints(
+                    str(sc[hl_key]),
+                    subtitle_text=str(sc.get("displayText") or ""),
+                    min_words=min(bp.min_card_words, max_w),
+                    max_words=max_w,
+                )
+                sc[hl_key] = hl_res["headline"]
+
     raw_words_total = sum(int(sc.get("_wordCount") or 1) for sc in prelim_scenes)
 
     # Guarantee at least one `peak_quote` scene for the Peak-End Rule on multi-scene scripts
@@ -2267,6 +2383,13 @@ def postprocess_director_output(
         if sc.get("template") == "pause_dossier":
             est = min(3.2, max(2.3, est))
         sc["estimatedDurationSec"] = round(est, 2)
+        apply_technique_routing_to_scene(
+            sc,
+            blueprint_id=blueprint_id,
+            scene_index=idx_e,
+            book_title=book_title_ar or book_title_en,
+            is_closing=(idx_e == len(prelim_scenes) - 1),
+        )
         scenes.append(sc)
 
     cover_asset = "cover-hero.png" if raw.get("coverPrompt") else (first_cutout_filename or "cover-hero.png")
@@ -2276,6 +2399,24 @@ def postprocess_director_output(
 
     raw_fps = raw.get("fps")
     resolved_fps = 60 if platform != "youtube" else (int(raw_fps) if raw_fps in (30, 60) else 30)
+
+    voice_mp3_candidate = Path("public") / "assets" / slug / "voice.mp3"
+    raw_audio_sec = raw.get("probedAudioDurationSec")
+    probed_audio_sec = (
+        probe_audio_duration_sec(voice_mp3_candidate)
+        if voice_mp3_candidate.exists()
+        else (float(raw_audio_sec) if raw_audio_sec is not None else None)
+    )
+    calc_frames = max(
+        1,
+        int(round(sum(float(sc.get("estimatedDurationSec") or 3.5) for sc in scenes) * resolved_fps)),
+    )
+    locked_total_frames = compute_locked_total_frames(
+        calculated_frames=calc_frames,
+        audio_duration_sec=probed_audio_sec,
+        fps=resolved_fps,
+        tail_frames=15,
+    )
 
     resolved_handle = normalize_channel_handle(channel_handle or raw.get("channel_handle"))
     raw_world = raw.get("episode_visual_world") if isinstance(raw.get("episode_visual_world"), dict) else {}
@@ -2295,16 +2436,41 @@ def postprocess_director_output(
     }
 
     raw_dna = raw.get("episode_dna") if isinstance(raw.get("episode_dna"), dict) else {}
+    raw_meta_block = raw.get("metadata") if isinstance(raw.get("metadata"), dict) else {}
+    resolved_author_meta = str(
+        raw_meta_block.get("author") or author_ar or author_en or ""
+    ).strip()
+    metadata_block: Dict[str, Any] = {
+        **raw_meta_block,
+        **({"author": resolved_author_meta} if resolved_author_meta else {}),
+        **({"pillar_tag": pillar_tag} if pillar_tag else {}),
+    }
+    resolved_outro_question = str(
+        outro_question
+        or raw.get("outro_question")
+        or raw_pk.get("outro_question")
+        or ""
+    ).strip()
+    if not resolved_outro_question and scenes:
+        last_d = str(scenes[-1].get("displayText") or "").strip()
+        if last_d.endswith("؟"):
+            resolved_outro_question = last_d
+
     script_json: Dict[str, Any] = {
         "slug": slug,
         "platform": platform,
+        "blueprint_id": blueprint_id,
         "fps": resolved_fps,
+        "lockedTotalFrames": locked_total_frames,
+        **({"probedAudioDurationSec": round(probed_audio_sec, 4)} if probed_audio_sec is not None else {}),
         "theme": theme,
         "themeMode": theme_mode,
         "channel_handle": resolved_handle,
         "auto_generated": bool(auto_generated),
         "targetDurationSec": int(target_duration_sec),
         "episode_visual_world": episode_visual_world,
+        "metadata": metadata_block,
+        **({"outro_question": resolved_outro_question} if resolved_outro_question else {}),
         "title": title,
         "coverHeadline": cover_headline,
         "cover_a_headline": cover_a_headline,
@@ -2350,6 +2516,19 @@ def postprocess_director_output(
     script_json["book_slug"] = book_slug
     script_json["episode_dna"] = episode_dna
     script_json["timeline_map"] = timeline_map
+
+    if blueprint_id == "athar_tiktok_ar":
+        apply_athar_tiktok_metadata_and_repairs(
+            script_json,
+            author_name=resolved_author_meta,
+            outro_question=resolved_outro_question,
+        )
+        validation_rep = validate_athar_tiktok_script(script_json, strict=False)
+        script_json["editorial_validation"] = {
+            "passed": validation_rep.passed,
+            "word_count": validation_rep.word_count,
+            "errors": validation_rep.errors,
+        }
 
     return {
         "title": title,
@@ -3156,6 +3335,29 @@ def write_remotion_props(
     resolved_fps = 60 if platform_val != "youtube" else (int(raw_fps) if raw_fps in (30, 60) else 30)
     script["fps"] = resolved_fps
 
+    # Read-only audio duration probe -> enforce Zero-Cutoff Lock: ceil(audioSec * fps) + 15
+    voice_mp3_path = Path("public") / "assets" / slug / "voice.mp3"
+    probed_audio_sec = probe_audio_duration_sec(voice_mp3_path)
+    if probed_audio_sec is None and isinstance(timings, dict) and timings.get("totalDurationSec"):
+        probed_audio_sec = float(timings["totalDurationSec"])
+    if probed_audio_sec is None and isinstance(timings, dict) and timings.get("durationInFrames"):
+        probed_audio_sec = float(timings["durationInFrames"]) / max(1, resolved_fps)
+    calc_frames = int(
+        round(
+            sum(float(sc.get("estimatedDurationSec") or 3.5) for sc in (script.get("scenes") or []))
+            * resolved_fps
+        )
+    )
+    locked_total_frames = compute_locked_total_frames(
+        calculated_frames=max(1, calc_frames),
+        audio_duration_sec=probed_audio_sec,
+        fps=resolved_fps,
+        tail_frames=15,
+    )
+    script["lockedTotalFrames"] = locked_total_frames
+    if probed_audio_sec is not None:
+        script["probedAudioDurationSec"] = round(probed_audio_sec, 4)
+
     # Refresh exact millisecond-synced timeline_map + actual_duration_sec before rendering
     write_episode_workspace(script, episode_id=episode_id or slug, timings=timings)
     script_path.write_text(
@@ -3167,6 +3369,8 @@ def write_remotion_props(
         "slug": slug,
         "platform": platform_val,
         "fps": resolved_fps,
+        "lockedTotalFrames": locked_total_frames,
+        **({"probedAudioDurationSec": round(probed_audio_sec, 4)} if probed_audio_sec is not None else {}),
         "theme": theme,
         "channel_handle": normalize_channel_handle(script.get("channel_handle") or fetch_studio_settings_from_supabase().get("channel_handle")),
         "targetDurationSec": script.get("targetDurationSec", 30),
@@ -3193,7 +3397,10 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--write-props", default="", help="Write combined Remotion input props JSON from script.json + timings.json")
     p.add_argument("--episode-id", default="", help="Supabase episode UUID for isolated episodes/<book_slug>/<episode_id>/ workspace")
     p.add_argument("--timings", default="", help="Path to timings.json when using --write-props")
-    p.add_argument("--autopilot", action="store_true", help="Autonomously pick next unrepeated topic & cadence via channel_playbook + knowledge bank")
+    p.add_argument("--autopilot", action="store_true", help="Autonomously pick next unrepeated topic & cadence via editorial brain + anti-cliche memory")
+    p.add_argument("--editorial-brain", action="store_true", help="Run full Package 2 Editorial Brain (RareFactHunter + AntiClicheMemory + 5-to-1 Pitch Court + Approval Gate)")
+    p.add_argument("--pillar", default="", help="Editorial pillar tag (brain_habits, decision_biases, rare_cases, money_psychology)")
+    p.add_argument("--approval-mode", default="", choices=["", "manual", "auto"], help="Override APPROVAL_MODE (manual | auto)")
     p.add_argument("--prompt", default="", help="Episode prompt / book / idea")
     p.add_argument("--platform", default="tiktok", choices=["tiktok", "youtube"])
     p.add_argument("--duration", type=int, default=30, help="Target duration in seconds")
@@ -3309,21 +3516,54 @@ def main() -> None:
     channel_handle = normalize_channel_handle(studio_settings.get("channel_handle"))
     playbook, memory = fetch_learning_context_from_supabase()
 
-    is_auto_generated = bool(args.autopilot or ep.get("auto_generated"))
-    if args.autopilot or (ep and ep.get("auto_generated") and (not prompt_text or prompt_text.lower() in ("autopilot", "auto"))):
-        recent_eps = fetch_recent_episodes_for_autopilot()
-        plan = plan_next_autopilot_episode(playbook, memory, recent_eps, studio_settings)
-        prompt_text = plan["prompt"]
-        platform = plan["platform"]
-        duration = int(plan["target_duration_sec"])
-        production_mode = plan["production_mode"]
-        seamless_loop = bool(plan["seamless_loop"])
-        tone_intensity = plan["tone_intensity"]
-        preferred_theme = plan["theme"]
-        source_episode_id = plan.get("source_episode_id") or source_episode_id
-        print(
-            f"[cloud-director] Autopilot selected: mode={production_mode}, platform={platform}, book='{plan.get('book_title_ar')}', angle='{plan.get('strategy_reason_ar')}'",
-            flush=True,
+    is_auto_generated = bool(args.autopilot or args.editorial_brain or ep.get("auto_generated"))
+    requested_pillar = validate_pillar_tag(args.pillar) if args.pillar else PILLAR_TAGS[int(time.time()) % len(PILLAR_TAGS)]
+    pitch_context: Optional[Dict[str, Any]] = None
+    outro_question_from_pitch = ""
+
+    if args.editorial_brain or args.autopilot or (ep and ep.get("auto_generated") and (not prompt_text or prompt_text.lower() in ("autopilot", "auto"))):
+        blueprint_target = "athar_youtube_ar" if platform == "youtube" else "athar_tiktok_ar"
+        seeds = hunt_rare_facts(requested_pillar)
+        mem = AntiClicheMemory()
+        gate_res = run_pitch_court_and_gate(
+            seeds,
+            blueprint_id=blueprint_target,
+            pillar_tag=requested_pillar,
+            approval_mode=args.approval_mode or None,
+            memory=mem,
+        )
+        if gate_res.halted:
+            print(
+                f"[cloud-director] APPROVAL_MODE=manual: Pitch '{gate_res.pitch.title}' saved as 'pending_approval' (id={gate_res.pitch_id}). Halting downstream pipeline.",
+                flush=True,
+            )
+            if args.out_meta:
+                meta_path = Path(args.out_meta)
+                meta_path.parent.mkdir(parents=True, exist_ok=True)
+                meta_path.write_text(
+                    json.dumps(
+                        {
+                            "status": gate_res.status,
+                            "halted": True,
+                            "approval_mode": gate_res.approval_mode,
+                            "pitch_id": gate_res.pitch_id,
+                            "reason": gate_res.reason,
+                            "pitch": gate_res.pitch.model_dump(),
+                        },
+                        ensure_ascii=False,
+                        indent=2,
+                    )
+                    + "\n",
+                    encoding="utf-8",
+                )
+            return
+        pitch_context = gate_res.pitch.model_dump()
+        outro_question_from_pitch = gate_res.pitch.outro_question
+        prompt_text = (
+            f"{gate_res.pitch.title}\n"
+            f"المصدر الموثق: {gate_res.pitch.story_source}\n"
+            f"الخطاف: {gate_res.pitch.hook_3s}\n"
+            f"الزاوية: {gate_res.pitch.angle}"
         )
 
     if not prompt_text:
@@ -3331,9 +3571,9 @@ def main() -> None:
     if not slug:
         slug = f"athar-{int(time.time())}"
 
-    if file_number is None and memory:
-        max_fn = max((int(m["file_number"]) for m in memory if m.get("file_number")), default=len(memory))
-        file_number = max_fn + 1
+    if file_number is None:
+        offline_base = max((int(m["file_number"]) for m in memory if m.get("file_number")), default=len(memory))
+        file_number = allocate_next_episode_number(offline_baseline=offline_base)
     if cliffhanger_enabled and cliffhanger_ref_file is None and memory:
         for mem_item in memory:
             mfn = mem_item.get("file_number")
@@ -3364,6 +3604,8 @@ def main() -> None:
         file_number=file_number,
         cliffhanger_ref_file=cliffhanger_ref_file,
         channel_handle=channel_handle,
+        pillar_tag=requested_pillar if args.pillar or pitch_context else "",
+        pitch_context=pitch_context,
     )
     print(
         f"[cloud-director] Generating {platform} script (mode={production_mode}, loop={seamless_loop}, tone={tone_intensity}, file=#{file_number or '?'}, handle={channel_handle}, {duration}s, theme={preferred_theme or 'auto'}, memory={len(memory)}) for '{slug}'...",
@@ -3381,15 +3623,15 @@ def main() -> None:
             return len(sc_list), wc_sum
 
         sc_cnt, wc_cnt = _count_short_words(raw)
-        if sc_cnt < 7 or sc_cnt > 9 or wc_cnt < 75:
+        if sc_cnt < 7 or sc_cnt > 9 or wc_cnt < 65 or wc_cnt > 85:
             expand_prompt = (
                 director_prompt
-                + f"\n\nCRITICAL LENGTH ENFORCEMENT: Your draft contained {sc_cnt} scenes and {wc_cnt} Arabic words, which falls short of the mandatory 28-35s standard. Rewrite the full JSON to strictly 7-9 scenes and 75-95 total Arabic words across scenes, with one concrete real-world example and a complete closing sentence."
+                + f"\n\nCRITICAL LENGTH ENFORCEMENT: Your draft contained {sc_cnt} scenes and {wc_cnt} Arabic words, which falls outside the mandatory athar_tiktok_ar budget. Rewrite the full JSON to strictly 7-9 scenes and 65-85 total Arabic words across scenes, NO author names in spoken narration (put author only in metadata.author), and end the closing scene with a provocative debate question ending with `؟`."
             )
             try:
                 expanded_raw = call_gemini_flash(expand_prompt, api_key)
                 ex_cnt, ex_wc = _count_short_words(expanded_raw)
-                if ex_cnt >= 7 and ex_wc >= max(70, wc_cnt):
+                if 7 <= ex_cnt <= 9 and 65 <= ex_wc <= 85:
                     raw = expanded_raw
             except Exception:
                 pass
@@ -3408,9 +3650,18 @@ def main() -> None:
         source_episode_id=source_episode_id,
         channel_handle=channel_handle,
         auto_generated=is_auto_generated,
+        pillar_tag=requested_pillar if args.pillar or pitch_context else "",
+        outro_question=outro_question_from_pitch,
     )
     run_analyst_jury(meta, api_key, playbook_context=playbook)
     auto_tashkeel_scenes(meta["script_json"]["scenes"], api_key)
+    if platform != "youtube":
+        apply_athar_tiktok_metadata_and_repairs(
+            meta["script_json"],
+            author_name=str((meta["script_json"].get("metadata") or {}).get("author") or ""),
+            outro_question=outro_question_from_pitch,
+        )
+        validate_athar_tiktok_script(meta["script_json"], strict=True)
     meta["script_json"]["voice"] = voice_cfg["edge_tts_voice"]
     meta["script_json"]["voice_config"] = voice_cfg
     meta["user_prompt"] = prompt_text

@@ -271,12 +271,54 @@ export interface CliffhangerPoint {
 
 export interface CliffhangerLineChartProps {
   points?: CliffhangerPoint[];
+  title?: string;
   direction: TextDirection;
   accentColor?: string;
   dangerColor?: string;
   width?: number;
   height?: number;
 }
+
+const DOWNWARD_CUE_RE =
+  /\b(drop|drops|dropped|collapse|collapses|collapsed|crash|crashes|crashed|decline|declines|declined|fall|falls|fell|falling|plummet|plummets|plummeted|loss|losses|lose|shrink|shrinks|shrank|decay|decays|decayed|sink|sinks|sank|erosion|erode|erodes)\b/i;
+const UPWARD_CUE_RE =
+  /\b(rise|rises|rose|rising|growth|grow|grows|grew|surge|surges|surged|climb|climbs|climbed|gain|gains|gained|increase|increases|increased|spike|spikes|spiked|boom|soar|soars)\b/i;
+
+const DEFAULT_DOWNWARD_POINTS: CliffhangerPoint[] = [
+  { label: "T1", value: 88 },
+  { label: "T2", value: 77 },
+  { label: "T3", value: 64 },
+  { label: "T4", value: 49 },
+  { label: "T5", value: 33 },
+  { label: "DROP", value: 14, alert: true },
+];
+
+const DEFAULT_DOWNWARD_POINTS_AR: CliffhangerPoint[] = [
+  { label: "١", value: 88 },
+  { label: "٢", value: 77 },
+  { label: "٣", value: 64 },
+  { label: "٤", value: 49 },
+  { label: "٥", value: 33 },
+  { label: "انهيار", value: 14, alert: true },
+];
+
+const DEFAULT_UPWARD_POINTS: CliffhangerPoint[] = [
+  { label: "T1", value: 22 },
+  { label: "T2", value: 35 },
+  { label: "T3", value: 49 },
+  { label: "T4", value: 64 },
+  { label: "T5", value: 78 },
+  { label: "PEAK", value: 92 },
+];
+
+const DEFAULT_UPWARD_POINTS_AR: CliffhangerPoint[] = [
+  { label: "١", value: 22 },
+  { label: "٢", value: 35 },
+  { label: "٣", value: 49 },
+  { label: "٤", value: 64 },
+  { label: "٥", value: 78 },
+  { label: "ذروة", value: 92 },
+];
 
 const DEFAULT_CLIFFHANGER_POINTS: CliffhangerPoint[] = [
   { label: "T1", value: 42 },
@@ -298,6 +340,7 @@ const DEFAULT_CLIFFHANGER_POINTS_AR: CliffhangerPoint[] = [
 
 export const CliffhangerLineChart: React.FC<CliffhangerLineChartProps> = ({
   points,
+  title = "",
   direction,
   accentColor = DOSSIER_PALETTE.editorialGold,
   dangerColor = DOSSIER_PALETTE.investigationRed,
@@ -307,13 +350,36 @@ export const CliffhangerLineChart: React.FC<CliffhangerLineChartProps> = ({
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const fonts = getTypographicHierarchy(direction);
+  const hasDownwardCue = DOWNWARD_CUE_RE.test(title);
+  const hasUpwardCue = UPWARD_CUE_RE.test(title) && !hasDownwardCue;
 
-  const pts =
-    Array.isArray(points) && points.length >= 3
-      ? points.slice(0, 7)
-      : direction === "rtl"
-        ? DEFAULT_CLIFFHANGER_POINTS_AR
-        : DEFAULT_CLIFFHANGER_POINTS;
+  let pts: CliffhangerPoint[];
+  if (Array.isArray(points) && points.length >= 3) {
+    const sliced = points.slice(0, 7);
+    if (hasDownwardCue && sliced[sliced.length - 1].value >= sliced[0].value) {
+      const sortedVals = sliced.map((p) => p.value).sort((a, b) => b - a);
+      pts = sliced.map((p, i) => ({
+        ...p,
+        value: sortedVals[i],
+        alert: i === sliced.length - 1 ? true : p.alert,
+      }));
+    } else if (hasUpwardCue && sliced[sliced.length - 1].value < sliced[0].value) {
+      const sortedVals = sliced.map((p) => p.value).sort((a, b) => a - b);
+      pts = sliced.map((p, i) => ({
+        ...p,
+        value: sortedVals[i],
+        alert: false,
+      }));
+    } else {
+      pts = sliced;
+    }
+  } else if (hasDownwardCue) {
+    pts = direction === "rtl" ? DEFAULT_DOWNWARD_POINTS_AR : DEFAULT_DOWNWARD_POINTS;
+  } else if (hasUpwardCue) {
+    pts = direction === "rtl" ? DEFAULT_UPWARD_POINTS_AR : DEFAULT_UPWARD_POINTS;
+  } else {
+    pts = direction === "rtl" ? DEFAULT_CLIFFHANGER_POINTS_AR : DEFAULT_CLIFFHANGER_POINTS;
+  }
 
   const padX = 48;
   const padTop = 32;
@@ -363,11 +429,12 @@ export const CliffhangerLineChart: React.FC<CliffhangerLineChartProps> = ({
   const polylinePts = coords.map((c) => `${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(" ");
 
   const last = coords[coords.length - 1];
+  const isDropChart = hasDownwardCue || (!hasUpwardCue && last.value < coords[0].value) || Boolean(last.alert);
   const alertPulse =
-    frame > plungeEnd - 6
+    isDropChart && frame > plungeEnd - 6
       ? 1 + Math.sin((frame - plungeEnd) * 0.25) * 0.22
       : 0;
-  const isPlunging = frame >= pauseEnd;
+  const isPlunging = isDropChart && frame >= pauseEnd;
 
   return (
     <svg
@@ -1068,13 +1135,24 @@ export const ScrollingHorizontalTimeline: React.FC<
     fps,
     config: SPRING_MOOD_CONFIGS.editorial,
   });
-  const slideX = interpolate(slideSpring, [0, 1], [120, -pivotIdx * 36], {
+  const targetSlideX = items.length > 4 ? -Math.max(0, pivotIdx - 1) * 24 : 0;
+  const slideX = interpolate(slideSpring, [0, 1], [36, targetSlideX], {
     extrapolateLeft: "clamp",
     extrapolateRight: "clamp",
   });
 
   return (
-    <div style={{ overflow: "hidden", width: "100%", padding: "14px 0" }}>
+    <div
+      style={{
+        overflow: "hidden",
+        width: "100%",
+        paddingLeft: 48,
+        paddingRight: 48,
+        paddingTop: 14,
+        paddingBottom: 14,
+        boxSizing: "border-box",
+      }}
+    >
       <div
         style={{
           display: "flex",

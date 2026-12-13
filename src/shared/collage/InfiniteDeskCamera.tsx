@@ -360,23 +360,21 @@ export const InfiniteDeskCamera: React.FC<InfiniteDeskCameraProps> = ({
               : scene;
           const resolvedAssets = resolveSceneAssetPaths(slug, effectiveScene, bookCoverPath);
           const isLastScene = idx === scenes.length - 1;
-          const windowPad = Math.max(12, Math.round(0.45 * fps));
-
-          const effectiveEndFrame = isLastScene
+          const nextTiming = sceneTimings[idx + 1];
+          const contiguousEndFrame = isLastScene
             ? Math.max(timing.endFrame, durationInFrames)
-            : timing.endFrame;
+            : nextTiming
+              ? Math.max(timing.startFrame + 1, nextTiming.startFrame)
+              : timing.endFrame;
           const inSceneWindow =
-            frame >= timing.startFrame - windowPad && frame <= effectiveEndFrame + windowPad;
+            frame >= timing.startFrame && frame <= contiguousEndFrame;
 
           if (!inSceneWindow) {
             return null;
           }
 
           const sequenceFrom = timing.startFrame;
-          const tailPad = Math.max(4, Math.round(0.16 * fps));
-          const sequenceDuration = isLastScene
-            ? Math.max(1, durationInFrames - sequenceFrom + tailPad)
-            : Math.max(1, timing.durationFrames + windowPad);
+          const sequenceDuration = Math.max(1, contiguousEndFrame - sequenceFrom);
 
           const relLeft = pos.x - pose.x;
           const relTop = pos.y - pose.y;

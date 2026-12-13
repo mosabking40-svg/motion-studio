@@ -38,7 +38,7 @@ import {
   resolveScenePayload,
   tokenizeBidiStatSegments,
 } from "./tokens";
-import { resolveFocalObjectPosition } from "./authorityPrimitives";
+import { BidiText, resolveFocalObjectPosition } from "./authorityPrimitives";
 import type {
   ArchetypeRenderProps,
   DocumentaryArchetypeComponent,
@@ -150,12 +150,61 @@ interface SceneContext {
   isVertical: boolean;
 }
 
+type ExtendedPayload = ArchetypeRenderProps["payload"] & {
+  citation?: string;
+  source?: string;
+  subtitle?: string;
+};
+
+const readExtendedPayloadField = (
+  payload: ArchetypeRenderProps["payload"],
+  ...keys: Array<keyof ExtendedPayload>
+): string => {
+  const ext = payload as ExtendedPayload;
+  for (const key of keys) {
+    const val = ext[key];
+    if (typeof val === "string" && val.trim()) {
+      return val.trim();
+    }
+  }
+  return "";
+};
+
+const stripListPrefix = (val: string): string =>
+  String(val || "").replace(/^\s*(?:\d+[.)]\s+|[-•*–—]\s+)/, "").trim();
+
+const isInternalEditorialToken = (val?: string | null): boolean => {
+  const clean = String(val || "").trim();
+  if (!clean) return false;
+  if (/^(?:ch|chapter)\d+[_-]?sc\d+(?:[_-]?p\d+)?$/i.test(clean)) return true;
+  const compact = clean.toUpperCase().replace(/[^A-Z0-9]/g, "");
+  return [
+    "ACADEMICAUTHORITYDOSSIER",
+    "BOOKREFERENCESTAGE",
+    "MYTHREALITYSPLITWIPE",
+    "MYTHVSREALITYSPLITWIPE",
+    "ODOMETERSHOCKSTAT",
+    "HORIZONTALTIMELINESWEEP",
+    "CHECKLISTEVIDENCESHEET",
+  ].includes(compact);
+};
+
+const sanitizeCaseLabel = (val?: string | null): string => {
+  const clean = String(val || "").trim();
+  return !clean || isInternalEditorialToken(clean) ? "" : clean;
+};
+
 const useSceneContext = (props: ArchetypeRenderProps): SceneContext => {
   const { template, payload, viewportMode, direction, channelDna, accentColorOverride } = props;
   const layout = getViewportLayout(viewportMode, direction);
   const fonts = getTypographicHierarchy(direction);
   const tokens = getChannelVisualTokens(channelDna, template.accentRole);
-  const resolved = resolveScenePayload(payload, direction);
+  const rawResolved = resolveScenePayload(payload, direction);
+  const resolved: ResolvedVisualScenePayload = {
+    ...rawResolved,
+    caseNumber: sanitizeCaseLabel(payload.caseNumber ?? rawResolved.caseNumber),
+    eyebrow: sanitizeCaseLabel(payload.eyebrow ?? rawResolved.eyebrow),
+  };
   const accent = resolveAccent(template, channelDna, accentColorOverride);
 
   return {
@@ -342,8 +391,12 @@ const EyebrowTag: React.FC<{
   direction: TextDirection;
   accentColor: string;
 }> = ({ label, direction, accentColor }) => {
+  const cleanLabel = label?.trim() || "";
+  if (!cleanLabel || isInternalEditorialToken(cleanLabel)) {
+    return null;
+  }
   const fonts = getTypographicHierarchy(direction);
-  const isArabic = direction === "rtl" || containsArabicScript(label);
+  const isArabic = direction === "rtl" || containsArabicScript(cleanLabel);
 
   return (
     <div
@@ -373,7 +426,7 @@ const EyebrowTag: React.FC<{
           color: accentColor,
         }}
       >
-        {label}
+        {cleanLabel}
       </span>
     </div>
   );
@@ -397,7 +450,7 @@ const BodyCopy: React.FC<{
         textAlign: align ?? ctx.layout.textAlign,
       }}
     >
-      {text}
+      <BidiText text={text} direction={ctx.layout.direction} />
     </div>
   );
 };
@@ -426,49 +479,13 @@ const ArchivalMediaSlot: React.FC<{
   style,
 }) => {
   const [failed, setFailed] = useState(false);
-  const fonts = getTypographicHierarchy(direction);
   const resolvedObjectPos = resolveFocalObjectPosition(
     focalPoint,
     fallbackKind === "portrait" ? "50% 22%" : "50% 50%",
   );
 
-  if (mediaUrl && !failed) {
-    return (
-      <div
-        style={{
-          position: "relative",
-          width,
-          height,
-          overflow: "hidden",
-          backgroundColor: "#14100D",
-          border: `1px solid ${DOSSIER_PALETTE.subtleBorder}`,
-          ...style,
-        }}
-      >
-        <Img
-          src={mediaUrl}
-          alt={alt}
-          maxRetries={0}
-          onError={() => setFailed(true)}
-          style={{
-            width: "100%",
-            height: "100%",
-            objectFit: "cover",
-            objectPosition: resolvedObjectPos,
-            display: "block",
-          }}
-        />
-        <div
-          style={{
-            position: "absolute",
-            inset: 0,
-            backgroundImage:
-              "linear-gradient(180deg, rgba(11,9,7,0.08) 0%, rgba(11,9,7,0.52) 100%)",
-            pointerEvents: "none",
-          }}
-        />
-      </div>
-    );
+  if (!mediaUrl || failed) {
+    return null;
   }
 
   return (
@@ -478,99 +495,33 @@ const ArchivalMediaSlot: React.FC<{
         width,
         height,
         overflow: "hidden",
-        backgroundColor: "#14100C",
-        border: `1px solid ${DOSSIER_PALETTE.editorialGoldHairline}`,
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
+        backgroundColor: "#14100D",
+        border: `1px solid ${DOSSIER_PALETTE.subtleBorder}`,
         ...style,
       }}
     >
-      <svg
-        width="100%"
-        height="100%"
-        viewBox="0 0 360 260"
-        preserveAspectRatio="xMidYMid slice"
-      >
-        <rect width={360} height={260} fill="#14100C" />
-        <line x1={0} y1={65} x2={360} y2={65} stroke="rgba(244,239,230,0.07)" />
-        <line x1={0} y1={130} x2={360} y2={130} stroke="rgba(244,239,230,0.07)" />
-        <line x1={0} y1={195} x2={360} y2={195} stroke="rgba(244,239,230,0.07)" />
-        <line x1={90} y1={0} x2={90} y2={260} stroke="rgba(244,239,230,0.07)" />
-        <line x1={180} y1={0} x2={180} y2={260} stroke="rgba(244,239,230,0.07)" />
-        <line x1={270} y1={0} x2={270} y2={260} stroke="rgba(244,239,230,0.07)" />
-
-        {fallbackKind === "portrait" ? (
-          <g>
-            <circle
-              cx={180}
-              cy={130}
-              r={84}
-              fill="none"
-              stroke={accentColor}
-              strokeWidth={1.2}
-              strokeDasharray="5 5"
-              opacity={0.5}
-            />
-            <circle cx={180} cy={96} r={34} fill="#2A221B" stroke={accentColor} strokeWidth={1.5} />
-            <path
-              d="M 118 228 C 122 172 146 150 180 150 C 214 150 238 172 242 228 Z"
-              fill="#241D17"
-              stroke={accentColor}
-              strokeWidth={1.5}
-            />
-          </g>
-        ) : fallbackKind === "map" ? (
-          <g>
-            <path
-              d="M 30 190 Q 90 120 165 150 T 320 85"
-              fill="none"
-              stroke={accentColor}
-              strokeWidth={2}
-              strokeDasharray="6 4"
-            />
-            <circle cx={180} cy={130} r={62} fill="none" stroke={accentColor} strokeWidth={1.2} opacity={0.6} />
-            <circle cx={180} cy={130} r={24} fill="none" stroke={DOSSIER_PALETTE.investigationRed} strokeWidth={1.8} />
-            <circle cx={180} cy={130} r={5} fill={DOSSIER_PALETTE.investigationRed} />
-          </g>
-        ) : fallbackKind === "archive" ? (
-          <g>
-            <rect x={68} y={38} width={224} height={184} fill="#1E1813" stroke={accentColor} strokeWidth={1.4} />
-            <line x1={92} y1={74} x2={268} y2={74} stroke={DOSSIER_PALETTE.warmIvory} strokeWidth={3} opacity={0.6} />
-            <line x1={92} y1={104} x2={240} y2={104} stroke={DOSSIER_PALETTE.mutedInk} strokeWidth={2} opacity={0.45} />
-            <line x1={92} y1={128} x2={252} y2={128} stroke={DOSSIER_PALETTE.mutedInk} strokeWidth={2} opacity={0.45} />
-            <rect x={92} y={154} width={132} height={18} fill={accentColor} opacity={0.28} />
-          </g>
-        ) : (
-          <g>
-            <circle cx={180} cy={130} r={76} fill="none" stroke={accentColor} strokeWidth={1.5} opacity={0.6} />
-            <polygon
-              points="180,68 238,176 122,176"
-              fill="rgba(212,164,76,0.08)"
-              stroke={accentColor}
-              strokeWidth={1.8}
-            />
-            <circle cx={180} cy={136} r={10} fill={accentColor} />
-          </g>
-        )}
-      </svg>
+      <Img
+        src={mediaUrl}
+        alt={alt}
+        maxRetries={0}
+        onError={() => setFailed(true)}
+        style={{
+          width: "100%",
+          height: "100%",
+          objectFit: "cover",
+          objectPosition: resolvedObjectPos,
+          display: "block",
+        }}
+      />
       <div
-        dir="ltr"
         style={{
           position: "absolute",
-          bottom: 10,
-          right: 12,
-          fontFamily: fonts.dataMono,
-          fontSize: 11,
-          letterSpacing: "0.1em",
-          color: DOSSIER_PALETTE.mutedInk,
-          backgroundColor: "rgba(11,9,7,0.8)",
-          padding: "3px 8px",
-          border: `1px solid ${DOSSIER_PALETTE.subtleBorder}`,
+          inset: 0,
+          backgroundImage:
+            "linear-gradient(180deg, rgba(11,9,7,0.08) 0%, rgba(11,9,7,0.52) 100%)",
+          pointerEvents: "none",
         }}
-      >
-        ARCHIVE PLATE
-      </div>
+      />
     </div>
   );
 };
@@ -653,11 +604,12 @@ export const EvidenceFileFolder: DocumentaryArchetypeComponent = (props) => {
   const { template, direction } = props;
   const { layout, resolved, accent, isVertical, isRtl } = ctx;
   const mediaFirst = isSlotMediaFirst(template.layoutSlot, isRtl);
+  const hasMedia = Boolean(resolved.mediaUrl);
 
   return (
     <DossierSceneShell props={props} ctx={ctx} cueVariant="tape_strip">
       <CommonRegionFolder
-        tabLabel={resolved.caseNumber}
+        tabLabel={resolved.caseNumber || resolved.chapterLabel}
         direction={direction}
         accentColor={accent}
         mood={template.defaultSpring}
@@ -670,7 +622,7 @@ export const EvidenceFileFolder: DocumentaryArchetypeComponent = (props) => {
             alignItems: "center",
           }}
         >
-          <div style={{ flex: 1.2, display: "flex", flexDirection: "column", gap: 16 }}>
+          <div style={{ flex: hasMedia ? 1.2 : 1, display: "flex", flexDirection: "column", gap: 16 }}>
             <EyebrowTag label={resolved.eyebrow} direction={direction} accentColor={accent} />
             <MaskedKineticHeadline
               text={resolved.headline}
@@ -700,30 +652,32 @@ export const EvidenceFileFolder: DocumentaryArchetypeComponent = (props) => {
                   >
                     0{idx + 1}
                   </span>
-                  <BodyCopy text={item} ctx={ctx} color={DOSSIER_PALETTE.warmIvory} />
+                  <BodyCopy text={stripListPrefix(item)} ctx={ctx} color={DOSSIER_PALETTE.warmIvory} />
                 </CommonFateGroup>
               ))}
             </div>
           </div>
 
-          <div style={{ flex: 0.9, width: "100%" }}>
-            <div style={{ position: "relative" }}>
-              <TactileAttachmentOverlay
-                attachment={template.defaultAttachment}
-                direction={direction}
-                accentColor={accent}
-              />
-              <ArchivalMediaSlot
-                mediaUrl={resolved.mediaUrl}
-                focalPoint={resolved.focalPoint}
-                alt={resolved.headline}
-                fallbackKind="archive"
-                accentColor={accent}
-                direction={direction}
-                height={isVertical ? 250 : 320}
-              />
+          {hasMedia ? (
+            <div style={{ flex: 0.9, width: "100%" }}>
+              <div style={{ position: "relative", paddingTop: 12 }}>
+                <TactileAttachmentOverlay
+                  attachment={template.defaultAttachment}
+                  direction={direction}
+                  accentColor={accent}
+                />
+                <ArchivalMediaSlot
+                  mediaUrl={resolved.mediaUrl}
+                  focalPoint={resolved.focalPoint}
+                  alt={resolved.headline}
+                  fallbackKind="archive"
+                  accentColor={accent}
+                  direction={direction}
+                  height={isVertical ? 250 : 320}
+                />
+              </div>
             </div>
-          </div>
+          ) : null}
         </div>
       </CommonRegionFolder>
     </DossierSceneShell>
@@ -738,6 +692,7 @@ export const NewspaperArchiveCutout: DocumentaryArchetypeComponent = (props) => 
   const { template, direction } = props;
   const { layout, resolved, accent, isVertical, isRtl } = ctx;
   const mediaFirst = isSlotMediaFirst(template.layoutSlot, isRtl);
+  const realSource = readExtendedPayloadField(props.payload, "sourceLabel", "citation", "source");
 
   return (
     <DossierSceneShell props={props} ctx={ctx} cueVariant="tape_strip">
@@ -764,10 +719,10 @@ export const NewspaperArchiveCutout: DocumentaryArchetypeComponent = (props) => 
 
         <div style={{ flex: 1.05, width: "100%" }}>
           <NewspaperClippingCard
-            masthead={resolved.sourceLabel}
-            headline={resolved.quote}
+            masthead={realSource}
+            headline={props.payload.quote?.trim() || resolved.headline}
             excerpt={resolved.body}
-            dateLabel={resolved.caseNumber}
+            dateLabel={resolved.caseNumber || resolved.chapterLabel}
             direction={direction}
             emphasisWord={resolved.emphasisWord}
             tiltDeg={template.tiltDeg || -1.1}
@@ -791,6 +746,13 @@ export const BookReferenceStage: DocumentaryArchetypeComponent = (props) => {
   const { template, direction } = props;
   const { layout, resolved, accent, isVertical, isRtl } = ctx;
   const mediaFirst = isSlotMediaFirst(template.layoutSlot, isRtl);
+  const realBookTitle = props.payload.bookTitle?.trim() || "";
+  const realBookSubtitle = readExtendedPayloadField(props.payload, "bookSubtitle", "subtitle");
+  const realAuthor = props.payload.author?.trim() || "";
+  const realSource =
+    readExtendedPayloadField(props.payload, "sourceLabel", "citation", "source") ||
+    resolved.eyebrow;
+  const realQuote = props.payload.quote?.trim() || "";
 
   return (
     <DossierSceneShell props={props} ctx={ctx} cueVariant="arrow">
@@ -808,20 +770,23 @@ export const BookReferenceStage: DocumentaryArchetypeComponent = (props) => {
             flexDirection: isVertical ? "column" : mediaFirst ? "row" : "row-reverse",
             gap: isVertical ? 28 : 44,
             alignItems: "center",
+            paddingTop: template.defaultAttachment === "paperclip" ? 20 : 0,
           }}
         >
-          <BookMockup25D
-            title={resolved.bookTitle}
-            subtitle={resolved.bookSubtitle}
-            author={resolved.author}
-            direction={direction}
-            accentColor={accent}
-            width={isVertical ? 220 : 265}
-            height={isVertical ? 310 : 380}
-          />
+          {realBookTitle ? (
+            <BookMockup25D
+              title={realBookTitle}
+              subtitle={realBookSubtitle}
+              author={realAuthor}
+              direction={direction}
+              accentColor={accent}
+              width={isVertical ? 220 : 265}
+              height={isVertical ? 310 : 380}
+            />
+          ) : null}
 
           <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 16 }}>
-            <EyebrowTag label={resolved.sourceLabel} direction={direction} accentColor={accent} />
+            <EyebrowTag label={realSource} direction={direction} accentColor={accent} />
             <MaskedKineticHeadline
               text={resolved.headline}
               direction={direction}
@@ -830,19 +795,21 @@ export const BookReferenceStage: DocumentaryArchetypeComponent = (props) => {
               emphasisWord={resolved.emphasisWord}
               emphasisColor={accent}
             />
-            <div
-              style={{
-                borderInlineStart: `3px solid ${accent}`,
-                paddingInlineStart: 16,
-              }}
-            >
-              <BodyCopy
-                text={resolved.quote}
-                ctx={ctx}
-                fontSize={layout.typography.subheadlinePx * 0.92}
-                color={DOSSIER_PALETTE.warmIvory}
-              />
-            </div>
+            {realQuote ? (
+              <div
+                style={{
+                  borderInlineStart: `3px solid ${accent}`,
+                  paddingInlineStart: 16,
+                }}
+              >
+                <BodyCopy
+                  text={realQuote}
+                  ctx={ctx}
+                  fontSize={layout.typography.subheadlinePx * 0.92}
+                  color={DOSSIER_PALETTE.warmIvory}
+                />
+              </div>
+            ) : null}
             <BodyCopy text={resolved.body} ctx={ctx} />
           </div>
         </div>
@@ -906,7 +873,7 @@ export const SymmetricSplitDuel: DocumentaryArchetypeComponent = (props) => {
                 {comparison.leftTitle}
               </div>
               {comparison.leftItems.slice(0, 3).map((item, idx) => (
-                <BodyCopy key={`l-${idx}`} text={`• ${item}`} ctx={ctx} />
+                <BodyCopy key={`l-${idx}`} text={`• ${stripListPrefix(item)}`} ctx={ctx} />
               ))}
             </div>
           </DossierSurface>
@@ -943,7 +910,7 @@ export const SymmetricSplitDuel: DocumentaryArchetypeComponent = (props) => {
               {comparison.rightItems.slice(0, 3).map((item, idx) => (
                 <BodyCopy
                   key={`r-${idx}`}
-                  text={`• ${item}`}
+                  text={`• ${stripListPrefix(item)}`}
                   ctx={ctx}
                   color={DOSSIER_PALETTE.warmIvory}
                 />
@@ -1012,7 +979,7 @@ export const ThreeCardProximityGrid: DocumentaryArchetypeComponent = (props) => 
                   0{idx + 1}
                 </div>
                 <BodyCopy
-                  text={item}
+                  text={stripListPrefix(item)}
                   ctx={ctx}
                   color={DOSSIER_PALETTE.warmIvory}
                 />
@@ -1153,6 +1120,9 @@ export const MapCoordinateDossier: DocumentaryArchetypeComponent = (props) => {
   const { template, direction } = props;
   const { layout, resolved, accent, isVertical, isRtl } = ctx;
   const mediaFirst = isSlotMediaFirst(template.layoutSlot, isRtl);
+  const hasMedia = Boolean(resolved.mediaUrl);
+  const realCoords = props.payload.coordinates?.trim() || "";
+  const realLocation = props.payload.locationLabel?.trim() || "";
 
   return (
     <DossierSceneShell props={props} ctx={ctx} cueVariant="red_thread">
@@ -1164,54 +1134,58 @@ export const MapCoordinateDossier: DocumentaryArchetypeComponent = (props) => {
           alignItems: "center",
         }}
       >
-        <DossierSurface
-          mood={template.defaultSpring}
-          tiltDeg={template.tiltDeg}
-          attachment={template.defaultAttachment}
-          direction={direction}
-          accentColor={accent}
-          padding={16}
-          style={{ flex: 1, width: "100%" }}
-        >
-          <ArchivalMediaSlot
-            mediaUrl={resolved.mediaUrl}
-            focalPoint={resolved.focalPoint}
-            alt={resolved.locationLabel}
-            fallbackKind="map"
-            accentColor={accent}
+        {hasMedia || realCoords || realLocation ? (
+          <DossierSurface
+            mood={template.defaultSpring}
+            tiltDeg={template.tiltDeg}
+            attachment={template.defaultAttachment}
             direction={direction}
-            height={isVertical ? 240 : 340}
-          />
-          <div
-            style={{
-              marginTop: 12,
-              display: "flex",
-              justifyContent: "space-between",
-              alignItems: "center",
-            }}
+            accentColor={accent}
+            padding={16}
+            style={{ flex: 1, width: "100%" }}
           >
-            <span
-              style={{
-                fontFamily: ctx.fonts.bodySans,
-                fontSize: 16,
-                fontWeight: 600,
-                color: DOSSIER_PALETTE.warmIvory,
-              }}
-            >
-              {resolved.locationLabel}
-            </span>
-            <span
-              dir="ltr"
-              style={{
-                fontFamily: ctx.fonts.dataMono,
-                fontSize: 13,
-                color: accent,
-              }}
-            >
-              {resolved.coordinates}
-            </span>
-          </div>
-        </DossierSurface>
+            <ArchivalMediaSlot
+              mediaUrl={resolved.mediaUrl}
+              focalPoint={resolved.focalPoint}
+              alt={realLocation || resolved.headline}
+              fallbackKind="map"
+              accentColor={accent}
+              direction={direction}
+              height={isVertical ? 240 : 340}
+            />
+            {realLocation || realCoords ? (
+              <div
+                style={{
+                  marginTop: hasMedia ? 12 : 0,
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                }}
+              >
+                <span
+                  style={{
+                    fontFamily: ctx.fonts.bodySans,
+                    fontSize: 16,
+                    fontWeight: 600,
+                    color: DOSSIER_PALETTE.warmIvory,
+                  }}
+                >
+                  {realLocation}
+                </span>
+                <span
+                  dir="ltr"
+                  style={{
+                    fontFamily: ctx.fonts.dataMono,
+                    fontSize: 13,
+                    color: accent,
+                  }}
+                >
+                  {realCoords}
+                </span>
+              </div>
+            ) : null}
+          </DossierSurface>
+        ) : null}
 
         <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 16 }}>
           <EyebrowTag label={resolved.eyebrow} direction={direction} accentColor={accent} />
@@ -1238,6 +1212,8 @@ export const ArchivalPhotoPinboard: DocumentaryArchetypeComponent = (props) => {
   const { template, direction } = props;
   const { layout, resolved, accent, isVertical, isRtl } = ctx;
   const mediaFirst = isSlotMediaFirst(template.layoutSlot, isRtl);
+  const hasMedia = Boolean(resolved.mediaUrl);
+  const realSource = readExtendedPayloadField(props.payload, "sourceLabel", "citation", "source");
 
   return (
     <DossierSceneShell props={props} ctx={ctx} cueVariant="red_thread">
@@ -1249,42 +1225,46 @@ export const ArchivalPhotoPinboard: DocumentaryArchetypeComponent = (props) => {
           alignItems: "center",
         }}
       >
-        <DossierSurface
-          variant="paper"
-          mood={template.defaultSpring}
-          tiltDeg={template.tiltDeg || -1.2}
-          attachment={
-            template.defaultAttachment === "none" ? "pushpin" : template.defaultAttachment
-          }
-          direction={direction}
-          accentColor={DOSSIER_PALETTE.investigationRed}
-          padding={16}
-          style={{ flex: 0.95, width: "100%" }}
-        >
-          <GazeAlignedFrame direction={direction}>
-            <ArchivalMediaSlot
-              mediaUrl={resolved.mediaUrl}
-              focalPoint={resolved.focalPoint}
-              alt={resolved.headline}
-              fallbackKind="portrait"
-              accentColor={accent}
-              direction={direction}
-              height={isVertical ? 260 : 340}
-            />
-          </GazeAlignedFrame>
-          <div
-            style={{
-              paddingTop: 12,
-              fontFamily: ctx.fonts.bodySans,
-              fontSize: 16,
-              fontWeight: 700,
-              color: DOSSIER_PALETTE.archivalInk,
-              textAlign: layout.textAlign,
-            }}
+        {hasMedia ? (
+          <DossierSurface
+            variant="paper"
+            mood={template.defaultSpring}
+            tiltDeg={template.tiltDeg || -1.2}
+            attachment={
+              template.defaultAttachment === "none" ? "pushpin" : template.defaultAttachment
+            }
+            direction={direction}
+            accentColor={DOSSIER_PALETTE.investigationRed}
+            padding={16}
+            style={{ flex: 0.95, width: "100%" }}
           >
-            {resolved.sourceLabel}
-          </div>
-        </DossierSurface>
+            <GazeAlignedFrame direction={direction}>
+              <ArchivalMediaSlot
+                mediaUrl={resolved.mediaUrl}
+                focalPoint={resolved.focalPoint}
+                alt={resolved.headline}
+                fallbackKind="portrait"
+                accentColor={accent}
+                direction={direction}
+                height={isVertical ? 260 : 340}
+              />
+            </GazeAlignedFrame>
+            {realSource ? (
+              <div
+                style={{
+                  paddingTop: 12,
+                  fontFamily: ctx.fonts.bodySans,
+                  fontSize: 16,
+                  fontWeight: 700,
+                  color: DOSSIER_PALETTE.archivalInk,
+                  textAlign: layout.textAlign,
+                }}
+              >
+                {realSource}
+              </div>
+            ) : null}
+          </DossierSurface>
+        ) : null}
 
         <div style={{ flex: 1.05, display: "flex", flexDirection: "column", gap: 16 }}>
           <EyebrowTag label={resolved.eyebrow} direction={direction} accentColor={accent} />
@@ -1411,6 +1391,8 @@ export const EditorialQuoteFrame: DocumentaryArchetypeComponent = (props) => {
   const ctx = useSceneContext(props);
   const { template, direction } = props;
   const { layout, resolved, accent, isVertical } = ctx;
+  const realAuthor = props.payload.author?.trim() || "";
+  const realSource = readExtendedPayloadField(props.payload, "sourceLabel", "citation", "source");
 
   return (
     <DossierSceneShell props={props} ctx={ctx} cueVariant="tape_strip">
@@ -1422,7 +1404,14 @@ export const EditorialQuoteFrame: DocumentaryArchetypeComponent = (props) => {
         accentColor={accent}
         padding={isVertical ? 32 : 46}
       >
-        <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
+        <div
+          style={{
+            display: "flex",
+            flexDirection: "column",
+            gap: 20,
+            paddingTop: template.defaultAttachment === "paperclip" ? 20 : 0,
+          }}
+        >
           <div
             dir="ltr"
             style={{
@@ -1436,7 +1425,7 @@ export const EditorialQuoteFrame: DocumentaryArchetypeComponent = (props) => {
             “
           </div>
           <MaskedKineticHeadline
-            text={resolved.quote}
+            text={props.payload.quote?.trim() || resolved.quote}
             direction={direction}
             mood={template.defaultSpring}
             fontSize={layout.typography.displayPx * 0.84}
@@ -1444,37 +1433,39 @@ export const EditorialQuoteFrame: DocumentaryArchetypeComponent = (props) => {
             emphasisWord={resolved.emphasisWord}
             emphasisColor={accent}
           />
-          <div
-            style={{
-              display: "flex",
-              justifyContent: "space-between",
-              alignItems: "center",
-              borderTop: `1px solid ${DOSSIER_PALETTE.editorialGoldHairline}`,
-              paddingTop: 16,
-              marginTop: 6,
-            }}
-          >
-            <span
+          {realAuthor || realSource ? (
+            <div
               style={{
-                fontFamily: ctx.fonts.bodySans,
-                fontSize: layout.typography.subheadlinePx * 0.85,
-                fontWeight: 700,
-                color: DOSSIER_PALETTE.warmIvory,
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                borderTop: `1px solid ${DOSSIER_PALETTE.editorialGoldHairline}`,
+                paddingTop: 16,
+                marginTop: 6,
               }}
             >
-              {resolved.author}
-            </span>
-            <span
-              dir="ltr"
-              style={{
-                fontFamily: ctx.fonts.dataMono,
-                fontSize: 13,
-                color: accent,
-              }}
-            >
-              {resolved.sourceLabel}
-            </span>
-          </div>
+              <span
+                style={{
+                  fontFamily: ctx.fonts.bodySans,
+                  fontSize: layout.typography.subheadlinePx * 0.85,
+                  fontWeight: 700,
+                  color: DOSSIER_PALETTE.warmIvory,
+                }}
+              >
+                {realAuthor}
+              </span>
+              <span
+                dir="ltr"
+                style={{
+                  fontFamily: ctx.fonts.dataMono,
+                  fontSize: 13,
+                  color: accent,
+                }}
+              >
+                {realSource}
+              </span>
+            </div>
+          ) : null}
         </div>
       </DossierSurface>
     </DossierSceneShell>
@@ -1489,6 +1480,7 @@ export const SubjectBriefCard: DocumentaryArchetypeComponent = (props) => {
   const { template, direction } = props;
   const { layout, resolved, accent, isVertical, isRtl } = ctx;
   const mediaFirst = isSlotMediaFirst(template.layoutSlot, isRtl);
+  const hasMedia = Boolean(resolved.mediaUrl);
 
   return (
     <DossierSceneShell props={props} ctx={ctx} cueVariant="red_thread">
@@ -1506,22 +1498,29 @@ export const SubjectBriefCard: DocumentaryArchetypeComponent = (props) => {
             flexDirection: isVertical ? "column" : mediaFirst ? "row" : "row-reverse",
             gap: isVertical ? 20 : 32,
             alignItems: "center",
+            paddingTop: template.defaultAttachment === "paperclip" ? 20 : 0,
           }}
         >
-          <GazeAlignedFrame direction={direction} style={{ width: isVertical ? "100%" : 280 }}>
-            <ArchivalMediaSlot
-              mediaUrl={resolved.mediaUrl}
-              focalPoint={resolved.focalPoint}
-              alt={resolved.headline}
-              fallbackKind="portrait"
-              accentColor={accent}
-              direction={direction}
-              height={isVertical ? 230 : 300}
-            />
-          </GazeAlignedFrame>
+          {hasMedia ? (
+            <GazeAlignedFrame direction={direction} style={{ width: isVertical ? "100%" : 280 }}>
+              <ArchivalMediaSlot
+                mediaUrl={resolved.mediaUrl}
+                focalPoint={resolved.focalPoint}
+                alt={resolved.headline}
+                fallbackKind="portrait"
+                accentColor={accent}
+                direction={direction}
+                height={isVertical ? 230 : 300}
+              />
+            </GazeAlignedFrame>
+          ) : null}
 
           <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 14 }}>
-            <EyebrowTag label={resolved.caseNumber} direction={direction} accentColor={accent} />
+            <EyebrowTag
+              label={resolved.caseNumber || resolved.eyebrow}
+              direction={direction}
+              accentColor={accent}
+            />
             <MaskedKineticHeadline
               text={resolved.headline}
               direction={direction}
@@ -1591,7 +1590,7 @@ export const ProcessFlowChain: DocumentaryArchetypeComponent = (props) => {
                   >
                     STEP 0{idx + 1}
                   </span>
-                  <BodyCopy text={step} ctx={ctx} color={DOSSIER_PALETTE.warmIvory} />
+                  <BodyCopy text={stripListPrefix(step)} ctx={ctx} color={DOSSIER_PALETTE.warmIvory} />
                 </div>
               </DossierSurface>
               {idx < steps.length - 1 && !isVertical ? (
@@ -1637,7 +1636,7 @@ export const ChecklistEvidenceSheet: DocumentaryArchetypeComponent = (props) => 
         accentColor={accent}
         padding={isVertical ? 28 : 38}
       >
-        <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
+        <div style={{ display: "flex", flexDirection: "column", gap: 18, paddingTop: 22 }}>
           <div
             style={{
               display: "flex",
@@ -1656,23 +1655,25 @@ export const ChecklistEvidenceSheet: DocumentaryArchetypeComponent = (props) => 
             >
               {resolved.headline}
             </span>
-            <span
-              dir="ltr"
-              style={{
-                fontFamily: ctx.fonts.dataMono,
-                fontSize: 13,
-                fontWeight: 700,
-                color:
-                  template.accentRole === "red"
-                    ? DOSSIER_PALETTE.investigationRed
-                    : "#4B3A1B",
-              }}
-            >
-              {resolved.caseNumber}
-            </span>
+            {resolved.caseNumber ? (
+              <span
+                dir="ltr"
+                style={{
+                  fontFamily: ctx.fonts.dataMono,
+                  fontSize: 13,
+                  fontWeight: 700,
+                  color:
+                    template.accentRole === "red"
+                      ? DOSSIER_PALETTE.investigationRed
+                      : "#4B3A1B",
+                }}
+              >
+                {resolved.caseNumber}
+              </span>
+            ) : null}
           </div>
 
-          {resolved.items.slice(0, 4).map((item, idx) => {
+          {resolved.items.slice(0, 3).map((item, idx) => {
             const check = spring({
               frame: Math.max(0, frame - (10 + idx * 6)),
               fps,
@@ -1712,7 +1713,7 @@ export const ChecklistEvidenceSheet: DocumentaryArchetypeComponent = (props) => 
                     />
                   </svg>
                 </div>
-                <BodyCopy text={item} ctx={ctx} color={DOSSIER_PALETTE.archivalInk} />
+                <BodyCopy text={stripListPrefix(item)} ctx={ctx} color={DOSSIER_PALETTE.archivalInk} />
               </div>
             );
           })}
@@ -1729,6 +1730,7 @@ export const AnnotatedDocumentPage: DocumentaryArchetypeComponent = (props) => {
   const ctx = useSceneContext(props);
   const { template, direction } = props;
   const { layout, resolved, accent, isVertical } = ctx;
+  const realSource = readExtendedPayloadField(props.payload, "sourceLabel", "citation", "source");
 
   return (
     <DossierSceneShell props={props} ctx={ctx} cueVariant="red_thread">
@@ -1742,7 +1744,14 @@ export const AnnotatedDocumentPage: DocumentaryArchetypeComponent = (props) => {
         accentColor={accent}
         padding={isVertical ? 28 : 42}
       >
-        <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+        <div
+          style={{
+            display: "flex",
+            flexDirection: "column",
+            gap: 16,
+            paddingTop: template.defaultAttachment === "paperclip" ? 22 : 0,
+          }}
+        >
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
             <span
               dir={ctx.isRtl ? "rtl" : "ltr"}
@@ -1759,18 +1768,24 @@ export const AnnotatedDocumentPage: DocumentaryArchetypeComponent = (props) => {
               }}
             >
               {ctx.isRtl
-                ? `مستند أ • ${resolved.caseNumber}`
-                : `EXHIBIT A • ${resolved.caseNumber}`}
+                ? resolved.caseNumber
+                  ? `مستند أ • ${resolved.caseNumber}`
+                  : "مستند أ"
+                : resolved.caseNumber
+                  ? `EXHIBIT A • ${resolved.caseNumber}`
+                  : "EXHIBIT A"}
             </span>
-            <span
-              style={{
-                fontFamily: ctx.fonts.dataMono,
-                fontSize: 12,
-                color: "#574D41",
-              }}
-            >
-              {resolved.sourceLabel}
-            </span>
+            {realSource ? (
+              <span
+                style={{
+                  fontFamily: ctx.fonts.dataMono,
+                  fontSize: 12,
+                  color: "#574D41",
+                }}
+              >
+                {realSource}
+              </span>
+            ) : null}
           </div>
 
           <MaskedKineticHeadline
@@ -1832,7 +1847,7 @@ export const CaseNumberIntroSlate: DocumentaryArchetypeComponent = (props) => {
             padding: "10px 28px",
           }}
         >
-          {resolved.caseNumber}
+          {resolved.caseNumber || resolved.chapterLabel}
         </div>
         <MaskedKineticHeadline
           text={resolved.headline}
@@ -1974,7 +1989,10 @@ export const HistoricalDateMarker: DocumentaryArchetypeComponent = (props) => {
   const ctx = useSceneContext(props);
   const { template, direction } = props;
   const { layout, resolved, accent, isVertical } = ctx;
-  const yearBadge = resolved.timeline[0]?.date || "1979";
+  const yearBadge =
+    props.payload.timeline?.[0]?.date?.trim() ||
+    props.payload.publicationYear?.trim() ||
+    "";
 
   return (
     <DossierSceneShell props={props} ctx={ctx} cueVariant="arrow">
@@ -1986,20 +2004,22 @@ export const HistoricalDateMarker: DocumentaryArchetypeComponent = (props) => {
           gap: isVertical ? 20 : 42,
         }}
       >
-        <div
-          dir="ltr"
-          style={{
-            fontFamily: ctx.fonts.displaySerif,
-            fontSize: isVertical ? 88 : 118,
-            fontWeight: 800,
-            lineHeight: 0.95,
-            color: accent,
-            borderInlineEnd: isVertical ? undefined : `2px solid ${accent}`,
-            paddingInlineEnd: isVertical ? 0 : 34,
-          }}
-        >
-          {yearBadge}
-        </div>
+        {yearBadge ? (
+          <div
+            dir="ltr"
+            style={{
+              fontFamily: ctx.fonts.displaySerif,
+              fontSize: isVertical ? 88 : 118,
+              fontWeight: 800,
+              lineHeight: 0.95,
+              color: accent,
+              borderInlineEnd: isVertical ? undefined : `2px solid ${accent}`,
+              paddingInlineEnd: isVertical ? 0 : 34,
+            }}
+          >
+            {yearBadge}
+          </div>
+        ) : null}
         <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 14 }}>
           <EyebrowTag label={resolved.eyebrow} direction={direction} accentColor={accent} />
           <MaskedKineticHeadline
@@ -2024,6 +2044,8 @@ export const SourceCitationSlip: DocumentaryArchetypeComponent = (props) => {
   const ctx = useSceneContext(props);
   const { template, direction } = props;
   const { layout, resolved, accent, isVertical } = ctx;
+  const realSource = readExtendedPayloadField(props.payload, "sourceLabel", "citation", "source");
+  const realAuthor = props.payload.author?.trim() || "";
 
   return (
     <DossierSceneShell props={props} ctx={ctx} cueVariant="tape_strip">
@@ -2038,37 +2060,41 @@ export const SourceCitationSlip: DocumentaryArchetypeComponent = (props) => {
         accentColor={accent}
         padding={isVertical ? 28 : 38}
       >
-        <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-          <div
-            style={{
-              display: "flex",
-              justifyContent: "space-between",
-              borderBottom: `2px solid ${DOSSIER_PALETTE.investigationRed}`,
-              paddingBottom: 8,
-            }}
-          >
-            <span
-              dir="ltr"
+        <div style={{ display: "flex", flexDirection: "column", gap: 14, paddingTop: 22 }}>
+          {realSource || resolved.caseNumber ? (
+            <div
               style={{
-                fontFamily: ctx.fonts.dataMono,
-                fontSize: 13,
-                fontWeight: 700,
-                color: DOSSIER_PALETTE.investigationRed,
+                display: "flex",
+                justifyContent: "space-between",
+                borderBottom: `2px solid ${DOSSIER_PALETTE.investigationRed}`,
+                paddingBottom: 8,
               }}
             >
-              {resolved.sourceLabel}
-            </span>
-            <span
-              dir="ltr"
-              style={{
-                fontFamily: ctx.fonts.dataMono,
-                fontSize: 12,
-                color: "#574D41",
-              }}
-            >
-              {resolved.caseNumber}
-            </span>
-          </div>
+              <span
+                dir="ltr"
+                style={{
+                  fontFamily: ctx.fonts.dataMono,
+                  fontSize: 13,
+                  fontWeight: 700,
+                  color: DOSSIER_PALETTE.investigationRed,
+                }}
+              >
+                {realSource}
+              </span>
+              {resolved.caseNumber ? (
+                <span
+                  dir="ltr"
+                  style={{
+                    fontFamily: ctx.fonts.dataMono,
+                    fontSize: 12,
+                    color: "#574D41",
+                  }}
+                >
+                  {resolved.caseNumber}
+                </span>
+              ) : null}
+            </div>
+          ) : null}
           <MaskedKineticHeadline
             text={resolved.headline}
             direction={direction}
@@ -2078,17 +2104,19 @@ export const SourceCitationSlip: DocumentaryArchetypeComponent = (props) => {
             emphasisWord={resolved.emphasisWord}
             emphasisColor={DOSSIER_PALETTE.investigationRed}
           />
-          <BodyCopy text={resolved.quote} ctx={ctx} color="#2C261F" />
-          <div
-            style={{
-              fontFamily: ctx.fonts.bodySans,
-              fontSize: 16,
-              fontWeight: 700,
-              color: DOSSIER_PALETTE.archivalInk,
-            }}
-          >
-            — {resolved.author}
-          </div>
+          <BodyCopy text={props.payload.quote?.trim() || resolved.body} ctx={ctx} color="#2C261F" />
+          {realAuthor ? (
+            <div
+              style={{
+                fontFamily: ctx.fonts.bodySans,
+                fontSize: 16,
+                fontWeight: 700,
+                color: DOSSIER_PALETTE.archivalInk,
+              }}
+            >
+              — {realAuthor}
+            </div>
+          ) : null}
         </div>
       </DossierSurface>
     </DossierSceneShell>
@@ -2389,7 +2417,9 @@ export const ClosingThesisPlate: DocumentaryArchetypeComponent = (props) => {
               color: accent,
             }}
           >
-            {resolved.chapterLabel} • {resolved.caseNumber}
+            {resolved.caseNumber
+              ? `${resolved.chapterLabel} • ${resolved.caseNumber}`
+              : resolved.chapterLabel}
           </div>
           <div style={{ width: "42%", height: 1, backgroundColor: accent, opacity: 0.6 }} />
           <MaskedKineticHeadline

@@ -17,6 +17,7 @@ import { ProgressWhisperBar } from "./ProgressWhisperBar";
 import { YOUTUBE_SAFE_ZONE } from "./SafeZoneBox";
 import { ThemeProvider } from "./ThemeContext";
 import { YoutubeChaptersBar, ChapterBumperOverlay } from "./YoutubeChaptersBar";
+import { ATHAR_LOCKS, ATHAR_PALETTE, ATHAR_SAFE_ZONES, ATHAR_Z_INDEX } from "../../visual_engine/theme";
 import { enrichTrackAVisualScenes } from "../../visual_engine/verticalRtlAdapter";
 import { normalizeTimingsToFps } from "./timingUtils";
 import type { SceneTiming, UniversalVideoProps, VideoTimings } from "./types";
@@ -107,8 +108,22 @@ export const calculateUniversalMetadata: CalculateMetadataFunction<
     durationInFrames = Math.max(Math.round(8 * fps), Math.ceil(desiredSec * fps) + outroTailFrames);
   }
 
+  let finalFrames = computeTrackADurationWithVisualTail(durationInFrames);
+  const probedAudioSec =
+    props.probedAudioDurationSec ?? props.script?.probedAudioDurationSec;
+  if (typeof probedAudioSec === "number" && Number.isFinite(probedAudioSec) && probedAudioSec > 0) {
+    finalFrames = Math.max(
+      finalFrames,
+      Math.ceil(probedAudioSec * fps) + TRACK_A_VISUAL_TAIL_HOLD_FRAMES,
+    );
+  }
+  const lockedExplicit = props.lockedTotalFrames ?? props.script?.lockedTotalFrames;
+  if (typeof lockedExplicit === "number" && Number.isFinite(lockedExplicit) && lockedExplicit > 0) {
+    finalFrames = Math.max(finalFrames, Math.ceil(lockedExplicit));
+  }
+
   return {
-    durationInFrames: computeTrackADurationWithVisualTail(durationInFrames),
+    durationInFrames: finalFrames,
     fps,
     width,
     height,
@@ -264,24 +279,49 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
         )
       : 0;
 
-  // Pavlovian 0.35s rubber ink-stamp entrance at frame 0 + numbered dossier badge
+  // Pavlovian Frame-0 rubber ink-stamp entrance (stiffness: 190, scale 1.45 -> 1.0)
   const resolvedFileNum = file_number ?? script?.file_number;
   const stampEntrance = spring({
     frame,
     fps,
-    durationInFrames: Math.max(9, Math.round(0.35 * fps)),
-    config: { damping: 12, stiffness: 280, mass: 0.65 },
+    config: { damping: 14, stiffness: ATHAR_LOCKS.frameZeroStampStiffness },
   });
+  const stampScale = interpolate(
+    stampEntrance,
+    [0, 1],
+    [ATHAR_LOCKS.frameZeroStampScaleStart, ATHAR_LOCKS.frameZeroStampScaleEnd],
+    { extrapolateLeft: "clamp", extrapolateRight: "clamp" },
+  );
   const fileBadgeLabel =
     resolvedFileNum && resolvedFileNum > 0
       ? `ملف أَثَر #${String(resolvedFileNum).padStart(2, "0")}`
       : "ملف أَثَر";
 
+  // Seamless 18-Frame Loop Bridge (strictly post-audio visual transition back to Frame 0 atmosphere)
+  const loopBridgeFrames = ATHAR_LOCKS.loopBridgeFrames;
+  const rawAudioDurationSec =
+    script?.probedAudioDurationSec ??
+    (effectiveTimings.audioDurationMs > 0 ? effectiveTimings.audioDurationMs / 1000 : undefined);
+  const audioEndFrame =
+    typeof rawAudioDurationSec === "number" && Number.isFinite(rawAudioDurationSec) && rawAudioDurationSec > 0
+      ? Math.ceil(rawAudioDurationSec * fps)
+      : Math.max(0, durationInFrames - TRACK_A_VISUAL_TAIL_HOLD_FRAMES);
+  const bridgeEnd = Math.max(1, durationInFrames - 1);
+  const bridgeStart = Math.max(audioEndFrame, Math.max(0, durationInFrames - loopBridgeFrames));
+  const loopBridgeT =
+    !isLandscape && isSeamlessLoop && durationInFrames > loopBridgeFrames && bridgeEnd > bridgeStart
+      ? interpolate(frame, [bridgeStart, bridgeEnd], [0, 1], {
+          extrapolateLeft: "clamp",
+          extrapolateRight: "clamp",
+        })
+      : 0;
+  const loopZoomScale = 1 + loopBridgeT * 0.032;
+
   return (
     <ThemeProvider themeId={resolvedThemeId} channelHandle={resolvedHandle}>
       <AbsoluteFill
         style={{
-          backgroundColor: resolvedTheme.obsidian,
+          backgroundColor: ATHAR_PALETTE.charcoal,
           WebkitFontSmoothing: "antialiased",
           MozOsxFontSmoothing: "grayscale",
           textRendering: "optimizeLegibility",
@@ -295,18 +335,26 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
           seamlessLoop={isSeamlessLoop}
         />
 
-        <CaptionLayerProvider suppressInSceneCaptions={!isLandscape} reserveCaptionZone={!isLandscape}>
-          <InfiniteDeskCamera
-            slug={slug}
-            scenes={effectiveScenes}
-            timings={effectiveTimings}
-            bookCoverPath={script.bookCoverPath ?? undefined}
-          />
-        </CaptionLayerProvider>
+        <AbsoluteFill
+          style={{
+            zIndex: ATHAR_Z_INDEX.cardsAndData,
+            transform: loopBridgeT > 0 ? `scale(${loopZoomScale.toFixed(4)})` : undefined,
+            transformOrigin: "50% 42%",
+          }}
+        >
+          <CaptionLayerProvider suppressInSceneCaptions={!isLandscape} reserveCaptionZone={!isLandscape}>
+            <InfiniteDeskCamera
+              slug={slug}
+              scenes={effectiveScenes}
+              timings={effectiveTimings}
+              bookCoverPath={script.bookCoverPath ?? undefined}
+            />
+          </CaptionLayerProvider>
+        </AbsoluteFill>
 
-        {/* Rock-solid fixed Word-Pop Pro caption overlay anchored in bottom safe zone outside camera pan/slide */}
+        {/* Single Unified Subtitle Layer (zIndex: 40) inside 9:16 safe bounds (top 140, bottom 340, inline 60) */}
         {!isLandscape ? (
-          <AbsoluteFill style={{ pointerEvents: "none", zIndex: 420 }}>
+          <AbsoluteFill style={{ pointerEvents: "none", zIndex: ATHAR_Z_INDEX.unifiedSubtitles }}>
             {script.scenes.map((sc, idx) => {
               const st = effectiveTimings.scenes[idx];
               if (!st) return null;
@@ -326,9 +374,12 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
               if (isCenteredPeakQuote || isCenteredSignatureOutro) return null;
 
               const isLast = idx === script.scenes.length - 1;
+              const nextSt = effectiveTimings.scenes[idx + 1];
               const seqDur = isLast
                 ? Math.max(1, durationInFrames - st.startFrame)
-                : Math.max(1, st.durationFrames);
+                : nextSt
+                  ? Math.max(1, nextSt.startFrame - st.startFrame)
+                  : Math.max(1, st.durationFrames);
               const sceneWords = (effectiveTimings.words || []).filter((w) => w.sceneId === sc.id);
               const isBookCard =
                 tpl === "book_reveal" || arch === "book-card" || arch === "BookCardScene";
@@ -356,16 +407,30 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
                     wordTimings={sc.word_timings ?? st.word_timings}
                     sceneId={sc.id}
                     sceneStartFrame={st.startFrame}
-                    sceneDurationFrames={isLast ? seqDur : st.durationFrames}
+                    sceneDurationFrames={seqDur}
                     highlightWords={sc.highlightWords}
                     highlightedPhrase={sceneHighlightPhrase || undefined}
                     fontRole={isBookCard ? "display" : "body"}
-                    fontSize={sc.displayText.trim().split(/\s+/).length > 6 ? 52 : 56}
+                    fontSize={sc.displayText.trim().split(/\s+/).length > 6 ? 64 : 68}
                   />
                 </Sequence>
               );
             })}
           </AbsoluteFill>
+        ) : null}
+
+        {loopBridgeT > 0.001 ? (
+          <AbsoluteFill
+            style={{
+              pointerEvents: "none",
+              zIndex: ATHAR_Z_INDEX.unifiedSubtitles + 2,
+              opacity: loopBridgeT * 0.56,
+              background: [
+                `radial-gradient(ellipse 72% 62% at 50% 42%, ${ATHAR_PALETTE.goldSoft} 0%, ${ATHAR_PALETTE.charcoal} 82%)`,
+                `linear-gradient(180deg, rgba(9, 9, 11, 0.35) 0%, rgba(9, 9, 11, 0.72) 100%)`,
+              ].join(", "),
+            }}
+          />
         ) : null}
 
         <ProgressWhisperBar
@@ -375,28 +440,28 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
           scenes={script.scenes}
         />
 
-        {/* Sleek Top Safe-Zone Classified Dossier Badge positioned cleanly at top: 114px (clear of TikTok tabs & lower cards) */}
+        {/* Brand Identity & ملف أثر Dossier Badge Layer (zIndex: 50) inside safe margins */}
         <div
           dir="rtl"
           lang="ar"
           style={{
             position: "absolute",
-            top: isLandscape ? 88 : 114,
-            right: isLandscape ? YOUTUBE_SAFE_ZONE.right : BRAND_CONFIG.tiktokSafeZone.right,
+            top: isLandscape ? 88 : ATHAR_SAFE_ZONES.trackA9x16.top,
+            right: isLandscape ? YOUTUBE_SAFE_ZONE.right : ATHAR_SAFE_ZONES.trackA9x16.right,
             padding: isLandscape ? "5px 14px" : "6px 14px",
             borderRadius: 6,
-            backgroundColor: "rgba(18, 17, 15, 0.88)",
-            border: `1.5px solid ${resolvedTheme.crimson}`,
-            borderRight: `4px solid ${resolvedTheme.gold}`,
-            color: resolvedTheme.parchment,
+            backgroundColor: "rgba(17, 17, 20, 0.90)",
+            border: `2px solid ${ATHAR_PALETTE.redInk}`,
+            borderRight: `4px solid ${ATHAR_PALETTE.gold}`,
+            color: ATHAR_PALETTE.editorialInk,
             fontFamily: ARABIC_FONT_FAMILIES.body,
-            fontSize: isLandscape ? 19 : 21,
+            fontSize: isLandscape ? 19 : 22,
             fontWeight: 700,
             boxShadow: "0 8px 20px rgba(0,0,0,0.65)",
-            scale: `${(1.42 - stampEntrance * 0.42).toFixed(3)}`,
-            opacity: Math.min(0.95, stampEntrance * 1.2),
+            transform: `scale(${stampScale.toFixed(4)})`,
+            opacity: Math.min(0.98, 0.4 + stampEntrance * 0.6),
             pointerEvents: "none",
-            zIndex: 445,
+            zIndex: ATHAR_Z_INDEX.brandBadge,
           }}
         >
           {fileBadgeLabel}
@@ -422,7 +487,7 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
               backgroundColor: resolvedTheme.obsidian,
               opacity: fadeOutAlpha,
               pointerEvents: "none",
-              zIndex: 900,
+              zIndex: ATHAR_Z_INDEX.brandBadge + 10,
             }}
           />
         ) : null}

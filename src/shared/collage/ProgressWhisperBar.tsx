@@ -1,6 +1,7 @@
 import React from "react";
 import { interpolate, useCurrentFrame, useVideoConfig } from "remotion";
 import { BRAND_CONFIG } from "../../config/brand";
+import { ATHAR_Z_INDEX } from "../../visual_engine/theme";
 import { ARABIC_FONT_FAMILIES } from "./ArabicKineticText";
 import { YOUTUBE_SAFE_ZONE } from "./SafeZoneBox";
 import { useTheme } from "./ThemeContext";
@@ -91,7 +92,7 @@ export const ProgressWhisperBar: React.FC<ProgressWhisperBarProps> = ({
         backgroundColor: "rgba(14, 13, 12, 0.58)",
         border: "1px solid rgba(201, 154, 46, 0.28)",
         pointerEvents: "none",
-        zIndex: 450,
+        zIndex: ATHAR_Z_INDEX.brandBadge,
       }}
     >
       {activeChapterNum ? (

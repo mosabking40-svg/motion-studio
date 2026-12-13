@@ -49,26 +49,27 @@ export const SafeZoneBox: React.FC<SafeZoneBoxProps> = ({
   const captionLayer = useCaptionLayer();
   const protectCaption = reserveCaptionZone ?? (!isLandscape && captionLayer.reserveCaptionZone);
   const baseZone = isLandscape ? YOUTUBE_SAFE_ZONE : BRAND_CONFIG.tiktokSafeZone;
-  const top = baseZone.top;
-  const bottom = protectCaption
-    ? Math.max(baseZone.bottom, BRAND_CONFIG.tiktokSafeZone.protectedCaptionBottom)
-    : baseZone.bottom;
-  const left = baseZone.left;
-  const right = baseZone.right;
-
   const requestedTop = typeof style?.paddingTop === "number" ? style.paddingTop : 0;
-  // In 9:16 vertical framing (SafeZoneBox top=150), guarantee content starts >= 226px (>=220px) clear of top dossier badge & progress bar
-  const enforcedTopPadding = isLandscape ? style?.paddingTop : Math.max(76, requestedTop);
+  const requestedBottom = typeof style?.paddingBottom === "number" ? style.paddingBottom : 0;
+  const paddingTop = isLandscape ? style?.paddingTop : Math.max(baseZone.top, requestedTop);
+  const paddingBottom = isLandscape
+    ? style?.paddingBottom
+    : Math.max(
+        protectCaption ? Math.max(baseZone.bottom, 340) : baseZone.bottom,
+        requestedBottom,
+      );
+  const paddingLeft = isLandscape ? (style?.paddingLeft ?? baseZone.left) : baseZone.left;
+  const paddingRight = isLandscape ? (style?.paddingRight ?? baseZone.right) : baseZone.right;
 
   return (
     <div
       dir={dir}
       style={{
         position: "absolute",
-        top,
-        bottom,
-        left,
-        right,
+        top: isLandscape ? baseZone.top : 0,
+        bottom: isLandscape ? baseZone.bottom : 0,
+        left: isLandscape ? baseZone.left : 0,
+        right: isLandscape ? baseZone.right : 0,
         display: "flex",
         flexDirection: "column",
         justifyContent: "space-between",
@@ -77,7 +78,10 @@ export const SafeZoneBox: React.FC<SafeZoneBoxProps> = ({
         overflow: protectCaption ? "hidden" : undefined,
         border: debugGuides ? "2px dashed rgba(234, 179, 8, 0.55)" : undefined,
         ...style,
-        paddingTop: enforcedTopPadding,
+        paddingTop,
+        paddingBottom,
+        paddingLeft,
+        paddingRight,
       }}
     >
       {children}

@@ -1,4 +1,5 @@
 import type { ThemeId } from "../../config/themes";
+import type { BlueprintId, FocalPoint } from "../../types/studio";
 import type { EmotionTone } from "../../visual_engine/atmosphere";
 import type { VisualScenePayload } from "../../visual_engine/types";
 
@@ -237,8 +238,8 @@ export interface VideoSceneSpec {
   backgroundImage?: string | null;
   photoUrl?: string | null;
   bookCoverPath?: string | null;
-  focalPoint?: { x: number; y: number };
-  focal_point?: { x: number; y: number };
+  focalPoint?: FocalPoint | null;
+  focal_point?: FocalPoint | null;
   book_title_en?: string;
   author_en?: string;
   comparisonData?: ComparisonData;
@@ -257,6 +258,11 @@ export interface VideoSceneSpec {
   emphasis_keyword?: string;
   editorial_callout?: string;
   use_retention_engine?: boolean;
+  technique_id?: string;
+  confidence_score?: number;
+  selection_reason?: string;
+  asset_guard_passed?: boolean | null;
+  asset_guard_reason?: string;
 }
 
 export interface AnalystJuryDecision {
@@ -383,6 +389,9 @@ export interface VideoScriptSpec {
     coverBUrl?: string;
   };
   use_retention_engine?: boolean;
+  blueprint_id?: BlueprintId;
+  lockedTotalFrames?: number;
+  probedAudioDurationSec?: number;
   scenes: VideoSceneSpec[];
 }
 
@@ -437,6 +446,9 @@ export type UniversalVideoProps = {
   production_mode?: ProductionMode;
   targetDurationSec?: number;
   use_retention_engine?: boolean;
+  blueprint_id?: BlueprintId;
+  lockedTotalFrames?: number;
+  probedAudioDurationSec?: number;
   script: VideoScriptSpec;
   timings: VideoTimings;
 };

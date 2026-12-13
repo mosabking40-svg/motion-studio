@@ -166,7 +166,7 @@ export const SceneTransitionOverlay: React.FC<{
     });
     const shiftX = interpolate(rawT, [0, 1], [-22, 118]);
     return (
-      <AbsoluteFill style={{ pointerEvents: "none", zIndex: 380 }}>
+      <AbsoluteFill style={{ pointerEvents: "none", overflow: "hidden", zIndex: 35 }}>
         <div
           style={{
             position: "absolute",
@@ -181,24 +181,19 @@ export const SceneTransitionOverlay: React.FC<{
   }
 
   if (transitionKind === "paper_rip") {
-    const seamX = easeOut * 106;
-    const seamOpacity = interpolate(rawT, [0, 0.25, 1], [0.9, 0.78, 0], {
+    const sweepGlow = interpolate(rawT, [0, 0.35, 1], [0.42, 0.22, 0], {
       extrapolateLeft: "clamp",
       extrapolateRight: "clamp",
     });
+    const sweepX = easeOut * 100;
     return (
-      <AbsoluteFill style={{ pointerEvents: "none", zIndex: 380 }}>
+      <AbsoluteFill style={{ pointerEvents: "none", overflow: "hidden", zIndex: 35 }}>
         <div
           style={{
             position: "absolute",
-            top: -20,
-            bottom: -20,
-            left: `${seamX.toFixed(1)}%`,
-            width: 14,
-            opacity: seamOpacity,
-            background: `linear-gradient(180deg, ${theme.gold} 0%, ${theme.crimson} 55%, ${theme.gold} 100%)`,
-            boxShadow: `0 0 26px ${theme.crimson}, 0 0 12px ${theme.gold}`,
-            transform: "translate3d(-50%, 0px, 0px) rotate(1.5deg)",
+            inset: 0,
+            opacity: sweepGlow,
+            background: `radial-gradient(ellipse 32% 90% at ${sweepX.toFixed(1)}% 50%, ${theme.gold}44 0%, rgba(0, 0, 0, 0) 70%)`,
           }}
         />
       </AbsoluteFill>
@@ -211,7 +206,7 @@ export const SceneTransitionOverlay: React.FC<{
     extrapolateRight: "clamp",
   });
   return (
-    <AbsoluteFill style={{ pointerEvents: "none", zIndex: 380 }}>
+    <AbsoluteFill style={{ pointerEvents: "none", overflow: "hidden", zIndex: 35 }}>
       <div
         style={{
           position: "absolute",

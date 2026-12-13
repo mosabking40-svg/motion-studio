@@ -301,16 +301,28 @@ def _record_cache_outcome(
         stats["packaging_hit"] = hit
 
 
+def _target_total_words(target_duration_sec: int, target_wpm: int = 155) -> int:
+    return max(120, int(round((float(target_duration_sec) / 60.0) * float(target_wpm or 155))))
+
+
 def _build_ast_prompt(
     config: TrackBJobConfig, min_chapters: int, max_chapters: int
 ) -> str:
-    approx_total_words = max(120, int(round((config.target_duration_sec / 60.0) * 155)))
+    approx_total_words = _target_total_words(config.target_duration_sec, 155)
+    min_ch_words = max(45, int(round(approx_total_words / float(max(1, max_chapters)))))
+    max_ch_words = max(min_ch_words + 20, int(round(approx_total_words / float(max(1, min_chapters)))))
     chapter_range_desc = (
         f"exactly {min_chapters}"
         if min_chapters == max_chapters
         else f"{min_chapters} to {max_chapters}"
     )
     channel_block = format_channel_prompt_block(config)
+    long_form_rule = (
+        f"   - Total word budget: sum of chapter estimated_words MUST total ~{approx_total_words} spoken words "
+        f"(~1,450-1,600 words for a 10-minute episode at 150-160 WPM; do NOT under-write at 700-900 words).\n"
+        if config.target_duration_sec >= 480
+        else ""
+    )
     return (
         f"Create a NarrativeAST JSON plan for an English 16:9 documentary.\n"
         f"Episode slug: {config.episode_slug}\n"
@@ -322,7 +334,8 @@ def _build_ast_prompt(
         "2. hook_0_to_30s: Tension-driven 0:00-0:30 curiosity gap establishing why this matters now.\n"
         "3. target_wpm: Integer between 145 and 165 (recommended 155).\n"
         f"4. chapters: List of {chapter_range_desc} ChapterOutline items with strictly ascending chapter_index starting at 0 or 1.\n"
-        "   - Each chapter must include title, re_hook_open_loop (re-hook every 90-120s), estimated_words (>0), and key_claims (non-empty list).\n"
+        f"   - Each chapter must include title, re_hook_open_loop (re-hook every 90-120s), estimated_words (~{min_ch_words}-{max_ch_words} words so all chapters total ~{approx_total_words} words), and key_claims (non-empty list).\n"
+        f"{long_form_rule}"
         "5. Forbidden AI clichés: " + _BANNED_CLICHES_TEXT + ".\n\n"
         "Return ONLY valid JSON matching NarrativeAST."
     )
@@ -337,20 +350,24 @@ def _build_draft_prompt(
     outline_json = json.dumps(outline.model_dump(mode="json"), ensure_ascii=False)
     state_block = rolling_state.strip() or f"Opening premise: {ast.first_5s_promise_hook}"
     channel_block = format_channel_prompt_block(config)
-    est_sec = max(20.0, (float(outline.estimated_words) / float(ast.target_wpm or 155)) * 60.0)
+    target_wpm = float(ast.target_wpm or 155)
+    episode_target_words = _target_total_words(config.target_duration_sec, int(round(target_wpm)))
+    per_ch_floor = max(40, int(round(episode_target_words / float(max(1, len(ast.chapters))))))
+    effective_words = max(int(outline.estimated_words), int(round(per_ch_floor * 0.95)))
+    est_sec = max(20.0, (float(effective_words) / target_wpm) * 60.0)
     target_beats = max(3, int(round(est_sec / 8.0)))
     return (
         f"Write Pass 2 ChapterScript draft for chapter_index={outline.chapter_index}.\n"
         f"Topic: {config.topic}\n"
         f"Target WPM: {ast.target_wpm} (145-165 WPM spoken documentary cadence).\n"
-        f"Target chapter words: ~{outline.estimated_words} (~{target_beats} scenes of 12-24 spoken words each).\n"
+        f"Target chapter words: {effective_words} spoken words (~{target_beats} scenes of 14-22 spoken words each; write the full chapter word budget without stopping short).\n"
         f"{channel_block}\n"
         f"Rolling Narrative State (<= 250 words; do NOT repeat covered claims/examples):\n"
         f"{state_block}\n\n"
         f"ChapterOutline:\n{outline_json}\n\n"
         "Directives:\n"
         f"- Output ChapterScript JSON with exact top-level keys [{_CHAPTER_SCRIPT_KEYS_TEXT}] (chapter_index={outline.chapter_index}, title, and >= 3 (aim ~{target_beats}) SceneBeat items in beats). Allowed SceneBeat keys inside \"beats\" ONLY: [{_SCENE_BEAT_KEYS_TEXT}]. ChapterOutline above is planning context only. Do NOT add extra keys (such as \"re_hook_open_loop\"); weave any chapter-end hook naturally into the final beat's narration_text.\n"
-        f"- Keep each beat's narration_text crisp (12-24 words so spoken duration stays <= 10 seconds and never exceeds 12 seconds).\n"
+        f"- Keep each beat's narration_text crisp (14-22 words so spoken duration stays <= 10 seconds and never exceeds 12 seconds).\n"
         f"- Use scene_id format like ch{outline.chapter_index:02d}_sc01, ch{outline.chapter_index:02d}_sc02, ...\n"
         "- Every SceneBeat MUST set chapter_index equal to "
         f"{outline.chapter_index}.\n"
@@ -375,6 +392,9 @@ def _build_critic_prompt(
 ) -> str:
     draft_json = json.dumps(draft_chapter.model_dump(mode="json"), ensure_ascii=False)
     channel_block = format_channel_prompt_block(config)
+    episode_target_words = _target_total_words(config.target_duration_sec, int(ast.target_wpm or 155))
+    per_ch_floor = max(35, int(round((episode_target_words / float(max(1, len(ast.chapters)))) * 0.9)))
+    min_keep_words = max(int(outline.estimated_words * 0.9), per_ch_floor)
     return (
         f"Run Pass 3 Critic & Grounding Pass on ChapterScript chapter_index={outline.chapter_index}.\n"
         f"Topic: {config.topic}\n"
@@ -391,7 +411,7 @@ def _build_critic_prompt(
         "3. Flag or remove unverified numeric claims (never invent unsupported statistics; record any flagged claims in unverified_claims).\n"
         "4. Zero banned AI clichés: " + _BANNED_CLICHES_TEXT + ".\n"
         "5. Anti-metronomic pause variance: if >= 3 scenes, pause_after_ms values MUST vary across scenes (e.g. 250, 450, 650).\n"
-        f"6. Preserve chapter_index={outline.chapter_index} on ChapterScript and every SceneBeat.\n"
+        f"6. Preserve chapter_index={outline.chapter_index} on ChapterScript and every SceneBeat, and preserve chapter length (~{min_keep_words}+ spoken words total so episode pacing hits target duration).\n"
         f"7. Allowed top-level ChapterScript JSON keys ONLY: [{_CHAPTER_SCRIPT_KEYS_TEXT}]. Allowed SceneBeat keys inside \"beats\" ONLY: [{_SCENE_BEAT_KEYS_TEXT}]. Do NOT add extra keys (never emit \"re_hook_open_loop\").\n\n"
         "Return ONLY valid JSON matching ChapterScript."
     )

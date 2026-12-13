@@ -456,12 +456,36 @@ async function handleProduceRequest(context) {
     const n = Number(e.file_number || e.script_json?.file_number || 0);
     return Number.isFinite(n) && n > mx ? n : mx;
   }, 0);
-  const nextFileNumber = maxFileNum + 1;
+  let nextFileNumber = maxFileNum + 1;
+  const supaUrl = String((env && env.SUPABASE_URL) || "").trim().replace(/\/+$/, "");
+  const supaKey = String((env && env.SUPABASE_SERVICE_ROLE_KEY) || "").trim();
+  if (supaUrl && supaKey) {
+    try {
+      const rpcRes = await fetch(`${supaUrl}/rest/v1/rpc/next_episode_number`, {
+        method: "POST",
+        headers: {
+          apikey: supaKey,
+          Authorization: `Bearer ${supaKey}`,
+          "Content-Type": "application/json; charset=utf-8",
+        },
+        body: "{}",
+      });
+      if (rpcRes.ok) {
+        const rpcVal = await rpcRes.json();
+        const parsedNum = Number(Array.isArray(rpcVal) ? rpcVal[0] : rpcVal);
+        if (Number.isInteger(parsedNum) && parsedNum > 0) {
+          nextFileNumber = parsedNum;
+        }
+      }
+    } catch {
+      // Fallback to maxFileNum + 1 when RPC is temporarily unreachable
+    }
+  }
   const isYt = plan.platform === "youtube";
   const sceneCount = isYt ? 16 : 8;
   const wordBudget = isYt
     ? "~580 Arabic words across 16 scenes in 5 chapters"
-    : "strictly 75-95 Arabic words across 7-9 rapid scenes (~3.1-4.0s each, 28-35s total, including one concrete real-world example and finishing cleanly on a complete closing sentence)";
+    : "strictly 65-85 Arabic words across 7-9 rapid scenes (~26-33s total, NO author name in spoken narration — store author only in metadata.author, and finish with a provocative closing debate question ending with `؟`)";
 
   const directorPrompt = `You are the Lead Director & Behavioral Psychologist for "أَثَر" (${channelHandle}).
 Produce a complete viral documentary script JSON for:
@@ -545,18 +569,19 @@ OUTPUT STRICT JSON:
           0,
         );
       const firstWordCount = countArabicWordsInScenes(rawScript.scenes);
-      if (rawScript.scenes.length < 7 || rawScript.scenes.length > 9 || firstWordCount < 75) {
+      if (rawScript.scenes.length < 7 || rawScript.scenes.length > 9 || firstWordCount < 65 || firstWordCount > 85) {
         const expandPrompt = `${directorPrompt}
 
 CRITICAL LENGTH CORRECTION:
-Your draft had ${rawScript.scenes.length} scenes and ${firstWordCount} words, which fails the 28-35s benchmark.
-Rewrite the full JSON with strictly 7 to 9 scenes and 75 to 95 total Arabic words across scenes, keeping one concrete real-world example and ending cleanly on a complete sentence.`;
+Your draft had ${rawScript.scenes.length} scenes and ${firstWordCount} words, which fails the strict athar_tiktok_ar 65-85 word budget.
+Rewrite the full JSON with strictly 7 to 9 scenes and 65 to 85 total Arabic words across scenes, NO author names inside spoken narration (put author only in metadata.author), and end the closing scene with a provocative debate question ending with \`؟\`.`;
         const expanded = await callGeminiJson(geminiKey, expandPrompt, 0.55).catch(() => null);
         if (
           expanded &&
           Array.isArray(expanded.scenes) &&
           expanded.scenes.length >= 7 &&
-          countArabicWordsInScenes(expanded.scenes) >= Math.max(70, firstWordCount)
+          countArabicWordsInScenes(expanded.scenes) >= 65 &&
+          countArabicWordsInScenes(expanded.scenes) <= 85
         ) {
           rawScript = expanded;
         }

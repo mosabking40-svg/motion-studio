@@ -12,30 +12,49 @@ import type {
   ViewportMode,
   VisualScenePayload,
 } from "./types";
+import {
+  ATHAR_CONTRAST_RATIOS,
+  ATHAR_LOCKS,
+  ATHAR_PALETTE,
+  ATHAR_SAFE_ZONES,
+  ATHAR_TYPOGRAPHY,
+  ATHAR_Z_INDEX,
+  STYLE_DNA,
+} from "./theme";
+
+export {
+  ATHAR_CONTRAST_RATIOS,
+  ATHAR_LOCKS,
+  ATHAR_PALETTE,
+  ATHAR_SAFE_ZONES,
+  ATHAR_TYPOGRAPHY,
+  ATHAR_Z_INDEX,
+  STYLE_DNA,
+};
 
 /**
- * Dark Tactile Dossier Cinema Palette (Enhancements #28-#30, #41).
+ * Dark Tactile Dossier Cinema Palette anchored in unified Design DNA (`style_dna.json`).
  */
 export const DOSSIER_PALETTE = {
-  canvas: "#0B0907",
-  canvasWarmEdge: "#14100C",
-  elevatedSurface: "rgba(21, 17, 14, 0.92)",
-  elevatedSurfaceSolid: "#15110E",
-  nestedSurface: "rgba(29, 23, 19, 0.94)",
-  archivalPaper: "#EAE2D3",
-  archivalPaperEdge: "#D5C8B2",
-  archivalInk: "#191511",
-  warmIvory: "#F4EFE6",
-  mutedInk: "#A89F91",
-  editorialGold: "#D4A44C",
-  editorialGoldSoft: "rgba(212, 164, 76, 0.18)",
-  editorialGoldHairline: "rgba(212, 164, 76, 0.28)",
-  investigationRed: "#C83228",
-  investigationRedSoft: "rgba(200, 50, 40, 0.18)",
-  maskingTape: "#C8B898",
+  canvas: ATHAR_PALETTE.charcoal,
+  canvasWarmEdge: ATHAR_PALETTE.charcoalElevated,
+  elevatedSurface: "rgba(17, 17, 20, 0.92)",
+  elevatedSurfaceSolid: ATHAR_PALETTE.charcoalElevated,
+  nestedSurface: "rgba(24, 24, 28, 0.94)",
+  archivalPaper: ATHAR_PALETTE.archivalPaper,
+  archivalPaperEdge: ATHAR_PALETTE.archivalPaperEdge,
+  archivalInk: ATHAR_PALETTE.archivalInk,
+  warmIvory: ATHAR_PALETTE.editorialInk,
+  mutedInk: ATHAR_PALETTE.mutedInk,
+  editorialGold: ATHAR_PALETTE.gold,
+  editorialGoldSoft: ATHAR_PALETTE.goldSoft,
+  editorialGoldHairline: ATHAR_PALETTE.goldHairline,
+  investigationRed: ATHAR_PALETTE.redInk,
+  investigationRedSoft: ATHAR_PALETTE.redInkSoft,
+  maskingTape: ATHAR_PALETTE.maskingTape,
   maskingTapeOpacity: 0.72,
-  subtleBorder: "rgba(244, 239, 230, 0.14)",
-  deskGrid: "rgba(244, 239, 230, 0.045)",
+  subtleBorder: ATHAR_PALETTE.subtleBorder,
+  deskGrid: ATHAR_PALETTE.deskGrid,
 } as const;
 
 export interface ChannelPaletteTokens {
@@ -350,14 +369,14 @@ export const getViewportLayout = (
     },
     typography: isVertical
       ? {
-          displayPx: isRtl ? 56 : 54,
-          heroPx: isRtl ? 68 : 66,
-          subheadlinePx: isRtl ? 30 : 28,
-          bodyPx: isRtl ? 26 : 24,
-          monoPx: 19,
+          displayPx: isRtl ? 64 : 58,
+          heroPx: isRtl ? 78 : 72,
+          subheadlinePx: isRtl ? 48 : 46,
+          bodyPx: isRtl ? 46 : 46,
+          monoPx: 22,
           statPx: 108,
           lineHeightDisplay: isRtl ? 1.32 : 1.12,
-          lineHeightBody: isRtl ? 1.56 : 1.44,
+          lineHeightBody: isRtl ? 1.48 : 1.44,
         }
       : {
           displayPx: isRtl ? 58 : 56,
@@ -452,7 +471,7 @@ export const formatRtlStatText = (
 export const tokenizeBidiStatSegments = (text: string): BidiStatSegment[] => {
   const clean = String(text || "");
   if (!clean) return [];
-  const regex = /([+-]?\d+(?:[.,:/]\d+)*%?(?:[xX×+])?)/g;
+  const regex = /([+-]?\d+(?:[.,:/]\d+)*(?:\s*\/\s*\d+)*%?(?:[xX×+])?)/g;
   const out: BidiStatSegment[] = [];
   let lastIdx = 0;
   let match: RegExpExecArray | null;

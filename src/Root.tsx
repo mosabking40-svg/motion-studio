@@ -30,7 +30,14 @@ const scaleTimingsInitialFrames = (timings: VideoTimings, platform = "tiktok"): 
   const targetFps = resolvePlatformFps(platform);
   const srcFps = Math.max(1, timings.fps || targetFps);
   const baseFrames = Math.max(1, Math.ceil((timings.totalFrames / srcFps) * targetFps));
-  return computeTrackADurationWithVisualTail(baseFrames);
+  const audioFrames =
+    typeof timings.audioDurationMs === "number" && timings.audioDurationMs > 0
+      ? Math.ceil((timings.audioDurationMs / 1000) * targetFps)
+      : 0;
+  return Math.max(
+    computeTrackADurationWithVisualTail(baseFrames),
+    computeTrackADurationWithVisualTail(audioFrames),
+  );
 };
 
 export const RemotionRoot: React.FC = () => {

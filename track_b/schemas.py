@@ -524,6 +524,9 @@ class VisualSceneNode(TrackBBaseModel):
     emphasis_keyword: str | None = None
     editorial_callout: str | None = None
     channel_visual_dna: ChannelVisualDNAType | None = None
+    technique_id: str | None = None
+    confidence_score: float | None = Field(default=None, ge=0.0, le=1.0)
+    selection_reason: str | None = None
 
     @field_validator("component", mode="before")
     @classmethod

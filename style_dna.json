@@ -1,0 +1,102 @@
+{
+  "$schema": "https://athar.studio/schemas/style-dna-v1.json",
+  "version": "1.0.0",
+  "brand": {
+    "nameAr": "أثر",
+    "handle": "@.athar953",
+    "badgePrefixAr": "ملف أثر"
+  },
+  "palette": {
+    "charcoal": "#09090B",
+    "charcoalElevated": "#111114",
+    "charcoalNested": "#18181C",
+    "archivalPaper": "#EAE2D3",
+    "archivalPaperEdge": "#D5C8B2",
+    "archivalInk": "#191511",
+    "editorialInk": "#F5F3EE",
+    "mutedInk": "#A8A298",
+    "gold": "#D4A44C",
+    "goldSoft": "rgba(212, 164, 76, 0.18)",
+    "goldHairline": "rgba(212, 164, 76, 0.30)",
+    "redInk": "#C83228",
+    "redInkSoft": "rgba(200, 50, 40, 0.18)",
+    "maskingTape": "#C8B898",
+    "subtleBorder": "rgba(245, 243, 238, 0.14)",
+    "deskGrid": "rgba(245, 243, 238, 0.045)"
+  },
+  "contrastRatios": {
+    "editorialInkOnCharcoal": 17.8,
+    "goldOnCharcoal": 8.4,
+    "redInkHighlightMinimum": 4.6,
+    "archivalInkOnPaper": 13.6
+  },
+  "typography": {
+    "arabicDisplayFont": "Cairo",
+    "arabicSerifFont": "Amiri",
+    "arabicAccentFont": "Tajawal",
+    "englishDisplayFont": "Playfair Display",
+    "englishSansFont": "Inter",
+    "mobileMinimums": {
+      "cardFontPx": 46,
+      "subtitleFontPx": 64,
+      "hookHeadlineFontPx": 76
+    },
+    "scale1080p": {
+      "displayPx": 84,
+      "headlinePx": 56,
+      "cardPx": 30,
+      "subtitlePx": 38,
+      "microPx": 20
+    },
+    "scaleVertical9x16": {
+      "displayPx": 82,
+      "headlinePx": 76,
+      "cardPx": 48,
+      "subtitlePx": 66,
+      "microPx": 26
+    }
+  },
+  "safeZones": {
+    "trackA9x16": {
+      "width": 1080,
+      "height": 1920,
+      "top": 140,
+      "bottom": 340,
+      "inline": 60,
+      "left": 60,
+      "right": 60
+    },
+    "youtube16x9": {
+      "width": 1920,
+      "height": 1080,
+      "top": 92,
+      "bottom": 92,
+      "inline": 116,
+      "left": 116,
+      "right": 116
+    }
+  },
+  "zIndexStack": {
+    "backgroundAsset": 10,
+    "scrim": 20,
+    "cardsAndData": 30,
+    "unifiedSubtitles": 40,
+    "brandBadge": 50
+  },
+  "locks": {
+    "confidenceFallbackThreshold": 0.8,
+    "frameZeroMinLuminance": 45,
+    "frameZeroMinContrast": 22,
+    "minImageWidthPx": 480,
+    "audioTailHoldFrames": 15,
+    "loopBridgeFrames": 18,
+    "cardListMinItems": 2,
+    "cardListMaxItems": 3,
+    "cardHeadlineMinWords": 3,
+    "cardHeadlineMaxWords": 6,
+    "frameZeroHookMaxWords": 4,
+    "frameZeroStampStiffness": 190,
+    "frameZeroStampScaleStart": 1.45,
+    "frameZeroStampScaleEnd": 1.0
+  }
+}

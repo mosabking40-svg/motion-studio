@@ -252,6 +252,10 @@ export const PeripheralCue: React.FC<PeripheralCueProps> = ({
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const layout = getViewportLayout(viewportMode, direction);
+  // Hide 16:9 peripheral hairline cues in 9:16 mobile mode to prevent stray screen-edge lines
+  if (layout.isVertical) {
+    return null;
+  }
   const isRtl = direction === "rtl";
   const topPct = yPercent ?? (layout.isVertical ? 19 : 23);
 
@@ -481,7 +485,6 @@ export const SceneTransitionShell: React.FC<SceneTransitionShellProps> = ({
         : isRtl
           ? `inset(0% 0% 0% ${Math.max(0, 100 - wipeEdgePct).toFixed(1)}%)`
           : `inset(0% ${Math.max(0, 100 - wipeEdgePct).toFixed(1)}% 0% 0%)`;
-    const edgeLeftPct = isRtl ? Math.max(0, 100 - wipeEdgePct) : Math.min(100, wipeEdgePct);
     const wipeOpacity = interpolate(t, [0, 0.25, 1], [0.76, 0.96, 1], {
       extrapolateLeft: "clamp",
       extrapolateRight: "clamp",
@@ -490,21 +493,6 @@ export const SceneTransitionShell: React.FC<SceneTransitionShellProps> = ({
     return (
       <AbsoluteFill style={{ overflow: "hidden" }}>
         <AbsoluteFill style={{ clipPath, opacity: wipeOpacity }}>{children}</AbsoluteFill>
-        {t < 0.96 ? (
-          <div
-            style={{
-              position: "absolute",
-              top: 0,
-              bottom: 0,
-              left: `${edgeLeftPct.toFixed(2)}%`,
-              width: 2,
-              backgroundColor: accentColor,
-              opacity: 1 - ease * 0.65,
-              pointerEvents: "none",
-              zIndex: 90,
-            }}
-          />
-        ) : null}
       </AbsoluteFill>
     );
   }
@@ -599,6 +587,10 @@ export const VisualAnchorSlot: React.FC<VisualAnchorSlotProps> = ({
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const layout = getViewportLayout(viewportMode, direction);
+  // Hide 16:9-inherited academic micro-badges in 9:16 Track-A mobile layout
+  if (layout.isVertical) {
+    return null;
+  }
   const fonts = getTypographicHierarchy(direction);
   const tokens = getChannelVisualTokens(channelDna);
   const resolvedAccent = accentColor || tokens.gold;

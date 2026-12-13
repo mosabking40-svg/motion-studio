@@ -1,0 +1,16 @@
+# Athar Studio Python 3.11 Cloud & Editorial Engine Dependencies
+# Used by GitHub Actions (render-video.yml), Package 1 visual guards, and Package 2 editorial brain.
+
+# Visual asset guards & image processing (Package 1)
+Pillow>=10.3,<14
+opencv-python-headless>=4.9,<6
+numpy>=1.26,<3
+
+# HTTP client for live public fact hunting (Wikipedia REST, arXiv, PsycArXiv) & Supabase REST/RPC
+httpx>=0.27,<1
+
+# Strict schema validation
+pydantic>=2.7,<3
+
+# Automated verification runner
+pytest>=8.0,<10

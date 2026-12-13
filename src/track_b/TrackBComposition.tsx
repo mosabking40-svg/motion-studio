@@ -1,5 +1,5 @@
 import React from "react";
-import { AbsoluteFill, Sequence, interpolate, staticFile, useCurrentFrame } from "remotion";
+import { AbsoluteFill, Sequence, interpolate, staticFile, useCurrentFrame, useVideoConfig } from "remotion";
 import {
   AtmosphereStage,
   EditorialLowerThird,
@@ -88,6 +88,22 @@ const resolveSceneMediaUrl = (
   }
 };
 
+const isInternalProductionLabel = (raw?: string | null): boolean => {
+  const clean = String(raw || "").trim();
+  if (!clean) return false;
+  if (/^(?:ch|chapter)\d+[_-]?sc\d+(?:[_-]?p\d+)?$/i.test(clean)) return true;
+  const compact = clean.toUpperCase().replace(/[^A-Z0-9]/g, "");
+  return [
+    "ACADEMICAUTHORITYDOSSIER",
+    "BOOKREFERENCESTAGE",
+    "MYTHREALITYSPLITWIPE",
+    "MYTHVSREALITYSPLITWIPE",
+    "ODOMETERSHOCKSTAT",
+    "HORIZONTALTIMELINESWEEP",
+    "CHECKLISTEVIDENCESHEET",
+  ].includes(compact);
+};
+
 const buildTemplatePayload = (
   scene: VisualSceneNode,
   assetBaseUrl?: string,
@@ -122,7 +138,14 @@ const buildTemplatePayload = (
         }
       : undefined;
 
-  return {
+  const explicitCase =
+    typeof dp.case_number === "string" &&
+    dp.case_number.trim() &&
+    !isInternalProductionLabel(dp.case_number)
+      ? dp.case_number.trim()
+      : "";
+
+  const merged: VisualScenePayload = {
     headline: scene.headline,
     subheadline: scene.subtext,
     body:
@@ -157,14 +180,22 @@ const buildTemplatePayload = (
     series: rawSeries,
     emphasisWord: scene.emphasis_keyword,
     chapterLabel: `CHAPTER ${String(scene.chapter_index).padStart(2, "0")}`,
-    caseNumber: scene.scene_id.toUpperCase(),
+    caseNumber: explicitCase,
     seed: scene.scene_id,
     ...override,
   };
+  if (isInternalProductionLabel(merged.caseNumber)) {
+    merged.caseNumber = "";
+  }
+  if (isInternalProductionLabel(merged.eyebrow)) {
+    merged.eyebrow = "";
+  }
+  return merged;
 };
 
 const SceneRenderer: React.FC<{
   scene: VisualSceneNode;
+  effectiveDurationFrames: number;
   chapterOriginFrame: number;
   amplitudeEnvelope: number[];
   assetBaseUrl?: string;
@@ -175,6 +206,7 @@ const SceneRenderer: React.FC<{
   balancedLayoutSlot: TemplateLayoutSlot;
 }> = ({
   scene,
+  effectiveDurationFrames,
   chapterOriginFrame,
   amplitudeEnvelope,
   assetBaseUrl,
@@ -225,7 +257,7 @@ const SceneRenderer: React.FC<{
           viewportMode="16:9"
           direction="ltr"
           emotionTone={scene.emotion_tone ?? "story"}
-          durationInFrames={Math.max(1, scene.duration_frames)}
+          durationInFrames={Math.max(1, effectiveDurationFrames)}
         />
       </AtmosphereStage>
     );
@@ -233,7 +265,7 @@ const SceneRenderer: React.FC<{
 
   if (scene.template_id && isValidTemplateId(scene.template_id)) {
     const payload = buildTemplatePayload(scene, assetBaseUrl);
-    const sceneDuration = Math.max(1, scene.duration_frames);
+    const sceneDuration = Math.max(1, effectiveDurationFrames);
     const stagger = getMicroStaggerFrames(fps);
     const sceneStartSec = scene.start_frame / Math.max(1, fps);
     const triggerFrame = resolveKeywordTriggerFrame(
@@ -244,6 +276,9 @@ const SceneRenderer: React.FC<{
       stagger.stamp,
     );
     const exitStyle = getExitChoreographyStyle(localFrame, sceneDuration);
+    const cleanCallout = isInternalProductionLabel(scene.editorial_callout)
+      ? undefined
+      : scene.editorial_callout;
 
     return (
       <AtmosphereStage
@@ -269,13 +304,13 @@ const SceneRenderer: React.FC<{
             emotionTone={scene.emotion_tone}
             isStoryMoment={scene.is_story_moment}
             showLightLeak={scene.show_light_leak}
-            editorialCallout={scene.editorial_callout}
+            editorialCallout={cleanCallout}
             embeddedInAtmosphere
           />
           <EditorialLowerThird
             phrase={
               scene.emphasis_keyword ||
-              scene.editorial_callout ||
+              cleanCallout ||
               payload.emphasisWord
             }
             label={`CH ${String(scene.chapter_index).padStart(2, "0")}`}
@@ -414,6 +449,7 @@ export const TrackBComposition: React.FC<TrackBDocumentaryProps> = ({
   themePalette,
 }) => {
   const fonts = loadEditorialFonts();
+  const { durationInFrames: compositionDurationInFrames } = useVideoConfig();
   const theme = resolveTrackBTheme(visualIr?.config?.channel_profile, themePalette);
   const allScenes = visualIr?.scenes ?? [];
   const activeScenes =
@@ -424,6 +460,23 @@ export const TrackBComposition: React.FC<TrackBDocumentaryProps> = ({
   const chapterOriginFrame = activeScenes.length > 0 ? activeScenes[0].start_frame : 0;
   const fps = visualIr?.config?.fps ?? 30;
   const channelDna = resolveChannelVisualDna(visualIr?.config?.channel_slug);
+
+  const contiguousFrames: Array<{ from: number; durationInFrames: number }> = [];
+  let frameCursor = 0;
+  for (let i = 0; i < activeScenes.length; i += 1) {
+    const sc = activeScenes[i];
+    const from = frameCursor;
+    const baseDur = Math.max(1, sc.duration_frames);
+    let dur = baseDur;
+    if (i < activeScenes.length - 1) {
+      const nextNaturalFrom = Math.max(from, activeScenes[i + 1].start_frame - chapterOriginFrame);
+      dur = Math.max(baseDur, nextNaturalFrom - from);
+    } else {
+      dur = Math.max(baseDur, compositionDurationInFrames - from);
+    }
+    contiguousFrames.push({ from, durationInFrames: dur });
+    frameCursor = from + dur;
+  }
 
   const uniqueChapters: number[] = [];
   for (let i = 0; i < allScenes.length; i += 1) {
@@ -479,14 +532,19 @@ export const TrackBComposition: React.FC<TrackBDocumentaryProps> = ({
       >
         {activeScenes.map((scene, idx) => {
           const chOrd = Math.max(0, uniqueChapters.indexOf(scene.chapter_index));
+          const timing = contiguousFrames[idx] ?? {
+            from: 0,
+            durationInFrames: Math.max(1, scene.duration_frames),
+          };
           return (
             <Sequence
               key={scene.scene_id}
-              from={Math.max(0, scene.start_frame - chapterOriginFrame)}
-              durationInFrames={Math.max(1, scene.duration_frames)}
+              from={timing.from}
+              durationInFrames={timing.durationInFrames}
             >
               <SceneRenderer
                 scene={scene}
+                effectiveDurationFrames={timing.durationInFrames}
                 chapterOriginFrame={chapterOriginFrame}
                 amplitudeEnvelope={amplitudeEnvelope}
                 assetBaseUrl={assetBaseUrl}

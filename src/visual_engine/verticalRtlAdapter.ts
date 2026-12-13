@@ -173,8 +173,8 @@ export interface TrackAEnrichableScene {
   strikeWord?: string;
   mediaPath?: string | null;
   bookCoverPath?: string | null;
-  focalPoint?: { x: number; y: number };
-  focal_point?: { x: number; y: number };
+  focalPoint?: { x: number; y: number } | null;
+  focal_point?: { x: number; y: number } | null;
   comparisonData?: {
     sideALabel: string;
     sideAText?: string;
@@ -295,10 +295,22 @@ const countWords = (text: string | undefined): number => {
 };
 
 /**
- * Splits dense Arabic copy along punctuation/word boundaries into compact
- * chunks satisfying #25 Visual Density Guard and #21 Miller's Law.
+ * Validates strict Track-A numbered card list item count: ONLY 2 or 3 items allowed.
  */
-export const splitDenseArabicText = (
+export const validateTrackAListCount = (
+  items: readonly string[] | undefined | null,
+): boolean => {
+  if (!Array.isArray(items)) return false;
+  const nonEmpty = items.map((s) => String(s || "").trim()).filter(Boolean);
+  return nonEmpty.length === 2 || nonEmpty.length === 3;
+};
+
+/**
+ * Deterministic Arabic sentence-boundary slicer:
+ * Splits ONLY on complete sentence/semantic punctuation boundaries (.,!؟؛—،)
+ * and prevents stranding a single orphaned/truncated word (< 2 words) across scenes.
+ */
+export const sliceArabicSentencesSafe = (
   text: string,
   maxWordsPerChunk = 12,
   maxChunks = 4,
@@ -306,28 +318,49 @@ export const splitDenseArabicText = (
   const clean = stripArabicDiacritics(text);
   if (!clean) return [];
   const clauses = clean
-    .split(/[،؛.!؟\n]+/)
+    .split(/(?<=[.,!؟؛—،\n])/)
     .map((part) => part.trim())
     .filter((part) => part.length > 0);
 
   const chunks: string[] = [];
-  const sourceParts = clauses.length > 1 ? clauses : [clean];
-
-  for (const part of sourceParts) {
-    const words = part.split(/\s+/).filter(Boolean);
-    if (words.length <= maxWordsPerChunk) {
-      chunks.push(words.join(" "));
-    } else {
-      for (let i = 0; i < words.length; i += maxWordsPerChunk) {
-        chunks.push(words.slice(i, i + maxWordsPerChunk).join(" "));
-      }
+  for (const clause of clauses) {
+    const cWords = clause.split(/\s+/).filter(Boolean);
+    if (cWords.length === 0) continue;
+    if (chunks.length === 0) {
+      chunks.push(clause);
+      continue;
     }
-    if (chunks.length >= maxChunks) {
-      break;
+    const prevWords = chunks[chunks.length - 1].split(/\s+/).filter(Boolean);
+    if (cWords.length < 3 || prevWords.length < 3) {
+      chunks[chunks.length - 1] = `${chunks[chunks.length - 1]} ${clause}`.trim();
+    } else if (
+      prevWords.length + cWords.length <= maxWordsPerChunk &&
+      !/[.!؟]$/.test(chunks[chunks.length - 1])
+    ) {
+      chunks[chunks.length - 1] = `${chunks[chunks.length - 1]} ${clause}`.trim();
+    } else if (chunks.length < maxChunks) {
+      chunks.push(clause);
+    } else {
+      chunks[chunks.length - 1] = `${chunks[chunks.length - 1]} ${clause}`.trim();
     }
   }
 
   return chunks.slice(0, maxChunks);
+};
+
+/**
+ * Splits dense Arabic copy along complete punctuation/sentence boundaries into compact
+ * chunks satisfying #25 Visual Density Guard, sentence boundary locks, and list caps.
+ */
+export const splitDenseArabicText = (
+  text: string,
+  maxWordsPerChunk = 12,
+  maxChunks = 4,
+): string[] => {
+  const safeChunks = sliceArabicSentencesSafe(text, maxWordsPerChunk, maxChunks);
+  if (safeChunks.length > 0) return safeChunks;
+  const clean = stripArabicDiacritics(text);
+  return clean ? [clean] : [];
 };
 
 const toConciseArabicHeadline = (
@@ -1119,8 +1152,8 @@ export const buildTrackAVisualPayload = (
   },
 ): VisualScenePayload => {
   const direction = opts?.direction ?? "rtl";
-  const maxItems = Math.min(4, Math.max(1, opts?.maxListItems ?? 4));
-  const maxCardWords = Math.max(8, opts?.maxCardWords ?? 16);
+  const maxItems = Math.min(3, Math.max(2, opts?.maxListItems ?? 3));
+  const maxCardWords = Math.min(6, Math.max(3, opts?.maxCardWords ?? 6));
   const override = scene.visual_payload ?? {};
 
   const rawHeadline =
@@ -1129,7 +1162,7 @@ export const buildTrackAVisualPayload = (
     scene.bookTitle ||
     scene.secondaryText ||
     scene.displayText;
-  const headline = toConciseArabicHeadline(rawHeadline, scene.displayText, 7);
+  const headline = toConciseArabicHeadline(rawHeadline, scene.displayText, maxCardWords);
 
   const rawSub =
     override.subheadline ||
@@ -1138,19 +1171,28 @@ export const buildTrackAVisualPayload = (
     scene.bookSubtitle ||
     scene.secondaryText ||
     scene.displayText;
-  const subChunks = splitDenseArabicText(rawSub || "", Math.min(12, maxCardWords), 2);
+  const subChunks = splitDenseArabicText(rawSub || "", maxCardWords, 2);
   const subheadline = override.subheadline
-    ? splitDenseArabicText(override.subheadline, Math.min(12, maxCardWords), 1)[0] || undefined
+    ? toConciseArabicHeadline(override.subheadline, scene.displayText, maxCardWords) || undefined
     : subChunks[0] && stripArabicDiacritics(subChunks[0]) !== stripArabicDiacritics(headline)
-      ? subChunks[0]
-      : stripArabicDiacritics(scene.margin_note || scene.authorRole || "") || undefined;
+      ? toConciseArabicHeadline(subChunks[0], scene.displayText, maxCardWords)
+      : toConciseArabicHeadline(scene.margin_note || scene.authorRole || "", scene.displayText, maxCardWords) || undefined;
 
-  const bodyChunks = splitDenseArabicText(
-    override.body || scene.quoteText || scene.displayText || "",
-    maxCardWords,
-    2,
-  );
-  const body = bodyChunks[0] || headline;
+  const rawBodySource = override.body || scene.quoteText || scene.displayText || "";
+  const bodyMaxWords = Math.min(12, Math.max(6, maxCardWords * 2));
+  const bodyChunks = splitDenseArabicText(rawBodySource, bodyMaxWords, 2);
+  let body = bodyChunks[0] || headline;
+  if (countWords(body) > bodyMaxWords) {
+    body = toConciseArabicHeadline(body, headline, bodyMaxWords);
+  }
+  if (
+    !override.body &&
+    !scene.quoteText &&
+    stripArabicDiacritics(body) === stripArabicDiacritics(scene.displayText || "") &&
+    countWords(body) > maxCardWords
+  ) {
+    body = toConciseArabicHeadline(body, headline, maxCardWords);
+  }
 
   const rawListSource: string[] =
     (Array.isArray(override.items) && override.items.length > 0
@@ -1162,9 +1204,9 @@ export const buildTrackAVisualPayload = (
     (Array.isArray(scene.dossier_items) && scene.dossier_items.length > 0
       ? scene.dossier_items
       : undefined) ||
-    splitDenseArabicText(scene.displayText || "", 8, maxItems);
+    splitDenseArabicText(scene.displayText || "", maxCardWords, maxItems);
   const items = rawListSource
-    .map((entry) => stripArabicDiacritics(entry))
+    .map((entry) => toConciseArabicHeadline(stripArabicDiacritics(entry), scene.displayText, maxCardWords))
     .filter(Boolean)
     .slice(0, maxItems);
 
@@ -1313,26 +1355,37 @@ const splitSceneIfDenseOrSlowHook = (
     return [scene];
   }
 
-  let textChunks = splitDenseArabicText(
+  let textChunks = sliceArabicSentencesSafe(
     scene.displayText || cardSource,
     maxCardWords,
     numParts,
   );
   if (textChunks.length < numParts) {
-    const allWords = stripArabicDiacritics(scene.displayText || cardSource)
-      .split(/\s+/)
-      .filter(Boolean);
-    if (allWords.length >= numParts * 2) {
-      const perPart = Math.ceil(allWords.length / numParts);
-      textChunks = Array.from({ length: numParts }, (_, idx) =>
-        allWords.slice(idx * perPart, (idx + 1) * perPart).join(" "),
-      ).filter(Boolean);
-    }
+    textChunks = splitDenseArabicText(
+      scene.displayText || cardSource,
+      Math.max(3, maxCardWords),
+      numParts,
+    );
   }
-  const partDuration = Number((durSec / numParts).toFixed(2));
+  const effectiveParts = Math.max(1, Math.min(numParts, textChunks.length || 1));
+  if (effectiveParts <= 1) {
+    seenIds.add(scene.id);
+    return [
+      {
+        ...scene,
+        steps: Array.isArray(scene.steps)
+          ? scene.steps.slice(0, maxListItems)
+          : scene.steps,
+        dossier_items: Array.isArray(scene.dossier_items)
+          ? scene.dossier_items.slice(0, maxListItems)
+          : scene.dossier_items,
+      },
+    ];
+  }
+  const partDuration = Number((durSec / effectiveParts).toFixed(2));
   const parts: TrackAEnrichableScene[] = [];
 
-  for (let p = 0; p < numParts; p += 1) {
+  for (let p = 0; p < effectiveParts; p += 1) {
     let partId = p === 0 ? scene.id : `${scene.id}__p${p + 1}`;
     let bump = p + 1;
     while (seenIds.has(partId)) {
@@ -1343,7 +1396,7 @@ const splitSceneIfDenseOrSlowHook = (
 
     const chunkText =
       textChunks[p] ||
-      toConciseArabicHeadline(scene.secondaryText, scene.displayText, 7);
+      toConciseArabicHeadline(scene.secondaryText, scene.displayText, 6);
 
     parts.push({
       ...scene,
@@ -1354,10 +1407,10 @@ const splitSceneIfDenseOrSlowHook = (
           ? toConciseArabicHeadline(
               scene.hookHeadline || chunkText,
               chunkText,
-              7,
+              4,
             )
-          : toConciseArabicHeadline(chunkText, scene.displayText, 7),
-      secondaryText: chunkText,
+          : toConciseArabicHeadline(chunkText, scene.displayText, 6),
+      secondaryText: toConciseArabicHeadline(chunkText, scene.displayText, 6),
       steps: Array.isArray(scene.steps)
         ? scene.steps.slice(0, maxListItems)
         : scene.steps,
@@ -1393,8 +1446,8 @@ export const enrichTrackAVisualScenes = <T extends TrackAEnrichableScene>(
   const fps = Math.max(1, options?.fps ?? (options?.viewportMode === "16:9" ? 30 : 60));
   const hookWindowSec = options?.hookWindowSec ?? 12;
   const maxHookBeatSec = Math.min(3.0, Math.max(1.2, options?.maxHookBeatSec ?? 3.0));
-  const maxListItems = Math.min(4, Math.max(1, options?.maxListItems ?? 4));
-  const maxCardWords = Math.max(6, options?.maxCardWords ?? 16);
+  const maxListItems = Math.min(3, Math.max(2, options?.maxListItems ?? 3));
+  const maxCardWords = Math.min(6, Math.max(3, options?.maxCardWords ?? 6));
   const antiRepeatWindow = Math.max(1, options?.antiRepeatWindow ?? 10);
   const patternInterruptCadence = Math.max(
     2,

@@ -69,6 +69,10 @@ const GoalGradientProgressStrip: React.FC<{
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const layout = getViewportLayout(viewportMode, direction);
+  // Hide 16:9-inherited progress micro-bar in 9:16 mobile view
+  if (layout.isVertical) {
+    return null;
+  }
   const fonts = getTypographicHierarchy(direction);
 
   const safeTotal = Math.max(1, totalChapters);
@@ -235,6 +239,37 @@ export const TemplateRenderer: React.FC<TemplateRendererProps> = ({
     TEMPLATE_REGISTRY[0];
 
   const ArchetypeComponent = ALL_ARCHETYPE_MAP[template.archetypeId];
+  const isInternalCodeToken = (raw?: string): boolean => {
+    const clean = String(raw || "").trim();
+    if (!clean) return false;
+    if (/^(?:ch|chapter)\d+[_-]?sc\d+(?:[_-]?p\d+)?$/i.test(clean)) return true;
+    const upper = clean.toUpperCase().replace(/[^A-Z0-9]/g, "");
+    if (
+      upper === template.archetypeId.toUpperCase() ||
+      upper === template.id.toUpperCase() ||
+      upper === template.name.toUpperCase().replace(/[^A-Z0-9]/g, "")
+    ) {
+      return true;
+    }
+    return [
+      "ACADEMICAUTHORITYDOSSIER",
+      "BOOKREFERENCESTAGE",
+      "MYTHREALITYSPLITWIPE",
+      "MYTHVSREALITYSPLITWIPE",
+      "ODOMETERSHOCKSTAT",
+      "HORIZONTALTIMELINESWEEP",
+      "CHECKLISTEVIDENCESHEET",
+    ].includes(upper);
+  };
+  const sanitizedPayload: VisualScenePayload = {
+    ...payload,
+    caseNumber: isInternalCodeToken(payload.caseNumber) ? "" : payload.caseNumber,
+    eyebrow: isInternalCodeToken(payload.eyebrow) ? "" : payload.eyebrow,
+  };
+  const cleanEditorialCallout =
+    editorialCallout && editorialCallout.trim() && !isInternalCodeToken(editorialCallout)
+      ? editorialCallout.trim()
+      : undefined;
   const layout = getViewportLayout(viewportMode, direction);
   const fonts = getTypographicHierarchy(direction);
   const tokens = getChannelVisualTokens(dna, template.accentRole);
@@ -328,7 +363,7 @@ export const TemplateRenderer: React.FC<TemplateRendererProps> = ({
 
             <ArchetypeComponent
               template={template}
-              payload={payload}
+              payload={sanitizedPayload}
               viewportMode={viewportMode}
               direction={direction}
               channelDna={dna}
@@ -337,9 +372,9 @@ export const TemplateRenderer: React.FC<TemplateRendererProps> = ({
               embeddedInRenderer
             />
 
-            {editorialCallout && editorialCallout.trim() ? (
+            {cleanEditorialCallout ? (
               <SpatialContiguityCallout
-                label={editorialCallout.trim()}
+                label={cleanEditorialCallout}
                 direction={direction}
                 accentColor={resolvedAccent}
                 delayFrames={resolvedCalloutDelay}

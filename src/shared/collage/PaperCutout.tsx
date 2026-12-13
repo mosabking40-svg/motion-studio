@@ -1,6 +1,8 @@
 import React, { useId, useState } from "react";
 import { interpolate, spring, useCurrentFrame, useVideoConfig } from "remotion";
 import { getStopMotionStep } from "../../config/brand";
+import { ATHAR_PALETTE } from "../../visual_engine/theme";
+import type { FocalPoint } from "../../types/studio";
 import { ARABIC_FONT_FAMILIES } from "./ArabicKineticText";
 import { RoughAnnotation } from "./RoughAnnotation";
 import { SafeImg, resolvePublicStaticFile } from "./SafeImg";
@@ -106,6 +108,8 @@ export interface PaperCutoutProps {
   maxHeight?: number;
   /** Depth shadow intensity */
   shadowDepth?: "low" | "medium" | "high";
+  /** OpenCV/MediaPipe normalized portrait/subject focal coordinates (0..100) */
+  focalPoint?: FocalPoint | null;
   style?: React.CSSProperties;
   imgStyle?: React.CSSProperties;
 }
@@ -120,166 +124,86 @@ export const resolveAssetSrc = (src: string): string => {
   return resolvePublicStaticFile(src) ?? "";
 };
 
-export const FallbackMotifSvg: React.FC<{ motif?: string; accentLabel?: string }> = ({
-  motif = "bust",
-  accentLabel,
-}) => {
+/**
+ * Clean Typography Plate (`clean_typography`): sole permitted fallback when no
+ * verified photographic/book-cover image is available (zero clipart or silhouette SVGs).
+ */
+export const CleanTypographyFallback: React.FC<{
+  label?: string;
+  accentLabel?: string;
+}> = ({ label, accentLabel }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const palette = useTheme();
-  const key = motif.toLowerCase();
-  const t = frame / Math.max(1, fps);
-  const pulseR = 166 + Math.sin(t * 2.2) * 8;
-  const inkSweep = Math.min(1, frame / Math.max(6, Math.round(0.55 * fps)));
-
-  const renderGlyph = () => {
-    if (key.includes("compass")) {
-      return (
-        <svg viewBox="0 0 400 400" width="76%" height="76%">
-          <circle cx="200" cy="200" r="168" fill={palette.ink} stroke={palette.gold} strokeWidth="9" />
-          <circle cx="200" cy="200" r="138" fill="none" stroke={palette.parchment} strokeWidth="2.5" strokeDasharray="10 6" />
-          <polygon points="200,48 222,200 200,352 178,200" fill={palette.crimson} />
-          <polygon points="48,200 200,222 352,200 200,178" fill={palette.gold} />
-          <circle cx="200" cy="200" r="22" fill={palette.parchment} stroke={palette.ink} strokeWidth="5" />
-        </svg>
-      );
-    }
-
-    if (key.includes("watch") || key.includes("clock") || key.includes("time")) {
-      return (
-        <svg viewBox="0 0 400 440" width="76%" height="76%">
-          <circle cx="200" cy="78" r="26" fill="none" stroke={palette.gold} strokeWidth="10" />
-          <rect x="184" y="96" width="32" height="30" fill={palette.gold} />
-          <circle cx="200" cy="260" r="144" fill={palette.ink} stroke={palette.gold} strokeWidth="11" />
-          <circle cx="200" cy="260" r="122" fill="rgba(243,239,230,0.08)" stroke={palette.parchment} strokeWidth="3.5" />
-          <line x1="200" y1="260" x2="200" y2="164" stroke={palette.parchment} strokeWidth="8" strokeLinecap="round" />
-          <line x1="200" y1="260" x2="274" y2="294" stroke={palette.crimson} strokeWidth="7" strokeLinecap="round" />
-          <circle cx="200" cy="260" r="11" fill={palette.crimson} />
-        </svg>
-      );
-    }
-
-    if (key.includes("scale") || key.includes("balance")) {
-      return (
-        <svg viewBox="0 0 400 400" width="76%" height="76%">
-          <line x1="200" y1="64" x2="200" y2="338" stroke={palette.gold} strokeWidth="10" />
-          <rect x="130" y="335" width="140" height="20" rx="4" fill={palette.gold} />
-          <line x1="72" y1="122" x2="328" y2="102" stroke={palette.parchment} strokeWidth="8" />
-          <path d="M72 122 L42 220 L102 220 Z" fill="none" stroke={palette.parchment} strokeWidth="4" />
-          <path d="M42 220 Q72 250 102 220 Z" fill={palette.crimson} />
-          <path d="M328 102 L298 200 L358 200 Z" fill="none" stroke={palette.parchment} strokeWidth="4" />
-          <path d="M298 200 Q328 230 358 200 Z" fill={palette.gold} />
-        </svg>
-      );
-    }
-
-    if (key.includes("book")) {
-      return (
-        <svg viewBox="0 0 360 480" width="74%" height="74%">
-          <rect x="44" y="34" width="272" height="412" rx="10" fill="#1C1A17" stroke={palette.gold} strokeWidth="8" />
-          <rect x="64" y="54" width="232" height="372" rx="4" fill="none" stroke={palette.gold} strokeWidth="2.5" opacity="0.7" />
-          <line x1="76" y1="36" x2="76" y2="444" stroke={palette.gold} strokeWidth="4" opacity="0.55" />
-          <circle cx="192" cy="210" r="64" fill="none" stroke={palette.gold} strokeWidth="4" />
-          <ellipse cx="192" cy="210" rx="88" ry="28" fill="none" stroke={palette.parchment} strokeWidth="2.5" transform="rotate(-32 192 210)" />
-          <ellipse cx="192" cy="210" rx="88" ry="28" fill="none" stroke={palette.parchment} strokeWidth="2.5" transform="rotate(32 192 210)" />
-          <circle cx="192" cy="210" r="10" fill={palette.crimson} />
-        </svg>
-      );
-    }
-
-    if (key.includes("mirror") || key.includes("eye") || key.includes("brain") || key.includes("mind")) {
-      return (
-        <svg viewBox="0 0 400 400" width="76%" height="76%">
-          <ellipse cx="200" cy="200" rx="145" ry="96" fill="none" stroke={palette.parchment} strokeWidth="7" opacity="0.92" />
-          <circle cx="200" cy="200" r="58" fill="rgba(185,28,28,0.22)" stroke={palette.crimson} strokeWidth="7" />
-          <circle cx="200" cy="200" r="22" fill={palette.gold} />
-          <path d="M55 200 Q200 74 345 200" fill="none" stroke={palette.crimson} strokeWidth="5" strokeDasharray="10 7" />
-        </svg>
-      );
-    }
-
-    return (
-      <svg viewBox="0 0 400 400" width="74%" height="74%">
-        <circle cx="200" cy="146" r="56" fill="rgba(243,239,230,0.08)" stroke={palette.parchment} strokeWidth="6" />
-        <path d="M108 328 C116 246 154 218 200 218 C246 218 284 246 292 328" fill="rgba(243,239,230,0.06)" stroke={palette.gold} strokeWidth="6" strokeLinecap="round" />
-        <path d="M134 114 Q200 72 266 114" fill="none" stroke={palette.crimson} strokeWidth="5" strokeLinecap="round" />
-      </svg>
-    );
-  };
+  const displayLabel = (accentLabel || label || "أثر • ملف تحليلي").trim();
+  const sweep = spring({
+    frame,
+    fps,
+    config: { damping: 14, stiffness: 170 },
+  });
 
   return (
     <div
+      dir="rtl"
+      lang="ar"
+      data-fallback-technique="clean_typography"
       style={{
         position: "relative",
         width: "100%",
         height: "100%",
         minHeight: 240,
-        borderRadius: 16,
-        backgroundColor: "rgba(15, 14, 13, 0.92)",
+        borderRadius: 14,
+        backgroundColor: ATHAR_PALETTE.charcoalElevated,
         backgroundImage: [
-          `radial-gradient(circle at 50% 44%, ${palette.spotlightPrimary} 0%, rgba(15,14,13,0) 68%)`,
-          "repeating-linear-gradient(0deg, rgba(243,239,230,0.03) 0px, rgba(243,239,230,0.03) 1px, transparent 1px, transparent 34px)",
+          `radial-gradient(circle at 50% 42%, ${ATHAR_PALETTE.goldSoft} 0%, rgba(9,9,11,0) 68%)`,
+          "repeating-linear-gradient(0deg, rgba(245,243,238,0.03) 0px, rgba(245,243,238,0.03) 1px, transparent 1px, transparent 36px)",
         ].join(", "),
-        border: `1.5px solid rgba(201, 154, 46, 0.36)`,
-        boxShadow: "0 20px 44px rgba(0,0,0,0.75)",
+        border: `1.5px solid ${ATHAR_PALETTE.goldHairline}`,
+        borderRight: `6px solid ${ATHAR_PALETTE.redInk}`,
+        boxShadow: "0 20px 44px rgba(0,0,0,0.78)",
         display: "flex",
         flexDirection: "column",
         alignItems: "center",
         justifyContent: "center",
+        padding: "24px 28px",
+        boxSizing: "border-box",
         overflow: "hidden",
       }}
     >
-      {/* Animated Crimson Ink Framing Ring & Slash */}
-      <svg
-        viewBox="0 0 400 400"
-        style={{ position: "absolute", inset: 0, width: "100%", height: "100%", pointerEvents: "none" }}
+      <div
+        style={{
+          width: `${Math.round(48 + sweep * 36)}%`,
+          height: 3,
+          backgroundColor: ATHAR_PALETTE.redInk,
+          marginBottom: 18,
+          borderRadius: 2,
+        }}
+      />
+      <div
+        style={{
+          fontFamily: ARABIC_FONT_FAMILIES.display,
+          fontSize: displayLabel.length > 26 ? 38 : 48,
+          fontWeight: 800,
+          color: ATHAR_PALETTE.editorialInk,
+          textAlign: "center",
+          lineHeight: 1.35,
+          opacity: Math.min(1, 0.35 + sweep * 0.65),
+        }}
       >
-        <circle
-          cx="200"
-          cy="200"
-          r={pulseR}
-          fill="none"
-          stroke={palette.crimson}
-          strokeWidth="3.5"
-          strokeDasharray="1 1"
-          pathLength={1}
-          strokeDashoffset={1 - inkSweep}
-          opacity={0.72}
-        />
-        <path
-          d="M 48 342 Q 200 326 352 340"
-          fill="none"
-          stroke={palette.crimson}
-          strokeWidth="7"
-          strokeLinecap="round"
-          pathLength={1}
-          strokeDasharray="1 1"
-          strokeDashoffset={1 - inkSweep}
-          opacity={0.85}
-        />
-      </svg>
-
-      {renderGlyph()}
-
-      {accentLabel ? (
-        <div
-          dir="rtl"
-          lang="ar"
-          style={{
-            position: "relative",
-            zIndex: 2,
-            marginTop: 4,
-            padding: "4px 16px",
-            fontFamily: ARABIC_FONT_FAMILIES.display,
-            fontSize: 28,
-            fontWeight: 700,
-            color: palette.gold,
-            textAlign: "center",
-          }}
-        >
-          {accentLabel}
-        </div>
-      ) : null}
+        {displayLabel}
+      </div>
+      <div
+        style={{
+          marginTop: 14,
+          fontFamily: ARABIC_FONT_FAMILIES.body,
+          fontSize: 20,
+          fontWeight: 600,
+          color: palette.gold,
+          opacity: 0.85,
+        }}
+      >
+        توثيق معرفي • أثر
+      </div>
     </div>
   );
 };
@@ -564,13 +488,19 @@ export const PaperCutout: React.FC<PaperCutoutProps> = ({
   maxWidth,
   maxHeight,
   shadowDepth = "high",
+  focalPoint,
   style,
   imgStyle,
 }) => {
+  const resolvedFocalPosition =
+    focalPoint && Number.isFinite(focalPoint.x) && Number.isFinite(focalPoint.y)
+      ? `${Math.min(95, Math.max(5, focalPoint.x))}% ${Math.min(95, Math.max(5, focalPoint.y))}%`
+      : "50% 18%";
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const theme = useTheme();
   const filterId = useId().replace(/:/g, "");
+  void motif;
 
   const isRealMediaPath = Boolean(
     src &&
@@ -718,15 +648,15 @@ export const PaperCutout: React.FC<PaperCutoutProps> = ({
               src={src}
               alt={alt}
               fallback={
-                <div style={{ width: "100%", height: "100%", padding: 24, boxSizing: "border-box" }}>
-                  <FallbackMotifSvg motif={motif} />
+                <div style={{ width: "100%", height: "100%", padding: 18, boxSizing: "border-box" }}>
+                  <CleanTypographyFallback label={alt !== "Editorial collage cutout" ? alt : undefined} />
                 </div>
               }
               style={{
                 width: "100%",
                 height: "100%",
                 objectFit: "cover",
-                objectPosition: "50% 18%",
+                objectPosition: resolvedFocalPosition,
                 display: "block",
                 scale: `${kenBurnsScale.toFixed(4)}`,
                 translate: `${kenBurnsPanX.toFixed(1)}px ${kenBurnsPanY.toFixed(1)}px`,
@@ -854,7 +784,7 @@ export const PaperCutout: React.FC<PaperCutoutProps> = ({
                   maskImage: maskCss,
                 }}
               >
-                <FallbackMotifSvg motif={motif} />
+                <CleanTypographyFallback label={alt !== "Editorial collage cutout" ? alt : undefined} />
               </div>
             }
             style={{
@@ -864,7 +794,7 @@ export const PaperCutout: React.FC<PaperCutoutProps> = ({
               maxWidth: isCoverFill ? undefined : slotMaxW,
               maxHeight: isCoverFill ? undefined : slotMaxH,
               objectFit: isCoverFill ? "cover" : "contain",
-              objectPosition: isCoverFill ? "50% 18%" : undefined,
+              objectPosition: isCoverFill ? resolvedFocalPosition : undefined,
               scale: isCoverFill ? `${kenBurnsScale.toFixed(4)}` : undefined,
               WebkitMaskImage: maskCss,
               maskImage: maskCss,
@@ -880,7 +810,7 @@ export const PaperCutout: React.FC<PaperCutoutProps> = ({
               maskImage: maskCss,
             }}
           >
-            <FallbackMotifSvg motif={motif} />
+            <CleanTypographyFallback label={alt !== "Editorial collage cutout" ? alt : undefined} />
           </div>
         )}
 

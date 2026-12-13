@@ -40,6 +40,8 @@ from track_b.visual_media_matcher import (  # noqa: E402
     resolve_episode_visual_media,
     sanitize_concrete_image_query,
 )
+from engine.core.technique_router import apply_technique_routing_to_scene  # noqa: E402
+from engine.guards.asset_guard import contains_banned_placeholder, validate_scene_asset  # noqa: E402
 
 try:
     from PIL import Image, ImageEnhance, ImageFilter, ImageOps  # type: ignore
@@ -56,7 +58,7 @@ USER_AGENT = "AtharDocumentaryStudio/2.0 (https://github.com/mosabking40-svg/mot
 HD_MIN_WIDTH_PX = 900
 FALLBACK_MIN_WIDTH_PX = 500
 MIN_WIDTH_PX = FALLBACK_MIN_WIDTH_PX
-BOOK_MIN_WIDTH_PX = 360
+BOOK_MIN_WIDTH_PX = 480
 MAX_SCENE_AXIS_PX = 1600
 MIN_IMAGE_BYTES = 4 * 1024
 MAX_IMAGE_BYTES = 18 * 1024 * 1024
@@ -1924,18 +1926,21 @@ def verify_and_sanitize_script_assets(
         nonlocal verified_count
         if not raw_val:
             return None
+        if contains_banned_placeholder(raw_val) is not None:
+            warnings.append(f"{label}: banned placeholder '{raw_val}' rejected -> clean_typography")
+            return None
         v = is_valid_public_file(raw_val, expected_kind="image")
-        if v:
+        if v and contains_banned_placeholder(v) is None:
             verified_count += 1
             return v
         # Allow matching bare cover filename in asset_dir
         if isinstance(raw_val, str) and "/" not in raw_val.strip():
             v2 = is_valid_public_file(f"assets/{slug}/{raw_val.strip()}", expected_kind="image")
-            if v2:
+            if v2 and contains_banned_placeholder(v2) is None:
                 verified_count += 1
                 return v2
         matched = _find_disk_match(*fallback_prefixes)
-        if matched:
+        if matched and contains_banned_placeholder(matched) is None:
             warnings.append(f"{label}: replaced missing '{raw_val}' with verified '{matched}'")
             verified_count += 1
             return matched
@@ -2046,6 +2051,23 @@ def verify_and_sanitize_script_assets(
                         f"{scene_id}.comparisonData.{path_key}",
                         (f"{scene_id.lower()}-{side_tag}",),
                     )
+
+        guard_res = validate_scene_asset(
+            sc,
+            scene_index=idx,
+            base_dir=Path("public"),
+        )
+        if not guard_res.passed:
+            warnings.append(f"{scene_id}: AssetGuard rejected image ({guard_res.reason}) -> clean_typography")
+        apply_technique_routing_to_scene(
+            sc,
+            blueprint_id="athar_youtube_ar" if platform == "youtube" else "athar_tiktok_ar",
+            scene_index=idx,
+            asset_guard_passed=guard_res.passed if (sc.get("mediaPath") or not guard_res.passed) else None,
+            has_face=guard_res.has_face,
+            book_title=str(sc.get("bookTitle") or script.get("book_title_ar") or ""),
+            is_closing=(idx == len(script.get("scenes") or []) - 1),
+        )
 
     # Verify voice + core SFX presence
     audio_warnings: List[str] = []

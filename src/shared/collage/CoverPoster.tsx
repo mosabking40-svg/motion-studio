@@ -4,7 +4,7 @@ import { AbsoluteFill, useVideoConfig } from "remotion";
 import { BRAND_CONFIG } from "../../config/brand";
 import { resolveTheme, type ThemeTokens } from "../../config/themes";
 import { ARABIC_FONT_FAMILIES } from "./ArabicKineticText";
-import { BookCoverFrame, FallbackMotifSvg } from "./PaperCutout";
+import { BookCoverFrame, CleanTypographyFallback } from "./PaperCutout";
 import { SafeImg, resolvePublicStaticFile } from "./SafeImg";
 import { SafeZoneBox } from "./SafeZoneBox";
 import { ThemeProvider, useChannelHandle } from "./ThemeContext";
@@ -318,7 +318,7 @@ export const CoverPoster: React.FC<CoverPosterProps> = ({
     }
 
     if (!resolvedHeroSrc) {
-      return <FallbackMotifSvg motif="bust" />;
+      return <CleanTypographyFallback label={cleanHeadline} />;
     }
 
     if (isRealPhotoHero) {
@@ -346,12 +346,18 @@ export const CoverPoster: React.FC<CoverPosterProps> = ({
           >
             <SafeImg
               src={resolvedHeroSrc}
-              fallback={<FallbackMotifSvg motif="bust" />}
+              fallback={<CleanTypographyFallback label={cleanHeadline} />}
               style={{
                 width: "100%",
                 height: "100%",
                 objectFit: "cover",
-                objectPosition: "50% 18%",
+                objectPosition: (() => {
+                  const s0 = script?.scenes?.[0];
+                  const fp = s0?.focalPoint || s0?.focal_point;
+                  return fp && Number.isFinite(fp.x) && Number.isFinite(fp.y)
+                    ? `${Math.min(95, Math.max(5, fp.x))}% ${Math.min(95, Math.max(5, fp.y))}%`
+                    : "50% 18%";
+                })(),
                 filter: "contrast(1.22) saturate(0.32) brightness(0.92)",
               }}
             />
@@ -371,7 +377,7 @@ export const CoverPoster: React.FC<CoverPosterProps> = ({
     return (
       <SafeImg
         src={resolvedHeroSrc}
-        fallback={<FallbackMotifSvg motif="bust" />}
+        fallback={<CleanTypographyFallback label={cleanHeadline} />}
         style={{
           maxWidth: targetW,
           maxHeight: targetH,

@@ -390,10 +390,7 @@ jobs:
           with open("handoff_ws/visual_ir.json", "r", encoding="utf-8") as fh:
               visual_ir = json.load(fh)
 
-          blueprints = pkg.get("thumbnail_blueprints") or []
-          if not blueprints:
-              raise RuntimeError("packaging_kit.json missing thumbnail_blueprints")
-
+          blueprints = pkg.get("thumbnail_concepts") or pkg.get("thumbnail_blueprints") or []
           titles = pkg.get("titles") or []
           topic = (visual_ir.get("config") or {}).get("topic") or ""
           ep_slug = visual_ir.get("episode_slug") or ""
@@ -409,7 +406,7 @@ jobs:
                   return f"http://127.0.0.1:8766/{rel}"
               return ""
 
-          media_urls = []
+          hero_candidates = []
           scenes = visual_ir.get("scenes") or []
           prioritized = sorted(
               scenes,
@@ -417,43 +414,49 @@ jobs:
           )
           for sc in prioritized:
               vp = sc.get("visual_payload") if isinstance(sc.get("visual_payload"), dict) else {}
+              dp = sc.get("data_payload") if isinstance(sc.get("data_payload"), dict) else {}
               cand = to_media_url(vp.get("mediaUrl") or sc.get("asset_ref"))
-              if cand and cand not in media_urls:
-                  media_urls.append(cand)
-              if len(media_urls) >= 2:
+              if cand and all(c["mediaUrl"] != cand for c in hero_candidates):
+                  fp = vp.get("focalPoint") or dp.get("focalPoint")
+                  hero_candidates.append({"mediaUrl": cand, "focalPoint": fp if isinstance(fp, dict) else None})
+              if len(hero_candidates) >= 2:
                   break
 
-          bp_a = blueprints[0]
-          bp_b = blueprints[1] if len(blueprints) > 1 else {
-              "concept_name": "CONCEPT B",
-              "focal_subject": topic[:90] or "Hidden Mechanism",
-              "contrast_scheme": "Gold & Slate Documentary Split",
-              "overlay_text": " ".join(str((titles[1] if len(titles) > 1 else None) or topic or "THE HIDDEN RULE").split()[:3]),
-          }
+          def hook_words(bp, title_idx):
+              raw = (
+                  (bp.get("overlay_text") if isinstance(bp, dict) else None)
+                  or (bp.get("hook_text") if isinstance(bp, dict) else None)
+                  or (titles[title_idx] if len(titles) > title_idx else None)
+                  or topic
+                  or "THE HIDDEN RULE"
+              )
+              return " ".join(str(raw).split()[:4])
 
-          palette = ((visual_ir.get("config") or {}).get("channel_profile") or {}).get("color_palette") or {}
+          bp_a = blueprints[0] if blueprints else {"overlay_text": hook_words({}, 0)}
+          bp_b = blueprints[1] if len(blueprints) > 1 else {"overlay_text": hook_words({}, 1)}
+
           accent_a = "#C83228"
-          accent_b = str(palette.get("accent") or "#D4A44C")
+          accent_b = "#D4A44C"
+          hero_a = hero_candidates[0] if hero_candidates else None
+          hero_b = hero_candidates[1] if len(hero_candidates) > 1 else hero_a
 
           props_a = {
               "blueprint": bp_a,
               "topic": topic,
               "episodeSlug": ep_slug,
-              "title": bp_a.get("overlay_text") or "",
-              "hookBadge": bp_a.get("concept_name") or "OPTION A",
-              "kicker": bp_a.get("focal_subject") or topic,
+              "title": hook_words(bp_a, 0),
               "accentColor": accent_a,
-              **({"mediaUrl": media_urls[0]} if media_urls else {}),
+              **({"mediaUrl": hero_a["mediaUrl"]} if hero_a else {}),
+              **({"focalPoint": hero_a["focalPoint"]} if hero_a and hero_a.get("focalPoint") else {}),
           }
           props_b = {
               "blueprint": bp_b,
               "topic": topic,
               "episodeSlug": ep_slug,
-              "title": bp_b.get("overlay_text") or "",
-              "hookBadge": bp_b.get("concept_name") or "OPTION B",
-              "kicker": bp_b.get("focal_subject") or topic,
+              "title": hook_words(bp_b, 1),
               "accentColor": accent_b,
-              **({"mediaUrl": media_urls[1] if len(media_urls) > 1 else media_urls[0]} if media_urls else {}),
+              **({"mediaUrl": hero_b["mediaUrl"]} if hero_b else {}),
+              **({"focalPoint": hero_b["focalPoint"]} if hero_b and hero_b.get("focalPoint") else {}),
           }
           with open("/tmp/track-b-thumb-a-props.json", "w", encoding="utf-8") as fh:
               json.dump(props_a, fh)

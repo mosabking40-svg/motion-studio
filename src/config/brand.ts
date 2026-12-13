@@ -1,3 +1,6 @@
+import { TRACK_A_SAFE_ZONE } from "../types/studio";
+import { ATHAR_PALETTE } from "../visual_engine/theme";
+
 export interface BrandPalette {
   obsidian: string;
   parchment: string;
@@ -48,12 +51,12 @@ export const BRAND_CONFIG: BrandConfig = {
   logoPath: "",
   showWatermark: true,
   palette: {
-    obsidian: "#0A0A0A",
-    parchment: "#F3EFE6",
-    gold: "#C99A2E",
-    crimson: "#B91C1C",
-    ink: "#141414",
-    muted: "#A3A3A3",
+    obsidian: ATHAR_PALETTE.charcoal,
+    parchment: ATHAR_PALETTE.editorialInk,
+    gold: ATHAR_PALETTE.gold,
+    crimson: ATHAR_PALETTE.redInk,
+    ink: ATHAR_PALETTE.archivalInk,
+    muted: ATHAR_PALETTE.mutedInk,
   },
   fonts: {
     display: "Amiri",
@@ -68,11 +71,11 @@ export const BRAND_CONFIG: BrandConfig = {
     stopMotionStep: 2,
   },
   tiktokSafeZone: {
-    top: 150,
-    bottom: 300,
-    right: 140,
-    left: 60,
-    protectedCaptionBottom: 540,
+    top: TRACK_A_SAFE_ZONE.top,
+    bottom: TRACK_A_SAFE_ZONE.bottom,
+    right: TRACK_A_SAFE_ZONE.right,
+    left: TRACK_A_SAFE_ZONE.left,
+    protectedCaptionBottom: Math.max(TRACK_A_SAFE_ZONE.bottom + 150, 490),
   },
 };
 

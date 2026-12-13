@@ -10,11 +10,13 @@ import { useTheme } from "./ThemeContext";
  */
 export const EditorialBackdrop: React.FC<{
   src?: string;
+  focalPoint?: { x: number; y: number } | null;
   spotlightColor?: string;
   spotlightY?: string;
   gridOpacity?: number;
 }> = ({
   src,
+  focalPoint,
   spotlightColor,
   spotlightY = "36%",
   gridOpacity = 0.048,
@@ -64,7 +66,10 @@ export const EditorialBackdrop: React.FC<{
               width: "100%",
               height: "100%",
               objectFit: "cover",
-              objectPosition: "50% 24%",
+              objectPosition:
+                focalPoint && Number.isFinite(focalPoint.x) && Number.isFinite(focalPoint.y)
+                  ? `${Math.min(95, Math.max(5, focalPoint.x))}% ${Math.min(95, Math.max(5, focalPoint.y))}%`
+                  : "50% 24%",
               opacity: 0.42,
               transform: `scale(${photoScale.toFixed(4)})`,
               filter: "contrast(1.08) saturate(0.68) brightness(0.76)",

@@ -19,6 +19,35 @@ import {
 } from "./tokens";
 import type { SpringMood, TextDirection } from "./types";
 
+export const BidiText: React.FC<{
+  text: string;
+  direction?: TextDirection;
+}> = ({ text, direction = "rtl" }) => {
+  const clean = String(text || "");
+  if (!clean) return null;
+  if (direction !== "rtl" || !/\d/.test(clean)) {
+    return <>{clean}</>;
+  }
+  const segs = tokenizeBidiStatSegments(clean);
+  return (
+    <>
+      {segs.map((seg, i) =>
+        seg.isNumericLtr ? (
+          <span
+            key={`bn-${i}`}
+            dir="ltr"
+            style={{ unicodeBidi: "isolate", display: "inline-block" }}
+          >
+            {seg.text}
+          </span>
+        ) : (
+          <React.Fragment key={`bt-${i}`}>{seg.text}</React.Fragment>
+        ),
+      )}
+    </>
+  );
+};
+
 /* ============================================================================
  * 1. StaggeredChunkList (#24)
  * ============================================================================ */
@@ -37,16 +66,26 @@ export const StaggeredChunkList: React.FC<StaggeredChunkListProps> = ({
   accentColor = DOSSIER_PALETTE.editorialGold,
   staggerFrames = 10,
   mood = "editorial",
-  fontSize = 23,
+  fontSize,
 }) => {
   const frame = useCurrentFrame();
-  const { fps } = useVideoConfig();
+  const { fps, width, height } = useVideoConfig();
+  const isVertical = height > width;
   const fonts = getTypographicHierarchy(direction);
   const isRtl = direction === "rtl";
+  const resolvedItems = items
+    .map((x) => String(x || "").replace(/^\s*(?:\d+[.)]\s+|[-•*–—]\s+)/, "").trim())
+    .filter(Boolean)
+    .slice(0, 3);
+  const showNumberedBadges =
+    resolvedItems.length >= 2 && resolvedItems.length <= 3;
+  const resolvedFontSize = isVertical
+    ? Math.max(46, fontSize ?? 46)
+    : (fontSize ?? 23);
 
   return (
     <div dir={direction} style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-      {items.slice(0, 4).map((item, idx) => {
+      {resolvedItems.map((item, idx) => {
         const p = spring({
           frame: Math.max(0, frame - (4 + idx * staggerFrames)),
           fps,
@@ -64,28 +103,31 @@ export const StaggeredChunkList: React.FC<StaggeredChunkListProps> = ({
               transform: `translate3d(${dx.toFixed(2)}px, 0px, 0px)`,
             }}
           >
-            <span
-              dir="ltr"
-              style={{
-                fontFamily: fonts.dataMono,
-                fontSize: 15,
-                fontWeight: 700,
-                color: accentColor,
-                paddingTop: 5,
-                flexShrink: 0,
-              }}
-            >
-              0{idx + 1}
-            </span>
+            {showNumberedBadges ? (
+              <span
+                dir="ltr"
+                style={{
+                  unicodeBidi: "isolate",
+                  fontFamily: fonts.dataMono,
+                  fontSize: isVertical ? 22 : 15,
+                  fontWeight: 700,
+                  color: accentColor,
+                  paddingTop: isVertical ? 10 : 5,
+                  flexShrink: 0,
+                }}
+              >
+                0{idx + 1}
+              </span>
+            ) : null}
             <span
               style={{
                 fontFamily: fonts.bodySans,
-                fontSize,
-                lineHeight: isRtl ? 1.54 : 1.4,
+                fontSize: resolvedFontSize,
+                lineHeight: isRtl ? 1.42 : 1.4,
                 color: DOSSIER_PALETTE.warmIvory,
               }}
             >
-              {item}
+              <BidiText text={item} direction={direction} />
             </span>
           </div>
         );
@@ -183,7 +225,6 @@ export const SelectiveDesaturationMedia: React.FC<
   const [failed, setFailed] = useState(false);
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
-  const fonts = getTypographicHierarchy(direction);
 
   const colorRadius = spring({
     frame: Math.max(0, frame - 8),
@@ -198,19 +239,39 @@ export const SelectiveDesaturationMedia: React.FC<
   );
   const lutFilter = "contrast(1.06) saturate(0.86) sepia(0.08)";
 
-  if (mediaUrl && !failed) {
-    return (
-      <div
+  if (!mediaUrl || failed) {
+    return null;
+  }
+
+  return (
+    <div
+      style={{
+        position: "relative",
+        width: "100%",
+        height,
+        overflow: "hidden",
+        backgroundColor: "#14100C",
+        border: `1px solid ${DOSSIER_PALETTE.editorialGoldHairline}`,
+      }}
+    >
+      {/* Desaturated base layer */}
+      <Img
+        src={mediaUrl}
+        alt={alt}
+        maxRetries={0}
+        onError={() => setFailed(true)}
         style={{
-          position: "relative",
+          position: "absolute",
+          inset: 0,
           width: "100%",
-          height,
-          overflow: "hidden",
-          backgroundColor: "#14100C",
-          border: `1px solid ${DOSSIER_PALETTE.editorialGoldHairline}`,
+          height: "100%",
+          objectFit: "cover",
+          objectPosition: objectPos,
+          filter: "grayscale(100%) contrast(1.08)",
         }}
-      >
-        {/* Desaturated base layer */}
+      />
+      {/* Focused selective color reveal window */}
+      {revealColorWindow ? (
         <Img
           src={mediaUrl}
           alt={alt}
@@ -223,89 +284,11 @@ export const SelectiveDesaturationMedia: React.FC<
             height: "100%",
             objectFit: "cover",
             objectPosition: objectPos,
-            filter: "grayscale(100%) contrast(1.08)",
+            filter: lutFilter,
+            clipPath: `circle(${(colorRadius * 48).toFixed(1)}% at 50% 34%)`,
           }}
         />
-        {/* Focused selective color reveal window */}
-        {revealColorWindow ? (
-          <Img
-            src={mediaUrl}
-            alt={alt}
-            maxRetries={0}
-            onError={() => setFailed(true)}
-            style={{
-              position: "absolute",
-              inset: 0,
-              width: "100%",
-              height: "100%",
-              objectFit: "cover",
-              objectPosition: objectPos,
-              filter: lutFilter,
-              clipPath: `circle(${(colorRadius * 48).toFixed(1)}% at 50% 34%)`,
-            }}
-          />
-        ) : null}
-      </div>
-    );
-  }
-
-  return (
-    <div
-      style={{
-        position: "relative",
-        width: "100%",
-        height,
-        overflow: "hidden",
-        backgroundColor: "#15110E",
-        border: `1px solid ${DOSSIER_PALETTE.editorialGoldHairline}`,
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-      }}
-    >
-      <svg width="100%" height="100%" viewBox="0 0 360 260" preserveAspectRatio="xMidYMid slice">
-        <rect width={360} height={260} fill="#14100D" />
-        <circle
-          cx={180}
-          cy={94}
-          r={40}
-          fill="#261F1A"
-          stroke={accentColor}
-          strokeWidth={1.6}
-        />
-        <path
-          d="M 106 238 C 114 170 144 148 180 148 C 216 148 246 170 254 238 Z"
-          fill="#211A15"
-          stroke={accentColor}
-          strokeWidth={1.6}
-        />
-        {revealColorWindow ? (
-          <circle
-            cx={180}
-            cy={102}
-            r={Math.max(4, colorRadius * 86)}
-            fill="rgba(212, 164, 76, 0.1)"
-            stroke={accentColor}
-            strokeWidth={1.5}
-            strokeDasharray="6 4"
-          />
-        ) : null}
-      </svg>
-      <div
-        dir="ltr"
-        style={{
-          position: "absolute",
-          bottom: 10,
-          right: 12,
-          fontFamily: fonts.dataMono,
-          fontSize: 11,
-          color: DOSSIER_PALETTE.mutedInk,
-          backgroundColor: "rgba(11, 9, 7, 0.85)",
-          padding: "3px 8px",
-        }}
-      >
-        FUSIFORM SAFE FRAME
-      </div>
+      ) : null}
     </div>
   );
 };
@@ -776,34 +759,49 @@ export const SubjectProfileCard: React.FC<{
   accentColor = DOSSIER_PALETTE.editorialGold,
 }) => {
   const fonts = getTypographicHierarchy(direction);
+  const cleanCase =
+    caseNumber && !/^ch\d+[_-]?sc\d+/i.test(caseNumber.trim())
+      ? caseNumber.trim()
+      : "";
+  const cleanRole = role?.trim() || "";
 
   return (
     <DossierSurface
       direction={direction}
       accentColor={accentColor}
       attachment="paperclip"
-      padding={18}
+      padding={22}
     >
-      <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-        <SelectiveDesaturationMedia
-          mediaUrl={mediaUrl}
-          focalPoint={focalPoint}
-          alt={name}
-          direction={direction}
-          accentColor={accentColor}
-          height={210}
-        />
-        <div style={{ fontFamily: fonts.displaySerif, fontSize: 26, fontWeight: 700, color: DOSSIER_PALETTE.warmIvory }}>
-          {name}
-        </div>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-          <span style={{ fontFamily: fonts.bodySans, fontSize: 16, color: DOSSIER_PALETTE.mutedInk }}>
-            {role}
-          </span>
-          <span dir="ltr" style={{ fontFamily: fonts.dataMono, fontSize: 12, color: accentColor }}>
-            {caseNumber}
-          </span>
-        </div>
+      <div style={{ display: "flex", flexDirection: "column", gap: 12, paddingTop: 14 }}>
+        {mediaUrl ? (
+          <SelectiveDesaturationMedia
+            mediaUrl={mediaUrl}
+            focalPoint={focalPoint}
+            alt={name}
+            direction={direction}
+            accentColor={accentColor}
+            height={210}
+          />
+        ) : null}
+        {name.trim() ? (
+          <div style={{ fontFamily: fonts.displaySerif, fontSize: 26, fontWeight: 700, color: DOSSIER_PALETTE.warmIvory }}>
+            {name}
+          </div>
+        ) : null}
+        {cleanRole || cleanCase ? (
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
+            {cleanRole ? (
+              <span style={{ fontFamily: fonts.bodySans, fontSize: 16, color: DOSSIER_PALETTE.mutedInk }}>
+                {cleanRole}
+              </span>
+            ) : <span />}
+            {cleanCase ? (
+              <span dir="ltr" style={{ fontFamily: fonts.dataMono, fontSize: 12, color: accentColor }}>
+                {cleanCase}
+              </span>
+            ) : null}
+          </div>
+        ) : null}
       </div>
     </DossierSurface>
   );
@@ -817,31 +815,37 @@ export const AcademicPaperCard: React.FC<{
   direction: TextDirection;
 }> = ({ title, abstractText, institution, year, direction }) => {
   const fonts = getTypographicHierarchy(direction);
+  const cleanInst = institution?.trim() || "";
+  const cleanYear = year?.trim() || "";
 
   return (
     <DossierSurface variant="paper" direction={direction} tornEdge="deckle" padding={28}>
       <div style={{ display: "flex", flexDirection: "column", gap: 12, color: DOSSIER_PALETTE.archivalInk }}>
-        <div
-          style={{
-            display: "flex",
-            justifyContent: "space-between",
-            borderBottom: "2px solid #191511",
-            paddingBottom: 8,
-          }}
-        >
-          <span style={{ fontFamily: fonts.dataMono, fontSize: 12, fontWeight: 700 }}>
-            {institution}
-          </span>
-          <span dir="ltr" style={{ fontFamily: fonts.dataMono, fontSize: 12, fontWeight: 700 }}>
-            {year}
-          </span>
-        </div>
+        {cleanInst || cleanYear ? (
+          <div
+            style={{
+              display: "flex",
+              justifyContent: "space-between",
+              borderBottom: "2px solid #191511",
+              paddingBottom: 8,
+            }}
+          >
+            <span style={{ fontFamily: fonts.dataMono, fontSize: 12, fontWeight: 700 }}>
+              {cleanInst}
+            </span>
+            <span dir="ltr" style={{ fontFamily: fonts.dataMono, fontSize: 12, fontWeight: 700 }}>
+              {cleanYear}
+            </span>
+          </div>
+        ) : null}
         <div style={{ fontFamily: fonts.displaySerif, fontSize: 28, fontWeight: 700 }}>
           {title}
         </div>
-        <div style={{ fontFamily: fonts.bodySans, fontSize: 19, lineHeight: 1.5, color: "#2C261F" }}>
-          {abstractText}
-        </div>
+        {abstractText?.trim() ? (
+          <div style={{ fontFamily: fonts.bodySans, fontSize: 19, lineHeight: 1.5, color: "#2C261F" }}>
+            {abstractText}
+          </div>
+        ) : null}
       </div>
     </DossierSurface>
   );
@@ -856,6 +860,11 @@ export const CredibilitySourceStamp: React.FC<{
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const fonts = getTypographicHierarchy(direction);
+  const cleanInst = institution?.trim() || "";
+  const cleanYear = year?.trim() || "";
+  if (!cleanInst && !cleanYear) {
+    return null;
+  }
   const visibilityFrames = Math.round(fps * 3.5);
   const enter = spring({ frame, fps, config: SPRING_MOOD_CONFIGS.editorial });
   const fade = interpolate(frame, [visibilityFrames, visibilityFrames + 12], [1, 0.72], {
@@ -876,19 +885,25 @@ export const CredibilitySourceStamp: React.FC<{
         opacity: enter * fade,
       }}
     >
-      <span style={{ fontFamily: fonts.dataMono, fontSize: 12, fontWeight: 700, color: accentColor }}>
-        {year}
-      </span>
-      <span style={{ width: 1, height: 12, backgroundColor: DOSSIER_PALETTE.subtleBorder }} />
-      <span
-        style={{
-          fontFamily: containsArabicScript(institution) ? fonts.bodySans : fonts.dataMono,
-          fontSize: 12,
-          color: DOSSIER_PALETTE.warmIvory,
-        }}
-      >
-        {institution}
-      </span>
+      {cleanYear ? (
+        <span style={{ fontFamily: fonts.dataMono, fontSize: 12, fontWeight: 700, color: accentColor }}>
+          {cleanYear}
+        </span>
+      ) : null}
+      {cleanYear && cleanInst ? (
+        <span style={{ width: 1, height: 12, backgroundColor: DOSSIER_PALETTE.subtleBorder }} />
+      ) : null}
+      {cleanInst ? (
+        <span
+          style={{
+            fontFamily: containsArabicScript(cleanInst) ? fonts.bodySans : fonts.dataMono,
+            fontSize: 12,
+            color: DOSSIER_PALETTE.warmIvory,
+          }}
+        >
+          {cleanInst}
+        </span>
+      ) : null}
     </div>
   );
 };
@@ -901,6 +916,7 @@ export const PullQuoteAuthorityFrame: React.FC<{
 }> = ({ quote, author, direction, accentColor = DOSSIER_PALETTE.editorialGold }) => {
   const fonts = getTypographicHierarchy(direction);
   const isArabic = direction === "rtl" || containsArabicScript(quote);
+  const cleanAuthor = author?.trim() || "";
 
   return (
     <div
@@ -924,16 +940,18 @@ export const PullQuoteAuthorityFrame: React.FC<{
       >
         “{quote}”
       </div>
-      <div
-        style={{
-          fontFamily: fonts.bodySans,
-          fontSize: 18,
-          fontWeight: 600,
-          color: accentColor,
-        }}
-      >
-        — {author}
-      </div>
+      {cleanAuthor ? (
+        <div
+          style={{
+            fontFamily: fonts.bodySans,
+            fontSize: 18,
+            fontWeight: 600,
+            color: accentColor,
+          }}
+        >
+          — {cleanAuthor}
+        </div>
+      ) : null}
     </div>
   );
 };

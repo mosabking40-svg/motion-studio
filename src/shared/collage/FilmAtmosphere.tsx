@@ -1,6 +1,7 @@
 import React from "react";
 import { AbsoluteFill, useCurrentFrame, useVideoConfig } from "remotion";
 import { BRAND_CONFIG, getStopMotionStep } from "../../config/brand";
+import { ATHAR_Z_INDEX } from "../../visual_engine/theme";
 import { ARABIC_FONT_FAMILIES } from "./ArabicKineticText";
 import { PAPER_GRAIN_PNG_DATA_URI } from "./paperGrain";
 import { SafeImg } from "./SafeImg";
@@ -56,8 +57,9 @@ export const FilmAtmosphere: React.FC<FilmAtmosphereProps> = ({
       logoPath.trim().length > 0);
 
   return (
-    <AbsoluteFill style={{ pointerEvents: "none", zIndex: 500 }}>
-      {/* Combined warm desk lamp halation + subtle editorial vignette in one compositing layer */}
+    <>
+      <AbsoluteFill style={{ pointerEvents: "none", zIndex: ATHAR_Z_INDEX.scrim }}>
+        {/* Combined warm desk lamp halation + subtle editorial vignette at Scrim layer (zIndex: 20) */}
       <AbsoluteFill
         style={{
           backgroundImage: [
@@ -107,15 +109,16 @@ export const FilmAtmosphere: React.FC<FilmAtmosphereProps> = ({
           opacity: grainOpacity,
         }}
       />
+      </AbsoluteFill>
 
-      {/* Optional corner archival watermark slot seated safely below ProgressWhisperBar */}
+      {/* Optional corner archival watermark slot rendered at brand badge layer (zIndex: 50) */}
       {shouldRenderWatermark ? (
         <div
           dir="rtl"
           lang="ar"
           style={{
             position: "absolute",
-            top: isLandscape ? YOUTUBE_SAFE_ZONE.top : 114,
+            top: isLandscape ? YOUTUBE_SAFE_ZONE.top : 140,
             left: isLandscape ? YOUTUBE_SAFE_ZONE.left : tiktokSafeZone.left,
             display: "inline-flex",
             alignItems: "center",
@@ -127,6 +130,8 @@ export const FilmAtmosphere: React.FC<FilmAtmosphereProps> = ({
             color: palette.parchment,
             opacity: 0.35,
             boxShadow: "0 2px 10px rgba(0,0,0,0.35)",
+            pointerEvents: "none",
+            zIndex: ATHAR_Z_INDEX.brandBadge,
           }}
         >
           {logoPath.trim() ? (
@@ -163,6 +168,6 @@ export const FilmAtmosphere: React.FC<FilmAtmosphereProps> = ({
           ) : null}
         </div>
       ) : null}
-    </AbsoluteFill>
+    </>
   );
 };

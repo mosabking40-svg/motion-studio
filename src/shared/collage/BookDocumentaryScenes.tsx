@@ -733,6 +733,7 @@ export const BookCardScene: React.FC<SceneTemplateProps> = ({
       background={
         <EditorialBackdrop
           src={resolvedAssets.backdrop}
+          focalPoint={scene.focalPoint ?? scene.focal_point}
           spotlightColor="rgba(201, 154, 46, 0.22)"
           spotlightY="42%"
         />
@@ -1080,6 +1081,7 @@ export const AuthorQuoteScene: React.FC<SceneTemplateProps> = ({
       background={
         <EditorialBackdrop
           src={resolvedAssets.backdrop}
+          focalPoint={scene.focalPoint ?? scene.focal_point}
           spotlightColor="rgba(185, 28, 28, 0.18)"
           spotlightY="42%"
         />
@@ -1171,6 +1173,7 @@ export const AuthorQuoteScene: React.FC<SceneTemplateProps> = ({
                     <PaperCutout
                       src={resolvedAssets.heroCutout}
                       motif="bust"
+                      focalPoint={scene.focalPoint ?? scene.focal_point}
                       sceneDurationFrames={sceneDurationFrames}
                       delayFrames={0}
                       maxWidth={272}
@@ -1476,6 +1479,7 @@ export const RealWorldCardScene: React.FC<SceneTemplateProps> = ({
       background={
         <EditorialBackdrop
           src={resolvedAssets.backdrop}
+          focalPoint={scene.focalPoint ?? scene.focal_point}
           spotlightColor="rgba(201, 154, 46, 0.21)"
           spotlightY="42%"
         />
@@ -1585,6 +1589,7 @@ export const RealWorldCardScene: React.FC<SceneTemplateProps> = ({
                 <PaperCutout
                   src={resolvedAssets.heroCutout}
                   motif={resolvedAssets.heroMotif || "book"}
+                  focalPoint={scene.focalPoint ?? scene.focal_point}
                   sceneDurationFrames={sceneDurationFrames}
                   delayFrames={Math.round(0.13 * fps)}
                   rotation={-1.5}
@@ -1674,13 +1679,17 @@ export const HookCardScene: React.FC<SceneTemplateProps> = ({
   const palette = useTheme();
   const microPulse = useMicroPulse(sceneDurationFrames, 4);
 
-  // Scroll-Stopper 0.0s-0.5s punchy spring impact zoom (1.18 -> 1.0) paired with gentle camera push
+  // Scroll-Stopper 0.0s-0.5s punchy spring impact zoom (stiffness: 190, scale 1.45 -> 1.0) paired with gentle camera push
   const impactSpring = spring({
     frame,
     fps,
-    config: { damping: 14, stiffness: 280, mass: 0.55 },
+    config: { damping: 14, stiffness: 190, mass: 0.6 },
   });
   const zoomPunch = 1.18 - impactSpring * 0.18;
+  const stampRingScale = interpolate(impactSpring, [0, 1], [1.45, 1.0], {
+    extrapolateLeft: "clamp",
+    extrapolateRight: "clamp",
+  });
   const cardEnter = spring({
     frame,
     fps,
@@ -1731,7 +1740,7 @@ export const HookCardScene: React.FC<SceneTemplateProps> = ({
     ? toConciseCardHeadline(
         rawHeroHeadline || scene.displayText,
         scene.displayText,
-        5,
+        4,
       ) || rawHeroHeadline
     : rawHeroHeadline;
   const { headlineLead, headlinePunch } = useMemo(() => {
@@ -1775,6 +1784,7 @@ export const HookCardScene: React.FC<SceneTemplateProps> = ({
       background={
         <EditorialBackdrop
           src={resolvedAssets.backdrop}
+          focalPoint={scene.focalPoint ?? scene.focal_point}
           spotlightColor="rgba(185, 28, 28, 0.22)"
           spotlightY="40%"
         />
@@ -1865,8 +1875,9 @@ export const HookCardScene: React.FC<SceneTemplateProps> = ({
                   <div
                     style={{
                       fontFamily: ARABIC_FONT_FAMILIES.display,
-                      fontSize:
-                        heroHeadline.length > 26
+                      fontSize: suppressInSceneCaptions
+                        ? 78
+                        : heroHeadline.length > 26
                           ? 62
                           : heroHeadline.length > 15
                             ? 72
@@ -1949,6 +1960,7 @@ export const HookCardScene: React.FC<SceneTemplateProps> = ({
                     <PaperCutout
                       src={resolvedAssets.secondaryCutout}
                       motif="book"
+                      focalPoint={scene.focalPoint ?? scene.focal_point}
                       sceneDurationFrames={sceneDurationFrames}
                       delayFrames={Math.round(0.066 * fps)}
                       rotation={-4.5}
@@ -1965,9 +1977,22 @@ export const HookCardScene: React.FC<SceneTemplateProps> = ({
                     transform: `translate3d(0px, ${heroFloatY.toFixed(1)}px, 0px) rotate(${heroTilt.toFixed(2)}deg) scale(${heroBreath.toFixed(4)})`,
                   }}
                 >
+                  <div
+                    aria-hidden
+                    style={{
+                      position: "absolute",
+                      inset: -16,
+                      borderRadius: "50%",
+                      border: `3.5px solid ${palette.crimson}`,
+                      transform: `scale(${stampRingScale.toFixed(4)})`,
+                      opacity: Math.min(0.85, 0.4 + impactSpring * 0.45),
+                      pointerEvents: "none",
+                    }}
+                  />
                   <PaperCutout
                     src={resolvedAssets.heroCutout}
                     motif={resolvedAssets.heroMotif || "watch"}
+                    focalPoint={scene.focalPoint ?? scene.focal_point}
                     sceneDurationFrames={sceneDurationFrames}
                     delayFrames={0}
                     rotation={2.8}
@@ -2218,6 +2243,7 @@ export const TwistCardScene: React.FC<SceneTemplateProps> = ({
       background={
         <EditorialBackdrop
           src={resolvedAssets.backdrop}
+          focalPoint={scene.focalPoint ?? scene.focal_point}
           spotlightColor="rgba(185, 28, 28, 0.19)"
           spotlightY="42%"
         />
@@ -2330,6 +2356,7 @@ export const TwistCardScene: React.FC<SceneTemplateProps> = ({
                 <PaperCutout
                   src={resolvedAssets.heroCutout}
                   motif={resolvedAssets.heroMotif || "scale"}
+                  focalPoint={scene.focalPoint ?? scene.focal_point}
                   sceneDurationFrames={sceneDurationFrames}
                   delayFrames={Math.round(0.066 * fps)}
                   maxWidth={435}
@@ -2560,6 +2587,7 @@ export const SignatureOutroScene: React.FC<SceneTemplateProps> = ({
       background={
         <EditorialBackdrop
           src={resolvedAssets.backdrop}
+          focalPoint={scene.focalPoint ?? scene.focal_point}
           spotlightColor="rgba(201, 154, 46, 0.16)"
           spotlightY="36%"
           gridOpacity={0.045}

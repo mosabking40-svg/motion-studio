@@ -91,6 +91,8 @@ from track_b.template_catalog import (
 )
 from track_b.vault_reader import load_failover_credentials, scrub_text
 from track_b.visual_media_matcher import sanitize_concrete_image_query
+from engine.core.technique_router import route_scene_technique
+from engine.guards.asset_guard import contains_banned_placeholder, inspect_image_asset
 
 VISUAL_DIRECTOR_PROMPT_VERSION = "track-b-visual-director-v1.1"
 _BANNED_CLICHES_TEXT = ", ".join(f'"{phrase}"' for phrase in BANNED_AI_CLICHES)
@@ -148,6 +150,9 @@ class SceneVisualPlanItem(TrackBBaseModel):
     pattern_interrupt: bool = False
     max_headline_chars: int = Field(default=68, ge=1, le=120)
     max_subtext_chars: int = Field(default=140, ge=0, le=200)
+    technique_id: str | None = None
+    confidence_score: float | None = Field(default=None, ge=0.0, le=1.0)
+    selection_reason: str | None = None
 
     @model_validator(mode="before")
     @classmethod
@@ -533,19 +538,21 @@ def compile_chapter_visuals(
         )
 
     nodes: list[VisualSceneNode] = []
-    for beat in chapter.beats:
+    is_first_chapter = chapter.chapter_index == 1
+    for scene_idx, beat in enumerate(chapter.beats):
         t_scene = timing_by_id[beat.scene_id]
         plan = plan_by_id[beat.scene_id]
+
+        raw_q = plan.image_query or plan.media_query
+        effective_q = (
+            sanitize_concrete_image_query(raw_q, episode_visual_world)
+            if raw_q and plan.visual_mode != "graphic_only"
+            else raw_q
+        )
 
         if batched_assets_by_scene is not None and beat.scene_id in batched_assets_by_scene:
             asset_meta = batched_assets_by_scene[beat.scene_id]
         else:
-            raw_q = plan.image_query or plan.media_query
-            effective_q = (
-                sanitize_concrete_image_query(raw_q, episode_visual_world)
-                if raw_q and plan.visual_mode != "graphic_only"
-                else raw_q
-            )
             asset_meta = media_resolver.resolve_scene_asset(
                 scene_id=beat.scene_id,
                 query=effective_q,
@@ -555,10 +562,66 @@ def compile_chapter_visuals(
                 book_author=plan.book_author,
             )
         asset_ref = _normalize_asset_ref(asset_meta.get("asset_ref"), _assets_base_dir)
+        is_fallback_asset = bool(asset_meta.get("is_fallback"))
 
         payload = dict(plan.data_payload or {})
         if isinstance(asset_meta.get("focal_point"), dict) and "focalPoint" not in payload:
             payload["focalPoint"] = asset_meta["focal_point"]
+
+        # Deterministic AssetGuard check on local raster assets + smart OpenCV face focalPoint
+        asset_guard_passed: bool | None = None
+        has_real_image = bool(asset_ref and not is_fallback_asset and not str(asset_ref).lower().endswith(".svg"))
+        banned_hit = contains_banned_placeholder(asset_ref, plan.fallback_motif)
+        if banned_hit is not None:
+            asset_ref = None
+            has_real_image = False
+            asset_guard_passed = False
+        elif has_real_image and asset_meta.get("asset_ref"):
+            raw_disk_path = Path(str(asset_meta["asset_ref"]))
+            if raw_disk_path.is_file():
+                try:
+                    guard_res = inspect_image_asset(
+                        raw_disk_path,
+                        is_frame_zero=(scene_idx == 0 and is_first_chapter),
+                        alt_or_metadata_text=f"{plan.headline} {plan.subtext}",
+                    )
+                    asset_guard_passed = guard_res.passed
+                    if not guard_res.passed:
+                        asset_ref = None
+                        has_real_image = False
+                        payload.pop("focalPoint", None)
+                    elif guard_res.focal_point is not None:
+                        payload["focalPoint"] = guard_res.focal_point
+                except Exception:
+                    asset_guard_passed = True
+
+        lang_val = (
+            str(getattr(config.channel_profile, "language", "") or "en").strip().lower()
+            if config.channel_profile is not None
+            else "en"
+        )
+        blueprint_id = "athar_youtube_ar" if lang_val == "ar" else "documentary_longform_en"
+        has_face = isinstance(payload.get("focalPoint"), dict) or (plan.visual_mode == "archival_person")
+        route_res = route_scene_technique(
+            scene_text=f"{beat.narration_text} {plan.subtext}",
+            headline=plan.headline,
+            visual_prompt=str(effective_q or ""),
+            component=plan.component,
+            blueprint_id=blueprint_id,
+            scene_index=scene_idx,
+            is_frame_zero=(scene_idx == 0 and is_first_chapter),
+            has_image_candidate=has_real_image,
+            asset_guard_passed=asset_guard_passed,
+            has_face=has_face,
+            entity_name=str(plan.entity_name or ""),
+            book_title=str(plan.book_title or ""),
+            preferred_technique_id=plan.technique_id,
+            explicit_confidence=plan.confidence_score,
+        )
+        if route_res.cleared_image_ref and has_real_image:
+            asset_ref = None
+            payload.pop("focalPoint", None)
+
         if (
             plan.component in ("QuoteSpotlight", "KineticTitleCard")
             and t_scene.word_timings
@@ -582,6 +645,9 @@ def compile_chapter_visuals(
             pattern_interrupt=plan.pattern_interrupt,
             max_headline_chars=plan.max_headline_chars,
             max_subtext_chars=plan.max_subtext_chars,
+            technique_id=route_res.technique_id,
+            confidence_score=route_res.confidence_score,
+            selection_reason=route_res.selection_reason,
         )
         nodes.append(node)
 
@@ -803,15 +869,76 @@ _EMPHASIS_STOPWORDS = frozenset(
 )
 
 
+_LEADING_LIST_PREFIX_RE = re.compile(r"^\s*(?:\d+[.)]\s+|[-•*–—]\s+)")
+_DANGLING_TRAILING_WORDS = frozenset(
+    {
+        "a", "an", "the", "of", "in", "on", "at", "to", "for", "by", "with",
+        "from", "into", "onto", "upon", "and", "or", "but", "nor", "so", "yet",
+        "as", "is", "are", "was", "were", "be", "that", "this", "these", "those",
+        "their", "your", "our", "its", "his", "her",
+    }
+)
+_DOWNWARD_POLARITY_RE = re.compile(
+    r"\b(?:drop|drops|dropped|collapse|collapses|collapsed|crash|crashes|crashed|"
+    r"decline|declines|declined|fall|falls|fell|falling|plummet|plummets|plummeted|"
+    r"loss|losses|lose|shrink|shrinks|shrank|decay|decays|decayed|sink|sinks|sank|"
+    r"erosion|erode|erodes)\b",
+    re.IGNORECASE,
+)
+_UPWARD_POLARITY_RE = re.compile(
+    r"\b(?:rise|rises|rose|rising|growth|grow|grows|grew|surge|surges|surged|"
+    r"climb|climbs|climbed|gain|gains|gained|increase|increases|increased|"
+    r"spike|spikes|spiked|boom|soar|soars)\b",
+    re.IGNORECASE,
+)
+_INTERNAL_SCENE_ID_RE = re.compile(r"^(?:ch|chapter)\d+[_-]?sc\d+(?:[_-]?p\d+)?$", re.IGNORECASE)
+_MYTH_LIMIT_PER_EPISODE = 2
+_MYTH_MIN_SCENE_GAP = 12
+
+
+def _strip_list_prefix(text: Any) -> str:
+    return _LEADING_LIST_PREFIX_RE.sub("", " ".join(str(text or "").split())).strip()
+
+
+def _norm_dedup_text(text: Any) -> str:
+    return re.sub(r"[\s.,;:!?\"'«»—–-]+", " ", str(text or "").lower()).strip()
+
+
+def _is_myth_reality_template(tpl: TemplateSpec | None) -> bool:
+    if tpl is None:
+        return False
+    return ("myth" in tpl.archetype_id.lower()) or ("myth" in tpl.family.lower())
+
+
+def _is_internal_label(text: Any) -> bool:
+    clean = str(text or "").strip()
+    if not clean:
+        return False
+    if _INTERNAL_SCENE_ID_RE.match(clean):
+        return True
+    compact = re.sub(r"[^A-Z0-9]", "", clean.upper())
+    return compact in {
+        "ACADEMICAUTHORITYDOSSIER",
+        "BOOKREFERENCESTAGE",
+        "MYTHREALITYSPLITWIPE",
+        "MYTHVSREALITYSPLITWIPE",
+        "ODOMETERSHOCKSTAT",
+        "HORIZONTALTIMELINESWEEP",
+        "CHECKLISTEVIDENCESHEET",
+    }
+
+
 def _fit_text_lines(text: str, max_cpl: int, max_lines: int, max_chars: int) -> str:
-    clean = " ".join(str(text or "").split()).strip()
+    clean = _strip_list_prefix(text)
     if not clean:
         return ""
     words = clean.split()
     while words:
         candidate = " ".join(words)
         if len(candidate) <= max_chars and estimate_wrapped_lines(candidate, max_cpl) <= max_lines:
-            return candidate
+            while len(words) > 1 and words[-1].lower().rstrip(".,;:!?\"'") in _DANGLING_TRAILING_WORDS:
+                words.pop()
+            return " ".join(words)
         words.pop()
     return clean[: max(1, max_chars)].strip()
 
@@ -837,16 +964,24 @@ def _coerce_items_to_strings(raw_items: Any) -> list[str]:
     if not isinstance(raw_items, list):
         return []
     out: list[str] = []
-    for item in raw_items[:MAX_LIST_ITEMS]:
+    seen: set[str] = set()
+    for item in raw_items:
+        text = ""
         if isinstance(item, str) and item.strip():
-            out.append(item.strip())
+            text = _strip_list_prefix(item)
         elif isinstance(item, dict):
-            title = str(item.get("title") or item.get("label") or item.get("text") or "").strip()
-            detail = str(item.get("detail") or "").strip()
-            if title and detail:
-                out.append(f"{title}: {detail}")
+            title = _strip_list_prefix(item.get("title") or item.get("label") or item.get("text") or "")
+            detail = _strip_list_prefix(item.get("detail") or "")
+            if title and detail and _norm_dedup_text(title) != _norm_dedup_text(detail):
+                text = f"{title}: {detail}"
             elif title or detail:
-                out.append(title or detail)
+                text = title or detail
+        norm = _norm_dedup_text(text)
+        if text and norm not in seen:
+            seen.add(norm)
+            out.append(text)
+        if len(out) >= MAX_LIST_ITEMS:
+            break
     return out[:MAX_LIST_ITEMS]
 
 
@@ -896,27 +1031,44 @@ def _build_visual_payload(
     dp = _clamp_millers_law_dict(scene.data_payload or {})
     existing_vp = _clamp_millers_law_dict(scene.visual_payload or {})
 
+    headline_norm = _norm_dedup_text(scene.headline)
     items: list[str] = []
     for key in ("items", "takeaways", "steps", "branches", "nodes"):
         if key in dp:
-            items = _coerce_items_to_strings(dp.get(key))
+            items = [
+                it for it in _coerce_items_to_strings(dp.get(key))
+                if _norm_dedup_text(it) != headline_norm
+            ]
             if items:
                 break
     if not items and ("left_points" in dp or "right_points" in dp):
         left_pts = _coerce_items_to_strings(dp.get("left_points"))
         right_pts = _coerce_items_to_strings(dp.get("right_points"))
-        items = (left_pts[:2] + right_pts[:2])[:MAX_LIST_ITEMS]
+        seen_lr: set[str] = set()
+        merged_lr: list[str] = []
+        for it in left_pts[:2] + right_pts[:2]:
+            n = _norm_dedup_text(it)
+            if n and n not in seen_lr and n != headline_norm:
+                seen_lr.add(n)
+                merged_lr.append(it)
+        items = merged_lr[:MAX_LIST_ITEMS]
 
     comparison = None
     if any(k in dp for k in ("left_title", "right_title", "myth", "reality")):
-        left_fallback = str(dp.get("myth") or dp.get("left_title") or scene.subtext or scene.headline).strip()
-        right_fallback = str(dp.get("reality") or dp.get("right_title") or dp.get("takeaway") or scene.headline).strip()
-        left_items = _coerce_items_to_strings(dp.get("left_points")) or [left_fallback]
-        right_items = _coerce_items_to_strings(dp.get("right_points")) or [right_fallback]
+        left_title = _strip_list_prefix(dp.get("left_title") or dp.get("myth") or scene.subtext or scene.headline)
+        right_title = _strip_list_prefix(dp.get("right_title") or dp.get("reality") or dp.get("takeaway") or "")
+        if _norm_dedup_text(right_title) == _norm_dedup_text(left_title):
+            right_title = _strip_list_prefix(dp.get("takeaway") or "")
+        left_items = _coerce_items_to_strings(dp.get("left_points"))
+        right_items = _coerce_items_to_strings(dp.get("right_points"))
+        left_norms = {_norm_dedup_text(x) for x in left_items} | {_norm_dedup_text(left_title)}
+        right_items = [x for x in right_items if _norm_dedup_text(x) not in left_norms]
+        if not left_items and left_title:
+            left_items = [left_title]
         comparison = {
-            "leftTitle": str(dp.get("left_title") or dp.get("myth") or scene.headline).strip(),
+            "leftTitle": left_title,
             "leftItems": left_items[:MAX_LIST_ITEMS],
-            "rightTitle": str(dp.get("right_title") or dp.get("reality") or scene.subtext or scene.headline).strip(),
+            "rightTitle": right_title,
             "rightItems": right_items[:MAX_LIST_ITEMS],
             "badge": "VS",
         }
@@ -930,13 +1082,17 @@ def _build_visual_payload(
                 tl_out.append(
                     {
                         "date": str(ev.get("year") or ev.get("date") or ev.get("time") or f"T{idx + 1}").strip(),
-                        "label": str(ev.get("label") or ev.get("title") or scene.headline).strip(),
-                        "detail": str(ev.get("detail") or "").strip(),
+                        "label": _strip_list_prefix(ev.get("label") or ev.get("title") or scene.headline),
+                        "detail": _strip_list_prefix(ev.get("detail") or ""),
                         "highlighted": idx == len(raw_evs) - 1,
                     }
                 )
         if tl_out:
             timeline = tl_out
+
+    polarity_text = f"{scene.headline} {scene.subtext}"
+    has_downward_cue = bool(_DOWNWARD_POLARITY_RE.search(polarity_text))
+    has_upward_cue = bool(_UPWARD_POLARITY_RE.search(polarity_text)) and not has_downward_cue
 
     series = None
     raw_series = dp.get("series") if isinstance(dp.get("series"), list) else dp.get("points")
@@ -948,37 +1104,69 @@ def _build_visual_payload(
                     {
                         "label": str(pt.get("label") or f"T{idx + 1}").strip(),
                         "value": pt["value"],
-                        "alert": bool(pt.get("alert", idx == len(raw_series) - 1 and is_climax)),
+                        "alert": bool(pt.get("alert", idx == len(raw_series) - 1 and (is_climax or has_downward_cue))),
                     }
                 )
             elif isinstance(pt, (int, float)) and not isinstance(pt, bool):
                 s_out.append({"label": f"T{idx + 1}", "value": pt})
         if s_out:
+            if has_downward_cue and s_out[-1]["value"] >= s_out[0]["value"]:
+                desc_vals = sorted((p["value"] for p in s_out), reverse=True)
+                s_out = [
+                    {**p, "value": desc_vals[i], "alert": (i == len(s_out) - 1)}
+                    for i, p in enumerate(s_out)
+                ]
+            elif has_upward_cue and s_out[-1]["value"] < s_out[0]["value"]:
+                asc_vals = sorted(p["value"] for p in s_out)
+                s_out = [{**p, "value": asc_vals[i], "alert": False} for i, p in enumerate(s_out)]
             series = s_out
+    elif tpl.archetype_id == "CliffhangerCrashGraph":
+        if has_downward_cue:
+            series = [
+                {"label": "T1", "value": 88},
+                {"label": "T2", "value": 76},
+                {"label": "T3", "value": 62},
+                {"label": "T4", "value": 48},
+                {"label": "T5", "value": 32},
+                {"label": "DROP", "value": 14, "alert": True},
+            ]
+        elif has_upward_cue:
+            series = [
+                {"label": "T1", "value": 22},
+                {"label": "T2", "value": 36},
+                {"label": "T3", "value": 51},
+                {"label": "T4", "value": 66},
+                {"label": "T5", "value": 80},
+                {"label": "PEAK", "value": 92, "alert": False},
+            ]
 
     stat_val = _extract_stat_value(scene)
     stat_label = str(
-        dp.get("metric_label") or dp.get("label") or scene.subtext or scene.headline
+        dp.get("metric_label") or dp.get("label") or scene.subtext or ""
     ).strip()
-    eyebrow = str(
-        dp.get("promise_label") or dp.get("open_loop") or tpl.family.upper()
+    if _norm_dedup_text(stat_label) == headline_norm:
+        stat_label = ""
+    raw_eyebrow = str(dp.get("promise_label") or dp.get("open_loop") or "").strip()
+    eyebrow = "" if _is_internal_label(raw_eyebrow) else raw_eyebrow
+
+    subheadline = "" if _norm_dedup_text(scene.subtext) == headline_norm else scene.subtext
+    raw_body = str(
+        dp.get("excerpt") or dp.get("takeaway") or dp.get("context") or subheadline or ""
     ).strip()
-    body = str(
-        dp.get("excerpt") or dp.get("takeaway") or dp.get("context") or scene.subtext or scene.headline
-    ).strip()
+    body = "" if _norm_dedup_text(raw_body) == headline_norm else raw_body
 
     # Keep body <= MAX_CARD_WORDS so retention density stays clean
     if len(body.split()) > MAX_CARD_WORDS:
-        body = " ".join(body.split()[:MAX_CARD_WORDS])
+        body = _fit_text_lines(body, 52, 3, 200) or " ".join(body.split()[:MAX_CARD_WORDS])
 
     payload: dict[str, Any] = {
         "headline": scene.headline,
-        "subheadline": scene.subtext,
+        "subheadline": subheadline,
         "body": body,
         "eyebrow": eyebrow,
         "emphasisWord": scene.emphasis_keyword,
         "chapterLabel": f"CHAPTER {scene.chapter_index:02d}",
-        "caseNumber": scene.scene_id.upper(),
+        "caseNumber": "",
         "seed": scene.scene_id,
     }
     if stat_val:
@@ -1020,6 +1208,10 @@ def _build_visual_payload(
 
     for k, v in existing_vp.items():
         if v is not None:
+            if k in ("caseNumber", "eyebrow") and _is_internal_label(v):
+                continue
+            if k in ("body", "subheadline") and _norm_dedup_text(v) == headline_norm:
+                continue
             payload[k] = v
 
     return {k: v for k, v in payload.items() if v is not None}
@@ -1041,8 +1233,8 @@ def _split_scene_for_retention(
     base_dur, rem = divmod(total_frames, num_parts)
     durations = [base_dur + (1 if i < rem else 0) for i in range(num_parts)]
 
-    headline_words = scene.headline.split()
-    subtext_words = scene.subtext.split()
+    headline_words = _strip_list_prefix(scene.headline).split()
+    subtext_words = _strip_list_prefix(scene.subtext).split()
     combined_words = headline_words + subtext_words
     total_words = len(combined_words)
 
@@ -1058,28 +1250,28 @@ def _split_scene_for_retention(
             if len(chunk) > MAX_CARD_WORDS:
                 chunk = chunk[:MAX_CARD_WORDS]
             split_idx = min(max(1, min(6, len(chunk))), len(chunk))
-            h_raw = " ".join(chunk[:split_idx])
-            s_raw = " ".join(chunk[split_idx:])
+            h_raw = _strip_list_prefix(" ".join(chunk[:split_idx]))
+            s_raw = _strip_list_prefix(" ".join(chunk[split_idx:]))
             h_fit = _fit_text_lines(h_raw, 32, 2, scene.max_headline_chars)
             s_fit = _fit_text_lines(s_raw, 52, 2, scene.max_subtext_chars)
             parts_text.append((h_fit or "Key Shift", s_fit))
     else:
-        h_base = _fit_text_lines(scene.headline, 32, 2, scene.max_headline_chars)
-        s_base = _fit_text_lines(scene.subtext, 52, 2, scene.max_subtext_chars)
-        parts_text.append((h_base or scene.headline, s_base))
+        h_base = _fit_text_lines(_strip_list_prefix(scene.headline), 32, 2, scene.max_headline_chars)
+        s_base = _fit_text_lines(_strip_list_prefix(scene.subtext), 52, 2, scene.max_subtext_chars)
+        parts_text.append((h_base or _strip_list_prefix(scene.headline), s_base))
         dp = scene.data_payload or {}
         alt_items = _coerce_items_to_strings(
             dp.get("takeaways") or dp.get("items") or dp.get("left_points") or dp.get("right_points")
         )
         for i in range(1, num_parts):
             if alt_items and i - 1 < len(alt_items):
-                h_alt = _fit_text_lines(alt_items[i - 1], 32, 2, scene.max_headline_chars)
-                s_alt = _fit_text_lines(scene.headline, 52, 2, scene.max_subtext_chars)
+                h_alt = _fit_text_lines(_strip_list_prefix(alt_items[i - 1]), 32, 2, scene.max_headline_chars)
+                s_alt = _fit_text_lines(_strip_list_prefix(scene.headline), 52, 2, scene.max_subtext_chars)
             elif len(subtext_words) >= 2:
-                h_alt = _fit_text_lines(scene.subtext, 32, 2, scene.max_headline_chars)
-                s_alt = _fit_text_lines(scene.headline, 52, 2, scene.max_subtext_chars)
+                h_alt = _fit_text_lines(_strip_list_prefix(scene.subtext), 32, 2, scene.max_headline_chars)
+                s_alt = _fit_text_lines(_strip_list_prefix(scene.headline), 52, 2, scene.max_subtext_chars)
             else:
-                h_alt = _fit_text_lines(f"{scene.headline} ({i + 1})", 32, 2, scene.max_headline_chars)
+                h_alt = _fit_text_lines(f"{_strip_list_prefix(scene.headline)} ({i + 1})", 32, 2, scene.max_headline_chars)
                 s_alt = s_base
             parts_text.append((h_alt or h_base, s_alt))
 
@@ -1166,7 +1358,7 @@ GLOBAL_PATTERN_INTERRUPT_THRESHOLD_SEC = 26.0
 
 
 def _trim_text_to_char_limit(text: str, limit: int) -> str:
-    """Deterministically trim display text at sentence or word boundary <= limit chars."""
+    """Deterministically trim display text at sentence/clause or complete-word boundary <= limit chars."""
     if limit <= 0:
         return ""
     raw = str(text)
@@ -1178,7 +1370,7 @@ def _trim_text_to_char_limit(text: str, limit: int) -> str:
     if limit == 1:
         return clean[:1]
 
-    min_sentence_len = max(12, int(limit * 0.55))
+    min_sentence_len = max(10, int(limit * 0.45))
     if min_sentence_len <= limit:
         window = clean[:limit]
         best_sentence_end = -1
@@ -1191,19 +1383,31 @@ def _trim_text_to_char_limit(text: str, limit: int) -> str:
         if best_sentence_end > 0:
             return clean[:best_sentence_end].rstrip()
 
-    max_body = limit - 1
-    if clean[max_body].isspace():
-        body = clean[:max_body].rstrip()
-    else:
-        candidate = clean[:max_body]
+        best_clause_end = -1
+        for idx, ch in enumerate(window):
+            if ch in ",;:—–" and (idx + 1 == len(clean) or clean[idx + 1].isspace()):
+                if idx >= min_sentence_len:
+                    best_clause_end = idx
+        if best_clause_end > 0:
+            clause_body = clean[:best_clause_end].rstrip(",;:—–- ")
+            if clause_body:
+                return clause_body
+
+    candidate = clean[:limit]
+    if limit < len(clean) and not clean[limit].isspace():
         last_space = candidate.rfind(" ")
         body = candidate[:last_space].rstrip() if last_space > 0 else candidate.rstrip()
+    else:
+        body = candidate.rstrip()
 
     body = body.rstrip(",;:-—–([{\"' …")
-    if not body:
-        body = clean[:max_body].rstrip()
-    trimmed = f"{body}…"
-    return trimmed[:limit] if len(trimmed) > limit else trimmed
+    words = body.split()
+    while len(words) > 1 and words[-1].lower().rstrip(".,;:!?\"'") in _DANGLING_TRAILING_WORDS:
+        words.pop()
+    result = " ".join(words).rstrip(",;:-—–([{\"' …")
+    if not result:
+        result = clean[:limit].rstrip()
+    return result[:limit] if len(result) > limit else result
 
 
 def _clamp_payload_value(value: Any, limit: int) -> Any:
@@ -1248,6 +1452,19 @@ def _clamp_scene_payloads(scenes: Sequence[VisualSceneNode]) -> list[VisualScene
     return clamped_scenes
 
 
+def _can_use_myth_template(scenes: Sequence[VisualSceneNode], target_idx: int) -> bool:
+    myth_indices: list[int] = []
+    for idx, sc in enumerate(scenes):
+        if idx == target_idx or not sc.template_id:
+            continue
+        tpl = TEMPLATE_CATALOG.get(sc.template_id.strip().upper())
+        if _is_myth_reality_template(tpl):
+            myth_indices.append(idx)
+    if len(myth_indices) >= _MYTH_LIMIT_PER_EPISODE:
+        return False
+    return all(abs(target_idx - m_idx) >= _MYTH_MIN_SCENE_GAP for m_idx in myth_indices)
+
+
 def _select_psychological_interrupt_template(
     scenes: Sequence[VisualSceneNode],
     target_idx: int,
@@ -1256,6 +1473,7 @@ def _select_psychological_interrupt_template(
 ) -> TemplateSpec:
     """Pick a deterministic group=='psychological' template obeying #97 and #74 across neighbors."""
     scene = scenes[target_idx]
+    allow_myth = _can_use_myth_template(scenes, target_idx)
     cur_tpl = (
         TEMPLATE_CATALOG.get(scene.template_id.strip().upper())
         if scene.template_id
@@ -1286,6 +1504,7 @@ def _select_psychological_interrupt_template(
     if (
         cur_tpl is not None
         and cur_tpl.group == "psychological"
+        and (allow_myth or not _is_myth_reality_template(cur_tpl))
         and cur_tpl.id not in forbidden_ids
         and cur_tpl.family not in forbidden_families
         and cur_tpl.layout_slot not in forbidden_slots
@@ -1298,6 +1517,8 @@ def _select_psychological_interrupt_template(
         out: list[TemplateSpec] = []
         for tpl in TEMPLATE_LIST:
             if tpl.group != "psychological":
+                continue
+            if not allow_myth and _is_myth_reality_template(tpl):
                 continue
             if enforce_window and tpl.id in forbidden_ids:
                 continue
@@ -1325,10 +1546,9 @@ def _select_psychological_interrupt_template(
     preferred_archetypes: tuple[str, ...] = ()
     if comp in ("SplitComparison", "ContrastCallout"):
         preferred_archetypes = (
-            "MythVsRealitySplitWipe",
-            "SymmetricSplitDuel",
-            "TwoColumnEvidenceMatrix",
-            "VisualAnchorContrast",
+            ("MythVsRealitySplitWipe", "SymmetricSplitDuel", "TwoColumnEvidenceMatrix", "VisualAnchorContrast")
+            if allow_myth
+            else ("SymmetricSplitDuel", "TwoColumnEvidenceMatrix", "VisualAnchorContrast")
         )
     elif comp in ("AnimatedStatCounter", "DataBarChart"):
         preferred_archetypes = (
@@ -1389,12 +1609,15 @@ def _upgrade_scene_to_psych_interrupt(
     if tone is None or (psych_tpl.accent_role == "red" and tone in ("analytical", "stark_fact")):
         tone = "tension"
     callout = scene.editorial_callout
+    if callout and _is_internal_label(callout):
+        callout = None
     if not callout:
         dp = scene.data_payload or {}
-        raw_callout = str(
-            dp.get("promise_label") or dp.get("takeaway") or psych_tpl.archetype_id
-        ).strip()
-        callout = " ".join(raw_callout.split()[:4]).upper() if raw_callout else None
+        raw_callout = str(dp.get("promise_label") or dp.get("takeaway") or "").strip()
+        if raw_callout and not _is_internal_label(raw_callout):
+            cand = " ".join(raw_callout.split()[:4]).upper()
+            if _norm_dedup_text(cand) != _norm_dedup_text(scene.headline):
+                callout = cand
 
     scenes[target_idx] = scene.model_copy(
         update={
@@ -1534,7 +1757,7 @@ def enrich_visual_retention_plan(
     # Step 1: Miller's Law (#21) list clamping + Step 2: Density (#25) & Pacing (#91, #100) splitting
     seen_ids: set[str] = set()
     expanded: list[VisualSceneNode] = []
-    frame_cursor = normalized_input[0].start_frame
+    frame_cursor = 0
 
     for orig in normalized_input:
         clamped_dp = _clamp_millers_law_dict(orig.data_payload or {})
@@ -1671,6 +1894,7 @@ def enrich_visual_retention_plan(
 
     # Step 6: Semantic Psychology Template Selection (#96, #97, #74, #98) & Payload Hydration
     used_template_ids: list[str] = []
+    myth_scene_indices: list[int] = []
     last_family: str | None = None
     last_layout_slot: str | None = None
     enriched: list[VisualSceneNode] = []
@@ -1716,6 +1940,38 @@ def enrich_visual_retention_plan(
             is_pattern_interrupt=is_interrupt,
             scene_index=idx,
         )
+        if _is_myth_reality_template(tpl) and (
+            len(myth_scene_indices) >= _MYTH_LIMIT_PER_EPISODE
+            or (myth_scene_indices and idx - myth_scene_indices[-1] < _MYTH_MIN_SCENE_GAP)
+        ):
+            myth_ids = [t.id for t in TEMPLATE_LIST if _is_myth_reality_template(t)]
+            tpl = select_semantic_psychology_template(
+                intent_text=intent_text,
+                component=scene.component,
+                channel_dna=dna,
+                used_template_ids=used_template_ids + myth_ids,
+                last_family=last_family,
+                last_layout_slot=last_layout_slot,
+                prefer_group=prefer_group,
+                prefer_red_accent=prefer_red,
+                is_hook_window=is_hook_window,
+                is_climax=is_climax,
+                is_closing=is_closing,
+                is_breather=is_breather,
+                is_pattern_interrupt=is_interrupt,
+                scene_index=idx,
+            )
+            if _is_myth_reality_template(tpl):
+                non_myth = [
+                    t for t in TEMPLATE_LIST
+                    if not _is_myth_reality_template(t)
+                    and (t.group == tpl.group)
+                    and t.family != last_family
+                    and t.layout_slot != last_layout_slot
+                ] or [t for t in TEMPLATE_LIST if not _is_myth_reality_template(t)]
+                tpl = non_myth[idx % len(non_myth)]
+        if _is_myth_reality_template(tpl):
+            myth_scene_indices.append(idx)
         used_template_ids.append(tpl.id)
         last_family = tpl.family
         last_layout_slot = tpl.layout_slot
@@ -1740,11 +1996,14 @@ def enrich_visual_retention_plan(
 
         emphasis_kw = _extract_emphasis_keyword(scene)
         callout = scene.editorial_callout
+        if callout and _is_internal_label(callout):
+            callout = None
         if not callout and not is_breather and (is_climax or is_closing or is_interrupt):
-            raw_callout = str(
-                dp.get("promise_label") or dp.get("takeaway") or tpl.archetype_id
-            ).strip()
-            callout = " ".join(raw_callout.split()[:4]).upper() if raw_callout else None
+            raw_callout = str(dp.get("promise_label") or dp.get("takeaway") or "").strip()
+            if raw_callout and not _is_internal_label(raw_callout):
+                cand = " ".join(raw_callout.split()[:4]).upper()
+                if _norm_dedup_text(cand) != _norm_dedup_text(scene.headline):
+                    callout = cand
 
         clamped_dp = _clamp_payload_dict_for_component(scene.data_payload, scene.component)
         updated_base = scene.model_copy(
@@ -1779,8 +2038,18 @@ def enrich_visual_retention_plan(
         max_gap_sec=GLOBAL_PATTERN_INTERRUPT_THRESHOLD_SEC,
     )
 
-    # Step 8: Final deterministic payload char-limit clamp after all splits and hydration
-    return _clamp_scene_payloads(enriched)
+    # Step 8: Final deterministic payload char-limit clamp & zero-gap contiguous timeline
+    clamped_out = _clamp_scene_payloads(enriched)
+    contiguous: list[VisualSceneNode] = []
+    cursor = 0
+    for sc in clamped_out:
+        dur = max(1, int(sc.duration_frames))
+        if sc.start_frame != cursor or sc.duration_frames != dur:
+            contiguous.append(sc.model_copy(update={"start_frame": cursor, "duration_frames": dur}))
+        else:
+            contiguous.append(sc)
+        cursor += dur
+    return contiguous
 
 
 def _apply_retention_and_payload_clamps(

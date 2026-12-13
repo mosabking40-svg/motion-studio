@@ -35,6 +35,11 @@ from cloud_director import (
 )
 from factory_paths import build_episode_dna, build_timeline_map, derive_book_slug, get_episode_workspace, write_episode_workspace
 
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+from engine.editorial.anti_cliche_memory import allocate_next_episode_number  # noqa: E402
+
 
 def _extract_arbitrary_json(parsed: Dict[str, Any]) -> Dict[str, Any]:
     candidates = parsed.get("candidates") or []
@@ -510,7 +515,7 @@ def exploit_winner_episode(
     )
     playbook, memory = fetch_learning_context_from_supabase()
     max_fn = max((int(m["file_number"]) for m in memory if m.get("file_number")), default=len(memory))
-    next_file_num = max_fn + 1
+    next_file_num = allocate_next_episode_number(offline_baseline=max_fn)
 
     book_ctx = f"الكتاب: {winner_book_ar} ({winner_book_en}) للمؤلف {winner_author_ar}" if winner_book_ar else "فكرة/ظاهرة سلوكية مستقلة"
 

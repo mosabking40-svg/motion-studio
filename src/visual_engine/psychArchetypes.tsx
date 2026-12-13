@@ -10,6 +10,7 @@ import {
   AcademicPaperCard,
   ArchivalTestimonySlip,
   ArchivalTypewriterText,
+  BidiText,
   CredibilitySourceStamp,
   HighlighterSweep,
   InvestigationWallZoom,
@@ -83,13 +84,42 @@ interface PsychSceneContext {
   isVertical: boolean;
 }
 
+const stripPsychListPrefix = (val: string): string =>
+  String(val || "").replace(/^\s*(?:\d+[.)]\s+|[-•*–—]\s+)/, "").trim();
+
+const isInternalPsychToken = (val?: string | null): boolean => {
+  const clean = String(val || "").trim();
+  if (!clean) return false;
+  if (/^(?:ch|chapter)\d+[_-]?sc\d+(?:[_-]?p\d+)?$/i.test(clean)) return true;
+  const compact = clean.toUpperCase().replace(/[^A-Z0-9]/g, "");
+  return [
+    "ACADEMICAUTHORITYDOSSIER",
+    "BOOKREFERENCESTAGE",
+    "MYTHREALITYSPLITWIPE",
+    "MYTHVSREALITYSPLITWIPE",
+    "ODOMETERSHOCKSTAT",
+    "HORIZONTALTIMELINESWEEP",
+    "CHECKLISTEVIDENCESHEET",
+  ].includes(compact);
+};
+
+const sanitizePsychLabel = (val?: string | null): string => {
+  const clean = String(val || "").trim();
+  return !clean || isInternalPsychToken(clean) ? "" : clean;
+};
+
 const usePsychContext = (props: ArchetypeRenderProps): PsychSceneContext => {
   const { template, payload, viewportMode, direction, channelDna, accentColorOverride } =
     props;
   const layout = getViewportLayout(viewportMode, direction);
   const fonts = getTypographicHierarchy(direction);
   const tokens = getChannelVisualTokens(channelDna, template.accentRole);
-  const resolved = resolveScenePayload(payload, direction);
+  const rawResolved = resolveScenePayload(payload, direction);
+  const resolved: ResolvedVisualScenePayload = {
+    ...rawResolved,
+    caseNumber: sanitizePsychLabel(payload.caseNumber ?? rawResolved.caseNumber),
+    eyebrow: sanitizePsychLabel(payload.eyebrow ?? rawResolved.eyebrow),
+  };
   const accent = accentColorOverride?.trim() || tokens.accent;
 
   return {
@@ -265,8 +295,12 @@ const PsychEyebrow: React.FC<{
   direction: TextDirection;
   accent: string;
 }> = ({ label, direction, accent }) => {
+  const cleanLabel = label?.trim() || "";
+  if (!cleanLabel || isInternalPsychToken(cleanLabel)) {
+    return null;
+  }
   const fonts = getTypographicHierarchy(direction);
-  const isArabic = direction === "rtl" || containsArabicScript(label);
+  const isArabic = direction === "rtl" || containsArabicScript(cleanLabel);
   return (
     <div
       style={{
@@ -283,13 +317,13 @@ const PsychEyebrow: React.FC<{
       <span
         style={{
           fontFamily: isArabic ? fonts.bodySans : fonts.dataMono,
-          fontSize: isArabic ? 16 : 13,
+          fontSize: isArabic ? 17 : 13,
           fontWeight: 700,
           letterSpacing: isArabic ? 0 : "0.12em",
           color: accent,
         }}
       >
-        {label}
+        {cleanLabel}
       </span>
     </div>
   );
@@ -334,7 +368,7 @@ export const OpenLoopUnsolvedHook: PsychArchetypeComponent = (props) => {
         padding={isVertical ? 28 : 42}
       >
         <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14 }}>
             <PsychEyebrow label={resolved.eyebrow} direction={direction} accent={accent} />
             <RubberStampSlam
               label={props.payload.stampLabel || (isRtl ? "لغز مفتوح" : "UNSOLVED")}
@@ -488,7 +522,7 @@ export const GoalGradientChapterTrack: PsychArchetypeComponent = (props) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const fill = spring({ frame: Math.max(0, frame - 4), fps, config: SPRING_MOOD_CONFIGS.editorial });
-  const steps = resolved.items.slice(0, 4);
+  const steps = resolved.items.slice(0, 3);
 
   return (
     <PsychSceneShell props={props} ctx={ctx} cueVariant="arrow">
@@ -512,9 +546,11 @@ export const GoalGradientChapterTrack: PsychArchetypeComponent = (props) => {
                 color: accent,
               }}
             >
-              {ctx.isRtl
-                ? `${Math.round(75 * fill)}% الاقتراب من الهدف`
-                : `${Math.round(75 * fill)}% GOAL PROXIMITY`}
+              {ctx.isRtl ? (
+                <BidiText text={`${Math.round(75 * fill)}% الاقتراب من الهدف`} direction="rtl" />
+              ) : (
+                `${Math.round(75 * fill)}% GOAL PROXIMITY`
+              )}
             </span>
           </div>
 
@@ -655,46 +691,70 @@ export const SilhouetteToRevealStage: PsychArchetypeComponent = (props) => {
     extrapolateRight: "clamp",
   });
   const flip = isSlotFlipped(template.layoutSlot, isRtl);
+  const hasMedia = Boolean(resolved.mediaUrl);
 
   return (
     <PsychSceneShell props={props} ctx={ctx} cueVariant="red_thread">
-      <div
-        style={{
-          display: "flex",
-          flexDirection: isVertical ? "column" : flip ? "row-reverse" : "row",
-          gap: isVertical ? 22 : 36,
-          alignItems: "center",
-        }}
-      >
+      {hasMedia ? (
         <div
           style={{
-            flex: 0.95,
-            width: "100%",
-            filter: `brightness(${brightness.toFixed(2)})`,
+            display: "flex",
+            flexDirection: isVertical ? "column" : flip ? "row-reverse" : "row",
+            gap: isVertical ? 22 : 36,
+            alignItems: "center",
           }}
         >
-          <SelectiveDesaturationMedia
-            mediaUrl={resolved.mediaUrl}
-            focalPoint={resolved.focalPoint}
-            alt={resolved.headline}
-            direction={direction}
-            accentColor={accent}
-            height={isVertical ? 250 : 340}
-          />
+          <div
+            style={{
+              flex: 0.95,
+              width: "100%",
+              filter: `brightness(${brightness.toFixed(2)})`,
+            }}
+          >
+            <SelectiveDesaturationMedia
+              mediaUrl={resolved.mediaUrl}
+              focalPoint={resolved.focalPoint}
+              alt={resolved.headline}
+              direction={direction}
+              accentColor={accent}
+              height={isVertical ? 250 : 340}
+            />
+          </div>
+          <div style={{ flex: 1.05, display: "flex", flexDirection: "column", gap: 16 }}>
+            <PsychEyebrow label={resolved.eyebrow} direction={direction} accent={accent} />
+            <MaskedKineticHeadline
+              text={resolved.headline}
+              direction={direction}
+              mood={template.defaultSpring}
+              fontSize={layout.typography.displayPx * 0.84}
+              emphasisWord={resolved.emphasisWord}
+              emphasisColor={accent}
+            />
+            <PsychBody text={resolved.body} ctx={ctx} color={DOSSIER_PALETTE.warmIvory} />
+          </div>
         </div>
-        <div style={{ flex: 1.05, display: "flex", flexDirection: "column", gap: 16 }}>
-          <PsychEyebrow label={resolved.eyebrow} direction={direction} accent={accent} />
-          <MaskedKineticHeadline
-            text={resolved.headline}
-            direction={direction}
-            mood={template.defaultSpring}
-            fontSize={layout.typography.displayPx * 0.84}
-            emphasisWord={resolved.emphasisWord}
-            emphasisColor={accent}
-          />
-          <PsychBody text={resolved.body} ctx={ctx} color={DOSSIER_PALETTE.warmIvory} />
-        </div>
-      </div>
+      ) : (
+        <DossierSurface
+          mood={template.defaultSpring}
+          tiltDeg={template.tiltDeg * 0.5}
+          direction={direction}
+          accentColor={accent}
+          padding={isVertical ? 28 : 40}
+        >
+          <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+            <PsychEyebrow label={resolved.eyebrow} direction={direction} accent={accent} />
+            <MaskedKineticHeadline
+              text={resolved.headline}
+              direction={direction}
+              mood={template.defaultSpring}
+              fontSize={layout.typography.displayPx * 0.86}
+              emphasisWord={resolved.emphasisWord}
+              emphasisColor={accent}
+            />
+            <PsychBody text={resolved.body} ctx={ctx} color={DOSSIER_PALETTE.warmIvory} />
+          </div>
+        </DossierSurface>
+      )}
     </PsychSceneShell>
   );
 };
@@ -729,6 +789,7 @@ export const CliffhangerCrashGraph: PsychArchetypeComponent = (props) => {
           />
           <CliffhangerLineChart
             points={props.payload.series}
+            title={resolved.headline}
             direction={direction}
             accentColor={accent}
             height={isVertical ? 240 : 280}
@@ -832,12 +893,23 @@ export const MythVsRealitySplitWipe: PsychArchetypeComponent = (props) => {
           style={{ flex: 1, opacity: 0.72 }}
         >
           <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-            <RubberStampSlam
-              label={ctx.isRtl ? "خرافة" : "MYTH"}
-              direction={direction}
-              color={DOSSIER_PALETTE.mutedInk}
-            />
-            <PsychBody text={resolved.comparison.leftTitle} ctx={ctx} />
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "flex-start",
+                minHeight: 46,
+                marginBottom: 14,
+              }}
+            >
+              <RubberStampSlam
+                label={ctx.isRtl ? "خرافة" : "MYTH"}
+                direction={direction}
+                color={DOSSIER_PALETTE.mutedInk}
+                rotateDeg={-3}
+              />
+            </div>
+            <PsychBody text={stripPsychListPrefix(resolved.comparison.leftTitle)} ctx={ctx} />
             <RedInkStrokeAnnotation variant="strikethrough" width={200} height={36} />
           </div>
         </DossierSurface>
@@ -853,20 +925,31 @@ export const MythVsRealitySplitWipe: PsychArchetypeComponent = (props) => {
           }}
         >
           <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-            <RubberStampSlam
-              label={ctx.isRtl ? "موثّق" : "VERIFIED"}
-              direction={direction}
-              color={accent}
-            />
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "flex-start",
+                minHeight: 46,
+                marginBottom: 14,
+              }}
+            >
+              <RubberStampSlam
+                label={ctx.isRtl ? "موثّق" : "VERIFIED"}
+                direction={direction}
+                color={accent}
+                rotateDeg={-3}
+              />
+            </div>
             <MaskedKineticHeadline
-              text={resolved.comparison.rightTitle}
+              text={stripPsychListPrefix(resolved.comparison.rightTitle)}
               direction={direction}
               fontSize={layout.typography.displayPx * 0.74}
               emphasisColor={accent}
             />
             {resolved.comparison.rightItems[0] &&
             normalizeComparisonText(resolved.comparison.rightItems[0]) !== rightNorm ? (
-              <PsychBody text={resolved.comparison.rightItems[0]} ctx={ctx} color={DOSSIER_PALETTE.warmIvory} />
+              <PsychBody text={stripPsychListPrefix(resolved.comparison.rightItems[0])} ctx={ctx} color={DOSSIER_PALETTE.warmIvory} />
             ) : null}
           </div>
         </DossierSurface>
@@ -993,7 +1076,7 @@ export const RedInkVerdictSlam: PsychArchetypeComponent = (props) => {
         padding={isVertical ? 28 : 42}
       >
         <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14 }}>
             <PsychEyebrow label={resolved.eyebrow} direction={direction} accent={accent} />
             <RubberStampSlam
               label={props.payload.stampLabel || (ctx.isRtl ? "خلل قاتل" : "FATAL FLAW")}
@@ -1025,42 +1108,66 @@ export const SelectiveColorPopFrame: PsychArchetypeComponent = (props) => {
   const { template, direction } = props;
   const { layout, resolved, accent, isVertical, isRtl } = ctx;
   const flip = isSlotFlipped(template.layoutSlot, isRtl);
+  const hasMedia = Boolean(resolved.mediaUrl);
 
   return (
     <PsychSceneShell props={props} ctx={ctx} cueVariant="arrow">
-      <div
-        style={{
-          display: "flex",
-          flexDirection: isVertical ? "column" : flip ? "row-reverse" : "row",
-          gap: isVertical ? 20 : 34,
-          alignItems: "center",
-        }}
-      >
-        <div style={{ flex: 1, width: "100%" }}>
-          <SelectiveDesaturationMedia
-            mediaUrl={resolved.mediaUrl}
-            focalPoint={resolved.focalPoint}
-            alt={resolved.headline}
-            direction={direction}
-            accentColor={accent}
-            faceSafe
-            revealColorWindow
-            height={isVertical ? 250 : 350}
-          />
+      {hasMedia ? (
+        <div
+          style={{
+            display: "flex",
+            flexDirection: isVertical ? "column" : flip ? "row-reverse" : "row",
+            gap: isVertical ? 20 : 34,
+            alignItems: "center",
+          }}
+        >
+          <div style={{ flex: 1, width: "100%" }}>
+            <SelectiveDesaturationMedia
+              mediaUrl={resolved.mediaUrl}
+              focalPoint={resolved.focalPoint}
+              alt={resolved.headline}
+              direction={direction}
+              accentColor={accent}
+              faceSafe
+              revealColorWindow
+              height={isVertical ? 250 : 350}
+            />
+          </div>
+          <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 16 }}>
+            <PsychEyebrow label={resolved.eyebrow} direction={direction} accent={accent} />
+            <MaskedKineticHeadline
+              text={resolved.headline}
+              direction={direction}
+              mood={template.defaultSpring}
+              fontSize={layout.typography.displayPx * 0.84}
+              emphasisWord={resolved.emphasisWord}
+              emphasisColor={accent}
+            />
+            <PsychBody text={resolved.body} ctx={ctx} color={DOSSIER_PALETTE.warmIvory} />
+          </div>
         </div>
-        <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 16 }}>
-          <PsychEyebrow label={resolved.eyebrow} direction={direction} accent={accent} />
-          <MaskedKineticHeadline
-            text={resolved.headline}
-            direction={direction}
-            mood={template.defaultSpring}
-            fontSize={layout.typography.displayPx * 0.84}
-            emphasisWord={resolved.emphasisWord}
-            emphasisColor={accent}
-          />
-          <PsychBody text={resolved.body} ctx={ctx} color={DOSSIER_PALETTE.warmIvory} />
-        </div>
-      </div>
+      ) : (
+        <DossierSurface
+          mood={template.defaultSpring}
+          tiltDeg={template.tiltDeg * 0.5}
+          direction={direction}
+          accentColor={accent}
+          padding={isVertical ? 28 : 40}
+        >
+          <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+            <PsychEyebrow label={resolved.eyebrow} direction={direction} accent={accent} />
+            <MaskedKineticHeadline
+              text={resolved.headline}
+              direction={direction}
+              mood={template.defaultSpring}
+              fontSize={layout.typography.displayPx * 0.86}
+              emphasisWord={resolved.emphasisWord}
+              emphasisColor={accent}
+            />
+            <PsychBody text={resolved.body} ctx={ctx} color={DOSSIER_PALETTE.warmIvory} />
+          </div>
+        </DossierSurface>
+      )}
     </PsychSceneShell>
   );
 };
@@ -1245,11 +1352,13 @@ export const HorizontalTimelineSweep: PsychArchetypeComponent = (props) => {
             emphasisWord={resolved.emphasisWord}
             emphasisColor={accent}
           />
-          <ScrollingHorizontalTimeline
-            entries={resolved.timeline}
-            direction={direction}
-            accentColor={accent}
-          />
+          <div style={{ paddingLeft: 48, paddingRight: 48, boxSizing: "border-box", width: "100%" }}>
+            <ScrollingHorizontalTimeline
+              entries={resolved.timeline}
+              direction={direction}
+              accentColor={accent}
+            />
+          </div>
         </div>
       </DossierSurface>
     </PsychSceneShell>
@@ -1471,12 +1580,27 @@ export const IsotypeHumanStatGrid: PsychArchetypeComponent = (props) => {
 export const AcademicAuthorityDossier: PsychArchetypeComponent = (props) => {
   const ctx = usePsychContext(props);
   const { template, direction } = props;
-  const { resolved, accent, isVertical, isRtl } = ctx;
+  const { resolved, accent, isVertical } = ctx;
+  const extPayload = props.payload as ArchetypeRenderProps["payload"] & {
+    citation?: string;
+    source?: string;
+    subtitle?: string;
+  };
   const institution =
-    props.payload.institution ||
-    (isRtl ? "جامعة ستانفورد • مختبر الإدراك" : "STANFORD COGNITIVE LAB");
-  const year = props.payload.publicationYear || "1979";
-  const watermark = props.payload.watermarkWord || resolved.chapterLabel;
+    extPayload.institution?.trim() ||
+    extPayload.citation?.trim() ||
+    extPayload.source?.trim() ||
+    extPayload.sourceLabel?.trim() ||
+    "";
+  const year = extPayload.publicationYear?.trim() || "";
+  const watermark = extPayload.watermarkWord?.trim() || resolved.chapterLabel;
+  const realAuthor = extPayload.author?.trim() || "";
+  const realRole =
+    extPayload.subjectRole?.trim() ||
+    extPayload.subtitle?.trim() ||
+    "";
+  const realQuote = props.payload.quote?.trim() || "";
+  const showProfileCard = Boolean(resolved.mediaUrl || realAuthor || realRole);
 
   return (
     <PsychSceneShell
@@ -1486,19 +1610,23 @@ export const AcademicAuthorityDossier: PsychArchetypeComponent = (props) => {
       backdropLayer={<KineticWatermarkBackdrop keyword={watermark} direction={direction} />}
     >
       <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
-          <ArchivalTypewriterText
-            text={resolved.caseNumber}
-            direction={direction}
-            accentColor={accent}
-          />
-          <CredibilitySourceStamp
-            institution={institution}
-            year={year}
-            direction={direction}
-            accentColor={accent}
-          />
-        </div>
+        {resolved.caseNumber || institution || year ? (
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
+            {resolved.caseNumber ? (
+              <ArchivalTypewriterText
+                text={resolved.caseNumber}
+                direction={direction}
+                accentColor={accent}
+              />
+            ) : <span />}
+            <CredibilitySourceStamp
+              institution={institution}
+              year={year}
+              direction={direction}
+              accentColor={accent}
+            />
+          </div>
+        ) : null}
 
         <div
           style={{
@@ -1508,17 +1636,19 @@ export const AcademicAuthorityDossier: PsychArchetypeComponent = (props) => {
             alignItems: "stretch",
           }}
         >
-          <div style={{ flex: 0.85 }}>
-            <SubjectProfileCard
-              name={resolved.author}
-              role={props.payload.subjectRole || resolved.eyebrow}
-              caseNumber={resolved.caseNumber}
-              mediaUrl={resolved.mediaUrl}
-              focalPoint={resolved.focalPoint}
-              direction={direction}
-              accentColor={accent}
-            />
-          </div>
+          {showProfileCard ? (
+            <div style={{ flex: 0.85 }}>
+              <SubjectProfileCard
+                name={realAuthor}
+                role={realRole}
+                caseNumber={resolved.caseNumber}
+                mediaUrl={resolved.mediaUrl}
+                focalPoint={resolved.focalPoint}
+                direction={direction}
+                accentColor={accent}
+              />
+            </div>
+          ) : null}
 
           <div style={{ flex: 1.25, display: "flex", flexDirection: "column", gap: 16 }}>
             <AcademicPaperCard
@@ -1528,23 +1658,25 @@ export const AcademicAuthorityDossier: PsychArchetypeComponent = (props) => {
               year={year}
               direction={direction}
             />
-            {isVertical ? (
-              <ArchivalTestimonySlip
-                testimony={resolved.quote}
-                witnessLabel={resolved.sourceLabel}
-                timestampCode={year}
-                direction={direction}
-              />
-            ) : (
-              <CommonFateGroup mood={template.defaultSpring} delayFrames={8}>
-                <PullQuoteAuthorityFrame
-                  quote={resolved.quote}
-                  author={resolved.author}
+            {realQuote ? (
+              isVertical ? (
+                <ArchivalTestimonySlip
+                  testimony={realQuote}
+                  witnessLabel={institution}
+                  timestampCode={year}
                   direction={direction}
-                  accentColor={accent}
                 />
-              </CommonFateGroup>
-            )}
+              ) : (
+                <CommonFateGroup mood={template.defaultSpring} delayFrames={8}>
+                  <PullQuoteAuthorityFrame
+                    quote={realQuote}
+                    author={realAuthor}
+                    direction={direction}
+                    accentColor={accent}
+                  />
+                </CommonFateGroup>
+              )
+            ) : null}
           </div>
         </div>
       </div>

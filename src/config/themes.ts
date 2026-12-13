@@ -1,3 +1,5 @@
+import { ATHAR_PALETTE } from "../visual_engine/theme";
+
 export type ThemeId = "power" | "mind" | "habits";
 
 export interface ThemeTokens {
@@ -33,19 +35,19 @@ export interface ThemeTokens {
 export const THEMES: Record<ThemeId, ThemeTokens> = {
   power: {
     id: "power",
-    obsidian: "#0A0A0A",
-    surface: "#141311",
-    parchment: "#F3EFE6",
-    crimson: "#B91C1C",
-    gold: "#C99A2E",
-    ink: "#141414",
-    muted: "#A3A3A3",
+    obsidian: ATHAR_PALETTE.charcoal,
+    surface: ATHAR_PALETTE.charcoalElevated,
+    parchment: ATHAR_PALETTE.editorialInk,
+    crimson: ATHAR_PALETTE.redInk,
+    gold: ATHAR_PALETTE.gold,
+    ink: ATHAR_PALETTE.archivalInk,
+    muted: ATHAR_PALETTE.mutedInk,
     activeWordDark: "#F5C451",
     activeWordLight: "#991B1B",
-    spotlightPrimary: "rgba(185, 28, 28, 0.20)",
-    spotlightSecondary: "rgba(201, 154, 46, 0.18)",
-    photoTintOverlay: "rgba(185, 28, 28, 0.14)",
-    activeWordGlow: "rgba(245, 196, 81, 0.40)",
+    spotlightPrimary: ATHAR_PALETTE.redInkSoft,
+    spotlightSecondary: ATHAR_PALETTE.goldSoft,
+    photoTintOverlay: "rgba(200, 50, 40, 0.14)",
+    activeWordGlow: "rgba(212, 164, 76, 0.40)",
   },
   mind: {
     id: "mind",

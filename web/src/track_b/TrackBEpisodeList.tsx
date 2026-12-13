@@ -831,7 +831,7 @@ export const TrackBEpisodeList: React.FC<TrackBEpisodeListProps> = ({
                               controls
                               playsInline
                               preload="metadata"
-                              poster={assets.thumbnailAUrl || assets.thumbUrl || undefined}
+                              poster={assets.thumbnailAUrl || undefined}
                               src={assets.inlineVideoUrl}
                               className="w-full h-full object-contain bg-black"
                             />

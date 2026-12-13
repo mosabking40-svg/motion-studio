@@ -11,10 +11,13 @@ import {
 import { TemplateRenderer } from "../../visual_engine/TemplateRenderer";
 import { isValidTemplateId } from "../../visual_engine/registry";
 import type { ViewportMode } from "../../visual_engine/types";
+import { ATHAR_LOCKS, ATHAR_PALETTE } from "../../visual_engine/theme";
+import { tokenizeBidiStatSegments } from "../../visual_engine/tokens";
 import {
   VERTICAL_SAFE_ZONES_9X16,
   buildTrackAVisualPayload,
   enrichTrackAVisualScenes,
+  validateTrackAListCount,
 } from "../../visual_engine/verticalRtlAdapter";
 import {
   ARABIC_FONT_FAMILIES,
@@ -269,12 +272,23 @@ export const HookImpactScene: React.FC<SceneTemplateProps> = ({
   const hookImpactHeadline = toConciseCardHeadline(
     scene.hookHeadline || scene.secondaryText || scene.displayText,
     scene.displayText,
-    5,
+    suppressInSceneCaptions ? 4 : 5,
+  );
+  const stampRingSpring = spring({
+    frame,
+    fps,
+    config: { damping: 14, stiffness: ATHAR_LOCKS.frameZeroStampStiffness },
+  });
+  const stampRingScale = interpolate(
+    stampRingSpring,
+    [0, 1],
+    [ATHAR_LOCKS.frameZeroStampScaleStart, ATHAR_LOCKS.frameZeroStampScaleEnd],
+    { extrapolateLeft: "clamp", extrapolateRight: "clamp" },
   );
   const impactSpring = spring({
     frame,
     fps,
-    config: { damping: 14, stiffness: 280, mass: 0.55 },
+    config: { damping: 14, stiffness: ATHAR_LOCKS.frameZeroStampStiffness, mass: 0.55 },
   });
   const impactZoom = 1.18 - impactSpring * 0.18;
   const heroPush =
@@ -310,6 +324,7 @@ export const HookImpactScene: React.FC<SceneTemplateProps> = ({
       background={
         <EditorialBackdrop
           src={resolvedAssets.backdrop}
+          focalPoint={scene.focalPoint ?? scene.focal_point}
           spotlightColor="rgba(201, 154, 46, 0.2)"
           spotlightY="34%"
         />
@@ -353,9 +368,25 @@ export const HookImpactScene: React.FC<SceneTemplateProps> = ({
               scale: `${heroPush.toFixed(4)}`,
             }}
           >
+            {/* Immediate Frame-0 Crimson Ring Stamp (stiffness: 190, scale 1.45 -> 1.0) */}
+            <div
+              aria-hidden
+              style={{
+                position: "absolute",
+                width: suppressInSceneCaptions ? 340 : 440,
+                height: suppressInSceneCaptions ? 340 : 440,
+                borderRadius: "50%",
+                border: `4px solid ${ATHAR_PALETTE.redInk}`,
+                boxShadow: `0 0 28px ${ATHAR_PALETTE.redInkSoft}, inset 0 0 18px ${ATHAR_PALETTE.redInkSoft}`,
+                transform: `scale(${stampRingScale.toFixed(4)})`,
+                opacity: Math.min(0.88, 0.45 + stampRingSpring * 0.45),
+                pointerEvents: "none",
+              }}
+            />
             <PaperCutout
               src={resolvedAssets.heroCutout}
               motif={resolvedAssets.heroMotif}
+              focalPoint={scene.focalPoint ?? scene.focal_point}
               sceneDurationFrames={sceneDurationFrames}
               delayFrames={0}
               rotation={-2.2}
@@ -408,7 +439,7 @@ export const HookImpactScene: React.FC<SceneTemplateProps> = ({
                     padding: "10px 26px",
                     textAlign: "center",
                     fontFamily: ARABIC_FONT_FAMILIES.display,
-                    fontSize: hookImpactHeadline.length > 24 ? 62 : 74,
+                    fontSize: suppressInSceneCaptions ? 78 : (hookImpactHeadline.length > 24 ? 62 : 74),
                     fontWeight: 800,
                     lineHeight: 1.3,
                     color: "#FFFFFF",
@@ -502,13 +533,14 @@ export const SplitPhilosophyScene: React.FC<SceneTemplateProps> = ({
       background={
         <EditorialBackdrop
           src={resolvedAssets.backdrop}
+          focalPoint={scene.focalPoint ?? scene.focal_point}
           spotlightColor="rgba(201, 154, 46, 0.15)"
           spotlightY="72%"
         />
       }
       midground={
         <AbsoluteFill style={{ pointerEvents: "none" }}>
-          {/* Upper deep obsidian smoke veil + crimson/gold ambient split */}
+          {/* Upper translucent gradient scrim preserving background visibility */}
           <div
             style={{
               position: "absolute",
@@ -516,7 +548,8 @@ export const SplitPhilosophyScene: React.FC<SceneTemplateProps> = ({
               left: 0,
               right: 0,
               height: "53%",
-              backgroundColor: "rgba(18, 17, 15, 0.94)",
+              background:
+                "linear-gradient(180deg, rgba(9, 9, 11, 0.72) 0%, rgba(9, 9, 11, 0.42) 85%, transparent 100%)",
               backgroundImage:
                 "radial-gradient(circle at 50% 42%, rgba(212,175,55,0.16) 0%, rgba(220,38,38,0.12) 48%, rgba(10,10,10,0.92) 100%)",
               clipPath: "polygon(0 0, 100% 0, 100% 89%, 74% 94%, 49% 88%, 24% 95%, 0 88%)",
@@ -571,6 +604,7 @@ export const SplitPhilosophyScene: React.FC<SceneTemplateProps> = ({
               <PaperCutout
                 src={resolvedAssets.heroCutout}
                 motif={resolvedAssets.heroMotif}
+                focalPoint={scene.focalPoint ?? scene.focal_point}
                 sceneDurationFrames={sceneDurationFrames}
                 delayFrames={Math.round(0.1 * fps)}
                 rotation={1.5}
@@ -700,6 +734,7 @@ export const RealityTensionScene: React.FC<SceneTemplateProps> = ({
       background={
         <EditorialBackdrop
           src={resolvedAssets.backdrop}
+          focalPoint={scene.focalPoint ?? scene.focal_point}
           spotlightColor="rgba(185, 28, 28, 0.16)"
           spotlightY="35%"
         />
@@ -754,6 +789,7 @@ export const RealityTensionScene: React.FC<SceneTemplateProps> = ({
               <PaperCutout
                 src={resolvedAssets.heroCutout}
                 motif={resolvedAssets.heroMotif || "watch"}
+                focalPoint={scene.focalPoint ?? scene.focal_point}
                 sceneDurationFrames={sceneDurationFrames}
                 delayFrames={0}
                 rotation={-2.5}
@@ -890,6 +926,7 @@ export const QuestionCardScene: React.FC<SceneTemplateProps> = ({
       background={
         <EditorialBackdrop
           src={resolvedAssets.backdrop}
+          focalPoint={scene.focalPoint ?? scene.focal_point}
           spotlightColor="rgba(201, 154, 46, 0.18)"
           spotlightY="30%"
         />
@@ -938,6 +975,7 @@ export const QuestionCardScene: React.FC<SceneTemplateProps> = ({
             <PaperCutout
               src={resolvedAssets.heroCutout}
               motif={resolvedAssets.heroMotif || "scale"}
+              focalPoint={scene.focalPoint ?? scene.focal_point}
               sceneDurationFrames={sceneDurationFrames}
               delayFrames={Math.round(0.08 * fps)}
               rotation={1.5}
@@ -1096,6 +1134,7 @@ export const PracticalBlueprintScene: React.FC<SceneTemplateProps> = ({
       background={
         <EditorialBackdrop
           src={resolvedAssets.backdrop}
+          focalPoint={scene.focalPoint ?? scene.focal_point}
           spotlightColor="rgba(201, 154, 46, 0.17)"
           spotlightY="28%"
           gridOpacity={0.085}
@@ -1142,6 +1181,7 @@ export const PracticalBlueprintScene: React.FC<SceneTemplateProps> = ({
             <PaperCutout
               src={resolvedAssets.heroCutout}
               motif={resolvedAssets.heroMotif || "compass"}
+              focalPoint={scene.focalPoint ?? scene.focal_point}
               sceneDurationFrames={sceneDurationFrames}
               delayFrames={0}
               rotation={-2}
@@ -1200,77 +1240,115 @@ export const PracticalBlueprintScene: React.FC<SceneTemplateProps> = ({
             </div>
           )}
 
-          {/* Progressive Staggered Practical Steps (triggered across beats) */}
-          <div
-            dir="rtl"
-            lang="ar"
-            style={{
-              width: "100%",
-              display: "flex",
-              flexDirection: "column",
-              gap: suppressInSceneCaptions ? 12 : 14,
-            }}
-          >
-            {stepsList.slice(0, 3).map((item, idx) => {
-              const triggerFrame = Math.round(
-                (0.06 + idx * 0.28) * sceneDurationFrames,
-              );
-              const enter = spring({
-                frame: Math.max(0, frame - triggerFrame),
-                fps,
-                config: { damping: 13, stiffness: 145 },
-              });
-              return (
-                <div
-                  key={idx}
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: 16,
-                    backgroundColor: "rgba(16, 15, 13, 0.94)",
-                    color: palette.parchment,
-                    padding: suppressInSceneCaptions ? "12px 22px" : "14px 24px",
-                    borderRadius: 8,
-                    border: `1px solid ${idx === 2 ? "rgba(220, 38, 38, 0.42)" : "rgba(212, 175, 55, 0.25)"}`,
-                    borderRight: `6px solid ${idx === 2 ? palette.crimson : palette.gold}`,
-                    boxShadow: "0 14px 28px rgba(0,0,0,0.72)",
-                    opacity: enter,
-                    transform: `translate3d(${((1 - enter) * 48).toFixed(1)}px, 0px, 0px)`,
-                  }}
-                >
-                  <span
+          {/* Progressive Staggered Practical Steps: strict 2-3 item lock + BiDi isolation */}
+          {validateTrackAListCount(stepsList.slice(0, 3)) && stepsList.length <= 3 ? (
+            <div
+              dir="rtl"
+              lang="ar"
+              style={{
+                width: "100%",
+                display: "flex",
+                flexDirection: "column",
+                gap: suppressInSceneCaptions ? 14 : 14,
+              }}
+            >
+              {stepsList.slice(0, 3).map((item, idx) => {
+                const triggerFrame = Math.round(
+                  (0.06 + idx * 0.28) * sceneDurationFrames,
+                );
+                const enter = spring({
+                  frame: Math.max(0, frame - triggerFrame),
+                  fps,
+                  config: { damping: 13, stiffness: 145 },
+                });
+                return (
+                  <div
+                    key={idx}
                     style={{
-                      minWidth: 42,
-                      height: 42,
-                      borderRadius: "50%",
-                      backgroundColor: idx === 2 ? palette.crimson : "rgba(212, 175, 55, 0.22)",
-                      border: `1.5px solid ${idx === 2 ? "#FCA5A5" : palette.gold}`,
-                      color: palette.parchment,
                       display: "flex",
                       alignItems: "center",
-                      justifyContent: "center",
-                      fontFamily: ARABIC_FONT_FAMILIES.body,
-                      fontWeight: 700,
-                      fontSize: 24,
-                      flexShrink: 0,
+                      gap: 16,
+                      backgroundColor: "rgba(17, 17, 20, 0.94)",
+                      color: palette.parchment,
+                      padding: suppressInSceneCaptions ? "14px 22px" : "14px 24px",
+                      borderRadius: 8,
+                      border: `1px solid ${idx === 2 ? "rgba(200, 50, 40, 0.42)" : "rgba(212, 164, 76, 0.28)"}`,
+                      borderRight: `6px solid ${idx === 2 ? palette.crimson : palette.gold}`,
+                      boxShadow: "0 14px 28px rgba(0,0,0,0.72)",
+                      opacity: enter,
+                      transform: `translate3d(${((1 - enter) * 48).toFixed(1)}px, 0px, 0px)`,
                     }}
                   >
-                    {idx + 1}
-                  </span>
-                  <span
-                    style={{
-                      fontFamily: ARABIC_FONT_FAMILIES.body,
-                      fontWeight: 700,
-                      fontSize: suppressInSceneCaptions ? 29 : 31,
-                      lineHeight: 1.38,
-                    }}
-                  >
-                    {item}
-                  </span>
-                </div>
-              );
-            })}
-          </div>
+                    <span
+                      dir="ltr"
+                      style={{
+                        unicodeBidi: "isolate",
+                        minWidth: 42,
+                        height: 42,
+                        borderRadius: "50%",
+                        backgroundColor: idx === 2 ? palette.crimson : "rgba(212, 164, 76, 0.22)",
+                        border: `1.5px solid ${idx === 2 ? "#FCA5A5" : palette.gold}`,
+                        color: palette.parchment,
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        fontFamily: ARABIC_FONT_FAMILIES.body,
+                        fontWeight: 700,
+                        fontSize: 26,
+                        flexShrink: 0,
+                      }}
+                    >
+                      {idx + 1}
+                    </span>
+                    <span
+                      style={{
+                        fontFamily: ARABIC_FONT_FAMILIES.body,
+                        fontWeight: 700,
+                        fontSize: suppressInSceneCaptions ? 46 : 31,
+                        lineHeight: 1.38,
+                      }}
+                    >
+                      {tokenizeBidiStatSegments(item).map((seg, sIdx) =>
+                        seg.isNumericLtr ? (
+                          <span
+                            key={`step-num-${sIdx}`}
+                            dir="ltr"
+                            style={{ unicodeBidi: "isolate", display: "inline-block" }}
+                          >
+                            {seg.text}
+                          </span>
+                        ) : (
+                          <React.Fragment key={`step-txt-${sIdx}`}>{seg.text}</React.Fragment>
+                        ),
+                      )}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <div
+              dir="rtl"
+              lang="ar"
+              data-fallback-technique="clean_typography"
+              style={{
+                width: "100%",
+                padding: "20px 26px",
+                borderRadius: 10,
+                backgroundColor: "rgba(17, 17, 20, 0.94)",
+                border: `1.5px solid ${ATHAR_PALETTE.goldHairline}`,
+                borderRight: `6px solid ${ATHAR_PALETTE.gold}`,
+                color: palette.parchment,
+                fontFamily: ARABIC_FONT_FAMILIES.body,
+                fontWeight: 700,
+                fontSize: suppressInSceneCaptions ? 46 : 34,
+                lineHeight: 1.4,
+                textAlign: "center",
+              }}
+            >
+              {toConciseCardHeadline(stepsList[0] || stepsHeading || scene.displayText, scene.displayText, 6)}
+            </div>
+          )}
         </SafeZoneBox>
       }
     />
@@ -1330,6 +1408,7 @@ export const LoopTakeawayScene: React.FC<SceneTemplateProps> = ({
       background={
         <EditorialBackdrop
           src={resolvedAssets.backdrop}
+          focalPoint={scene.focalPoint ?? scene.focal_point}
           spotlightColor="rgba(201, 154, 46, 0.19)"
           spotlightY="35%"
         />
@@ -1375,6 +1454,7 @@ export const LoopTakeawayScene: React.FC<SceneTemplateProps> = ({
             <PaperCutout
               src={resolvedAssets.heroCutout}
               motif={resolvedAssets.heroMotif || "compass"}
+              focalPoint={scene.focalPoint ?? scene.focal_point}
               sceneDurationFrames={sceneDurationFrames}
               delayFrames={0}
               rotation={0}
@@ -1533,7 +1613,8 @@ export const TrackARetentionSceneView: React.FC<
         focalPoint={
           activeScene.visual_payload?.focalPoint ??
           activeScene.focalPoint ??
-          activeScene.focal_point
+          activeScene.focal_point ??
+          undefined
         }
         viewportMode={viewportMode}
         direction="rtl"

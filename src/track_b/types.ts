@@ -1,3 +1,4 @@
+import { ATHAR_PALETTE } from "../visual_engine/theme";
 import { loadFont as loadInterFont } from "@remotion/google-fonts/Inter";
 import { loadFont as loadJetBrainsMonoFont } from "@remotion/google-fonts/JetBrainsMono";
 import { loadFont as loadPlayfairFont } from "@remotion/google-fonts/PlayfairDisplay";
@@ -193,20 +194,20 @@ export const EDITORIAL_TOKENS = {
   width: 1920,
   height: 1080,
   fps: 30,
-  bg: "#0A0D14",
-  bgGradient: "radial-gradient(circle at 50% 35%, #151D2E 0%, #0A0D14 75%)",
-  card: "#131926",
-  cardElevated: "#1A2233",
+  bg: ATHAR_PALETTE.charcoal,
+  bgGradient: `radial-gradient(circle at 50% 35%, ${ATHAR_PALETTE.charcoalElevated} 0%, ${ATHAR_PALETTE.charcoal} 75%)`,
+  card: ATHAR_PALETTE.charcoalElevated,
+  cardElevated: ATHAR_PALETTE.charcoalNested,
   border: "#243047",
   gridLine: "#1A2336",
-  crimson: "#E63946",
-  crimsonMuted: "rgba(230, 57, 70, 0.16)",
-  gold: "#F4B942",
-  goldMuted: "rgba(244, 185, 66, 0.16)",
+  crimson: ATHAR_PALETTE.redInk,
+  crimsonMuted: ATHAR_PALETTE.redInkSoft,
+  gold: ATHAR_PALETTE.gold,
+  goldMuted: ATHAR_PALETTE.goldSoft,
   teal: "#38BDF8",
-  textPrimary: "#F1F5F9",
+  textPrimary: ATHAR_PALETTE.editorialInk,
   textSecondary: "#CBD5E1",
-  textMuted: "#94A3B8",
+  textMuted: ATHAR_PALETTE.mutedInk,
 } as const;
 
 export interface ResolvedTrackBTheme {

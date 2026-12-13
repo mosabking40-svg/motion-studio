@@ -5,6 +5,8 @@ import { loadFont as loadIbmPlexSansArabic } from "@remotion/google-fonts/IBMPle
 import { interpolate, spring, useCurrentFrame, useVideoConfig } from "remotion";
 import rough from "roughjs";
 import { BRAND_CONFIG, getStopMotionStep } from "../../config/brand";
+import { ATHAR_SAFE_ZONES, ATHAR_Z_INDEX } from "../../visual_engine/theme";
+import { tokenizeBidiStatSegments } from "../../visual_engine/tokens";
 import { useTheme } from "./ThemeContext";
 import type { WordTiming, WordTimingEntry } from "./types";
 
@@ -767,7 +769,19 @@ export const LiveWordHighlighter: React.FC<LiveWordHighlighterProps> = ({
                 : undefined,
             }}
           >
-            {item.word}
+            {tokenizeBidiStatSegments(item.word).map((seg, segIdx) =>
+              seg.isNumericLtr ? (
+                <span
+                  key={`b-${segIdx}`}
+                  dir="ltr"
+                  style={{ unicodeBidi: "isolate", display: "inline-block" }}
+                >
+                  {seg.text}
+                </span>
+              ) : (
+                <React.Fragment key={`t-${segIdx}`}>{seg.text}</React.Fragment>
+              ),
+            )}
             {showUnderline && underlineProgress > 0.02 ? (
               <ThinGoldHeroUnderline
                 color={underlineGoldColor}
@@ -883,6 +897,8 @@ export const WordPopCaptionStage: React.FC<{
   isFixedOverlay = false,
   containerStyle,
 }) => {
+  const { width, height } = useVideoConfig();
+  const isVertical = height > width;
   const theme = useTheme();
   const { suppressInSceneCaptions } = useContext(CaptionLayerContext);
 
@@ -890,24 +906,27 @@ export const WordPopCaptionStage: React.FC<{
     return null;
   }
 
+  const effectiveFontSize =
+    isVertical || isFixedOverlay ? Math.max(64, fontSize) : fontSize;
+
   return (
     <div
       style={{
         position: "absolute",
-        bottom: isFixedOverlay ? BRAND_CONFIG.tiktokSafeZone.bottom + 18 : 68,
-        left: isFixedOverlay ? BRAND_CONFIG.tiktokSafeZone.left + 6 : 6,
-        right: isFixedOverlay ? BRAND_CONFIG.tiktokSafeZone.right + 14 : 14,
+        bottom: isFixedOverlay ? ATHAR_SAFE_ZONES.trackA9x16.bottom : 68,
+        left: isFixedOverlay ? ATHAR_SAFE_ZONES.trackA9x16.left : 6,
+        right: isFixedOverlay ? ATHAR_SAFE_ZONES.trackA9x16.right : 14,
         minHeight: 138,
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
         padding: "12px 20px",
         borderRadius: 12,
-        backgroundColor: "rgba(10, 10, 10, 0.86)",
-        border: "1px solid rgba(212, 175, 55, 0.24)",
+        backgroundColor: "rgba(9, 9, 11, 0.88)",
+        border: "1px solid rgba(212, 164, 76, 0.28)",
         borderBottom: `3px solid ${theme.gold}`,
         boxShadow: "0 16px 36px rgba(0, 0, 0, 0.72), 0 0 24px rgba(0, 0, 0, 0.55)",
-        zIndex: isFixedOverlay ? 420 : 60,
+        zIndex: isFixedOverlay ? ATHAR_Z_INDEX.unifiedSubtitles : 35,
         pointerEvents: "none",
         ...containerStyle,
       }}
@@ -922,7 +941,7 @@ export const WordPopCaptionStage: React.FC<{
         highlightWords={highlightWords}
         highlightedPhrase={highlightedPhrase}
         fontRole={fontRole}
-        fontSize={fontSize}
+        fontSize={effectiveFontSize}
         surface="dark"
       />
     </div>
@@ -1069,7 +1088,19 @@ export const ArabicKineticText: React.FC<ArabicKineticTextProps> = ({
               translate: `0px ${((1 - pop) * 20).toFixed(1)}px`,
             }}
           >
-            {word}
+            {tokenizeBidiStatSegments(word).map((seg, segIdx) =>
+              seg.isNumericLtr ? (
+                <span
+                  key={`b-${segIdx}`}
+                  dir="ltr"
+                  style={{ unicodeBidi: "isolate", display: "inline-block" }}
+                >
+                  {seg.text}
+                </span>
+              ) : (
+                <React.Fragment key={`t-${segIdx}`}>{seg.text}</React.Fragment>
+              ),
+            )}
           </span>
         );
       })}
