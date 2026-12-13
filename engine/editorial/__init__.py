@@ -59,6 +59,7 @@ from engine.editorial.script_validator import (
     count_arabic_narration_words,
     count_script_narration_words,
     repair_arabic_orthography,
+    repair_card_narration_numeric_mismatch,
     strip_author_from_narration,
     validate_athar_tiktok_script,
 )
@@ -107,6 +108,7 @@ __all__ = [
     "parse_wikipedia_summary_response",
     "persist_pitch_to_supabase",
     "repair_arabic_orthography",
+    "repair_card_narration_numeric_mismatch",
     "resolve_approval_mode",
     "run_pitch_court",
     "run_pitch_court_and_gate",

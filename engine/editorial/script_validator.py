@@ -98,8 +98,8 @@ _OPPOSITE_POLARITY_PAIRS: tuple[tuple[frozenset[str], frozenset[str]], ...] = (
 
 _AR_NUMBER_WORDS: dict[str, int] = {
     "صفر": 0,
-    "واحد": 1, "واحدة": 1,
-    "اثنان": 2, "اثنين": 2, "ثنتين": 2,
+    "واحد": 1, "واحدة": 1, "احد": 1, "احدى": 1,
+    "اثنان": 2, "اثنين": 2, "ثنتين": 2, "اثنا": 2, "اثني": 2,
     "ثلاث": 3, "ثلاثة": 3,
     "اربع": 4, "أربع": 4, "اربعة": 4, "أربعة": 4,
     "خمس": 5, "خمسة": 5,
@@ -120,6 +120,50 @@ _AR_NUMBER_WORDS: dict[str, int] = {
     "مئتين": 200, "مئتان": 200,
     "الف": 1000, "ألف": 1000,
 }
+
+# Unambiguous normalized Arabic dual-count nouns representing quantity 2 (المثنى)
+_AR_DUAL_TWO_WORDS: frozenset[str] = frozenset(
+    {
+        "مجموعتين", "مجموعتان",
+        "فريقين", "فريقان",
+        "معسكرين", "معسكران",
+        "قسمين", "قسمان",
+        "مرحلتين", "مرحلتان",
+        "خطوتين", "خطوتان",
+        "جهتين", "جهتان",
+        "جانبين", "جانبان",
+        "طرفين", "طرفان",
+        "شخصين", "شخصان",
+        "نصفين", "نصفان",
+        "ساعتين", "ساعتان",
+        "يومين", "يومان",
+        "عامين", "عامان",
+        "سنتين", "سنتان",
+        "شهرين", "شهران",
+        "اسبوعين", "اسبوعان",
+        "ثانيتين", "ثانيتان",
+        "دقيقتين", "دقيقتان",
+        "مرتين", "مرتان",
+        "جزئين", "جزأين", "جزءان",
+        "نقطتين", "نقطتان",
+        "حالتين", "حالتان",
+        "كلمتين", "كلمتان",
+    }
+)
+
+_STRUCTURAL_INDEX_LABEL_RE = re.compile(
+    r"(?:^|\s)(?:الخطوة|الخطوه|المرحلة|المرحله|الجزء|القسم|المستوى|الفصل|البند|النقطة|النقطه|القانون|القاعدة|القاعده|Step|Phase|Part|Law)\s+(?:رقم\s+)?\d{1,2}\b",
+    re.IGNORECASE,
+)
+_LEADING_LIST_INDEX_RE = re.compile(r"^\s*(?:#\s*)?\d{1,2}\s*[\.\)\-:]\s*")
+_CARD_TEXT_KEYS: tuple[str, ...] = (
+    "hookHeadline",
+    "secondaryText",
+    "headline",
+    "cardHeadline",
+    "quoteText",
+    "margin_note",
+)
 
 
 def strip_diacritics(text: str | None) -> str:
@@ -265,8 +309,16 @@ def repair_arabic_orthography(text: str) -> str:
     return repaired
 
 
-def _extract_numbers_from_text(text: str) -> set[float]:
-    """Extract numeric values from both digits and compound Arabic number words."""
+def _strip_ar_proclitic_for_dual(tok: str) -> str:
+    """Strip common single/double Arabic prefixes (و/ف/ب/ك/ل/ال) for dual-noun matching."""
+    for pref in ("وال", "فال", "بال", "كال", "لل", "ال", "و", "ف", "ب", "ك", "ل"):
+        if tok.startswith(pref) and len(tok) - len(pref) >= 4:
+            return tok[len(pref):]
+    return tok
+
+
+def _extract_numbers_from_text(text: str, *, include_dual: bool = True) -> set[float]:
+    """Extract numeric values from digits, compound Arabic number words, and dual count nouns."""
     norm = normalize_arabic_for_match(text)
     nums: set[float] = set()
     for m in re.finditer(r"\b(\d+(?:\.\d+)?)\s*%?", norm):
@@ -278,13 +330,18 @@ def _extract_numbers_from_text(text: str) -> set[float]:
     tokens = norm.split()
     i = 0
     while i < len(tokens):
-        tok = tokens[i].lstrip("و")
+        raw_tok = tokens[i]
+        tok = raw_tok.lstrip("و")
         val = _AR_NUMBER_WORDS.get(tok)
         if val is not None:
-            # Handle compound like "خمسة وسبعين" -> 5 + 70 = 75
+            # Handle compound like "خمسة وسبعين" -> 5 + 70 = 75, or "اثنا عشر" -> 12
             if i + 1 < len(tokens):
                 nxt_raw = tokens[i + 1]
                 nxt_val = _AR_NUMBER_WORDS.get(nxt_raw.lstrip("و"))
+                if not nxt_raw.startswith("و") and 1 <= val <= 9 and nxt_val == 10:
+                    nums.add(float(val + 10))
+                    i += 2
+                    continue
                 if nxt_raw.startswith("و") and nxt_val is not None:
                     if val < 10 and 20 <= nxt_val <= 90:
                         nums.add(float(val + nxt_val))
@@ -299,28 +356,53 @@ def _extract_numbers_from_text(text: str) -> set[float]:
                     i += 2
                     continue
             nums.add(float(val))
+        elif include_dual:
+            stem = _strip_ar_proclitic_for_dual(raw_tok)
+            if raw_tok in _AR_DUAL_TWO_WORDS or stem in _AR_DUAL_TWO_WORDS:
+                nums.add(2.0)
         i += 1
     return nums
 
 
-def _collect_scene_card_texts(scene: dict[str, Any]) -> tuple[list[str], list[float]]:
+def _strip_benign_structural_markers(text: str, *, is_list_item: bool = False) -> str:
+    """Remove benign step/phase/list index markers before numeric consistency auditing."""
+    cleaned = str(text or "").strip()
+    if is_list_item:
+        cleaned = _LEADING_LIST_INDEX_RE.sub("", cleaned)
+    cleaned = _STRUCTURAL_INDEX_LABEL_RE.sub(" ", cleaned)
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def _collect_scene_card_texts(
+    scene: dict[str, Any],
+    *,
+    strip_structural_indices: bool = False,
+) -> tuple[list[str], list[float]]:
     texts: list[str] = []
     explicit_card_nums: list[float] = []
-    for k in ("hookHeadline", "secondaryText", "headline", "cardHeadline", "quoteText", "margin_note"):
+    for k in _CARD_TEXT_KEYS:
         val = scene.get(k)
         if isinstance(val, str) and val.strip():
-            texts.append(val.strip())
+            cleaned = _strip_benign_structural_markers(val) if strip_structural_indices else val.strip()
+            if cleaned:
+                texts.append(cleaned)
     for list_k in ("steps", "dossier_items"):
         items = scene.get(list_k)
         if isinstance(items, list):
             for it in items:
-                if str(it or "").strip():
-                    texts.append(str(it).strip())
+                raw_it = str(it or "").strip()
+                if raw_it:
+                    cleaned = _strip_benign_structural_markers(raw_it, is_list_item=True) if strip_structural_indices else raw_it
+                    if cleaned:
+                        texts.append(cleaned)
     comp = scene.get("comparisonData")
     if isinstance(comp, dict):
         for ck in ("sideALabel", "sideAText", "sideBLabel", "sideBText"):
             if isinstance(comp.get(ck), str) and comp[ck].strip():
-                texts.append(comp[ck].strip())
+                val_str = comp[ck].strip()
+                cleaned = _strip_benign_structural_markers(val_str) if strip_structural_indices else val_str
+                if cleaned:
+                    texts.append(cleaned)
     stat = scene.get("statData")
     if isinstance(stat, dict):
         if stat.get("value") is not None:
@@ -330,8 +412,216 @@ def _collect_scene_card_texts(scene: dict[str, Any]) -> tuple[list[str], list[fl
                 explicit_card_nums = explicit_card_nums
         for sk in ("unitLabel", "subtitle"):
             if isinstance(stat.get(sk), str) and stat[sk].strip():
-                texts.append(stat[sk].strip())
+                val_str = stat[sk].strip()
+                cleaned = _strip_benign_structural_markers(val_str) if strip_structural_indices else val_str
+                if cleaned:
+                    texts.append(cleaned)
     return texts, explicit_card_nums
+
+
+def _strip_conflicting_numbers_from_card_text(
+    text: str,
+    allowed_nums: set[float],
+    *,
+    fallback_narration: str = "",
+) -> str:
+    """Strip unverified conflicting numbers from card copy while keeping 3-6 concise words."""
+    raw = str(text or "").strip()
+    if not raw:
+        return raw
+
+    out_tokens: list[str] = []
+    raw_tokens = raw.split()
+    i = 0
+    while i < len(raw_tokens):
+        tok = raw_tokens[i]
+        norm_tok = normalize_arabic_for_match(tok)
+        digit_match = re.fullmatch(r"[\(\[]?(\d+(?:\.\d+)?)%?[\)\]]?", norm_tok)
+        if digit_match:
+            try:
+                num_val = float(digit_match.group(1))
+            except ValueError:
+                num_val = None
+            if num_val is not None and num_val not in allowed_nums:
+                i += 1
+                continue
+
+        # Also strip conflicting Arabic number words (single or compound like "اثنين وعشرين")
+        tok_nums = _extract_numbers_from_text(tok, include_dual=False)
+        if tok_nums and not (tok_nums & allowed_nums):
+            i += 1
+            continue
+        if i + 1 < len(raw_tokens):
+            pair_nums = _extract_numbers_from_text(f"{tok} {raw_tokens[i + 1]}", include_dual=False)
+            if pair_nums and not (pair_nums & allowed_nums):
+                i += 2
+                continue
+
+        # Strip inline digits embedded with punctuation inside a token if unverified
+        if re.search(r"[\d\u0660-\u0669]", tok):
+            sub_nums = _extract_numbers_from_text(tok, include_dual=False)
+            if sub_nums and not (sub_nums & allowed_nums):
+                cleaned_tok = re.sub(r"[\d\u0660-\u0669]+%?", "", tok).strip("-—:،.")
+                if cleaned_tok:
+                    out_tokens.append(cleaned_tok)
+                i += 1
+                continue
+
+        out_tokens.append(tok)
+        i += 1
+
+    rebuilt = re.sub(r"\s+", " ", " ".join(out_tokens)).strip(" :-—،.")
+    word_tokens = [w for w in rebuilt.split() if _ARABIC_LETTER_RE.search(w) or re.search(r"[A-Za-z0-9]", w)]
+    if len(word_tokens) >= 2:
+        if len(word_tokens) > 6:
+            return " ".join(word_tokens[:6])
+        return rebuilt
+
+    # Fallback: build concise 3-5 word card phrase directly from narration (never modifying narration)
+    narr_clean = strip_diacritics(fallback_narration)
+    narr_words = [
+        re.sub(r"""[.,،؛:!؟"'«»()\-—–…]+$""", "", w).strip()
+        for w in narr_clean.split()
+    ]
+    narr_words = [w for w in narr_words if w and (_ARABIC_LETTER_RE.search(w) or re.search(r"[A-Za-z0-9]", w))]
+    if narr_words:
+        return " ".join(narr_words[: min(5, len(narr_words))])
+    return rebuilt
+
+
+def _resolve_primary_narration_stat(
+    explicit_narr_nums: set[float],
+    all_narr_nums: set[float],
+) -> float | None:
+    """Return an unambiguous primary numeric value from narration when available."""
+    if len(explicit_narr_nums) == 1:
+        return next(iter(explicit_narr_nums))
+    non_year = [n for n in sorted(explicit_narr_nums) if n < 1000]
+    if len(non_year) == 1:
+        return non_year[0]
+    if len(all_narr_nums) == 1:
+        return next(iter(all_narr_nums))
+    return None
+
+
+def repair_card_narration_numeric_mismatch(scene: dict[str, Any]) -> bool:
+    """
+    Deterministically reconcile card-vs-narration numeric mismatches on a single scene
+    by aligning `statData.value` or stripping unverified conflicting numeric tokens from
+    card copy (keeping card copy concise 3-6 words). NEVER alters `narration_text` or any
+    narration track. Returns True if any card field was modified.
+    """
+    narration = str(scene.get("narration") or scene.get("displayText") or "").strip()
+    if not narration:
+        return False
+
+    card_texts, explicit_stat_nums = _collect_scene_card_texts(scene, strip_structural_indices=True)
+    if not card_texts and not explicit_stat_nums:
+        return False
+
+    explicit_narr_nums = _extract_numbers_from_text(narration, include_dual=False)
+    narr_nums = _extract_numbers_from_text(narration, include_dual=True)
+    card_nums = set(explicit_stat_nums) | _extract_numbers_from_text(" ".join(card_texts), include_dual=False)
+    if not (card_nums and narr_nums and not (card_nums & narr_nums)):
+        return False
+
+    changed = False
+    primary_num = _resolve_primary_narration_stat(explicit_narr_nums, narr_nums)
+
+    stat = scene.get("statData")
+    if isinstance(stat, dict):
+        if stat.get("value") is not None:
+            try:
+                cur_val = float(stat["value"])
+            except (TypeError, ValueError):
+                cur_val = None
+            if cur_val is not None and cur_val not in narr_nums:
+                if primary_num is not None:
+                    stat["value"] = int(primary_num) if primary_num.is_integer() else primary_num
+                else:
+                    stat.pop("value", None)
+                changed = True
+        for sk in ("unitLabel", "subtitle"):
+            s_val = stat.get(sk)
+            if isinstance(s_val, str) and s_val.strip():
+                s_nums = _extract_numbers_from_text(_strip_benign_structural_markers(s_val), include_dual=False)
+                if s_nums and not (s_nums & narr_nums):
+                    repaired_s = _strip_conflicting_numbers_from_card_text(
+                        s_val,
+                        narr_nums,
+                        fallback_narration=narration if sk == "subtitle" else "",
+                    )
+                    if repaired_s != s_val:
+                        stat[sk] = repaired_s
+                        changed = True
+
+    for k in _CARD_TEXT_KEYS:
+        val = scene.get(k)
+        if not isinstance(val, str) or not val.strip():
+            continue
+        f_nums = _extract_numbers_from_text(_strip_benign_structural_markers(val), include_dual=False)
+        if f_nums and not (f_nums & narr_nums):
+            repaired = _strip_conflicting_numbers_from_card_text(
+                val,
+                narr_nums,
+                fallback_narration=narration,
+            )
+            if repaired != val:
+                scene[k] = repaired
+                changed = True
+
+    for list_k in ("steps", "dossier_items"):
+        items = scene.get(list_k)
+        if not isinstance(items, list):
+            continue
+        new_items: list[Any] = []
+        list_changed = False
+        for it in items:
+            raw_it = str(it or "").strip()
+            if not raw_it:
+                new_items.append(it)
+                continue
+            it_nums = _extract_numbers_from_text(
+                _strip_benign_structural_markers(raw_it, is_list_item=True),
+                include_dual=False,
+            )
+            if it_nums and not (it_nums & narr_nums):
+                prefix_m = _LEADING_LIST_INDEX_RE.match(raw_it)
+                prefix = prefix_m.group(0) if prefix_m else ""
+                body = raw_it[len(prefix):] if prefix else raw_it
+                repaired_body = _strip_conflicting_numbers_from_card_text(
+                    body,
+                    narr_nums,
+                    fallback_narration=narration,
+                )
+                repaired_it = f"{prefix}{repaired_body}".strip()
+                new_items.append(repaired_it)
+                if repaired_it != raw_it:
+                    list_changed = True
+            else:
+                new_items.append(it)
+        if list_changed:
+            scene[list_k] = new_items
+            changed = True
+
+    comp = scene.get("comparisonData")
+    if isinstance(comp, dict):
+        for ck in ("sideALabel", "sideAText", "sideBLabel", "sideBText"):
+            c_val = comp.get(ck)
+            if not isinstance(c_val, str) or not c_val.strip():
+                continue
+            c_nums = _extract_numbers_from_text(_strip_benign_structural_markers(c_val), include_dual=False)
+            if c_nums and not (c_nums & narr_nums):
+                repaired_c = _strip_conflicting_numbers_from_card_text(
+                    c_val,
+                    narr_nums,
+                    fallback_narration=narration,
+                )
+                if repaired_c != c_val:
+                    comp[ck] = repaired_c
+                    changed = True
+
+    return changed
 
 
 def audit_card_narration_consistency(scene: dict[str, Any]) -> list[str]:
@@ -342,15 +632,19 @@ def audit_card_narration_consistency(scene: dict[str, Any]) -> list[str]:
     narration = str(scene.get("narration") or scene.get("displayText") or "").strip()
     if not narration:
         return []
-    card_texts, explicit_stat_nums = _collect_scene_card_texts(scene)
+    card_texts_for_nums, explicit_stat_nums = _collect_scene_card_texts(
+        scene,
+        strip_structural_indices=True,
+    )
+    card_texts, _ = _collect_scene_card_texts(scene, strip_structural_indices=False)
     if not card_texts and not explicit_stat_nums:
         return []
 
     sid = str(scene.get("id") or "Scene")
     errors: list[str] = []
-    narr_nums = _extract_numbers_from_text(narration)
-    card_joined = " ".join(card_texts)
-    card_nums = set(explicit_stat_nums) | _extract_numbers_from_text(card_joined)
+    narr_nums = _extract_numbers_from_text(narration, include_dual=True)
+    card_joined = " ".join(card_texts_for_nums)
+    card_nums = set(explicit_stat_nums) | _extract_numbers_from_text(card_joined, include_dual=False)
 
     # 1. Numeric mismatch: when both card and narration cite numbers in the same scene and do not intersect
     if card_nums and narr_nums and not (card_nums & narr_nums):
@@ -561,6 +855,7 @@ def apply_athar_tiktok_metadata_and_repairs(
         sc["displayText"] = d_clean
         sc["narration_tashkeel"] = s_clean
         sc["spokenText"] = s_clean
+        repair_card_narration_numeric_mismatch(sc)
 
     if outro_question.strip():
         q_clean = outro_question.strip()

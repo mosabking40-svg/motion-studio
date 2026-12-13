@@ -61,6 +61,24 @@ function isValidSource(val: unknown): val is StudioIncidentSource {
   );
 }
 
+function ensureRunScopedFingerprint(
+  source: StudioIncidentSource,
+  fingerprint: string | undefined,
+  technicalDetails: string,
+  id: string,
+): string | undefined {
+  if (!fingerprint) return undefined;
+  if (source !== "GitHub Actions") return fingerprint;
+  const runIdMatch =
+    technicalDetails.match(/(?:^|\n)run_id:\s*([^\s\n]+)/i) ||
+    id.match(/^gh-run-failure-(.+)$/);
+  const runId = runIdMatch ? runIdMatch[1].trim() : "";
+  if (!runId || runId === "N/A") return fingerprint;
+  const segments = fingerprint.split(":");
+  if (segments.includes(runId)) return fingerprint;
+  return `${fingerprint}:${runId}`;
+}
+
 function normalizeIncident(raw: unknown): StudioIncident | null {
   if (!raw || typeof raw !== "object") return null;
   const obj = raw as Record<string, unknown>;
@@ -76,21 +94,26 @@ function normalizeIncident(raw: unknown): StudioIncident | null {
   const id =
     String(obj.id || "").trim() ||
     `inc-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
+  const source: StudioIncidentSource = isValidSource(obj.source) ? obj.source : "API";
+  const technicalDetails = String(obj.technicalDetails || "").trim();
+  const rawFingerprint =
+    typeof obj.fingerprint === "string" && obj.fingerprint.trim()
+      ? obj.fingerprint.trim()
+      : undefined;
+  const fingerprint = ensureRunScopedFingerprint(source, rawFingerprint, technicalDetails, id);
 
   return {
     id,
     severity: isValidSeverity(obj.severity) ? obj.severity : "critical",
-    source: isValidSource(obj.source) ? obj.source : "API",
+    source,
     messageAr,
-    technicalDetails: String(obj.technicalDetails || "").trim(),
+    technicalDetails,
     timestamp,
     ...(typeof obj.actionUrl === "string" && obj.actionUrl.trim()
       ? { actionUrl: obj.actionUrl.trim() }
       : {}),
     read: Boolean(obj.read) || Boolean(obj.historical),
-    ...(typeof obj.fingerprint === "string" && obj.fingerprint.trim()
-      ? { fingerprint: obj.fingerprint.trim() }
-      : {}),
+    ...(fingerprint ? { fingerprint } : {}),
     ...(typeof obj.historical === "boolean" ? { historical: obj.historical } : {}),
   };
 }

@@ -3598,7 +3598,12 @@ def main() -> None:
                 last_sc["narration"] = fixed_disp
                 last_sc["spokenText"] = fixed_sp
                 last_sc["narration_tashkeel"] = fixed_sp
-        validate_athar_tiktok_script(meta["script_json"], strict=True)
+        validate_and_repair_athar_tiktok_script(
+            meta["script_json"],
+            api_key=api_key,
+            author_name=str((meta["script_json"].get("metadata") or {}).get("author") or ""),
+            outro_question=outro_question_from_pitch,
+        )
     if not council_report.passed:
         raise RuntimeError(
             f"Pre-export CriticCouncil (Tiers 1-2) rejected script '{slug}': "
@@ -3657,6 +3662,110 @@ def main() -> None:
         f"[cloud-director] Generated '{meta['title']}' ({total_scenes} scenes, 1:1 word parity verified, tashkeel_ratio={avg_tashkeel:.2f}) -> {out_script_path}",
         flush=True,
     )
+
+
+def _merge_repaired_tiktok_script(
+    script_json: Dict[str, Any],
+    repaired_payload: Dict[str, Any],
+) -> None:
+    """Safely merge Gemini-repaired fields into `script_json` while keeping structural metadata."""
+    new_scenes = repaired_payload.get("scenes")
+    if isinstance(new_scenes, list) and new_scenes:
+        old_scenes = script_json.get("scenes") if isinstance(script_json.get("scenes"), list) else []
+        merged_scenes: List[Dict[str, Any]] = []
+        for idx, new_sc in enumerate(new_scenes):
+            if not isinstance(new_sc, dict):
+                continue
+            base_sc = dict(old_scenes[idx]) if idx < len(old_scenes) and isinstance(old_scenes[idx], dict) else {}
+            base_sc.update(new_sc)
+            d_txt = str(base_sc.get("displayText") or base_sc.get("narration") or "").strip()
+            s_txt = str(base_sc.get("spokenText") or base_sc.get("narration_tashkeel") or d_txt).strip()
+            d_clean, s_clean = enforce_word_parity(d_txt, s_txt)
+            base_sc["narration"] = d_clean
+            base_sc["displayText"] = d_clean
+            base_sc["narration_tashkeel"] = s_clean
+            base_sc["spokenText"] = s_clean
+            merged_scenes.append(base_sc)
+        if merged_scenes:
+            script_json["scenes"] = merged_scenes
+
+    repaired_q = str(repaired_payload.get("outro_question") or "").strip()
+    if repaired_q:
+        if not repaired_q.endswith("؟"):
+            repaired_q = repaired_q.rstrip("?.!") + "؟"
+        script_json["outro_question"] = repaired_q
+
+
+def validate_and_repair_athar_tiktok_script(
+    script_json: Dict[str, Any],
+    *,
+    api_key: str = "",
+    author_name: str = "",
+    outro_question: str = "",
+) -> Any:
+    """
+    Validate an `athar_tiktok_ar` script; if any validation errors remain, run a
+    deterministic auto-repair pass (`apply_athar_tiktok_metadata_and_repairs`), followed
+    by at most 1 targeted Gemini repair retry if errors still persist, before final
+    strict validation.
+    """
+    report = validate_athar_tiktok_script(script_json, strict=False)
+    if not report.passed:
+        print(
+            f"[cloud-director] Initial athar_tiktok_ar validation flagged {len(report.errors)} issue(s); running deterministic auto-repair...",
+            flush=True,
+        )
+        apply_athar_tiktok_metadata_and_repairs(
+            script_json,
+            author_name=author_name,
+            outro_question=outro_question,
+        )
+        report = validate_athar_tiktok_script(script_json, strict=False)
+
+    if not report.passed and api_key.strip():
+        print(
+            f"[cloud-director] Running 1 targeted Gemini repair retry for remaining validation issue(s): {report.errors}",
+            flush=True,
+        )
+        compact_payload = {
+            "outro_question": script_json.get("outro_question") or outro_question,
+            "metadata": script_json.get("metadata") or {},
+            "scenes": script_json.get("scenes") or [],
+        }
+        repair_prompt = (
+            "You are repairing an `athar_tiktok_ar` Arabic script JSON that failed validation.\n"
+            f"Validation errors to fix:\n- " + "\n- ".join(report.errors) + "\n\n"
+            "STRICT RULES:\n"
+            "1. Keep 7-9 scenes and 65-85 total Arabic words across scenes.\n"
+            "2. NEVER mention the author/source name in spoken narration (`narration`, `displayText`, `spokenText`, `narration_tashkeel`); keep it only in `metadata.author`.\n"
+            "3. Ensure on-screen cards (`statData`, `hookHeadline`, `secondaryText`, `steps`, `comparisonData`) stay concise (3-6 words) and 100% consistent with narration numbers and polarity (do NOT alter factual narration unless needed for word count/question).\n"
+            "4. Final scene narration and `outro_question` MUST end with `؟`.\n"
+            "5. Output ONLY valid JSON object `{\"outro_question\": \"...\", \"scenes\": [...]}`.\n\n"
+            f"CURRENT SCRIPT JSON:\n{json.dumps(compact_payload, ensure_ascii=False)}"
+        )
+        try:
+            repaired_raw = call_gemini_flash(repair_prompt, api_key)
+            if isinstance(repaired_raw, dict):
+                _merge_repaired_tiktok_script(script_json, repaired_raw)
+                apply_athar_tiktok_metadata_and_repairs(
+                    script_json,
+                    author_name=author_name,
+                    outro_question=outro_question,
+                )
+        except Exception as repair_exc:
+            print(
+                f"[cloud-director] Warning: optional Gemini repair retry failed ({repair_exc}); falling back to deterministic validation.",
+                file=sys.stderr,
+                flush=True,
+            )
+
+    final_report = validate_athar_tiktok_script(script_json, strict=True)
+    script_json["editorial_validation"] = {
+        "passed": final_report.passed,
+        "word_count": final_report.word_count,
+        "errors": final_report.errors,
+    }
+    return final_report
 
 
 if __name__ == "__main__":

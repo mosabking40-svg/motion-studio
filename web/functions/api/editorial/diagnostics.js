@@ -431,11 +431,18 @@ export async function handleDiagnosticsRequest(request, env, fetchImpl = fetch) 
               )}`;
             }
 
-            const runLabel = run.run_number !== null ? `#${run.run_number}` : `#${run.id}`;
+            const workflowName = "render-video.yml";
+            const runIdentifier =
+              Number.isFinite(Number(run.id)) && Number(run.id) > 0
+                ? String(run.id)
+                : run.run_number !== null && Number.isFinite(Number(run.run_number))
+                  ? `num-${run.run_number}`
+                  : `ts-${run.created_at || run.updated_at || nowIso}`;
+            const runLabel = run.run_number !== null ? `#${run.run_number}` : `#${runIdentifier}`;
             const isHistorical = Boolean(latestSucceeded && run.id !== latestRun?.id);
             return {
-              id: `gh-run-failure-${run.id}`,
-              fingerprint: `gh-run-failure:${run.id}:${failedJobName}:${failedStepName}`,
+              id: `gh-run-failure-${runIdentifier}`,
+              fingerprint: `github-actions:${workflowName}:${runIdentifier}:${failedJobName}:${failedStepName}`,
               severity: isHistorical ? "warning" : "critical",
               historical: isHistorical,
               source: "GitHub Actions",

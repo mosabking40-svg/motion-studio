@@ -277,6 +277,8 @@ test("diagnostics_endpoint_audits_last_5_runs_failed_job_step_and_auth_401", asy
 
   const inc904 = data.incidents.find((i) => i.id === "gh-run-failure-904");
   assert.ok(inc904);
+  assert.ok(inc904.fingerprint.includes("904"));
+  assert.match(inc904.fingerprint, /^github-actions:render-video\.yml:904:/);
   assert.equal(inc904.severity, "warning");
   assert.equal(inc904.historical, true);
   assert.equal(inc904.source, "GitHub Actions");
@@ -715,6 +717,113 @@ test("diagnostics_dismissal_persistence_and_no_resurrection_of_old_runs", async 
     ]);
     assert.equal(getStudioDiagnostics().length, 1);
     assert.equal(getStudioDiagnostics()[0].id, "gh-run-failure-90");
+    assert.equal(getUnreadErrorCount(), 1);
+  } finally {
+    restoreLs();
+  }
+});
+
+test("dismissing_run_89_does_not_hide_run_94_at_identical_job_and_step", async () => {
+  const { handleDiagnosticsRequest } = await import("../functions/api/editorial/diagnostics.js");
+  const { diag } = await loadStudioBundle();
+  const {
+    clearStudioDiagnostics,
+    getStudioDiagnostics,
+    getUnreadErrorCount,
+    mergeServerDiagnostics,
+    reloadStudioDiagnosticsFromStorage,
+    restoreDismissedDiagnostics,
+  } = diag;
+
+  const jsonRes = (body, status = 200) =>
+    new Response(JSON.stringify(body), {
+      status,
+      headers: { "Content-Type": "application/json" },
+    });
+
+  const makeFetchForRun = (runId, runNumber) => async (rawUrl) => {
+    const url = new URL(rawUrl);
+    if (url.hostname === "mock-athar.supabase.co") {
+      return jsonRes([{ id: "pitch-1" }], 200);
+    }
+    if (url.pathname.endsWith("/actions/workflows/render-video.yml/runs")) {
+      return jsonRes({
+        workflow_runs: [
+          {
+            id: runId,
+            run_number: runNumber,
+            status: "completed",
+            conclusion: "failure",
+            created_at: `2026-12-13T1${runNumber === 94 ? "5" : "0"}:00:00Z`,
+            updated_at: `2026-12-13T1${runNumber === 94 ? "5" : "0"}:02:00Z`,
+            html_url: `https://github.com/mosabking40-svg/motion-studio/actions/runs/${runId}`,
+            display_title: `Run #${runNumber}`,
+          },
+        ],
+      });
+    }
+    if (url.pathname.endsWith(`/actions/runs/${runId}/jobs`)) {
+      return jsonRes({
+        jobs: [
+          {
+            name: "generate-script",
+            conclusion: "failure",
+            steps: [
+              {
+                name: "Generate script via Gemini ListModels & sync to Supabase",
+                conclusion: "failure",
+              },
+            ],
+          },
+        ],
+      });
+    }
+    throw new Error(`Unexpected fetch URL: ${rawUrl}`);
+  };
+
+  const env = {
+    SUPABASE_URL: "https://mock-athar.supabase.co",
+    SUPABASE_SERVICE_ROLE_KEY: "supa-key-123",
+    GITHUB_TOKEN: "ghp_test_123",
+    GITHUB_OWNER: "mosabking40-svg",
+    GITHUB_REPO: "motion-studio",
+  };
+
+  const restoreLs = installMockLocalStorage(reloadStudioDiagnosticsFromStorage);
+  try {
+    restoreDismissedDiagnostics();
+    clearStudioDiagnostics();
+
+    // 1. Scan & dismiss Run #89 failing at "Generate script via Gemini ListModels & sync to Supabase"
+    const res89 = await handleDiagnosticsRequest(
+      new Request("https://example.pages.dev/api/editorial/diagnostics", { method: "GET" }),
+      env,
+      makeFetchForRun(890001, 89),
+    );
+    const data89 = await res89.json();
+    assert.equal(data89.incidents.length, 1);
+    assert.ok(data89.incidents[0].fingerprint.includes("890001"));
+
+    mergeServerDiagnostics(data89.incidents);
+    assert.equal(getStudioDiagnostics().length, 1);
+    clearStudioDiagnostics(data89.incidents.map((i) => i.fingerprint || i.id));
+    assert.equal(getStudioDiagnostics().length, 0);
+
+    // 2. New Run #94 fails at the EXACT SAME job & step -> must remain visible & active!
+    const res94 = await handleDiagnosticsRequest(
+      new Request("https://example.pages.dev/api/editorial/diagnostics", { method: "GET" }),
+      env,
+      makeFetchForRun(940001, 94),
+    );
+    const data94 = await res94.json();
+    assert.equal(data94.incidents.length, 1);
+    assert.ok(data94.incidents[0].fingerprint.includes("940001"));
+    assert.notEqual(data94.incidents[0].fingerprint, data89.incidents[0].fingerprint);
+
+    mergeServerDiagnostics(data94.incidents);
+    const active = getStudioDiagnostics();
+    assert.equal(active.length, 1);
+    assert.equal(active[0].id, "gh-run-failure-940001");
     assert.equal(getUnreadErrorCount(), 1);
   } finally {
     restoreLs();

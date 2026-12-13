@@ -692,6 +692,79 @@ class TestPackage2EditorialBrain(unittest.TestCase):
             self.assertNotIn("مظفر شريف", sc["narration"])
             self.assertNotIn("مظفر شريف", sc["narration_tashkeel"])
 
+    def test_8_smart_auto_repair_for_scene02_card_vs_narration_numeric_mismatch(self) -> None:
+        # (a) Genuine Scene02 [2.0] vs [22.0] mismatch is deterministically repaired without touching narration_text
+        script = _make_75_word_valid_tiktok_script()
+        scene02_narr = "قُسّم اثنان وعشرون فتىً داخل معسكر صيفي معزول دون أي سبب حقيقي."
+        script["scenes"][1]["narration"] = scene02_narr
+        script["scenes"][1]["narration_text"] = scene02_narr
+        script["scenes"][1]["displayText"] = scene02_narr
+        script["scenes"][1]["spokenText"] = scene02_narr
+        script["scenes"][1]["narration_tashkeel"] = scene02_narr
+        script["scenes"][1]["statData"] = {"value": 2, "unitLabel": "مشاركاً"}
+        script["scenes"][1]["hookHeadline"] = "2 فتيان في المعسكر"
+
+        with self.assertRaises(ValueError) as raw_ctx:
+            validate_athar_tiktok_script(script, strict=True)
+        self.assertIn("Scene02", str(raw_ctx.exception))
+        self.assertIn("[2.0]", str(raw_ctx.exception))
+        self.assertIn("[22.0]", str(raw_ctx.exception))
+
+        repaired = apply_athar_tiktok_metadata_and_repairs(json.loads(json.dumps(script)))
+        rep_after = validate_athar_tiktok_script(repaired, strict=True)
+        self.assertTrue(rep_after.passed)
+        self.assertEqual(repaired["scenes"][1]["statData"]["value"], 22)
+        self.assertNotIn("2 ", repaired["scenes"][1]["hookHeadline"])
+        self.assertEqual(repaired["scenes"][1]["narration_text"], scene02_narr)
+        self.assertEqual(repaired["scenes"][1]["narration_tashkeel"], scene02_narr)
+        self.assertEqual(repaired["scenes"][1]["spokenText"], scene02_narr)
+        self.assertEqual(repaired["scenes"][1]["narration"], "قسم اثنان وعشرون فتى داخل معسكر صيفي معزول دون أي سبب حقيقي.")
+
+        # (b) Benign dual-group wording ("مجموعتين") and step/phase indices ("1.", "المرحلة 2") do not falsely fail
+        benign_script = _make_75_word_valid_tiktok_script()
+        benign_script["scenes"][1]["statData"] = {"value": 2, "unitLabel": "مجموعات"}
+        benign_script["scenes"][2]["secondaryText"] = "المرحلة 2: تصاعد العداء"
+        benign_script["scenes"][4]["steps"] = ["1. اكسر العزلة بهدف مشترك", "2. حوّل الصراع إلى تعاون عملي"]
+        benign_rep = validate_athar_tiktok_script(benign_script, strict=True)
+        self.assertTrue(benign_rep.passed)
+
+        # (c) cloud_director.validate_and_repair_athar_tiktok_script auto-recovers Scene02 [2.0] vs [22.0] cleanly
+        director_script = json.loads(json.dumps(script))
+        director_rep = cloud_director.validate_and_repair_athar_tiktok_script(
+            director_script,
+            api_key="",
+            author_name="مظفر شريف",
+            outro_question=director_script["outro_question"],
+        )
+        self.assertTrue(director_rep.passed)
+        self.assertEqual(director_script["scenes"][1]["statData"]["value"], 22)
+        self.assertEqual(director_script["scenes"][1]["narration_text"], scene02_narr)
+
+        # (d) Optional Gemini repair retry recovers remaining non-numeric validation issues (e.g. polarity mismatch)
+        pol_script = _make_75_word_valid_tiktok_script()
+        pol_script["scenes"][5]["secondaryText"] = "الدماغ لا يصنع العدو أبداً"
+        fixed_scenes = json.loads(json.dumps(pol_script["scenes"]))
+        fixed_scenes[5]["secondaryText"] = "آلية الانتماء في الدماغ"
+        gemini_calls: list[str] = []
+        orig_call_flash = cloud_director.call_gemini_flash
+        try:
+            def _mock_repair_flash(prompt: str, _key: str) -> dict:
+                gemini_calls.append(prompt)
+                return {"outro_question": pol_script["outro_question"], "scenes": fixed_scenes}
+
+            cloud_director.call_gemini_flash = _mock_repair_flash
+            pol_rep = cloud_director.validate_and_repair_athar_tiktok_script(
+                pol_script,
+                api_key="dummy-key",
+                author_name="مظفر شريف",
+                outro_question=pol_script["outro_question"],
+            )
+            self.assertTrue(pol_rep.passed)
+            self.assertEqual(len(gemini_calls), 1)
+            self.assertEqual(pol_script["scenes"][5]["secondaryText"], "آلية الانتماء في الدماغ")
+        finally:
+            cloud_director.call_gemini_flash = orig_call_flash
+
 
 if __name__ == "__main__":
     unittest.main()
