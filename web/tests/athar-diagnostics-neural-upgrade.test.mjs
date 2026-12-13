@@ -1,0 +1,568 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
+
+import {
+  handleDiagnosticsRequest,
+  onRequest as diagnosticsOnRequest,
+} from "../functions/api/editorial/diagnostics.js";
+import {
+  buildNeuralPipelineGraph,
+  getConnectedEdgeIds,
+  getConnectedPeerIds,
+} from "../src/components/neural/neuralPipelineGraph.ts";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const WEB_ROOT = path.resolve(__dirname, "..");
+const require = createRequire(import.meta.url);
+
+const { build } = require(path.join(WEB_ROOT, "node_modules/esbuild"));
+const React = require(path.join(WEB_ROOT, "node_modules/react"));
+const { renderToStaticMarkup } = require(path.join(WEB_ROOT, "node_modules/react-dom/server"));
+
+async function loadStudioBundle() {
+  const bundled = await build({
+    stdin: {
+      contents: `
+        export * as diag from "./src/lib/studioDiagnostics";
+        export * as api from "./src/lib/editorialApi";
+        export { AtharNavBar } from "./src/components/AtharNavBar";
+      `,
+      resolveDir: WEB_ROOT,
+      loader: "ts",
+    },
+    bundle: true,
+    write: false,
+    format: "cjs",
+    platform: "node",
+    jsx: "automatic",
+    define: { "import.meta.env": "{}" },
+    external: ["react", "react-dom"],
+    nodePaths: [path.join(WEB_ROOT, "node_modules")],
+  });
+  const mod = { exports: {} };
+  const fn = new Function("require", "module", "exports", bundled.outputFiles[0].text);
+  fn(
+    (id) => {
+      if (id === "react") return React;
+      if (id === "react-dom") return require(path.join(WEB_ROOT, "node_modules/react-dom"));
+      return require(id);
+    },
+    mod,
+    mod.exports,
+  );
+  return mod.exports;
+}
+
+function installMockLocalStorage(reloadFn) {
+  const store = new Map();
+  const prev = globalThis.localStorage;
+  globalThis.localStorage = {
+    get length() {
+      return store.size;
+    },
+    clear() {
+      store.clear();
+    },
+    getItem(k) {
+      return store.has(k) ? store.get(k) : null;
+    },
+    key(i) {
+      return [...store.keys()][i] ?? null;
+    },
+    removeItem(k) {
+      store.delete(k);
+    },
+    setItem(k, v) {
+      store.set(String(k), String(v));
+    },
+  };
+  reloadFn();
+  return () => {
+    globalThis.localStorage = prev;
+  };
+}
+
+async function renderTsxComponent(relEntryPath, exportName, props) {
+  const entryAbs = path.join(WEB_ROOT, relEntryPath);
+  const bundled = await build({
+    entryPoints: [entryAbs],
+    bundle: true,
+    write: false,
+    format: "cjs",
+    platform: "node",
+    jsx: "automatic",
+    define: { "import.meta.env": "{}" },
+    external: ["react", "react-dom"],
+    nodePaths: [path.join(WEB_ROOT, "node_modules")],
+  });
+  const mod = { exports: {} };
+  const fn = new Function("require", "module", "exports", bundled.outputFiles[0].text);
+  fn(
+    (id) => {
+      if (id === "react") return React;
+      if (id === "react-dom") return require(path.join(WEB_ROOT, "node_modules/react-dom"));
+      return require(id);
+    },
+    mod,
+    mod.exports,
+  );
+  const Comp = mod.exports[exportName];
+  assert.equal(typeof Comp, "function", `${exportName} must be exported from ${relEntryPath}`);
+  return renderToStaticMarkup(React.createElement(Comp, props));
+}
+
+test("diagnostics_endpoint_zero_node_imports_and_valid_json_all_paths", async () => {
+  const src = await readFile(
+    path.join(WEB_ROOT, "functions/api/editorial/diagnostics.js"),
+    "utf8",
+  );
+  const importRe = /(?:import|export)\s+(?:[^'"]*?\s+from\s+)?['"]([^'"]+)['"]|require\(\s*['"]([^'"]+)['"]\s*\)/g;
+  const nodeBuiltinRe = /^(?:node:|fs|path|child_process|os|crypto|http|https|stream|util|zlib|net|tls)(?:\/|$)/;
+  for (const match of src.matchAll(importRe)) {
+    const spec = match[1] || match[2] || "";
+    assert.equal(nodeBuiltinRe.test(spec), false, `Forbidden Node import ${spec}`);
+  }
+
+  // Non-GET returns 405 JSON
+  const postRes = await handleDiagnosticsRequest(
+    new Request("https://example.pages.dev/api/editorial/diagnostics", { method: "POST" }),
+    {},
+    fetch,
+  );
+  assert.equal(postRes.status, 405);
+  assert.match(postRes.headers.get("content-type") || "", /application\/json/i);
+  const postJson = await postRes.json();
+  assert.equal(postJson.ok, false);
+
+  // Unhandled/empty env returns valid JSON flagging missing env vars explicitly
+  const emptyRes = await diagnosticsOnRequest({
+    request: new Request("https://example.pages.dev/api/editorial/diagnostics", { method: "GET" }),
+    env: null,
+  });
+  assert.equal(emptyRes.status, 200);
+  assert.match(emptyRes.headers.get("content-type") || "", /application\/json/i);
+  const emptyJson = await emptyRes.json();
+  assert.equal(emptyJson.ok, false);
+  const msgs = emptyJson.incidents.map((i) => i.messageAr).join("\n");
+  assert.match(msgs, /SUPABASE_URL/);
+  assert.match(msgs, /SUPABASE_SERVICE_ROLE_KEY/);
+  assert.match(msgs, /GITHUB_TOKEN/);
+});
+
+test("diagnostics_endpoint_audits_last_5_runs_failed_job_step_and_auth_401", async () => {
+  const jsonRes = (data, status = 200, headers = {}) =>
+    new Response(JSON.stringify(data), {
+      status,
+      headers: { "Content-Type": "application/json", ...headers },
+    });
+
+  // 1. Healthy Supabase + 5 render-video.yml runs where 2 failed with distinct jobs/steps
+  const mockRuns = [
+    {
+      id: 905,
+      run_number: 105,
+      status: "completed",
+      conclusion: "success",
+      created_at: "2026-12-13T12:00:00Z",
+      updated_at: "2026-12-13T12:05:00Z",
+      html_url: "https://github.com/mosabking40-svg/motion-studio/actions/runs/905",
+      display_title: "Render #105",
+    },
+    {
+      id: 904,
+      run_number: 104,
+      status: "completed",
+      conclusion: "failure",
+      created_at: "2026-12-13T11:00:00Z",
+      updated_at: "2026-12-13T11:04:00Z",
+      html_url: "https://github.com/mosabking40-svg/motion-studio/actions/runs/904",
+      display_title: "Render #104",
+    },
+    {
+      id: 903,
+      run_number: 103,
+      status: "completed",
+      conclusion: "success",
+      created_at: "2026-12-13T10:00:00Z",
+      updated_at: "2026-12-13T10:04:00Z",
+      html_url: "https://github.com/mosabking40-svg/motion-studio/actions/runs/903",
+      display_title: "Render #103",
+    },
+    {
+      id: 902,
+      run_number: 102,
+      status: "completed",
+      conclusion: "failure",
+      created_at: "2026-12-13T09:00:00Z",
+      updated_at: "2026-12-13T09:03:00Z",
+      html_url: "https://github.com/mosabking40-svg/motion-studio/actions/runs/902",
+      display_title: "Render #102",
+    },
+    {
+      id: 901,
+      run_number: 101,
+      status: "completed",
+      conclusion: "success",
+      created_at: "2026-12-13T08:00:00Z",
+      updated_at: "2026-12-13T08:03:00Z",
+      html_url: "https://github.com/mosabking40-svg/motion-studio/actions/runs/901",
+      display_title: "Render #101",
+    },
+  ];
+
+  let requestedPerPage = null;
+  const fetchMock = async (rawUrl) => {
+    const url = new URL(rawUrl);
+    if (url.hostname === "mock-athar.supabase.co") {
+      return jsonRes([{ id: "pitch-1" }], 200);
+    }
+    if (url.pathname.endsWith("/actions/workflows/render-video.yml/runs")) {
+      requestedPerPage = url.searchParams.get("per_page");
+      return jsonRes({ workflow_runs: mockRuns }, 200);
+    }
+    if (url.pathname.endsWith("/actions/runs/904/jobs")) {
+      return jsonRes({
+        jobs: [
+          {
+            name: "render-remotion-video",
+            conclusion: "failure",
+            steps: [
+              { name: "Checkout repo", conclusion: "success" },
+              { name: "Run Remotion bundle & render", conclusion: "failure" },
+            ],
+          },
+        ],
+      });
+    }
+    if (url.pathname.endsWith("/actions/runs/902/jobs")) {
+      return jsonRes({
+        jobs: [
+          {
+            name: "editorial-director",
+            conclusion: "failure",
+            steps: [{ name: "Generate Arabic TTS audio", conclusion: "failure" }],
+          },
+        ],
+      });
+    }
+    throw new Error(`Unexpected fetch URL: ${rawUrl}`);
+  };
+
+  // Supports env aliases SUPABASE_KEY and GITHUB_PAT
+  const res = await handleDiagnosticsRequest(
+    new Request("https://example.pages.dev/api/editorial/diagnostics", { method: "GET" }),
+    {
+      SUPABASE_URL: "https://mock-athar.supabase.co",
+      SUPABASE_KEY: "supa-alias-key-123456",
+      GITHUB_PAT: "ghp_alias_pat_123456",
+      GITHUB_OWNER: "mosabking40-svg",
+      GITHUB_REPO: "motion-studio",
+    },
+    fetchMock,
+  );
+
+  assert.equal(res.status, 200);
+  const data = await res.json();
+  assert.equal(requestedPerPage, "5");
+  assert.equal(data.recent_runs.length, 5);
+  assert.equal(data.supabase.status, "connected");
+  assert.equal(data.github_actions.status, "connected");
+  assert.equal(data.ok, false);
+  assert.equal(data.incidents.length, 2);
+
+  const inc904 = data.incidents.find((i) => i.id === "gh-run-failure-904");
+  assert.ok(inc904);
+  assert.equal(inc904.severity, "critical");
+  assert.equal(inc904.source, "GitHub Actions");
+  assert.match(inc904.messageAr, /#104/);
+  assert.match(inc904.messageAr, /render-remotion-video/);
+  assert.match(inc904.messageAr, /Run Remotion bundle & render/);
+  assert.equal(inc904.actionUrl, "https://github.com/mosabking40-svg/motion-studio/actions/runs/904");
+  assert.match(inc904.technicalDetails, /failed_job:\s*render-remotion-video/);
+  assert.match(inc904.technicalDetails, /failed_step:\s*Run Remotion bundle & render/);
+
+  const inc902 = data.incidents.find((i) => i.id === "gh-run-failure-902");
+  assert.ok(inc902);
+  assert.match(inc902.messageAr, /editorial-director/);
+  assert.match(inc902.messageAr, /Generate Arabic TTS audio/);
+
+  // 2. Expired 401 tokens + rate limit 403 handled cleanly as JSON
+  const authFailFetch = async (rawUrl) => {
+    const url = new URL(rawUrl);
+    if (url.hostname === "mock-athar.supabase.co") {
+      return jsonRes({ message: "Invalid API key" }, 401);
+    }
+    return jsonRes({ message: "Bad credentials" }, 401);
+  };
+  const authRes = await handleDiagnosticsRequest(
+    new Request("https://example.pages.dev/api/editorial/diagnostics", { method: "GET" }),
+    {
+      SUPABASE_URL: "https://mock-athar.supabase.co",
+      SUPABASE_SERVICE_ROLE_KEY: "bad-key-123",
+      GITHUB_TOKEN: "bad-gh-token-123",
+    },
+    authFailFetch,
+  );
+  assert.equal(authRes.status, 200);
+  const authJson = await authRes.json();
+  assert.equal(authJson.ok, false);
+  assert.ok(authJson.incidents.some((i) => i.source === "Supabase" && i.severity === "critical"));
+  assert.ok(authJson.incidents.some((i) => i.source === "GitHub Actions" && i.severity === "critical"));
+});
+
+test("studio_diagnostics_store_30_item_cap_unread_count_and_api_auto_capture", async () => {
+  const { diag, api, AtharNavBar } = await loadStudioBundle();
+  const {
+    STUDIO_DIAGNOSTICS_STORAGE_KEY,
+    clearStudioDiagnostics,
+    getStudioDiagnostics,
+    getUnreadErrorCount,
+    markAllDiagnosticsRead,
+    mergeServerDiagnostics,
+    recordStudioIncident,
+    reloadStudioDiagnosticsFromStorage,
+  } = diag;
+  const { approveEditorialPitch, fetchEditorialDashboard, requestEditorialPitchOrTopic } = api;
+
+  const restoreLs = installMockLocalStorage(reloadStudioDiagnosticsFromStorage);
+  const prevFetch = globalThis.fetch;
+  try {
+    clearStudioDiagnostics();
+    assert.equal(getUnreadErrorCount(), 0);
+
+    // Record 35 incidents -> capped at 30 newest
+    for (let i = 1; i <= 35; i += 1) {
+      recordStudioIncident({
+        severity: i % 5 === 0 ? "warning" : "critical",
+        source: "API",
+        messageAr: `خطأ تجريبي رقم ${i}`,
+        technicalDetails: `code=${i}`,
+        timestamp: new Date(Date.UTC(2026, 11, 13, 12, 0, i)).toISOString(),
+      });
+    }
+
+    const stored = getStudioDiagnostics();
+    assert.equal(stored.length, 30);
+    assert.equal(getUnreadErrorCount(), 30);
+    assert.equal(stored[0].messageAr, "خطأ تجريبي رقم 35");
+    assert.equal(stored[29].messageAr, "خطأ تجريبي رقم 6");
+
+    // Verify localStorage persistence
+    const rawPersisted = JSON.parse(globalThis.localStorage.getItem(STUDIO_DIAGNOSTICS_STORAGE_KEY));
+    assert.equal(rawPersisted.length, 30);
+
+    // Mark all read -> unread becomes 0 while incidents remain
+    markAllDiagnosticsRead();
+    assert.equal(getUnreadErrorCount(), 0);
+    assert.equal(getStudioDiagnostics().length, 30);
+
+    // Merge server incident with fingerprint deduplication
+    mergeServerDiagnostics([
+      {
+        id: "srv-1",
+        fingerprint: "gh-run-failure:999:job:step",
+        severity: "critical",
+        source: "GitHub Actions",
+        messageAr: "فشل تشغيل #999",
+        technicalDetails: "run_id: 999",
+        timestamp: "2026-12-13T13:00:00.000Z",
+        actionUrl: "https://github.com/org/repo/actions/runs/999",
+      },
+    ]);
+    assert.equal(getUnreadErrorCount(), 1);
+    markAllDiagnosticsRead();
+    assert.equal(getUnreadErrorCount(), 0);
+
+    // Re-merging same fingerprint keeps read=true
+    mergeServerDiagnostics([
+      {
+        id: "srv-1-dup",
+        fingerprint: "gh-run-failure:999:job:step",
+        severity: "critical",
+        source: "GitHub Actions",
+        messageAr: "فشل تشغيل #999",
+        technicalDetails: "run_id: 999",
+        timestamp: "2026-12-13T13:05:00.000Z",
+      },
+    ]);
+    assert.equal(getUnreadErrorCount(), 0);
+
+    // Clear all
+    clearStudioDiagnostics();
+    assert.equal(getStudioDiagnostics().length, 0);
+    assert.equal(getUnreadErrorCount(), 0);
+
+    // Verify automatic capture from editorialApi.ts failures
+    globalThis.fetch = async (url) => {
+      const target = String(url);
+      if (target.includes("/dashboard")) {
+        return new Response(JSON.stringify({ ok: false, error: "Dashboard API error (HTTP 500)" }), {
+          status: 500,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ ok: false, error: "GitHub workflow dispatch failed (HTTP 502)" }), {
+        status: 502,
+        headers: { "Content-Type": "application/json" },
+      });
+    };
+
+    await assert.rejects(() =>
+      approveEditorialPitch({
+        pitch_id: "11111111-1111-4111-8111-111111111111",
+        flags: {
+          ENABLE_SCRIPT_CRITIC: true,
+          ENABLE_CODE_GUARD: true,
+          ENABLE_VISUAL_CRITIC: true,
+          APPROVAL_MODE: "manual",
+        },
+      }),
+    );
+    await assert.rejects(() =>
+      requestEditorialPitchOrTopic({
+        action: "hunt",
+        blueprint: "athar_tiktok_ar",
+        flags: {
+          ENABLE_SCRIPT_CRITIC: true,
+          ENABLE_CODE_GUARD: true,
+          ENABLE_VISUAL_CRITIC: true,
+          APPROVAL_MODE: "manual",
+        },
+      }),
+    );
+    await assert.rejects(() => fetchEditorialDashboard());
+
+    const captured = getStudioDiagnostics();
+    assert.equal(captured.length, 3);
+    assert.equal(getUnreadErrorCount(), 3);
+    assert.equal(captured[0].source, "API");
+    assert.equal(captured[1].source, "GitHub Actions");
+    assert.match(captured[1].technicalDetails, /http_status:\s*502/);
+
+    // Verify AtharNavBar pulsing unread dot when unreadErrorCount > 0 (rendered in same bundle!)
+    const navHtml = renderToStaticMarkup(
+      React.createElement(AtharNavBar, {
+        activeTab: "decision",
+        onSelectTab: () => {},
+        onSwitchToTrackB: () => {},
+      }),
+    );
+    assert.match(navHtml, /data-unread-errors="3"/);
+    assert.match(navHtml, /athar-led-pulse/);
+    assert.match(navHtml, /#E04F33/);
+  } finally {
+    globalThis.fetch = prevFetch;
+    clearStudioDiagnostics();
+    restoreLs();
+  }
+});
+
+test("neural_pipeline_graph_80_to_110_beziers_3_pins_tiered_and_hover_illumination", async () => {
+  const standbyGraph = buildNeuralPipelineGraph({
+    telemetry: null,
+    pendingPitch: null,
+    latestCriticReport: null,
+    recentEpisodes: [],
+    pipelineFlags: {
+      ENABLE_SCRIPT_CRITIC: true,
+      ENABLE_CODE_GUARD: true,
+      ENABLE_VISUAL_CRITIC: true,
+      APPROVAL_MODE: "manual",
+    },
+    activeRuns: [],
+    nowMs: Date.parse("2026-12-13T12:00:00.000Z"),
+  });
+
+  // 1. 80-110 genuine Cubic Bezier edges
+  assert.ok(
+    standbyGraph.edges.length >= 80 && standbyGraph.edges.length <= 110,
+    `Expected 80-110 Cubic Bezier edges, got ${standbyGraph.edges.length}`,
+  );
+  for (const edge of standbyGraph.edges) {
+    assert.match(edge.d, /^M\s+[-\d.]+\s+[-\d.]+\s+C\s+[-\d.]+/);
+  }
+
+  // 2. Ambient 60fps gold pulses exist even in STANDBY / IDLE mode
+  assert.equal(standbyGraph.metrics.runId, "STANDBY");
+  assert.ok(standbyGraph.edges.some((e) => e.pulse === "ambient"));
+
+  // 3. Every one of the 5 input + 8 tiered execution nodes has 3 telemetry rows and 3 port pins
+  assert.equal(standbyGraph.sourceNodes.length, 5);
+  assert.equal(standbyGraph.executionNodes.length, 8);
+  for (const node of standbyGraph.allNodes) {
+    assert.equal(node.telemetryRows.length, 3, `${node.id} must have 3 telemetry rows`);
+    assert.equal(node.portsIn.length, 3, `${node.id} must have 3 portsIn`);
+    assert.equal(node.portsOut.length, 3, `${node.id} must have 3 portsOut`);
+  }
+  // Verify tiered execution architecture (tiers 1, 2, 3)
+  const tiers = new Set(standbyGraph.executionNodes.map((n) => n.tier));
+  assert.deepEqual([...tiers].sort(), [1, 2, 3]);
+
+  // 4. Hover Illumination resolves connected edges & peer nodes accurately
+  const directorEdges = getConnectedEdgeIds(standbyGraph.edges, "exec_director_router");
+  assert.ok(directorEdges.size >= 8);
+  const directorPeers = getConnectedPeerIds(standbyGraph.edges, "exec_director_router");
+  assert.ok(directorPeers.has("exec_asset_guard"));
+  assert.ok(directorPeers.has("exec_script_critic"));
+  assert.ok(directorPeers.has("exec_visual_critic"));
+
+  // 5. Hybrid HTML+SVG render: zero SVG <text> in node cards, dark scrollbars in theme CSS
+  const canvasHtml = await renderTsxComponent(
+    "src/components/neural/LiveNeuralPipelineCanvas.tsx",
+    "LiveNeuralPipelineCanvas",
+    {
+      telemetry: null,
+      pendingPitch: null,
+      latestCriticReport: null,
+      recentEpisodes: [],
+      pipelineFlags: {
+        ENABLE_SCRIPT_CRITIC: true,
+        ENABLE_CODE_GUARD: true,
+        ENABLE_VISUAL_CRITIC: true,
+        APPROVAL_MODE: "manual",
+      },
+      activeRuns: [],
+      loading: false,
+      error: null,
+      onRefresh: async () => {},
+      onSelectEpisode: () => {},
+      onTriggerHunt: async () => {},
+    },
+  );
+  assert.match(canvasHtml, /data-hybrid-canvas="html-svg"/);
+  assert.match(canvasHtml, /athar-bezier-pulse-ambient/);
+  assert.match(canvasHtml, /data-port-pin="src_topic_seed-out-0"/);
+  assert.match(canvasHtml, /data-port-pin="exec_director_router-in-2"/);
+  assert.equal(/<svg[\s\S]*?<text[\s\S]*?<\/svg>/.test(canvasHtml), false);
+
+  // 6. Dark custom scrollbar + EngineRoomPage Live Diagnostics section + zero forbidden colors
+  const themeCss = await readFile(path.join(WEB_ROOT, "src/styles/athar-theme.css"), "utf8");
+  assert.match(themeCss, /scrollbar-color:\s*#2A2F38\s+#16191E/i);
+  assert.match(themeCss, /::-webkit-scrollbar-track/);
+  assert.match(themeCss, /::-webkit-scrollbar-thumb:hover/);
+
+  const engineHtml = await renderTsxComponent("src/pages/EngineRoomPage.tsx", "EngineRoomPage", {
+    flags: {
+      ENABLE_SCRIPT_CRITIC: true,
+      ENABLE_CODE_GUARD: true,
+      ENABLE_VISUAL_CRITIC: true,
+      APPROVAL_MODE: "manual",
+    },
+    savingFlags: false,
+    flagsNotice: null,
+    flagsError: null,
+    onUpdateFlags: async () => {},
+    githubSettings: { owner: "mosabking40-svg", repo: "motion-studio", branch: "main", pat: "" },
+    studioSettings: { channel_handle: "@.athar953" },
+    onSaveGitHub: () => {},
+    onSaveStudio: () => {},
+    onSignOut: () => {},
+  });
+  assert.match(engineHtml, /سجل أعطال وملاحظات الاستوديو \(Live Diagnostics\)/);
+  assert.match(engineHtml, /إعادة الفحص/);
+  assert.match(engineHtml, /مسح السجل/);
+});

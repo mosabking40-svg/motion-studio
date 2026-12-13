@@ -235,11 +235,55 @@
   will-change: stroke-dashoffset;
 }
 
+.athar-bezier-pulse-ambient {
+  stroke-dasharray: 18 166;
+  stroke-linecap: round;
+  animation: athar-bezier-pulse-flow 3.4s linear infinite;
+  will-change: stroke-dashoffset;
+}
+
 .athar-bezier-pulse-signal {
   stroke-dasharray: 24 140;
   stroke-linecap: round;
   animation: athar-bezier-pulse-fast 1.45s linear infinite;
   will-change: stroke-dashoffset;
+}
+
+/* Sleek Dark Custom Scrollbars across DISPATCH, RUN LOG & all scrollable panels */
+*,
+.athar-scrollbar {
+  scrollbar-width: thin;
+  scrollbar-color: #2A2F38 #16191E;
+}
+
+*::-webkit-scrollbar,
+.athar-scrollbar::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+*::-webkit-scrollbar-track,
+.athar-scrollbar::-webkit-scrollbar-track {
+  background: #16191E;
+  border-radius: 9999px;
+}
+
+*::-webkit-scrollbar-thumb,
+.athar-scrollbar::-webkit-scrollbar-thumb {
+  background-color: #2A2F38;
+  border-radius: 9999px;
+  border: 2px solid #16191E;
+  transition: background-color 160ms ease;
+}
+
+*::-webkit-scrollbar-thumb:hover,
+.athar-scrollbar::-webkit-scrollbar-thumb:hover {
+  background-color: #C9A86A;
+}
+
+*::-webkit-scrollbar-corner,
+.athar-scrollbar::-webkit-scrollbar-corner {
+  background: #16191E;
 }
 
 /* Package 4B: Assembly Room hardware timeline hairline grid & playhead */

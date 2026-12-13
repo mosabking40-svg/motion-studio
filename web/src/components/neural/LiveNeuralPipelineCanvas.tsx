@@ -19,7 +19,10 @@ import type {
   LiveNeuralPipelineCanvasProps,
 } from "../../types/atharStudio";
 import {
+  PORT_Y_RATIOS,
   buildNeuralPipelineGraph,
+  getConnectedEdgeIds,
+  getConnectedPeerIds,
   type NeuralNodeDescriptor,
   type NeuralNodeStatus,
 } from "./neuralPipelineGraph";
@@ -31,15 +34,20 @@ function statusToLed(status: NeuralNodeStatus): MicroLedStatus {
   return "idle";
 }
 
-function statusStrokeColor(status: NeuralNodeStatus, isSelected: boolean): string {
-  if (isSelected) return status === "retrying" ? "#E04F33" : "#C9A86A";
+function statusBorderColor(
+  status: NeuralNodeStatus,
+  isFocused: boolean,
+  isConnectedPeer: boolean,
+): string {
+  if (isFocused) return status === "retrying" ? "#E04F33" : "#C9A86A";
+  if (isConnectedPeer) return "rgba(201, 168, 106, 0.52)";
   if (status === "retrying") return "rgba(224, 79, 51, 0.58)";
-  if (status === "running") return "rgba(201, 168, 106, 0.62)";
-  if (status === "passed") return "rgba(201, 168, 106, 0.28)";
+  if (status === "running") return "rgba(201, 168, 106, 0.58)";
+  if (status === "passed") return "rgba(201, 168, 106, 0.30)";
   return "rgba(255, 255, 255, 0.09)";
 }
 
-function statusTagColors(status: NeuralNodeStatus): {
+function statusTagStyle(status: NeuralNodeStatus): {
   bg: string;
   border: string;
   text: string;
@@ -72,7 +80,7 @@ function statusTagColors(status: NeuralNodeStatus): {
   };
 }
 
-function ledDotFill(status: NeuralNodeStatus): string {
+function pinAccentColor(status: NeuralNodeStatus): string {
   if (status === "retrying") return "#E04F33";
   if (status === "running") return "#D8B97F";
   if (status === "passed") return "#C9A86A";
@@ -93,7 +101,9 @@ export const LiveNeuralPipelineCanvas: React.FC<LiveNeuralPipelineCanvasProps> =
   onTriggerHunt,
 }) => {
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
   const [triggering, setTriggering] = useState(false);
+  const [huntError, setHuntError] = useState<string | null>(null);
   const [huntBlueprint, setHuntBlueprint] = useState<AtharBlueprint>("athar_tiktok_ar");
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
@@ -135,35 +145,34 @@ export const LiveNeuralPipelineCanvas: React.FC<LiveNeuralPipelineCanvasProps> =
     [graph.allNodes, selectedNodeId],
   );
 
-  const connectedEdgeIds = useMemo(() => {
-    if (!selectedNodeId) return new Set<string>();
-    const set = new Set<string>();
-    for (const edge of graph.edges) {
-      if (edge.fromId === selectedNodeId || edge.toId === selectedNodeId) {
-        set.add(edge.id);
-      }
-    }
-    return set;
-  }, [graph.edges, selectedNodeId]);
+  // Hover takes visual priority for real-time wire illumination; falls back to clicked selection
+  const activeFocusNodeId = hoveredNodeId || selectedNodeId;
 
-  const connectedPeers = useMemo(() => {
+  const illuminatedEdgeIds = useMemo(
+    () => getConnectedEdgeIds(graph.edges, activeFocusNodeId),
+    [graph.edges, activeFocusNodeId],
+  );
+
+  const illuminatedPeerIds = useMemo(
+    () => getConnectedPeerIds(graph.edges, activeFocusNodeId),
+    [graph.edges, activeFocusNodeId],
+  );
+
+  const selectedPeers = useMemo(() => {
     if (!selectedNodeId) return [];
-    const ids = new Set<string>();
-    for (const edge of graph.edges) {
-      if (edge.fromId === selectedNodeId && edge.toId !== "shared_context_bus") {
-        ids.add(edge.toId);
-      }
-      if (edge.toId === selectedNodeId && edge.fromId !== "shared_context_bus") {
-        ids.add(edge.fromId);
-      }
-    }
-    return graph.allNodes.filter((n) => ids.has(n.id));
+    const peerIds = getConnectedPeerIds(graph.edges, selectedNodeId);
+    return graph.allNodes.filter((n) => peerIds.has(n.id));
   }, [graph.allNodes, graph.edges, selectedNodeId]);
 
   const handleTriggerHunt = async () => {
     setTriggering(true);
+    setHuntError(null);
     try {
       await onTriggerHunt(huntBlueprint);
+    } catch (err) {
+      setHuntError(
+        err instanceof Error ? err.message : "تعذر إطلاق جولة الصيد الجديدة.",
+      );
     } finally {
       setTriggering(false);
     }
@@ -177,6 +186,13 @@ export const LiveNeuralPipelineCanvas: React.FC<LiveNeuralPipelineCanvasProps> =
         : graph.metrics.pipelineState === "PASSED"
           ? "active"
           : "idle";
+
+  const busPct = {
+    left: `${(graph.busBox.x / graph.width) * 100}%`,
+    top: `${(graph.busBox.y / graph.height) * 100}%`,
+    width: `${(graph.busBox.width / graph.width) * 100}%`,
+    height: `${(graph.busBox.height / graph.height) * 100}%`,
+  };
 
   return (
     <div className="space-y-5" data-component="LiveNeuralPipelineCanvas">
@@ -245,9 +261,18 @@ export const LiveNeuralPipelineCanvas: React.FC<LiveNeuralPipelineCanvasProps> =
         </div>
       </div>
 
-      {error ? (
-        <div className="athar-hardware-card p-4 border-[#E04F33]/50 text-xs text-[#FFE4DF]">
-          {error}
+      {error || huntError ? (
+        <div className="athar-hardware-card p-4 border-[#E04F33]/50 text-xs text-[#FFE4DF] flex items-center justify-between gap-3">
+          <span>{huntError || error}</span>
+          {huntError ? (
+            <button
+              type="button"
+              onClick={() => setHuntError(null)}
+              className="text-[#E04F33] hover:underline cursor-pointer shrink-0"
+            >
+              إخفاء
+            </button>
+          ) : null}
         </div>
       ) : null}
 
@@ -333,7 +358,7 @@ export const LiveNeuralPipelineCanvas: React.FC<LiveNeuralPipelineCanvasProps> =
         </div>
       </section>
 
-      {/* B & C) 3-Layer Interactive SVG Topology + Side Node Inspector */}
+      {/* B & C) Hybrid HTML + SVG Interactive Multi-Port Topology + Side Node Inspector */}
       <div
         className={`grid grid-cols-1 gap-4 ${
           selectedNode ? "xl:grid-cols-[minmax(0,1fr)_330px]" : ""
@@ -344,10 +369,10 @@ export const LiveNeuralPipelineCanvas: React.FC<LiveNeuralPipelineCanvasProps> =
           className="athar-hardware-card athar-hardware-card-gold p-3 sm:p-5 space-y-3 overflow-hidden"
         >
           <div className="flex flex-wrap items-center justify-between gap-2 px-1">
-            <div className="flex items-center gap-3 text-[11px] text-[#8E939C]">
+            <div className="flex flex-wrap items-center gap-3 text-[11px] text-[#8E939C]">
               <span className="inline-flex items-center gap-1.5">
                 <span className="w-2.5 h-0.5 rounded-full bg-[#C9A86A]" />
-                <span>تدفق نشط</span>
+                <span>تدفق نشط / نبض حي</span>
               </span>
               <span className="inline-flex items-center gap-1.5">
                 <span className="w-2.5 h-0.5 rounded-full bg-[#E04F33]" />
@@ -355,545 +380,453 @@ export const LiveNeuralPipelineCanvas: React.FC<LiveNeuralPipelineCanvasProps> =
               </span>
             </div>
             <span className="text-[11px] text-[#8E939C]">
-              انقر على أي عقدة لفحص المخرجات والمسارات المتصلة
+              مرّر المؤشر لإضاءة المسارات المتصلة أو انقر على أي عقدة لفحصها
             </span>
           </div>
 
-          <div className="athar-recessed-well p-2 sm:p-3 overflow-x-auto">
-            <svg
-              viewBox={`0 0 ${graph.width} ${graph.height}`}
-              className="w-full min-w-[760px] h-auto block select-none"
-              role="img"
-              aria-label="الشبكة العصبية الحية لإنتاج أثر"
+          <div className="athar-recessed-well p-2 sm:p-3 overflow-x-auto athar-scrollbar">
+            {/* Shared Coordinate Container: Bottom SVG Wires + Top RTL HTML Node Cards */}
+            <div
+              className="relative w-full min-w-[1100px] select-none rounded-[14px] overflow-hidden"
+              style={{ aspectRatio: `${graph.width} / ${graph.height}` }}
+              data-hybrid-canvas="html-svg"
             >
-              <defs>
-                <linearGradient id="atharBusGrad" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor="#171A20" />
-                  <stop offset="50%" stopColor="#121418" />
-                  <stop offset="100%" stopColor="#0E1014" />
-                </linearGradient>
-                <linearGradient id="atharNodeGrad" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor="#16191E" />
-                  <stop offset="100%" stopColor="#121417" />
-                </linearGradient>
-                <filter id="atharGoldGlow" x="-20%" y="-20%" width="140%" height="140%">
-                  <feGaussianBlur stdDeviation="3.5" result="blur" />
-                  <feMerge>
-                    <feMergeNode in="blur" />
-                    <feMergeNode in="SourceGraphic" />
-                  </feMerge>
-                </filter>
-                <filter id="atharSignalGlow" x="-20%" y="-20%" width="140%" height="140%">
-                  <feGaussianBlur stdDeviation="4" result="blur" />
-                  <feMerge>
-                    <feMergeNode in="blur" />
-                    <feMergeNode in="SourceGraphic" />
-                  </feMerge>
-                </filter>
-                <pattern
-                  id="atharDotGrid"
-                  width="24"
-                  height="24"
-                  patternUnits="userSpaceOnUse"
-                >
-                  <circle cx="2" cy="2" r="0.8" fill="rgba(255,255,255,0.06)" />
-                </pattern>
-              </defs>
-
-              {/* Subtle hardware desk dot-grid substrate */}
-              <rect
-                x={0}
-                y={0}
-                width={graph.width}
-                height={graph.height}
-                rx={14}
-                fill="url(#atharDotGrid)"
-              />
-
-              {/* Column Header Telemetry Captions */}
-              <text
-                x={183}
-                y={24}
-                textAnchor="middle"
-                fill="#8E939C"
-                fontSize="11.5"
-                fontWeight="600"
-                style={{ fontFamily: "var(--athar-font-sans)" }}
+              {/* BOTTOM LAYER: Pure SVG Shared Context Bus Geometry, Ports & 80-110 Cubic Bezier Wires */}
+              <svg
+                viewBox={`0 0 ${graph.width} ${graph.height}`}
+                className="absolute inset-0 w-full h-full block pointer-events-none"
+                role="img"
+                aria-label="الشبكة العصبية الحية لإنتاج أثر"
               >
-                عقد التنفيذ المتتابعة (8)
-              </text>
-              <text
-                x={graph.busBox.centerX}
-                y={24}
-                textAnchor="middle"
-                fill="#C9A86A"
-                fontSize="11"
-                fontWeight="600"
-                style={{ fontFamily: "var(--athar-font-mono)" }}
-              >
-                SHARED CONTEXT BUS
-              </text>
-              <text
-                x={973}
-                y={24}
-                textAnchor="middle"
-                fill="#8E939C"
-                fontSize="11.5"
-                fontWeight="600"
-                style={{ fontFamily: "var(--athar-font-sans)" }}
-              >
-                المدخلات والذاكرة (5)
-              </text>
+                <defs>
+                  <linearGradient id="atharBusGrad" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor="#171A20" />
+                    <stop offset="50%" stopColor="#121418" />
+                    <stop offset="100%" stopColor="#0E1014" />
+                  </linearGradient>
+                  <filter id="atharGoldGlow" x="-20%" y="-20%" width="140%" height="140%">
+                    <feGaussianBlur stdDeviation="3.2" result="blur" />
+                    <feMerge>
+                      <feMergeNode in="blur" />
+                      <feMergeNode in="SourceGraphic" />
+                    </feMerge>
+                  </filter>
+                  <filter id="atharSignalGlow" x="-20%" y="-20%" width="140%" height="140%">
+                    <feGaussianBlur stdDeviation="3.8" result="blur" />
+                    <feMerge>
+                      <feMergeNode in="blur" />
+                      <feMergeNode in="SourceGraphic" />
+                    </feMerge>
+                  </filter>
+                  <pattern
+                    id="atharDotGrid"
+                    width="24"
+                    height="24"
+                    patternUnits="userSpaceOnUse"
+                  >
+                    <circle cx="2" cy="2" r="0.85" fill="rgba(255,255,255,0.06)" />
+                  </pattern>
+                </defs>
 
-              {/* Base Cubic Bezier Wire Mesh */}
-              <g data-layer="bezier-base">
-                {graph.edges.map((edge) => {
-                  const isConnected = connectedEdgeIds.has(edge.id);
-                  const dimmed = Boolean(selectedNodeId) && !isConnected;
-                  const baseStroke =
-                    edge.pulse === "retrying"
-                      ? "rgba(224, 79, 51, 0.36)"
-                      : edge.pulse === "active"
-                        ? "rgba(201, 168, 106, 0.28)"
-                        : edge.kind === "repair_loop"
-                          ? "rgba(255, 255, 255, 0.06)"
-                          : "rgba(201, 168, 106, 0.16)";
-                  return (
-                    <path
-                      key={edge.id}
-                      d={edge.d}
-                      fill="none"
-                      stroke={
-                        isConnected
-                          ? edge.pulse === "retrying"
-                            ? "#E04F33"
-                            : "#C9A86A"
-                          : baseStroke
-                      }
-                      strokeWidth={isConnected ? 2.4 : edge.kind === "repair_loop" ? 1.25 : 1.5}
-                      strokeDasharray={edge.kind === "repair_loop" ? "4 5" : undefined}
-                      opacity={dimmed ? 0.28 : 1}
-                    />
-                  );
-                })}
-              </g>
+                {/* Subtle hardware desk dot-grid substrate */}
+                <rect
+                  x={0}
+                  y={0}
+                  width={graph.width}
+                  height={graph.height}
+                  rx={14}
+                  fill="url(#atharDotGrid)"
+                />
 
-              {/* 60fps Animated Cubic Bezier Pulse Overlay */}
-              <g data-layer="bezier-pulses">
-                {graph.edges
-                  .filter((edge) => edge.pulse !== "none")
-                  .map((edge) => {
-                    const isConnected = connectedEdgeIds.has(edge.id);
-                    const dimmed = Boolean(selectedNodeId) && !isConnected;
+                {/* Base Cubic Bezier Wire Mesh (80-110 Wires) */}
+                <g data-layer="bezier-base">
+                  {graph.edges.map((edge) => {
+                    const isConnected = illuminatedEdgeIds.has(edge.id);
+                    const dimmed = Boolean(activeFocusNodeId) && !isConnected;
                     const isRetrying = edge.pulse === "retrying";
+                    const baseStroke = isRetrying
+                      ? "rgba(224, 79, 51, 0.42)"
+                      : edge.pulse === "active"
+                        ? "rgba(201, 168, 106, 0.34)"
+                        : edge.layer === "primary"
+                          ? "rgba(201, 168, 106, 0.22)"
+                          : edge.kind === "repair_loop"
+                            ? "rgba(255, 255, 255, 0.08)"
+                            : "rgba(201, 168, 106, 0.11)";
+
+                    const stroke = isConnected
+                      ? isRetrying
+                        ? "#E04F33"
+                        : "#C9A86A"
+                      : baseStroke;
+
+                    const strokeWidth = isConnected
+                      ? 2.2
+                      : edge.layer === "primary"
+                        ? 1.4
+                        : 1.05;
+
                     return (
                       <path
-                        key={`pulse-${edge.id}`}
+                        key={edge.id}
                         d={edge.d}
                         fill="none"
-                        stroke={isRetrying ? "#E04F33" : "#C9A86A"}
-                        strokeWidth={isConnected ? 3.2 : 2.4}
-                        filter={isRetrying ? "url(#atharSignalGlow)" : "url(#atharGoldGlow)"}
-                        className={
-                          isRetrying
-                            ? "athar-bezier-pulse-signal"
-                            : "athar-bezier-pulse-gold"
-                        }
-                        opacity={dimmed ? 0.3 : 0.95}
+                        stroke={stroke}
+                        strokeWidth={strokeWidth}
+                        strokeDasharray={edge.kind === "repair_loop" ? "4 5" : undefined}
+                        opacity={dimmed ? 0.14 : isConnected ? 1 : 0.92}
+                        style={{
+                          transition: "opacity 180ms ease, stroke 180ms ease",
+                        }}
                       />
                     );
                   })}
-              </g>
+                </g>
 
-              {/* Central Vertical Column: Shared Context Bus */}
-              <g data-node="shared_context_bus">
-                <rect
-                  x={graph.busBox.x}
-                  y={graph.busBox.y}
-                  width={graph.busBox.width}
-                  height={graph.busBox.height}
-                  rx={16}
-                  fill="url(#atharBusGrad)"
-                  stroke="rgba(201, 168, 106, 0.34)"
-                  strokeWidth={1.3}
-                />
-                {/* Inner top hairline */}
-                <line
-                  x1={graph.busBox.x + 14}
-                  y1={graph.busBox.y + 1}
-                  x2={graph.busBox.x + graph.busBox.width - 14}
-                  y2={graph.busBox.y + 1}
-                  stroke="rgba(255, 255, 255, 0.16)"
-                  strokeWidth={1}
-                />
-                {/* Vertical internal conductor rails */}
-                <line
-                  x1={graph.busBox.centerX - 18}
-                  y1={graph.busBox.y + 72}
-                  x2={graph.busBox.centerX - 18}
-                  y2={graph.busBox.y + graph.busBox.height - 46}
-                  stroke="rgba(201, 168, 106, 0.22)"
-                  strokeWidth={1.5}
-                />
-                <line
-                  x1={graph.busBox.centerX}
-                  y1={graph.busBox.y + 72}
-                  x2={graph.busBox.centerX}
-                  y2={graph.busBox.y + graph.busBox.height - 46}
-                  stroke={
-                    graph.metrics.pipelineState === "RETRYING"
-                      ? "rgba(224, 79, 51, 0.45)"
-                      : "rgba(201, 168, 106, 0.4)"
-                  }
-                  strokeWidth={2}
-                  strokeDasharray="6 6"
-                />
-                <line
-                  x1={graph.busBox.centerX + 18}
-                  y1={graph.busBox.y + 72}
-                  x2={graph.busBox.centerX + 18}
-                  y2={graph.busBox.y + graph.busBox.height - 46}
-                  stroke="rgba(201, 168, 106, 0.22)"
-                  strokeWidth={1.5}
-                />
+                {/* 60fps Animated Cubic Bezier Light Pulses (Active, Retrying & Ambient Standby) */}
+                <g data-layer="bezier-pulses">
+                  {graph.edges
+                    .filter((edge) => edge.pulse !== "none")
+                    .map((edge) => {
+                      const isConnected = illuminatedEdgeIds.has(edge.id);
+                      const dimmed = Boolean(activeFocusNodeId) && !isConnected;
+                      const isRetrying = edge.pulse === "retrying";
+                      const isAmbient = edge.pulse === "ambient";
+                      const baseOpacity = isAmbient ? 0.36 : 0.94;
 
-                {/* Bus Header Label */}
-                <text
-                  x={graph.busBox.centerX}
-                  y={graph.busBox.y + 28}
-                  textAnchor="middle"
-                  fill="#F3F0E8"
-                  fontSize="11.5"
-                  fontWeight="700"
-                  style={{ fontFamily: "var(--athar-font-sans)" }}
-                >
-                  ناقل السياق المشترك
-                </text>
-                <text
-                  x={graph.busBox.centerX}
-                  y={graph.busBox.y + 46}
-                  textAnchor="middle"
-                  fill="#C9A86A"
-                  fontSize="9.5"
-                  style={{ fontFamily: "var(--athar-font-mono)" }}
-                >
-                  Shared Context Bus
-                </text>
+                      return (
+                        <path
+                          key={`pulse-${edge.id}`}
+                          d={edge.d}
+                          fill="none"
+                          stroke={isRetrying ? "#E04F33" : "#C9A86A"}
+                          strokeWidth={isConnected ? 2.9 : isAmbient ? 1.8 : 2.35}
+                          filter={
+                            isAmbient && !isConnected
+                              ? undefined
+                              : isRetrying
+                                ? "url(#atharSignalGlow)"
+                                : "url(#atharGoldGlow)"
+                          }
+                          className={
+                            isRetrying
+                              ? "athar-bezier-pulse-signal"
+                              : isAmbient
+                                ? "athar-bezier-pulse-ambient"
+                                : "athar-bezier-pulse-gold"
+                          }
+                          opacity={dimmed ? 0.12 : isConnected ? 1 : baseOpacity}
+                          style={{
+                            transition: "opacity 180ms ease",
+                          }}
+                        />
+                      );
+                    })}
+                </g>
 
-                {/* Bus Matrix Pin Grid Accent in Middle */}
-                {[0, 1, 2, 3, 4, 5].map((row) =>
-                  [0, 1, 2].map((col) => (
-                    <circle
-                      key={`bus-pin-${row}-${col}`}
-                      cx={graph.busBox.centerX - 18 + col * 18}
-                      cy={graph.busBox.y + 230 + row * 24}
-                      r={2}
-                      fill={
-                        graph.metrics.pipelineState === "RETRYING" && col === 1
-                          ? "#E04F33"
-                          : col === 1
-                            ? "#C9A86A"
-                            : "rgba(255,255,255,0.16)"
-                      }
-                    />
-                  )),
-                )}
+                {/* Central Vertical Column: Shared Context Bus Geometry */}
+                <g data-node="shared_context_bus">
+                  <rect
+                    x={graph.busBox.x}
+                    y={graph.busBox.y}
+                    width={graph.busBox.width}
+                    height={graph.busBox.height}
+                    rx={16}
+                    fill="url(#atharBusGrad)"
+                    stroke="rgba(201, 168, 106, 0.36)"
+                    strokeWidth={1.3}
+                  />
+                  <line
+                    x1={graph.busBox.x + 14}
+                    y1={graph.busBox.y + 1}
+                    x2={graph.busBox.x + graph.busBox.width - 14}
+                    y2={graph.busBox.y + 1}
+                    stroke="rgba(255, 255, 255, 0.16)"
+                    strokeWidth={1}
+                  />
+                  {/* Vertical internal conductor rails */}
+                  <line
+                    x1={graph.busBox.centerX - 20}
+                    y1={graph.busBox.y + 74}
+                    x2={graph.busBox.centerX - 20}
+                    y2={graph.busBox.y + graph.busBox.height - 44}
+                    stroke="rgba(201, 168, 106, 0.22)"
+                    strokeWidth={1.5}
+                  />
+                  <line
+                    x1={graph.busBox.centerX}
+                    y1={graph.busBox.y + 74}
+                    x2={graph.busBox.centerX}
+                    y2={graph.busBox.y + graph.busBox.height - 44}
+                    stroke={
+                      graph.metrics.pipelineState === "RETRYING"
+                        ? "rgba(224, 79, 51, 0.45)"
+                        : "rgba(201, 168, 106, 0.42)"
+                    }
+                    strokeWidth={2}
+                    strokeDasharray="6 6"
+                  />
+                  <line
+                    x1={graph.busBox.centerX + 20}
+                    y1={graph.busBox.y + 74}
+                    x2={graph.busBox.centerX + 20}
+                    y2={graph.busBox.y + graph.busBox.height - 44}
+                    stroke="rgba(201, 168, 106, 0.22)"
+                    strokeWidth={1.5}
+                  />
 
-                {/* Bus Footer Telemetry */}
-                <text
-                  x={graph.busBox.centerX}
-                  y={graph.busBox.y + graph.busBox.height - 18}
-                  textAnchor="middle"
-                  fill="#8E939C"
-                  fontSize="9.5"
-                  style={{ fontFamily: "var(--athar-font-mono)" }}
-                >
-                  SYNC · {graph.metrics.totalEdges} LINKS
-                </text>
-
-                {/* Precision Dot-Matrix Micro Connector Ports on Bus Edges */}
-                {graph.busPorts.map((port) => {
-                  const pinFill =
-                    port.tone === "signal"
-                      ? "#E04F33"
-                      : port.tone === "gold"
-                        ? "#C9A86A"
-                        : "#555A63";
-                  return (
-                    <g key={port.id}>
+                  {/* Bus Matrix Pin Grid Accent in Middle */}
+                  {[0, 1, 2, 3, 4, 5, 6].map((row) =>
+                    [0, 1, 2].map((col) => (
                       <circle
-                        cx={port.x}
-                        cy={port.y}
-                        r={4.2}
-                        fill="#0B0C0F"
-                        stroke={pinFill}
-                        strokeWidth={1.6}
+                        key={`bus-pin-${row}-${col}`}
+                        cx={graph.busBox.centerX - 20 + col * 20}
+                        cy={graph.busBox.y + 260 + row * 28}
+                        r={2.1}
+                        fill={
+                          graph.metrics.pipelineState === "RETRYING" && col === 1
+                            ? "#E04F33"
+                            : col === 1
+                              ? "#C9A86A"
+                              : "rgba(255,255,255,0.16)"
+                        }
                       />
-                      <circle cx={port.x} cy={port.y} r={1.6} fill={pinFill} />
-                    </g>
-                  );
-                })}
-              </g>
+                    )),
+                  )}
 
-              {/* 5 Source Nodes (Right Column) */}
-              <g data-layer="source-nodes">
-                {graph.sourceNodes.map((node) => {
+                  {/* Precision Connector Port Glow Halos on Bus Edges */}
+                  {graph.busPorts.map((port) => {
+                    const pinFill =
+                      port.tone === "signal"
+                        ? "#E04F33"
+                        : port.tone === "gold"
+                          ? "#C9A86A"
+                          : "#555A63";
+                    return (
+                      <g key={port.id}>
+                        <circle
+                          cx={port.x}
+                          cy={port.y}
+                          r={6.5}
+                          fill={
+                            port.tone === "signal"
+                              ? "rgba(224, 79, 51, 0.14)"
+                              : port.tone === "gold"
+                                ? "rgba(201, 168, 106, 0.12)"
+                                : "transparent"
+                          }
+                        />
+                        <circle
+                          cx={port.x}
+                          cy={port.y}
+                          r={4.2}
+                          fill="#0B0C0F"
+                          stroke={pinFill}
+                          strokeWidth={1.6}
+                        />
+                        <circle cx={port.x} cy={port.y} r={1.6} fill={pinFill} />
+                      </g>
+                    );
+                  })}
+                </g>
+              </svg>
+
+              {/* TOP LAYER: Genuine RTL HTML/CSS Cards (Zero SVG text clipping) */}
+              <div className="absolute inset-0">
+                {/* Column Header Labels */}
+                <div
+                  dir="rtl"
+                  className="absolute top-2 inset-x-0 pointer-events-none flex items-center text-[11px] font-semibold text-[#8E939C]"
+                >
+                  <span
+                    className="absolute text-center"
+                    style={{ left: "1.5%", width: "15.5%" }}
+                  >
+                    الطور ٣ · الرؤية والرندر
+                  </span>
+                  <span
+                    className="absolute text-center"
+                    style={{ left: "21.1%", width: "16.1%" }}
+                  >
+                    الطور ٢ · الحراسة والنقّاد
+                  </span>
+                  <span
+                    className="absolute text-center"
+                    style={{ left: "41.6%", width: "16.1%" }}
+                  >
+                    الطور ١ · الاستكشاف والتوجيه
+                  </span>
+                  <span
+                    className="absolute text-center athar-mono text-[#C9A86A]"
+                    style={{ left: busPct.left, width: busPct.width }}
+                  >
+                    SHARED CONTEXT BUS
+                  </span>
+                  <span
+                    className="absolute text-center"
+                    style={{ left: "79.5%", width: "18.8%" }}
+                  >
+                    المدخلات والذاكرة (5)
+                  </span>
+                </div>
+
+                {/* Shared Context Bus HTML Label Overlay */}
+                <div
+                  dir="rtl"
+                  className="absolute pointer-events-none flex flex-col justify-between items-center py-2.5 px-2 text-center"
+                  style={busPct}
+                >
+                  <div className="space-y-0.5">
+                    <div className="text-[11px] font-bold text-[#F3F0E8] leading-tight">
+                      ناقل السياق المشترك
+                    </div>
+                    <div className="athar-mono text-[9.5px] text-[#C9A86A]">
+                      Shared Context Bus
+                    </div>
+                  </div>
+                  <div className="athar-mono text-[9.5px] text-[#8E939C]">
+                    SYNC · {graph.metrics.totalEdges} LINKS
+                  </div>
+                </div>
+
+                {/* All 5 Source Nodes + 8 Tiered Execution Nodes */}
+                {graph.allNodes.map((node) => {
                   const isSelected = selectedNodeId === node.id;
-                  const tag = statusTagColors(node.status);
+                  const isHovered = hoveredNodeId === node.id;
+                  const isFocused = isSelected || isHovered;
+                  const isConnectedPeer = illuminatedPeerIds.has(node.id);
+                  const dimmed =
+                    Boolean(activeFocusNodeId) && !isFocused && !isConnectedPeer;
+                  const tag = statusTagStyle(node.status);
+                  const pinColor = pinAccentColor(node.status);
+                  const isSource = node.zone === "source";
+
                   return (
-                    <g
+                    <button
                       key={node.id}
-                      role="button"
-                      tabIndex={0}
+                      type="button"
+                      dir="rtl"
                       aria-label={`${node.labelAr} (${node.status})`}
+                      aria-pressed={isSelected}
+                      data-node-id={node.id}
+                      data-node-zone={node.zone}
                       onClick={() =>
                         setSelectedNodeId((prev) => (prev === node.id ? null : node.id))
                       }
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" || e.key === " ") {
-                          e.preventDefault();
-                          setSelectedNodeId((prev) => (prev === node.id ? null : node.id));
-                        }
-                      }}
-                      className="cursor-pointer outline-none"
-                    >
-                      <rect
-                        x={node.x}
-                        y={node.y}
-                        width={node.width}
-                        height={node.height}
-                        rx={14}
-                        fill="url(#atharNodeGrad)"
-                        stroke={statusStrokeColor(node.status, isSelected)}
-                        strokeWidth={isSelected ? 2 : 1.2}
-                        filter={
-                          node.status === "running" || isSelected
-                            ? "url(#atharGoldGlow)"
-                            : undefined
-                        }
-                      />
-                      <line
-                        x1={node.x + 12}
-                        y1={node.y + 1}
-                        x2={node.x + node.width - 12}
-                        y2={node.y + 1}
-                        stroke="rgba(255,255,255,0.12)"
-                        strokeWidth={1}
-                      />
-                      {/* Status LED dot */}
-                      <circle
-                        cx={node.x + node.width - 18}
-                        cy={node.y + 24}
-                        r={4}
-                        fill={ledDotFill(node.status)}
-                      />
-                      {/* Arabic Label */}
-                      <text
-                        x={node.x + node.width - 30}
-                        y={node.y + 28}
-                        textAnchor="end"
-                        fill="#F3F0E8"
-                        fontSize="13.5"
-                        fontWeight="700"
-                        style={{ fontFamily: "var(--athar-font-sans)" }}
-                      >
-                        {node.labelAr}
-                      </text>
-                      {/* Summary Snippet */}
-                      <text
-                        x={node.x + node.width - 16}
-                        y={node.y + 49}
-                        textAnchor="end"
-                        fill="#8E939C"
-                        fontSize="10.5"
-                        style={{ fontFamily: "var(--athar-font-sans)" }}
-                      >
-                        {node.summary.length > 34
-                          ? `${node.summary.slice(0, 33)}…`
-                          : node.summary}
-                      </text>
-                      {/* Mono Code & Status Pill */}
-                      <text
-                        x={node.x + node.width - 16}
-                        y={node.y + 70}
-                        textAnchor="end"
-                        fill="#C9A86A"
-                        fontSize="9.5"
-                        style={{ fontFamily: "var(--athar-font-mono)" }}
-                      >
-                        {node.code} · {node.subLabelMono}
-                      </text>
-                      <rect
-                        x={node.x + 12}
-                        y={node.y + 56}
-                        width={64}
-                        height={18}
-                        rx={6}
-                        fill={tag.bg}
-                        stroke={tag.border}
-                        strokeWidth={0.9}
-                      />
-                      <text
-                        x={node.x + 44}
-                        y={node.y + 68}
-                        textAnchor="middle"
-                        fill={tag.text}
-                        fontSize="9.5"
-                        fontWeight="600"
-                        style={{ fontFamily: "var(--athar-font-mono)" }}
-                      >
-                        {node.status}
-                      </text>
-                      {/* Output Port Pin */}
-                      <circle
-                        cx={node.portOutX}
-                        cy={node.portOutY}
-                        r={4}
-                        fill="#0B0C0F"
-                        stroke={ledDotFill(node.status)}
-                        strokeWidth={1.6}
-                      />
-                    </g>
-                  );
-                })}
-              </g>
-
-              {/* 8 Sequential Execution Nodes (Left Column) */}
-              <g data-layer="execution-nodes">
-                {graph.executionNodes.map((node) => {
-                  const isSelected = selectedNodeId === node.id;
-                  const tag = statusTagColors(node.status);
-                  return (
-                    <g
-                      key={node.id}
-                      role="button"
-                      tabIndex={0}
-                      aria-label={`${node.labelAr} (${node.status})`}
-                      onClick={() =>
-                        setSelectedNodeId((prev) => (prev === node.id ? null : node.id))
+                      onMouseEnter={() => setHoveredNodeId(node.id)}
+                      onMouseLeave={() =>
+                        setHoveredNodeId((prev) => (prev === node.id ? null : prev))
                       }
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" || e.key === " ") {
-                          e.preventDefault();
-                          setSelectedNodeId((prev) => (prev === node.id ? null : node.id));
-                        }
+                      onFocus={() => setHoveredNodeId(node.id)}
+                      onBlur={() =>
+                        setHoveredNodeId((prev) => (prev === node.id ? null : prev))
+                      }
+                      className="absolute text-start rounded-[13px] cursor-pointer outline-none transition-all duration-150"
+                      style={{
+                        left: `${(node.x / graph.width) * 100}%`,
+                        top: `${(node.y / graph.height) * 100}%`,
+                        width: `${(node.width / graph.width) * 100}%`,
+                        height: `${(node.height / graph.height) * 100}%`,
+                        background:
+                          "linear-gradient(168deg, #16191E 0%, #121417 65%, #0F1114 100%)",
+                        border: `1.3px solid ${statusBorderColor(
+                          node.status,
+                          isFocused,
+                          isConnectedPeer,
+                        )}`,
+                        boxShadow: isFocused
+                          ? node.status === "retrying"
+                            ? "0 0 18px rgba(224, 79, 51, 0.34), inset 0 1px 0 rgba(255,255,255,0.12)"
+                            : "0 0 18px rgba(201, 168, 106, 0.30), inset 0 1px 0 rgba(255,255,255,0.12)"
+                          : "inset 0 1px 0 rgba(255,255,255,0.08), 0 10px 24px -10px rgba(0,0,0,0.75)",
+                        opacity: dimmed ? 0.56 : 1,
                       }}
-                      className="cursor-pointer outline-none"
                     >
-                      <rect
-                        x={node.x}
-                        y={node.y}
-                        width={node.width}
-                        height={node.height}
-                        rx={12}
-                        fill="url(#atharNodeGrad)"
-                        stroke={statusStrokeColor(node.status, isSelected)}
-                        strokeWidth={isSelected ? 2 : 1.2}
-                        filter={
-                          node.status === "retrying"
-                            ? "url(#atharSignalGlow)"
-                            : node.status === "running" || isSelected
-                              ? "url(#atharGoldGlow)"
-                              : undefined
-                        }
-                      />
-                      <line
-                        x1={node.x + 12}
-                        y1={node.y + 1}
-                        x2={node.x + node.width - 12}
-                        y2={node.y + 1}
-                        stroke="rgba(255,255,255,0.12)"
-                        strokeWidth={1}
-                      />
-                      {/* Status LED dot */}
-                      <circle
-                        cx={node.x + node.width - 16}
-                        cy={node.y + 22}
-                        r={3.8}
-                        fill={ledDotFill(node.status)}
-                      />
-                      {/* Arabic Execution Label */}
-                      <text
-                        x={node.x + node.width - 28}
-                        y={node.y + 26}
-                        textAnchor="end"
-                        fill="#F3F0E8"
-                        fontSize="13.5"
-                        fontWeight="700"
-                        style={{ fontFamily: "var(--athar-font-sans)" }}
-                      >
-                        {node.labelAr}
-                      </text>
-                      {/* Mono Subtitle */}
-                      <text
-                        x={node.x + node.width - 16}
-                        y={node.y + 45}
-                        textAnchor="end"
-                        fill="#8E939C"
-                        fontSize="9.5"
-                        style={{ fontFamily: "var(--athar-font-mono)" }}
-                      >
-                        {node.code} · {node.subLabelMono}
-                      </text>
-                      {/* Status Tag Badge */}
-                      <rect
-                        x={node.x + 12}
-                        y={node.y + 14}
-                        width={68}
-                        height={20}
-                        rx={6}
-                        fill={tag.bg}
-                        stroke={tag.border}
-                        strokeWidth={0.9}
-                      />
-                      <text
-                        x={node.x + 46}
-                        y={node.y + 27}
-                        textAnchor="middle"
-                        fill={tag.text}
-                        fontSize="9.5"
-                        fontWeight="600"
-                        style={{ fontFamily: "var(--athar-font-mono)" }}
-                      >
-                        {node.status}
-                      </text>
-                      {/* Optional retry badge */}
-                      {node.retryCount > 0 ? (
-                        <text
-                          x={node.x + 14}
-                          y={node.y + 46}
-                          textAnchor="start"
-                          fill="#E04F33"
-                          fontSize="9"
-                          fontWeight="600"
-                          style={{ fontFamily: "var(--athar-font-mono)" }}
+                      {/* Top Header Row (0%..35% height) */}
+                      <div className="h-[35%] px-2.5 flex items-center justify-between gap-1.5 border-b border-white/[0.06]">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <MicroLedDot status={statusToLed(node.status)} size="xs" />
+                          <span className="text-[11.5px] font-bold text-[#F3F0E8] leading-tight whitespace-nowrap">
+                            {node.labelAr}
+                          </span>
+                        </div>
+
+                        <span
+                          className="athar-mono text-[9px] font-semibold px-1.5 py-0.5 rounded shrink-0"
+                          style={{
+                            backgroundColor: tag.bg,
+                            border: `1px solid ${tag.border}`,
+                            color: tag.text,
+                          }}
                         >
-                          RETRY ×{node.retryCount}
-                        </text>
-                      ) : null}
-                      {/* Right Input Port Pin (from Shared Context Bus) */}
-                      <circle
-                        cx={node.portInX}
-                        cy={node.portInY}
-                        r={3.8}
-                        fill="#0B0C0F"
-                        stroke={ledDotFill(node.status)}
-                        strokeWidth={1.6}
-                      />
-                      {/* Left Spine Port Pin */}
-                      <circle
-                        cx={node.portOutX}
-                        cy={node.portOutY}
-                        r={3.2}
-                        fill="#0B0C0F"
-                        stroke={ledDotFill(node.status)}
-                        strokeWidth={1.4}
-                      />
-                    </g>
+                          {node.status}
+                        </span>
+                      </div>
+
+                      {/* 3 Live Technical Telemetry Rows (35%..97% height, aligned with pins) */}
+                      <div className="h-[62%] px-2.5 py-1 flex flex-col justify-around">
+                        {node.telemetryRows.map((row, rIdx) => (
+                          <div
+                            key={`${node.id}-row-${rIdx}`}
+                            dir="ltr"
+                            className="athar-mono flex items-center justify-between gap-2 text-[9.5px] leading-none"
+                          >
+                            <span className="text-[#8E939C]">{row.key}:</span>
+                            <span
+                              className={`font-semibold truncate ${
+                                row.tone === "signal"
+                                  ? "text-[#E04F33]"
+                                  : row.tone === "gold"
+                                    ? "text-[#C9A86A]"
+                                    : "text-[#F3F0E8]"
+                              }`}
+                            >
+                              {row.value}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+
+                      {/* 3 Precision Dot Connector Pins on Card Edges aligned with the 3 rows */}
+                      {PORT_Y_RATIOS.map((ratio, pIdx) => (
+                        <React.Fragment key={`${node.id}-pins-${pIdx}`}>
+                          {/* Left Edge Pin (Output for sources & execs) */}
+                          <span
+                            aria-hidden="true"
+                            data-port-pin={`${node.id}-out-${pIdx}`}
+                            className="absolute w-2 h-2 rounded-full pointer-events-none"
+                            style={{
+                              left: "-4px",
+                              top: `${ratio * 100}%`,
+                              transform: "translateY(-50%)",
+                              backgroundColor: "#0B0C0F",
+                              border: `1.5px solid ${pinColor}`,
+                              boxShadow: isFocused ? `0 0 6px ${pinColor}` : undefined,
+                            }}
+                          />
+                          {/* Right Edge Pin (Input for execution nodes) */}
+                          {!isSource ? (
+                            <span
+                              aria-hidden="true"
+                              data-port-pin={`${node.id}-in-${pIdx}`}
+                              className="absolute w-2 h-2 rounded-full pointer-events-none"
+                              style={{
+                                right: "-4px",
+                                top: `${ratio * 100}%`,
+                                transform: "translateY(-50%)",
+                                backgroundColor: "#0B0C0F",
+                                border: `1.5px solid ${pinColor}`,
+                                boxShadow: isFocused ? `0 0 6px ${pinColor}` : undefined,
+                              }}
+                            />
+                          ) : null}
+                        </React.Fragment>
+                      ))}
+                    </button>
                   );
                 })}
-              </g>
-            </svg>
+              </div>
+            </div>
           </div>
         </section>
 
@@ -920,7 +853,7 @@ export const LiveNeuralPipelineCanvas: React.FC<LiveNeuralPipelineCanvasProps> =
                 </h2>
                 <div className="athar-mono text-[10px] text-[#8E939C]">
                   {selectedNode.subLabelMono} ·{" "}
-                  {selectedNode.zone === "source" ? "INPUT_SOURCE" : "EXECUTION_STAGE"}
+                  {selectedNode.zone === "source" ? "INPUT_SOURCE" : `EXEC_TIER_${selectedNode.tier ?? 1}`}
                 </div>
               </div>
 
@@ -969,13 +902,13 @@ export const LiveNeuralPipelineCanvas: React.FC<LiveNeuralPipelineCanvasProps> =
               </ul>
             </div>
 
-            {connectedPeers.length > 0 ? (
+            {selectedPeers.length > 0 ? (
               <div className="space-y-2">
                 <div className="athar-mono text-[10px] text-[#8E939C]">
-                  CONNECTED BEZIER NODES ({connectedPeers.length})
+                  CONNECTED BEZIER NODES ({selectedPeers.length})
                 </div>
                 <div className="flex flex-wrap gap-1.5">
-                  {connectedPeers.map((peer) => (
+                  {selectedPeers.map((peer) => (
                     <button
                       key={peer.id}
                       type="button"
@@ -1020,7 +953,7 @@ export const LiveNeuralPipelineCanvas: React.FC<LiveNeuralPipelineCanvasProps> =
               {graph.runLog.length} EVENTS
             </span>
           </div>
-          <div className="athar-recessed-well p-3 space-y-2 max-h-[250px] overflow-y-auto">
+          <div className="athar-recessed-well athar-scrollbar p-3 space-y-2 max-h-[250px] overflow-y-auto">
             {graph.runLog.map((entry) => {
               const dotStatus: MicroLedStatus =
                 entry.level === "error"
@@ -1060,7 +993,7 @@ export const LiveNeuralPipelineCanvas: React.FC<LiveNeuralPipelineCanvasProps> =
               {graph.executionNodes.length} STAGES
             </span>
           </div>
-          <div className="athar-recessed-well p-2.5 space-y-1.5 max-h-[250px] overflow-y-auto">
+          <div className="athar-recessed-well athar-scrollbar p-2.5 space-y-1.5 max-h-[250px] overflow-y-auto">
             {graph.executionNodes.map((node) => {
               const selected = selectedNodeId === node.id;
               return (
@@ -1069,6 +1002,10 @@ export const LiveNeuralPipelineCanvas: React.FC<LiveNeuralPipelineCanvasProps> =
                   type="button"
                   onClick={() =>
                     setSelectedNodeId((prev) => (prev === node.id ? null : node.id))
+                  }
+                  onMouseEnter={() => setHoveredNodeId(node.id)}
+                  onMouseLeave={() =>
+                    setHoveredNodeId((prev) => (prev === node.id ? null : prev))
                   }
                   className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-[11px] transition-colors cursor-pointer ${
                     selected

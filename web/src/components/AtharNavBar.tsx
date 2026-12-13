@@ -1,6 +1,7 @@
 import React from "react";
 import { Film } from "lucide-react";
 import { MicroLedDot } from "./icons/DotMatrixIcons";
+import { useStudioDiagnostics } from "../lib/studioDiagnostics";
 import type { AtharTabId } from "../types/atharStudio";
 
 interface AtharNavBarProps {
@@ -22,11 +23,16 @@ export const AtharNavBar: React.FC<AtharNavBarProps> = ({
   archiveCount = 0,
   channelHandle = "@.athar953",
 }) => {
+  const { unreadErrorCount } = useStudioDiagnostics();
+
   const tabs: Array<{
     id: AtharTabId;
     label: string;
     badge?: string;
     led?: "thinking" | "warning" | "active";
+    ledAriaLabel?: string;
+    title?: string;
+    ariaLabel?: string;
   }> = [
     {
       id: "decision",
@@ -47,6 +53,19 @@ export const AtharNavBar: React.FC<AtharNavBarProps> = ({
     {
       id: "engine",
       label: "غرفة المحرك",
+      led: unreadErrorCount > 0 ? "warning" : undefined,
+      ledAriaLabel:
+        unreadErrorCount > 0
+          ? `${unreadErrorCount} تنبيهات غير مقروءة`
+          : undefined,
+      title:
+        unreadErrorCount > 0
+          ? `غرفة المحرك — ${unreadErrorCount} تنبيهات أو أعطال غير مقروءة`
+          : undefined,
+      ariaLabel:
+        unreadErrorCount > 0
+          ? `غرفة المحرك (${unreadErrorCount} تنبيهات غير مقروءة)`
+          : undefined,
     },
   ];
 
@@ -101,13 +120,26 @@ export const AtharNavBar: React.FC<AtharNavBarProps> = ({
                 key={tab.id}
                 type="button"
                 onClick={() => onSelectTab(tab.id)}
+                title={tab.title}
+                aria-label={tab.ariaLabel}
+                data-unread-errors={
+                  tab.id === "engine" && unreadErrorCount > 0
+                    ? unreadErrorCount
+                    : undefined
+                }
                 className={`relative h-16 px-2.5 sm:px-3.5 text-xs sm:text-[13px] font-semibold inline-flex items-center gap-2 shrink-0 cursor-pointer transition-colors ${
                   isActive
                     ? "text-[#F3F0E8]"
                     : "text-[#8E939C] hover:text-[#F3F0E8]"
                 }`}
               >
-                {tab.led ? <MicroLedDot status={tab.led} size="xs" /> : null}
+                {tab.led ? (
+                  <MicroLedDot
+                    status={tab.led}
+                    size="xs"
+                    className={tab.ledAriaLabel ? "shrink-0" : undefined}
+                  />
+                ) : null}
                 <span>{tab.label}</span>
                 {tab.badge ? (
                   <span

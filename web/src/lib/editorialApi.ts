@@ -1,13 +1,17 @@
 import { loadGitHubSettings } from "./github";
 import { safeReadJsonResponse } from "./http";
+import { recordStudioIncident } from "./studioDiagnostics";
 import type {
   AtharBlueprint,
   AtharPillarTag,
   EditorialBlacklistItem,
   EditorialDashboardPayload,
+  EditorialDiagnosticsResponse,
   EditorialHealthResponse,
   EditorialPitch,
   PipelineControlFlags,
+  StudioIncidentSeverity,
+  StudioIncidentSource,
 } from "../types/atharStudio";
 
 export const DEFAULT_PIPELINE_FLAGS: PipelineControlFlags = {
@@ -31,22 +35,131 @@ function buildGithubBridgeHeaders(): Record<string, string> {
   }
 }
 
+function classifyIncidentSource(
+  defaultSource: StudioIncidentSource,
+  rawDetail: string,
+): StudioIncidentSource {
+  const lower = rawDetail.toLowerCase();
+  if (
+    lower.includes("github") ||
+    lower.includes("workflow") ||
+    lower.includes("render-video.yml") ||
+    lower.includes("dispatches")
+  ) {
+    return "GitHub Actions";
+  }
+  if (lower.includes("supabase") || lower.includes("postgrest")) {
+    return "Supabase";
+  }
+  return defaultSource;
+}
+
+function captureApiFailure(opts: {
+  endpoint: string;
+  method: string;
+  httpStatus?: number;
+  defaultSource: StudioIncidentSource;
+  messageAr: string;
+  rawError: string;
+  severity?: StudioIncidentSeverity;
+  actionUrl?: string;
+}): void {
+  const severity: StudioIncidentSeverity =
+    opts.severity ||
+    (opts.httpStatus === 400 || opts.httpStatus === 404 ? "warning" : "critical");
+  const source = classifyIncidentSource(opts.defaultSource, opts.rawError);
+  recordStudioIncident({
+    severity,
+    source,
+    messageAr: opts.messageAr,
+    technicalDetails: [
+      `endpoint: ${opts.method} ${opts.endpoint}`,
+      `http_status: ${opts.httpStatus ?? "NETWORK_ERROR"}`,
+      `raw_error: ${opts.rawError}`,
+    ].join("\n"),
+    actionUrl: opts.actionUrl,
+  });
+}
+
+async function callEditorialJson<T>(opts: {
+  endpoint: string;
+  method?: "GET" | "POST" | "DELETE";
+  headers?: Record<string, string>;
+  body?: unknown;
+  defaultSource: StudioIncidentSource;
+  fallbackMessageAr: (status: number) => string;
+  validateOk?: (json: T, status: number) => string | null;
+}): Promise<T> {
+  const method = opts.method || "GET";
+  let res: Response;
+  try {
+    res = await fetch(opts.endpoint, {
+      method,
+      headers: opts.headers,
+      ...(opts.body !== undefined ? { body: JSON.stringify(opts.body) } : {}),
+    });
+  } catch (err) {
+    const rawError = err instanceof Error ? err.message : String(err);
+    const messageAr = `${opts.fallbackMessageAr(0)} — تعذر الوصول إلى الخادم.`;
+    captureApiFailure({
+      endpoint: opts.endpoint,
+      method,
+      defaultSource: opts.defaultSource,
+      messageAr,
+      rawError,
+      severity: "critical",
+    });
+    throw new Error(messageAr);
+  }
+
+  let json: T;
+  try {
+    json = await safeReadJsonResponse<T>(res, opts.endpoint);
+  } catch (err) {
+    const rawError = err instanceof Error ? err.message : String(err);
+    captureApiFailure({
+      endpoint: opts.endpoint,
+      method,
+      httpStatus: res.status,
+      defaultSource: opts.defaultSource,
+      messageAr: rawError,
+      rawError,
+      severity: "critical",
+    });
+    throw new Error(rawError);
+  }
+
+  const customErr = opts.validateOk ? opts.validateOk(json, res.status) : null;
+  if (customErr) {
+    captureApiFailure({
+      endpoint: opts.endpoint,
+      method,
+      httpStatus: res.status,
+      defaultSource: opts.defaultSource,
+      messageAr: customErr,
+      rawError: customErr,
+    });
+    throw new Error(customErr);
+  }
+
+  return json;
+}
+
 export async function fetchEditorialDashboard(): Promise<EditorialDashboardPayload> {
-  const res = await fetch("/api/editorial/dashboard", {
+  return callEditorialJson<EditorialDashboardPayload>({
+    endpoint: "/api/editorial/dashboard",
     method: "GET",
     headers: {
       Accept: "application/json",
       ...buildGithubBridgeHeaders(),
     },
+    defaultSource: "API",
+    fallbackMessageAr: (status) => `تعذر تحميل غرفة القرار (HTTP ${status})`,
+    validateOk: (json, status) =>
+      !status || status >= 400 || !json.ok
+        ? json.error || `تعذر تحميل غرفة القرار (HTTP ${status})`
+        : null,
   });
-  const json = await safeReadJsonResponse<EditorialDashboardPayload>(
-    res,
-    "/api/editorial/dashboard",
-  );
-  if (!res.ok || !json.ok) {
-    throw new Error(json.error || `تعذر تحميل غرفة القرار (HTTP ${res.status})`);
-  }
-  return json;
 }
 
 export async function approveEditorialPitch(payload: {
@@ -57,24 +170,30 @@ export async function approveEditorialPitch(payload: {
   pitch: EditorialPitch;
   episode: { id: string; slug: string; file_number?: number | null };
 }> {
-  const res = await fetch("/api/editorial/pitches/approve", {
+  return callEditorialJson({
+    endpoint: "/api/editorial/pitches/approve",
     method: "POST",
     headers: {
       "Content-Type": "application/json",
       ...buildGithubBridgeHeaders(),
     },
-    body: JSON.stringify(payload),
+    body: payload,
+    defaultSource: "توليد الفيديو",
+    fallbackMessageAr: (status) =>
+      `تعذر اعتماد الفكرة وإطلاق الإنتاج (HTTP ${status})`,
+    validateOk: (
+      json: {
+        ok: boolean;
+        pitch: EditorialPitch;
+        episode: { id: string; slug: string; file_number?: number | null };
+        error?: string;
+      },
+      status,
+    ) =>
+      status >= 400 || !json.ok
+        ? json.error || `تعذر اعتماد الفكرة وإطلاق الإنتاج (HTTP ${status})`
+        : null,
   });
-  const json = await safeReadJsonResponse<{
-    ok: boolean;
-    pitch: EditorialPitch;
-    episode: { id: string; slug: string; file_number?: number | null };
-    error?: string;
-  }>(res, "/api/editorial/pitches/approve");
-  if (!res.ok || !json.ok) {
-    throw new Error(json.error || `تعذر اعتماد الفكرة وإطلاق الإنتاج (HTTP ${res.status})`);
-  }
-  return json;
 }
 
 export async function rejectEditorialPitch(payload: {
@@ -83,24 +202,29 @@ export async function rejectEditorialPitch(payload: {
   blueprint?: AtharBlueprint;
   flags: PipelineControlFlags;
 }): Promise<{ ok: boolean; pitch: EditorialPitch; hunt_triggered: boolean }> {
-  const res = await fetch("/api/editorial/pitches/reject", {
+  return callEditorialJson({
+    endpoint: "/api/editorial/pitches/reject",
     method: "POST",
     headers: {
       "Content-Type": "application/json",
       ...buildGithubBridgeHeaders(),
     },
-    body: JSON.stringify(payload),
+    body: payload,
+    defaultSource: "API",
+    fallbackMessageAr: (status) => `تعذر رفض الفكرة وطلب بديل (HTTP ${status})`,
+    validateOk: (
+      json: {
+        ok: boolean;
+        pitch: EditorialPitch;
+        hunt_triggered: boolean;
+        error?: string;
+      },
+      status,
+    ) =>
+      status >= 400 || !json.ok
+        ? json.error || `تعذر رفض الفكرة وطلب بديل (HTTP ${status})`
+        : null,
   });
-  const json = await safeReadJsonResponse<{
-    ok: boolean;
-    pitch: EditorialPitch;
-    hunt_triggered: boolean;
-    error?: string;
-  }>(res, "/api/editorial/pitches/reject");
-  if (!res.ok || !json.ok) {
-    throw new Error(json.error || `تعذر رفض الفكرة وطلب بديل (HTTP ${res.status})`);
-  }
-  return json;
 }
 
 export async function requestEditorialPitchOrTopic(payload: {
@@ -110,39 +234,48 @@ export async function requestEditorialPitchOrTopic(payload: {
   topic?: string;
   flags: PipelineControlFlags;
 }): Promise<{ ok: boolean; action: string; episode?: { id: string; slug: string } }> {
-  const res = await fetch("/api/editorial/pitches/request", {
+  return callEditorialJson({
+    endpoint: "/api/editorial/pitches/request",
     method: "POST",
     headers: {
       "Content-Type": "application/json",
       ...buildGithubBridgeHeaders(),
     },
-    body: JSON.stringify(payload),
+    body: payload,
+    defaultSource: "توليد الفيديو",
+    fallbackMessageAr: (status) =>
+      `تعذر إرسال الطلب إلى المحرك السحابي (HTTP ${status})`,
+    validateOk: (
+      json: {
+        ok: boolean;
+        action: string;
+        episode?: { id: string; slug: string };
+        error?: string;
+      },
+      status,
+    ) =>
+      status >= 400 || !json.ok
+        ? json.error || `تعذر إرسال الطلب إلى المحرك السحابي (HTTP ${status})`
+        : null,
   });
-  const json = await safeReadJsonResponse<{
-    ok: boolean;
-    action: string;
-    episode?: { id: string; slug: string };
-    error?: string;
-  }>(res, "/api/editorial/pitches/request");
-  if (!res.ok || !json.ok) {
-    throw new Error(json.error || `تعذر إرسال الطلب إلى المحرك السحابي (HTTP ${res.status})`);
-  }
-  return json;
 }
 
 export async function fetchEditorialBlacklist(): Promise<EditorialBlacklistItem[]> {
-  const res = await fetch("/api/editorial/blacklist", {
-    method: "GET",
-    headers: { Accept: "application/json" },
-  });
-  const json = await safeReadJsonResponse<{
+  const json = await callEditorialJson<{
     ok: boolean;
     items: EditorialBlacklistItem[];
     error?: string;
-  }>(res, "/api/editorial/blacklist");
-  if (!res.ok || !json.ok) {
-    throw new Error(json.error || `تعذر تحميل القائمة السوداء (HTTP ${res.status})`);
-  }
+  }>({
+    endpoint: "/api/editorial/blacklist",
+    method: "GET",
+    headers: { Accept: "application/json" },
+    defaultSource: "Supabase",
+    fallbackMessageAr: (status) => `تعذر تحميل القائمة السوداء (HTTP ${status})`,
+    validateOk: (data, status) =>
+      status >= 400 || !data.ok
+        ? data.error || `تعذر تحميل القائمة السوداء (HTTP ${status})`
+        : null,
+  });
   return Array.isArray(json.items) ? json.items : [];
 }
 
@@ -151,49 +284,96 @@ export async function addEditorialBlacklistTerm(payload: {
   category: string;
   notes?: string;
 }): Promise<EditorialBlacklistItem> {
-  const res = await fetch("/api/editorial/blacklist", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  });
-  const json = await safeReadJsonResponse<{
+  const json = await callEditorialJson<{
     ok: boolean;
     item?: EditorialBlacklistItem;
     error?: string;
-  }>(res, "/api/editorial/blacklist");
-  if (!res.ok || !json.ok || !json.item) {
-    throw new Error(json.error || `تعذر إضافة المصطلح المحظور (HTTP ${res.status})`);
-  }
-  return json.item;
+  }>({
+    endpoint: "/api/editorial/blacklist",
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: payload,
+    defaultSource: "Supabase",
+    fallbackMessageAr: (status) => `تعذر إضافة المصطلح المحظور (HTTP ${status})`,
+    validateOk: (data, status) =>
+      status >= 400 || !data.ok || !data.item
+        ? data.error || `تعذر إضافة المصطلح المحظور (HTTP ${status})`
+        : null,
+  });
+  return json.item!;
 }
 
 export async function deleteEditorialBlacklistTerm(id: string): Promise<void> {
-  const res = await fetch(`/api/editorial/blacklist?id=${encodeURIComponent(id)}`, {
+  await callEditorialJson<{ ok: boolean; error?: string }>({
+    endpoint: `/api/editorial/blacklist?id=${encodeURIComponent(id)}`,
     method: "DELETE",
     headers: { Accept: "application/json" },
+    defaultSource: "Supabase",
+    fallbackMessageAr: (status) => `تعذر حذف المصطلح من القائمة (HTTP ${status})`,
+    validateOk: (data, status) =>
+      status >= 400 || !data.ok
+        ? data.error || `تعذر حذف المصطلح من القائمة (HTTP ${status})`
+        : null,
   });
-  const json = await safeReadJsonResponse<{ ok: boolean; error?: string }>(
-    res,
-    "/api/editorial/blacklist",
-  );
-  if (!res.ok || !json.ok) {
-    throw new Error(json.error || `تعذر حذف المصطلح من القائمة (HTTP ${res.status})`);
-  }
 }
 
 export async function fetchEditorialHealth(): Promise<EditorialHealthResponse> {
-  const res = await fetch("/api/editorial/health", {
+  const endpoint = "/api/editorial/health";
+  const json = await callEditorialJson<EditorialHealthResponse>({
+    endpoint,
     method: "GET",
     headers: {
       Accept: "application/json",
       ...buildGithubBridgeHeaders(),
     },
+    defaultSource: "API",
+    fallbackMessageAr: (status) => `تعذر فحص حالة البنية التحتية (HTTP ${status})`,
+    validateOk: (data, status) =>
+      status >= 400
+        ? data.error || `تعذر فحص حالة البنية التحتية (HTTP ${status})`
+        : null,
   });
-  const json = await safeReadJsonResponse<EditorialHealthResponse>(
-    res,
-    "/api/editorial/health",
-  );
+
+  if (!json.supabase?.ok) {
+    captureApiFailure({
+      endpoint,
+      method: "GET",
+      httpStatus: json.supabase?.http_status ?? 503,
+      defaultSource: "Supabase",
+      messageAr: `فشل فحص اتصال Supabase: ${json.supabase?.detail || "غير متصل"}`,
+      rawError: json.supabase?.detail || "Supabase health check failed",
+    });
+  }
+  if (!json.github_actions?.ok) {
+    captureApiFailure({
+      endpoint,
+      method: "GET",
+      httpStatus: json.github_actions?.http_status ?? 503,
+      defaultSource: "GitHub Actions",
+      messageAr: `فشل فحص اتصال GitHub Actions: ${json.github_actions?.detail || "غير متصل"}`,
+      rawError: json.github_actions?.detail || "GitHub Actions health check failed",
+    });
+  }
+
   return json;
+}
+
+export async function fetchEditorialDiagnostics(): Promise<EditorialDiagnosticsResponse> {
+  return callEditorialJson<EditorialDiagnosticsResponse>({
+    endpoint: "/api/editorial/diagnostics",
+    method: "GET",
+    headers: {
+      Accept: "application/json",
+      ...buildGithubBridgeHeaders(),
+    },
+    defaultSource: "API",
+    fallbackMessageAr: (status) =>
+      `تعذر تشغيل الفحص التشخيصي للاستوديو (HTTP ${status})`,
+    validateOk: (data, status) =>
+      status >= 400
+        ? data.error || `تعذر تشغيل الفحص التشخيصي للاستوديو (HTTP ${status})`
+        : null,
+  });
 }
 
 export async function saveEditorialPipelineFlags(
@@ -203,24 +383,27 @@ export async function saveEditorialPipelineFlags(
   supabase_synced: boolean;
   github_vars_synced: boolean;
 }> {
-  const res = await fetch("/api/editorial/settings", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      ...buildGithubBridgeHeaders(),
-    },
-    body: JSON.stringify({ flags }),
-  });
-  const json = await safeReadJsonResponse<{
+  const json = await callEditorialJson<{
     ok: boolean;
     flags: PipelineControlFlags;
     supabase_synced: boolean;
     github_vars_synced: boolean;
     error?: string;
-  }>(res, "/api/editorial/settings");
-  if (!res.ok || !json.ok) {
-    throw new Error(json.error || `تعذر حفظ إعدادات المحرك (HTTP ${res.status})`);
-  }
+  }>({
+    endpoint: "/api/editorial/settings",
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      ...buildGithubBridgeHeaders(),
+    },
+    body: { flags },
+    defaultSource: "API",
+    fallbackMessageAr: (status) => `تعذر حفظ إعدادات المحرك (HTTP ${status})`,
+    validateOk: (data, status) =>
+      status >= 400 || !data.ok
+        ? data.error || `تعذر حفظ إعدادات المحرك (HTTP ${status})`
+        : null,
+  });
   return {
     flags: json.flags,
     supabase_synced: json.supabase_synced,

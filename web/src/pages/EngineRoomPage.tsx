@@ -1,8 +1,12 @@
 import React, { useCallback, useEffect, useState } from "react";
 import {
   Activity,
+  Check,
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Copy,
+  ExternalLink,
   Loader2,
   Plus,
   RefreshCw,
@@ -16,11 +20,14 @@ import {
   addEditorialBlacklistTerm,
   deleteEditorialBlacklistTerm,
   fetchEditorialBlacklist,
+  fetchEditorialDiagnostics,
   fetchEditorialHealth,
 } from "../lib/editorialApi";
+import { useStudioDiagnostics } from "../lib/studioDiagnostics";
 import type { GitHubSettings, StudioSettings } from "../types";
 import type {
   EditorialBlacklistItem,
+  EditorialDiagnosticsResponse,
   EditorialHealthResponse,
   PipelineControlFlags,
 } from "../types/atharStudio";
@@ -53,6 +60,13 @@ function healthToLed(status: string | undefined): MicroLedStatus {
   return "warning";
 }
 
+function formatDiagTimestamp(iso: string | undefined | null): string {
+  if (!iso) return "--:--:--";
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return String(iso);
+  return dt.toISOString().replace("T", " ").slice(0, 19) + "Z";
+}
+
 export const EngineRoomPage: React.FC<EngineRoomPageProps> = ({
   flags,
   savingFlags,
@@ -66,6 +80,21 @@ export const EngineRoomPage: React.FC<EngineRoomPageProps> = ({
   onSaveStudio,
   onSignOut,
 }) => {
+  // Live Studio Diagnostics Store
+  const {
+    incidents,
+    unreadErrorCount,
+    mergeServerDiagnostics,
+    markAllRead,
+    clearAll,
+  } = useStudioDiagnostics();
+  const [diagnosticsScan, setDiagnosticsScan] =
+    useState<EditorialDiagnosticsResponse | null>(null);
+  const [scanningDiagnostics, setScanningDiagnostics] = useState(true);
+  const [diagnosticsScanError, setDiagnosticsScanError] = useState<string | null>(null);
+  const [expandedDetailsIds, setExpandedDetailsIds] = useState<Record<string, boolean>>({});
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+
   // Blacklist state
   const [blacklist, setBlacklist] = useState<EditorialBlacklistItem[]>([]);
   const [loadingBlacklist, setLoadingBlacklist] = useState(true);
@@ -82,6 +111,26 @@ export const EngineRoomPage: React.FC<EngineRoomPageProps> = ({
 
   // Legacy Studio & GitHub settings drawer/accordion
   const [studioPanelOpen, setStudioPanelOpen] = useState(false);
+
+  const runLiveDiagnosticsScan = useCallback(async () => {
+    setScanningDiagnostics(true);
+    setDiagnosticsScanError(null);
+    try {
+      const report = await fetchEditorialDiagnostics();
+      setDiagnosticsScan(report);
+      if (Array.isArray(report.incidents) && report.incidents.length > 0) {
+        mergeServerDiagnostics(report.incidents, { markRead: true });
+      }
+      markAllRead();
+    } catch (err) {
+      setDiagnosticsScanError(
+        err instanceof Error ? err.message : "تعذر إتمام الفحص التشخيصي المباشر.",
+      );
+      markAllRead();
+    } finally {
+      setScanningDiagnostics(false);
+    }
+  }, [markAllRead, mergeServerDiagnostics]);
 
   const loadBlacklist = useCallback(async () => {
     setLoadingBlacklist(true);
@@ -126,9 +175,46 @@ export const EngineRoomPage: React.FC<EngineRoomPageProps> = ({
   }, []);
 
   useEffect(() => {
+    markAllRead();
+    void runLiveDiagnosticsScan();
     void loadBlacklist();
     void checkHealth();
-  }, [loadBlacklist, checkHealth]);
+  }, [markAllRead, runLiveDiagnosticsScan, loadBlacklist, checkHealth]);
+
+  useEffect(() => {
+    if (unreadErrorCount > 0) {
+      markAllRead();
+    }
+  }, [unreadErrorCount, markAllRead]);
+
+  const handleCopyDetails = async (id: string, details: string) => {
+    const text = details || "";
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        await navigator.clipboard.writeText(text);
+      } else {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        document.body.removeChild(ta);
+      }
+      setCopiedId(id);
+      window.setTimeout(() => {
+        setCopiedId((prev) => (prev === id ? null : prev));
+      }, 2000);
+    } catch {
+      setCopiedId(id);
+    }
+  };
+
+  const handleClearLog = () => {
+    clearAll();
+    setDiagnosticsScanError(null);
+  };
 
   const handleAddTerm = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -191,6 +277,9 @@ export const EngineRoomPage: React.FC<EngineRoomPageProps> = ({
     });
   };
 
+  const criticalCount = incidents.filter((inc) => inc.severity === "critical").length;
+  const recentRuns = diagnosticsScan?.recent_runs || [];
+
   return (
     <div className="space-y-6">
       {/* Header + Compact Live Infrastructure Health Indicator */}
@@ -200,7 +289,7 @@ export const EngineRoomPage: React.FC<EngineRoomPageProps> = ({
             غرفة المحرك والتحكم
           </h1>
           <p className="text-xs sm:text-sm text-[#8E939C]">
-            إدارة القائمة السوداء للكليشيهات، مفاتيح مجلس النقّاد الثلاثي، ونبض البنية التحتية.
+            تشخيص الأعطال الحي، إدارة القائمة السوداء للكليشيهات، ومفاتيح مجلس النقّاد الثلاثي.
           </p>
         </div>
 
@@ -251,6 +340,244 @@ export const EngineRoomPage: React.FC<EngineRoomPageProps> = ({
           </button>
         </div>
       </div>
+
+      {/* TOP SECTION: Studio Diagnostics & Live Incident Feed */}
+      <section
+        aria-label="سجل أعطال وملاحظات الاستوديو"
+        className="athar-hardware-card p-5 sm:p-7 space-y-5"
+        style={{
+          borderTopColor:
+            criticalCount > 0 ? "rgba(224, 79, 51, 0.55)" : "rgba(201, 168, 106, 0.42)",
+        }}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3 pb-3.5 border-b border-white/[0.08]">
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <MicroLedDot
+                status={
+                  scanningDiagnostics
+                    ? "thinking"
+                    : criticalCount > 0
+                      ? "warning"
+                      : incidents.length > 0
+                        ? "warning"
+                        : "active"
+                }
+                size="sm"
+              />
+              <h2 className="text-base sm:text-lg font-bold text-[#F3F0E8]">
+                سجل أعطال وملاحظات الاستوديو (Live Diagnostics)
+              </h2>
+              <span className="athar-mono text-[11px] px-2 py-0.5 rounded-md bg-white/[0.04] border border-white/[0.08] text-[#8E939C]">
+                {incidents.length} INCIDENTS
+              </span>
+            </div>
+            <p className="text-xs text-[#8E939C]">
+              رصد فوري لأخطاء الطلبات، صلاحيات Supabase، ومخرجات آخر 5 تشغيلات لملف{" "}
+              <code className="athar-mono text-[#C9A86A]">render-video.yml</code> مع اسم الوظيفة والخطوة الفاشلة.
+            </p>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={scanningDiagnostics}
+              onClick={() => void runLiveDiagnosticsScan()}
+              className="h-9 px-3.5 rounded-xl athar-btn-gold text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+            >
+              {scanningDiagnostics ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <RefreshCw className="w-3.5 h-3.5" />
+              )}
+              <span>إعادة الفحص</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={incidents.length === 0 && !diagnosticsScanError}
+              onClick={handleClearLog}
+              className="h-9 px-3.5 rounded-xl athar-btn-hardware text-xs font-semibold inline-flex items-center gap-1.5 text-[#8E939C] hover:text-[#F3F0E8] cursor-pointer disabled:opacity-40"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>مسح السجل</span>
+            </button>
+          </div>
+        </div>
+
+        {diagnosticsScanError ? (
+          <div className="p-3.5 rounded-xl bg-[#C83E37]/15 border border-[#E04F33]/45 text-xs text-[#FFE4DF]">
+            {diagnosticsScanError}
+          </div>
+        ) : null}
+
+        {incidents.length === 0 ? (
+          <div className="athar-recessed-well p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <span className="w-9 h-9 rounded-xl bg-[#C9A86A]/15 border border-[#C9A86A]/35 inline-flex items-center justify-center shrink-0">
+                  <CheckCircle2 className="w-4.5 h-4.5 text-[#C9A86A]" />
+                </span>
+                <div className="space-y-0.5">
+                  <div className="text-sm font-bold text-[#F3F0E8]">
+                    الاستوديو سليم — لا توجد أعطال أو تنبيهات مسجّلة
+                  </div>
+                  <div className="text-xs text-[#8E939C]">
+                    جميع مفاتيح الربط ومسارات الإنتاج تعمل ضمن النطاق الطبيعي.
+                  </div>
+                </div>
+              </div>
+
+              <div className="athar-mono text-[11px] text-[#8E939C]">
+                LAST SCAN: {formatDiagTimestamp(diagnosticsScan?.checked_at)}
+              </div>
+            </div>
+
+            {recentRuns.length > 0 ? (
+              <div className="pt-3 border-t border-white/[0.06] space-y-2">
+                <div className="athar-mono text-[10px] text-[#C9A86A] uppercase tracking-wider">
+                  RECENT render-video.yml RUNS ({recentRuns.length})
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
+                  {recentRuns.map((run) => {
+                    const isSuccess = run.conclusion === "success";
+                    const isActive = run.status === "in_progress" || run.status === "queued";
+                    return (
+                      <a
+                        key={run.id}
+                        href={run.html_url || "#"}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="p-2.5 rounded-xl bg-[#121417] border border-white/[0.07] hover:border-[#C9A86A]/45 transition-colors flex flex-col gap-1"
+                      >
+                        <div className="flex items-center justify-between gap-1.5">
+                          <span className="athar-mono text-[11px] font-semibold text-[#F3F0E8]">
+                            #{run.run_number ?? run.id}
+                          </span>
+                          <MicroLedDot
+                            status={isActive ? "thinking" : isSuccess ? "active" : "warning"}
+                            size="xs"
+                          />
+                        </div>
+                        <div className="athar-mono text-[10px] text-[#8E939C] truncate">
+                          {run.conclusion || run.status}
+                        </div>
+                      </a>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : null}
+          </div>
+        ) : (
+          <div className="space-y-3 max-h-[520px] overflow-y-auto athar-scrollbar pe-1">
+            {incidents.map((inc) => {
+              const isCritical = inc.severity === "critical";
+              const isExpanded = expandedDetailsIds[inc.id] ?? true;
+              const isCopied = copiedId === inc.id;
+              return (
+                <article
+                  key={inc.id}
+                  className="athar-hardware-card p-4 sm:p-5 space-y-3"
+                  style={{
+                    borderColor: isCritical
+                      ? "rgba(224, 79, 51, 0.36)"
+                      : "rgba(201, 168, 106, 0.3)",
+                  }}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      {/* Severity Badge */}
+                      <span
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold border ${
+                          isCritical
+                            ? "bg-[#E04F33]/15 border-[#E04F33]/50 text-[#FFE4DF]"
+                            : "bg-[#C9A86A]/15 border-[#C9A86A]/45 text-[#D8B97F]"
+                        }`}
+                      >
+                        <MicroLedDot
+                          status={isCritical ? "warning" : "active"}
+                          size="xs"
+                        />
+                        <span>{isCritical ? "خطأ حرج" : "تحذير"}</span>
+                      </span>
+
+                      {/* Source Pill */}
+                      <span className="athar-mono text-[11px] px-2.5 py-1 rounded-full bg-white/[0.04] border border-white/[0.09] text-[#F3F0E8]">
+                        {inc.source}
+                      </span>
+                    </div>
+
+                    {/* Monospace Timestamp */}
+                    <span className="athar-mono text-[11px] text-[#8E939C]">
+                      {formatDiagTimestamp(inc.timestamp)}
+                    </span>
+                  </div>
+
+                  {/* Clear Arabic Summary */}
+                  <p className="text-sm font-semibold text-[#F3F0E8] leading-relaxed">
+                    {inc.messageAr}
+                  </p>
+
+                  {/* Action Toolbar & Technical Details */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setExpandedDetailsIds((prev) => ({
+                            ...prev,
+                            [inc.id]: !(prev[inc.id] ?? true),
+                          }))
+                        }
+                        className="h-8 px-3 rounded-lg athar-btn-hardware text-[11px] font-medium text-[#8E939C] hover:text-[#F3F0E8] inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        {isExpanded ? (
+                          <ChevronUp className="w-3.5 h-3.5 text-[#C9A86A]" />
+                        ) : (
+                          <ChevronDown className="w-3.5 h-3.5 text-[#C9A86A]" />
+                        )}
+                        <span>{isExpanded ? "إخفاء التفاصيل" : "عرض التفاصيل"}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyDetails(inc.id, inc.technicalDetails)}
+                        className="h-8 px-3 rounded-lg athar-btn-hardware text-[11px] font-medium text-[#C9A86A] hover:text-[#F3F0E8] inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        {isCopied ? (
+                          <Check className="w-3.5 h-3.5 text-[#C9A86A]" />
+                        ) : (
+                          <Copy className="w-3.5 h-3.5" />
+                        )}
+                        <span>{isCopied ? "تم النسخ" : "نسخ التفاصيل"}</span>
+                      </button>
+                    </div>
+
+                    {inc.actionUrl ? (
+                      <a
+                        href={inc.actionUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="h-8 px-3.5 rounded-lg athar-btn-danger-outline text-[11px] font-bold inline-flex items-center gap-1.5"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        <span>فتح في GitHub Actions</span>
+                      </a>
+                    ) : null}
+                  </div>
+
+                  {isExpanded && inc.technicalDetails ? (
+                    <pre className="athar-recessed-well athar-mono athar-scrollbar p-3 text-[11px] text-[#8E939C] overflow-x-auto whitespace-pre-wrap break-words leading-relaxed">
+                      {inc.technicalDetails}
+                    </pre>
+                  ) : null}
+                </article>
+              );
+            })}
+          </div>
+        )}
+      </section>
 
       {/* Section 1: Critic Council & Approval Mode Hardware Controls */}
       <section className="athar-hardware-card athar-hardware-card-gold p-5 sm:p-7 space-y-5">

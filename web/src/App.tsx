@@ -29,6 +29,7 @@ import {
   triggerAtharWorkflow,
 } from "./lib/github";
 import { safeReadJsonResponse } from "./lib/http";
+import { recordStudioIncident } from "./lib/studioDiagnostics";
 import { isSupabaseConfigured, supabase } from "./lib/supabase";
 import { ArchivePage } from "./pages/ArchivePage";
 import { AssemblyRoomPage } from "./pages/AssemblyRoomPage";
@@ -393,7 +394,14 @@ export const App: React.FC = () => {
       if (error) throw error;
       await Promise.all([loadDashboard(true), fetchLegacyMetadata()]);
     } catch (err) {
-      setActionError(formatNetworkErrorAr(err, "تعذر حفظ المسودة"));
+      const msg = formatNetworkErrorAr(err, "تعذر حفظ المسودة");
+      recordStudioIncident({
+        severity: "warning",
+        source: "Supabase",
+        messageAr: msg,
+        technicalDetails: `operation: saveDraft\nepisode_id: ${episodeId}\nerror: ${err instanceof Error ? err.message : String(err)}`,
+      });
+      setActionError(msg);
     } finally {
       setWorkspaceBusy(false);
     }
@@ -411,8 +419,15 @@ export const App: React.FC = () => {
   ) => {
     if (!supabase) return;
     if (!githubReady) {
+      const msg = "يرجى حفظ رمز GITHUB_PAT في غرفة المحرك أولاً.";
+      recordStudioIncident({
+        severity: "critical",
+        source: "GitHub Actions",
+        messageAr: msg,
+        technicalDetails: `operation: approveAndRender\nepisode_id: ${episodeId}\nerror: GITHUB_PAT not configured`,
+      });
       navigateRoute({ tab: "engine", assemblyEpisodeId: null, legacyEpisodeId: null });
-      setActionError("يرجى حفظ رمز GITHUB_PAT في غرفة المحرك أولاً.");
+      setActionError(msg);
       return;
     }
     setWorkspaceBusy(true);
@@ -426,7 +441,14 @@ export const App: React.FC = () => {
       await triggerAtharWorkflow(githubSettings, episodeId, "render_existing_script");
       await Promise.all([loadDashboard(true), fetchLegacyMetadata()]);
     } catch (err) {
-      setActionError(formatNetworkErrorAr(err, "تعذر بدء الرندر"));
+      const msg = formatNetworkErrorAr(err, "تعذر بدء الرندر");
+      recordStudioIncident({
+        severity: "critical",
+        source: "توليد الفيديو",
+        messageAr: msg,
+        technicalDetails: `operation: approveAndRender\nepisode_id: ${episodeId}\nerror: ${err instanceof Error ? err.message : String(err)}`,
+      });
+      setActionError(msg);
     } finally {
       setWorkspaceBusy(false);
     }
@@ -449,7 +471,14 @@ export const App: React.FC = () => {
       await triggerAtharWorkflow(githubSettings, ep.id, mode);
       await loadDashboard(true);
     } catch (err) {
-      setActionError(formatNetworkErrorAr(err, "فشل إعادة التشغيل"));
+      const msg = formatNetworkErrorAr(err, "فشل إعادة التشغيل");
+      recordStudioIncident({
+        severity: "critical",
+        source: "توليد الفيديو",
+        messageAr: msg,
+        technicalDetails: `operation: retryEpisode\nepisode_id: ${ep.id}\nerror: ${err instanceof Error ? err.message : String(err)}`,
+      });
+      setActionError(msg);
     } finally {
       setWorkspaceBusy(false);
     }
@@ -490,7 +519,14 @@ export const App: React.FC = () => {
       setActionNotice("تم بدء استخراج 3 مقاطع قصيرة عبر المخرج السحابي ✓");
       await loadDashboard(true);
     } catch (err) {
-      setActionError(formatNetworkErrorAr(err, "تعذر استخراج المقاطع القصيرة."));
+      const msg = formatNetworkErrorAr(err, "تعذر استخراج المقاطع القصيرة.");
+      recordStudioIncident({
+        severity: "critical",
+        source: "توليد الفيديو",
+        messageAr: msg,
+        technicalDetails: `operation: extractThreeShorts\nepisode_id: ${youtubeEp.id}\nerror: ${err instanceof Error ? err.message : String(err)}`,
+      });
+      setActionError(msg);
     } finally {
       setExtractingShorts(false);
     }
@@ -507,7 +543,14 @@ export const App: React.FC = () => {
       if (error) throw error;
       await loadDashboard(true);
     } catch (err) {
-      setActionError(formatNetworkErrorAr(err, "تعذر حفظ اختيارات الصور."));
+      const msg = formatNetworkErrorAr(err, "تعذر حفظ اختيارات الصور.");
+      recordStudioIncident({
+        severity: "warning",
+        source: "Supabase",
+        messageAr: msg,
+        technicalDetails: `operation: saveMediaSelections\nepisode_id: ${episodeId}\nerror: ${err instanceof Error ? err.message : String(err)}`,
+      });
+      setActionError(msg);
     } finally {
       setWorkspaceBusy(false);
     }
@@ -525,7 +568,14 @@ export const App: React.FC = () => {
       await triggerAtharWorkflow(githubSettings, episodeId, "render_existing_script");
       await loadDashboard(true);
     } catch (err) {
-      setActionError(formatNetworkErrorAr(err, "تعذر بدء الرندر بعد اختيار الصور."));
+      const msg = formatNetworkErrorAr(err, "تعذر بدء الرندر بعد اختيار الصور.");
+      recordStudioIncident({
+        severity: "critical",
+        source: "توليد الفيديو",
+        messageAr: msg,
+        technicalDetails: `operation: renderWithMedia\nepisode_id: ${episodeId}\nerror: ${err instanceof Error ? err.message : String(err)}`,
+      });
+      setActionError(msg);
     } finally {
       setWorkspaceBusy(false);
     }
@@ -631,7 +681,14 @@ export const App: React.FC = () => {
       ]);
       await loadDashboard(true);
     } catch (err) {
-      setActionError(formatNetworkErrorAr(err, "تعذّر تشغيل استثمار الفائز."));
+      const msg = formatNetworkErrorAr(err, "تعذّر تشغيل استثمار الفائز.");
+      recordStudioIncident({
+        severity: "critical",
+        source: "توليد الفيديو",
+        messageAr: msg,
+        technicalDetails: `operation: exploitWinner (${mode})\nwinner_id: ${winnerEp.id}\nerror: ${err instanceof Error ? err.message : String(err)}`,
+      });
+      setActionError(msg);
     } finally {
       setExploitingMode(null);
     }

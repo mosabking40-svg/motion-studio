@@ -1,5 +1,6 @@
 import { formatNetworkErrorAr } from "./arabic";
 import { safeReadJsonResponse } from "./http";
+import { recordStudioIncident } from "./studioDiagnostics";
 import type { GitHubSettings, WorkflowMode } from "../types";
 
 const STORAGE_KEY = "athar_studio_github_settings";
@@ -79,13 +80,29 @@ export async function testGitHubConnection(settings: GitHubSettings): Promise<vo
       },
     });
   } catch (err) {
-    throw new Error(formatNetworkErrorAr(err, "تعذّر الاتصال بـ GitHub."));
+    const msg = formatNetworkErrorAr(err, "تعذّر الاتصال بـ GitHub.");
+    recordStudioIncident({
+      severity: "critical",
+      source: "GitHub Actions",
+      messageAr: msg,
+      technicalDetails: `endpoint: GET ${url}\nerror: ${err instanceof Error ? err.message : String(err)}`,
+      actionUrl: getActionsUrl(settings),
+    });
+    throw new Error(msg);
   }
 
   if (!res.ok) {
     const data = await safeReadJsonResponse<{ message?: string }>(res, "GitHub Actions").catch(() => ({} as { message?: string }));
     const msg = data.message || `HTTP ${res.status}`;
-    throw new Error(`فشل الاتصال بـ GitHub (${msg}). تأكد من صلاحية Actions: Read & Write.`);
+    const errText = `فشل الاتصال بـ GitHub (${msg}). تأكد من صلاحية Actions: Read & Write.`;
+    recordStudioIncident({
+      severity: "critical",
+      source: "GitHub Actions",
+      messageAr: errText,
+      technicalDetails: `endpoint: GET ${url}\nhttp_status: ${res.status}\ndetail: ${msg}`,
+      actionUrl: getActionsUrl(settings),
+    });
+    throw new Error(errText);
   }
 }
 
@@ -96,7 +113,14 @@ export async function triggerAtharWorkflow(
   childEpisodeIds?: string[],
 ): Promise<void> {
   if (!isGitHubConfigured(settings)) {
-    throw new Error("لم يتم إعداد مفتاح GitHub PAT في الإعدادات. افتح الإعدادات وأدخل الرمز أولاً.");
+    const msg = "لم يتم إعداد مفتاح GitHub PAT في الإعدادات. افتح الإعدادات وأدخل الرمز أولاً.";
+    recordStudioIncident({
+      severity: "critical",
+      source: "GitHub Actions",
+      messageAr: msg,
+      technicalDetails: `workflow: ${WORKFLOW_FILE}\nepisode_id: ${episodeId}\nmode: ${mode}\nerror: GITHUB_PAT missing in browser settings`,
+    });
+    throw new Error(msg);
   }
 
   const owner = sanitizeHeaderToken(settings.owner);
@@ -129,12 +153,28 @@ export async function triggerAtharWorkflow(
       }),
     });
   } catch (err) {
-    throw new Error(formatNetworkErrorAr(err, "تعذّر تشغيل GitHub Actions."));
+    const msg = formatNetworkErrorAr(err, "تعذّر تشغيل GitHub Actions.");
+    recordStudioIncident({
+      severity: "critical",
+      source: "GitHub Actions",
+      messageAr: msg,
+      technicalDetails: `endpoint: POST ${url}\nepisode_id: ${episodeId}\nmode: ${mode}\nerror: ${err instanceof Error ? err.message : String(err)}`,
+      actionUrl: getActionsUrl(settings),
+    });
+    throw new Error(msg);
   }
 
   if (!res.ok) {
     const data = await safeReadJsonResponse<{ message?: string }>(res, "GitHub Dispatch").catch(() => ({} as { message?: string }));
     const msg = data.message || `HTTP ${res.status}`;
-    throw new Error(`تعذّر تشغيل GitHub Actions: ${msg}`);
+    const errText = `تعذّر تشغيل GitHub Actions: ${msg}`;
+    recordStudioIncident({
+      severity: "critical",
+      source: "GitHub Actions",
+      messageAr: errText,
+      technicalDetails: `endpoint: POST ${url}\nhttp_status: ${res.status}\nepisode_id: ${episodeId}\nmode: ${mode}\ndetail: ${msg}`,
+      actionUrl: getActionsUrl(settings),
+    });
+    throw new Error(errText);
   }
 }

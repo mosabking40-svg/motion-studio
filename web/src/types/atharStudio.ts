@@ -197,6 +197,53 @@ export interface EditorialHealthResponse {
   error?: string;
 }
 
+export type StudioIncidentSeverity = "critical" | "warning";
+export type StudioIncidentSource =
+  | "GitHub Actions"
+  | "Supabase"
+  | "API"
+  | "توليد الفيديو";
+
+export interface StudioIncident {
+  id: string;
+  severity: StudioIncidentSeverity;
+  source: StudioIncidentSource;
+  messageAr: string;
+  technicalDetails: string;
+  timestamp: string;
+  actionUrl?: string;
+  read: boolean;
+  fingerprint?: string;
+}
+
+export interface DiagnosticWorkflowRunSummary {
+  id: number;
+  run_number: number | null;
+  status: "queued" | "in_progress" | "completed" | string;
+  conclusion: "success" | "failure" | "cancelled" | string | null;
+  created_at: string | null;
+  updated_at: string | null;
+  html_url: string | null;
+  display_title: string;
+}
+
+export interface EditorialDiagnosticsResponse {
+  ok: boolean;
+  checked_at: string;
+  env_audit: {
+    supabase_url_present: boolean;
+    supabase_key_present: boolean;
+    github_token_present: boolean;
+    github_repo: string;
+  };
+  supabase: InfrastructureServiceHealth;
+  github_actions: InfrastructureServiceHealth;
+  recent_runs: DiagnosticWorkflowRunSummary[];
+  incidents: Array<Omit<StudioIncident, "read">>;
+  warnings?: string[];
+  error?: string;
+}
+
 export const PILLAR_LABELS_AR: Record<AtharPillarTag, string> = {
   brain_habits: "عادات الدماغ والتركيز",
   decision_biases: "انحيازات القرار الخفية",
