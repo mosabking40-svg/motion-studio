@@ -55,6 +55,9 @@ jobs:
       SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
       SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      ENABLE_SCRIPT_CRITIC: ${{ vars.ENABLE_SCRIPT_CRITIC || 'true' }}
+      ENABLE_CODE_GUARD: ${{ vars.ENABLE_CODE_GUARD || 'true' }}
+      ENABLE_VISUAL_CRITIC: ${{ vars.ENABLE_VISUAL_CRITIC || 'true' }}
 
     steps:
       - name: Checkout repository
@@ -221,6 +224,9 @@ jobs:
       PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
       UNSPLASH_ACCESS_KEY: ${{ secrets.UNSPLASH_ACCESS_KEY }}
       PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
+      ENABLE_SCRIPT_CRITIC: ${{ vars.ENABLE_SCRIPT_CRITIC || 'true' }}
+      ENABLE_CODE_GUARD: ${{ vars.ENABLE_CODE_GUARD || 'true' }}
+      ENABLE_VISUAL_CRITIC: ${{ vars.ENABLE_VISUAL_CRITIC || 'true' }}
 
     steps:
       - name: Checkout repository
@@ -487,6 +493,7 @@ jobs:
             RENDERS_DIR="episodes/${BOOK_SLUG}/${EP_ARG}/renders"
             mkdir -p "$RENDERS_DIR"
             cp "out/${SLUG}.mp4" "out/cover_a.png" "out/cover_b.png" "$RENDERS_DIR/"
+            if [ -f "out/${SLUG}-contact-sheet-3x3.png" ]; then cp "out/${SLUG}-contact-sheet-3x3.png" "$RENDERS_DIR/"; fi
             if [ -f "out/${SLUG}-post.txt" ]; then cp "out/${SLUG}-post.txt" "$RENDERS_DIR/"; fi
           } 2>&1 | tee -a /tmp/pipeline-error.log
 

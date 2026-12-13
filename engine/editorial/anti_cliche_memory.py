@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import logging
 import os
+from pathlib import Path
 import re
 import threading
 import time
@@ -264,6 +265,122 @@ class SupabaseEditorialClient:
                         continue
                     raise RuntimeError(f"Supabase {method} {path} network error: {exc}") from exc
         raise last_exc or RuntimeError(f"Supabase {method} {path} failed")
+
+    def upload_storage_file(
+        self,
+        local_file: str | Path,
+        object_path: str,
+        *,
+        bucket: str = "athar-outputs",
+        content_type: str = "image/png",
+    ) -> str:
+        """Upload a local artifact (such as Contact Sheet 3x3 PNG) to Supabase Storage."""
+        if not self.is_configured:
+            raise RuntimeError(
+                "SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY must be configured."
+            )
+        file_path = Path(local_file)
+        if not file_path.is_file():
+            raise FileNotFoundError(f"Storage upload file not found: {file_path}")
+        raw_bytes = file_path.read_bytes()
+        quoted_obj = urllib.parse.quote(object_path.lstrip("/"), safe="/")
+        url = f"{self.supabase_url}/storage/v1/object/{bucket}/{quoted_obj}"
+        timeout = httpx.Timeout(
+            connect=min(5.0, self.timeout_sec),
+            read=max(30.0, self.timeout_sec),
+            write=max(30.0, self.timeout_sec),
+            pool=min(5.0, self.timeout_sec),
+        )
+        headers = {
+            "apikey": self.service_role_key,
+            "Authorization": f"Bearer {self.service_role_key}",
+            "Content-Type": content_type,
+            "x-upsert": "true",
+            "cache-control": "60",
+            "User-Agent": ANTI_CLICHE_USER_AGENT,
+        }
+        last_exc: Exception | None = None
+        with httpx.Client(timeout=timeout, transport=self._transport) as client:
+            for attempt in range(self.max_retries):
+                try:
+                    resp = client.post(url, content=raw_bytes, headers=headers)
+                    if resp.status_code in TRANSIENT_HTTP_STATUSES:
+                        last_exc = RuntimeError(
+                            f"Storage upload transient HTTP {resp.status_code}: {resp.text[:300]}"
+                        )
+                        if attempt < self.max_retries - 1:
+                            delay = self.backoff_schedule[min(attempt, len(self.backoff_schedule) - 1)]
+                            self._sleep_fn(max(0.0, delay))
+                            continue
+                        raise last_exc
+                    if resp.status_code >= 400:
+                        raise RuntimeError(
+                            f"Storage upload failed ({resp.status_code}): {resp.text[:400]}"
+                        )
+                    return f"{self.supabase_url}/storage/v1/object/public/{bucket}/{quoted_obj}"
+                except (httpx.TimeoutException, httpx.TransportError) as exc:
+                    last_exc = exc
+                    if attempt < self.max_retries - 1:
+                        delay = self.backoff_schedule[min(attempt, len(self.backoff_schedule) - 1)]
+                        self._sleep_fn(max(0.0, delay))
+                        continue
+                    raise RuntimeError(f"Storage upload network error: {exc}") from exc
+        raise last_exc or RuntimeError(f"Storage upload failed for {object_path}")
+
+    def upload_contact_sheet(
+        self,
+        local_file: str | Path,
+        *,
+        slug: str,
+        episode_id: str | None = None,
+        book_slug: str = "standalone",
+        bucket: str = "athar-outputs",
+    ) -> str:
+        """Upload Contact Sheet 3x3 PNG under `episodes/<book_slug>/<episode_id>/renders/`."""
+        safe_book = re.sub(r"[^a-z0-9._-]+", "-", (book_slug or "standalone").lower()).strip("-") or "standalone"
+        safe_ep = re.sub(r"[^a-zA-Z0-9._-]+", "-", str(episode_id or slug or "episode").strip()).strip("-") or "episode"
+        obj_path = f"episodes/{safe_book}/{safe_ep}/renders/contact_sheet_3x3.png"
+        return self.upload_storage_file(
+            local_file,
+            obj_path,
+            bucket=bucket,
+            content_type="image/png",
+        )
+
+    def save_critic_council_report(self, report: Any) -> dict[str, Any] | None:
+        """Persist a 3-Tier Critic Council report into `public.critic_council_reports`."""
+        if not self.is_configured:
+            return None
+        if hasattr(report, "to_supabase_row") and callable(report.to_supabase_row):
+            row = report.to_supabase_row()
+        elif isinstance(report, dict):
+            row = {
+                "episode_number": report.get("episode_number"),
+                "pitch_id": report.get("pitch_id"),
+                "blueprint": str(report.get("blueprint") or "athar_tiktok_ar"),
+                "overall_passed": bool(report.get("overall_passed", report.get("passed", False))),
+                "retries_used": int(report.get("retries_used") or 0),
+                "script_critic_report": report.get("script_critic_report") or report.get("script_critic") or {},
+                "code_guard_report": report.get("code_guard_report") or report.get("code_guard") or {},
+                "visual_critic_report": report.get("visual_critic_report") or report.get("visual_critic") or {},
+                "applied_repairs": report.get("applied_repairs") or [],
+                "contact_sheet_url": report.get("contact_sheet_url"),
+                "vision_fallback_used": bool(report.get("vision_fallback_used", False)),
+            }
+        else:
+            raise TypeError(f"Unsupported critic council report type: {type(report).__name__}")
+
+        res = self.request(
+            "POST",
+            "rest/v1/critic_council_reports",
+            json_body=row,
+            extra_headers={"Prefer": "return=representation"},
+        )
+        if isinstance(res, list) and res and isinstance(res[0], dict):
+            return res[0]
+        if isinstance(res, dict):
+            return res
+        return None
 
 
 def extract_image_urls_from_episode(ep: dict[str, Any]) -> list[str]:

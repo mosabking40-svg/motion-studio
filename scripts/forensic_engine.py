@@ -38,6 +38,7 @@ from factory_paths import build_episode_dna, build_timeline_map, derive_book_slu
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
+from engine.critics import CriticCouncil  # noqa: E402
 from engine.editorial.anti_cliche_memory import allocate_next_episode_number  # noqa: E402
 
 
@@ -233,6 +234,12 @@ def diagnose_episode(
     episode_dna = episode.get("episode_dna") or sj.get("episode_dna") or build_episode_dna(sj, book_slug=book_slug)
     timeline_map = episode.get("timeline_map") or sj.get("timeline_map") or build_timeline_map(sj)
     publish_kit = episode.get("publish_kit") or sj.get("publish_kit") or {}
+    critic_summary = sj.get("critic_council_summary") or sj.get("critic_council_report") or {}
+    critic_block = (
+        f"\nPRE-RENDER CRITIC COUNCIL QA SUMMARY:\n{json.dumps(critic_summary, ensure_ascii=False)[:1200]}\n"
+        if isinstance(critic_summary, dict) and critic_summary
+        else ""
+    )
 
     channel_handle = str(sj.get("channel_handle") or DEFAULT_CHANNEL_HANDLE).strip() or DEFAULT_CHANNEL_HANDLE
     prompt = f"""You are the Lead Behavioral Video Analyst for "أَثَر" ({channel_handle}).
@@ -246,7 +253,7 @@ TIMELINE MAP (exact millisecond scenes):
 
 PUBLISH KIT (Title / Covers / Pinned Debate):
 {json.dumps(publish_kit, ensure_ascii=False, indent=2)}
-
+{critic_block}
 MEASURED ANALYTICS SNAPSHOT:
 {json.dumps(metrics, ensure_ascii=False, indent=2)}
 
@@ -597,6 +604,14 @@ def exploit_winner_episode(
         source_episode_id=winner_id,
     )
     sj_out = meta["script_json"]
+    council_res, sj_out = CriticCouncil(use_script_llm=bool(api_key.strip())).run(
+        sj_out,
+        verify_disk_assets=False,
+        enable_visual_critic=False,
+        episode_number=next_file_num,
+        persist_to_supabase=False,
+    )
+    sj_out["critic_council_report"] = council_res.to_dict()
     core_payload: Dict[str, Any] = {
         "slug": new_slug,
         "platform": target_platform,

@@ -34,6 +34,7 @@ from engine.core.locks import (  # noqa: E402
     slice_arabic_sentences,
 )
 from engine.core.technique_router import apply_technique_routing_to_scene  # noqa: E402
+from engine.critics import CriticCouncil  # noqa: E402
 from engine.editorial import (  # noqa: E402
     PILLAR_TAGS,
     AntiClicheMemory,
@@ -3277,6 +3278,22 @@ def sync_existing_episode(ep: Dict[str, Any], out_script_path: Path, out_meta_pa
     if gemini_key:
         auto_tashkeel_scenes(script_json["scenes"], gemini_key)
 
+    council = CriticCouncil(use_script_llm=bool(gemini_key))
+    council_report, script_json = council.run(
+        script_json,
+        verify_disk_assets=False,
+        enable_visual_critic=False,
+        episode_id=str(ep.get("id") or slug),
+        persist_to_supabase=False,
+    )
+    script_json["critic_council_report"] = council_report.to_dict()
+    if not council_report.passed:
+        print(
+            f"[cloud-director] CriticCouncil (Tiers 1-2) flagged issues on synced script '{slug}': "
+            f"script_passed={council_report.script_critic['passed']}, code_guard_passed={council_report.code_guard['passed']}",
+            flush=True,
+        )
+
     ep_folder_id = str(ep.get("id") or slug)
     ws_info = write_episode_workspace(script_json, episode_id=ep_folder_id)
 
@@ -3357,6 +3374,29 @@ def write_remotion_props(
     script["lockedTotalFrames"] = locked_total_frames
     if probed_audio_sec is not None:
         script["probedAudioDurationSec"] = round(probed_audio_sec, 4)
+
+    # Execute 3-Tier Critic Council pre-final-render (Tiers 1 -> 2 -> 3 Contact Sheet 3x3)
+    gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    council = CriticCouncil(use_script_llm=bool(gemini_key))
+    council_report, script = council.run(
+        script,
+        timings=timings if isinstance(timings, dict) and timings else None,
+        audio_path=voice_mp3_path if voice_mp3_path.is_file() else None,
+        audio_duration_sec=probed_audio_sec,
+        out_dir=Path("out"),
+        episode_id=episode_id or slug,
+        persist_to_supabase=True,
+    )
+    script["critic_council_report"] = council_report.to_dict()
+    if council_report.contact_sheet_url:
+        script["contact_sheet_url"] = council_report.contact_sheet_url
+    locked_total_frames = int(script.get("lockedTotalFrames") or locked_total_frames)
+    print(
+        f"[cloud-director] CriticCouncil pre-render verdict: passed={council_report.passed}, "
+        f"retries={council_report.retries_used}, repairs={len(council_report.applied_repairs)}, "
+        f"vision_fallback={council_report.vision_fallback_used}",
+        flush=True,
+    )
 
     # Refresh exact millisecond-synced timeline_map + actual_duration_sec before rendering
     write_episode_workspace(script, episode_id=episode_id or slug, timings=timings)
@@ -3661,7 +3701,30 @@ def main() -> None:
             author_name=str((meta["script_json"].get("metadata") or {}).get("author") or ""),
             outro_question=outro_question_from_pitch,
         )
+
+    # Run Tiers 1 & 2 Critic Council pre-export on generated script & storyboard
+    council = CriticCouncil(use_script_llm=bool(api_key.strip()))
+    council_report, repaired_sj = council.run(
+        meta["script_json"],
+        verify_disk_assets=False,
+        enable_visual_critic=False,
+        episode_id=str(ep.get("id") or slug),
+        episode_number=file_number,
+        pitch_id=(pitch_context or {}).get("pitch_id") if isinstance(pitch_context, dict) else None,
+        persist_to_supabase=False,
+    )
+    repaired_sj["critic_council_report"] = council_report.to_dict()
+    meta["script_json"] = repaired_sj
+    meta["critic_council_report"] = council_report.to_dict()
+    if platform != "youtube":
         validate_athar_tiktok_script(meta["script_json"], strict=True)
+    if not council_report.passed:
+        raise RuntimeError(
+            f"Pre-export CriticCouncil (Tiers 1-2) rejected script '{slug}': "
+            f"script_issues={council_report.script_critic.get('issues')}, "
+            f"code_violations={council_report.code_guard.get('violations_found')}"
+        )
+
     meta["script_json"]["voice"] = voice_cfg["edge_tts_voice"]
     meta["script_json"]["voice_config"] = voice_cfg
     meta["user_prompt"] = prompt_text
