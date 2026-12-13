@@ -173,10 +173,28 @@ export interface MediaCandidate {
   title?: string;
 }
 
+export interface SceneFocalPoint {
+  x: number;
+  y: number;
+}
+
+export interface SceneAssetGuardInfo {
+  passed?: boolean;
+  reason?: string;
+  fallback_technique_id?: string | null;
+  focal_point?: SceneFocalPoint | null;
+  has_face?: boolean;
+  face_count?: number;
+}
+
 export interface SceneAsset {
   id: string;
   filename?: string;
   localPath?: string;
+  url?: string;
+  source_url?: string;
+  focalPoint?: SceneFocalPoint | null;
+  rejected_fallback?: string;
   prompt: string;
   type: "cutout" | "backdrop";
   motif?: string;
@@ -186,10 +204,28 @@ export interface SceneAsset {
 
 export interface SceneSpec {
   id: string;
+  scene_id?: string;
   archetype?: string;
   template?: string;
+  technique_id?: string;
+  confidence_score?: number;
+  selection_reason?: string;
+  asset_guard_passed?: boolean;
+  asset_guard?: SceneAssetGuardInfo | null;
+  rejected_fallback?: string;
+  fallback_applied?: boolean;
+  focalPoint?: SceneFocalPoint | null;
+  focal_point?: SceneFocalPoint | null;
   visual_search_query_en?: string;
-  mediaPath?: string;
+  mediaPath?: string | null;
+  mediaUrl?: string | null;
+  imageUrl?: string | null;
+  localPath?: string | null;
+  asset_ref?: string | null;
+  assetRef?: string | null;
+  backgroundAsset?: string | null;
+  photoUrl?: string | null;
+  backgroundImage?: string | null;
   mediaRelevanceSkipped?: boolean;
   selectedMediaUrl?: string;
   customMediaDataUrl?: string;
@@ -199,6 +235,7 @@ export interface SceneSpec {
   book_title_en?: string;
   author_en?: string;
   narration?: string;
+  narration_text?: string;
   narration_tashkeel?: string;
   displayText: string;
   spokenText: string;
@@ -206,10 +243,15 @@ export interface SceneSpec {
   sfxCue?: string;
   highlightWords?: string[];
   estimatedDurationSec?: number;
+  startFrame?: number;
+  durationFrames?: number;
+  duration_frames?: number;
   chapterTitle?: string;
   chapterNumber?: number;
   isChapterStart?: boolean;
   hookHeadline?: string;
+  headline?: string;
+  cardHeadline?: string;
   hookKeyword?: string;
   stampText?: string;
   secondaryText?: string;
@@ -223,9 +265,17 @@ export interface SceneSpec {
   strikeWord?: string;
   fieldNoteLabel?: string;
   fieldNoteAction?: string;
+  card_text?: string | string[];
   steps?: string[];
+  items?: string[];
+  bullets?: string[];
+  list_items?: string[];
   dossier_items?: string[];
   margin_note?: string;
+  visual_payload?: {
+    mediaUrl?: string | null;
+    focalPoint?: SceneFocalPoint | null;
+  } | null;
   assets?: SceneAsset[];
   annotations?: Array<Record<string, unknown>>;
   kineticAccent?: Record<string, unknown>;
@@ -273,6 +323,12 @@ export interface ScriptJson {
   slug: string;
   platform?: Platform;
   theme?: ThemeId;
+  fps?: number;
+  totalFrames?: number;
+  lockedTotalFrames?: number;
+  audioDurationSec?: number;
+  probedAudioDurationSec?: number;
+  critic_council_summary?: Record<string, unknown>;
   themeMode?: "auto" | "manual" | "resolved";
   channel_handle?: string;
   auto_generated?: boolean;
@@ -292,6 +348,13 @@ export interface ScriptJson {
   cover_a_headline?: string;
   cover_b_headline?: string;
   subtitle?: string;
+  contact_sheet_url?: string | null;
+  pitch_id?: string | null;
+  blueprint_id?: string;
+  pillar_tag?: string;
+  outro_question?: string;
+  thumbnail_concept?: string | null;
+  pipeline_flags?: Record<string, unknown>;
   voice?: string;
   voice_config?: {
     voice_engine?: VoiceEnginePreference;
@@ -362,6 +425,7 @@ export interface Episode {
   cover_url: string | null;
   cover_a_url?: string | null;
   cover_b_url?: string | null;
+  contact_sheet_url?: string | null;
   actual_duration_sec: number | null;
   error_log: string | null;
   created_at: string;

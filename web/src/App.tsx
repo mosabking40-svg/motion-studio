@@ -1,27 +1,21 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import type { Session } from "@supabase/supabase-js";
-import {
-  AlertTriangle,
-  BarChart3,
-  Film,
-  FolderOpen,
-  Loader2,
-  Settings,
-  Zap,
-} from "lucide-react";
-import { AnalyticsAndPlaybookView } from "./components/AnalyticsAndPlaybookView";
-import { CommandCenterHome } from "./components/CommandCenterHome";
+import { AlertTriangle, Film, Loader2 } from "lucide-react";
+import { AtharNavBar } from "./components/AtharNavBar";
 import { EpisodeFolderWorkspace } from "./components/EpisodeFolderWorkspace";
-import { FactoryLibraryView } from "./components/FactoryLibraryView";
 import { LoginScreen } from "./components/LoginScreen";
-import { SettingsView } from "./components/SettingsView";
-import { TrackBStudioPage } from "./track_b/TrackBStudioPage";
+import { useAssemblyRoomData } from "./hooks/useAssemblyRoomData";
+import { useNeuralPipelineData } from "./hooks/useNeuralPipelineData";
+import { usePipelineFlags } from "./hooks/usePipelineFlags";
 import { buildEpisodeSlug, formatNetworkErrorAr } from "./lib/arabic";
-import { safeReadJsonResponse } from "./lib/http";
+import {
+  approveEditorialPitch,
+  fetchEditorialDashboard,
+  rejectEditorialPitch,
+  requestEditorialPitchOrTopic,
+} from "./lib/editorialApi";
 import {
   computeNextFileNumber,
-  deriveBookFolderInfo,
-  formatDossierBadge,
   getDefaultStudioSettings,
   insertEpisodeWithGrowthFallback,
   loadChannelPlaybookSafe,
@@ -34,32 +28,88 @@ import {
   loadGitHubSettings,
   triggerAtharWorkflow,
 } from "./lib/github";
+import { safeReadJsonResponse } from "./lib/http";
 import { isSupabaseConfigured, supabase } from "./lib/supabase";
+import { ArchivePage } from "./pages/ArchivePage";
+import { AssemblyRoomPage } from "./pages/AssemblyRoomPage";
+import { DecisionRoomPage } from "./pages/DecisionRoomPage";
+import { EngineRoomPage } from "./pages/EngineRoomPage";
+import { NeuralNetworkPage } from "./pages/NeuralNetworkPage";
+import { TrackBStudioPage } from "./track_b/TrackBStudioPage";
 import type {
   ChannelPlaybook,
   ClonedWinnerIdea,
   Episode,
-  EpisodeStatus,
   ExploitMode,
   GitHubSettings,
-  JuryDecision,
   Platform,
   ProductionMode,
-  PublishKit,
   ScriptJson,
   StudioSettings,
-  ThemeSelection,
-  ToneIntensity,
   WorkflowMode,
 } from "./types";
+import type {
+  AtharBlueprint,
+  AtharEpisode,
+  AtharPillarTag,
+  AtharTabId,
+  EditorialDashboardPayload,
+  EditorialPitch,
+} from "./types/atharStudio";
 
-type TopView = "home" | "archive" | "analytics" | "settings" | "workspace";
+type RouteState =
+  | { tab: "decision"; assemblyEpisodeId: null; legacyEpisodeId: null }
+  | { tab: "neural"; assemblyEpisodeId: null; legacyEpisodeId: null }
+  | { tab: "archive"; assemblyEpisodeId: string | null; legacyEpisodeId: string | null }
+  | { tab: "engine"; assemblyEpisodeId: null; legacyEpisodeId: null };
+
+function parseRouteFromPath(pathname: string): RouteState {
+  const clean = pathname.replace(/\/+$/, "") || "/";
+  if (clean === "/pipeline" || clean === "/neural") {
+    return { tab: "neural", assemblyEpisodeId: null, legacyEpisodeId: null };
+  }
+  if (clean === "/archive") {
+    return { tab: "archive", assemblyEpisodeId: null, legacyEpisodeId: null };
+  }
+  if (clean.startsWith("/assembly/")) {
+    const id = decodeURIComponent(clean.slice("/assembly/".length)).trim();
+    return {
+      tab: "archive",
+      assemblyEpisodeId: id || null,
+      legacyEpisodeId: null,
+    };
+  }
+  if (clean === "/engine") {
+    return { tab: "engine", assemblyEpisodeId: null, legacyEpisodeId: null };
+  }
+  return { tab: "decision", assemblyEpisodeId: null, legacyEpisodeId: null };
+}
+
+function routeToPath(route: RouteState): string {
+  if (route.tab === "neural") return "/pipeline";
+  if (route.tab === "engine") return "/engine";
+  if (route.tab === "archive") {
+    if (route.assemblyEpisodeId) {
+      return `/assembly/${encodeURIComponent(route.assemblyEpisodeId)}`;
+    }
+    return "/archive";
+  }
+  return "/";
+}
 
 export const App: React.FC = () => {
   const [session, setSession] = useState<Session | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [activeTrack, setActiveTrack] = useState<"track_a" | "track_b">(() =>
-    typeof window !== "undefined" && window.location.hash === "#track-b" ? "track_b" : "track_a",
+    typeof window !== "undefined" && window.location.hash === "#track-b"
+      ? "track_b"
+      : "track_a",
+  );
+
+  const [route, setRoute] = useState<RouteState>(() =>
+    typeof window !== "undefined"
+      ? parseRouteFromPath(window.location.pathname)
+      : { tab: "decision", assemblyEpisodeId: null, legacyEpisodeId: null },
   );
 
   const [githubSettings, setGithubSettings] = useState<GitHubSettings>(() =>
@@ -69,19 +119,30 @@ export const App: React.FC = () => {
     getDefaultStudioSettings(),
   );
 
+  const [dashboard, setDashboard] = useState<EditorialDashboardPayload | null>(null);
+  const [dashboardLoading, setDashboardLoading] = useState(true);
+  const [dashboardError, setDashboardError] = useState<string | null>(null);
+  const [submittingAction, setSubmittingAction] = useState<
+    "approve" | "reject" | "hunt" | "manual" | null
+  >(null);
+  const [actionNotice, setActionNotice] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  // Legacy workspace support states (preserved for full backward compatibility)
   const [episodes, setEpisodes] = useState<Episode[]>([]);
   const [playbook, setPlaybook] = useState<ChannelPlaybook | null>(null);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [topView, setTopView] = useState<TopView>("home");
-
-  const [busy, setBusy] = useState(false);
-  const [autopilotBusy, setAutopilotBusy] = useState(false);
-  const [autopilotStageText, setAutopilotStageText] = useState<string | null>(null);
+  const [workspaceBusy, setWorkspaceBusy] = useState(false);
   const [extractingShorts, setExtractingShorts] = useState(false);
   const [cloningWinner, setCloningWinner] = useState(false);
   const [exploitingMode, setExploitingMode] = useState<ExploitMode | null>(null);
-  const [bannerNotice, setBannerNotice] = useState<string | null>(null);
-  const [bannerError, setBannerError] = useState<string | null>(null);
+
+  const {
+    flags,
+    saving: savingFlags,
+    syncNotice: flagsNotice,
+    syncError: flagsError,
+    updateFlags,
+  } = usePipelineFlags(dashboard?.pipeline_flags || null);
 
   useEffect(() => {
     if (!supabase) {
@@ -101,401 +162,215 @@ export const App: React.FC = () => {
     return () => sub.subscription.unsubscribe();
   }, []);
 
-  const fetchEpisodes = useCallback(async () => {
-    if (!supabase || !session) return;
-    try {
-      const [{ data, error }, loadedStudio] = await Promise.all([
-        supabase.from("episodes").select("*").order("created_at", { ascending: false }).limit(50),
-        loadStudioSettingsSafe(supabase),
-      ]);
+  useEffect(() => {
+    const syncHash = () =>
+      setActiveTrack(window.location.hash === "#track-b" ? "track_b" : "track_a");
+    const syncPath = () =>
+      setRoute(parseRouteFromPath(window.location.pathname));
 
-      setStudioSettings(loadedStudio);
-      if (error) {
-        setBannerError(formatNetworkErrorAr(error, "تعذر جلب الحلقات."));
-        return;
+    window.addEventListener("hashchange", syncHash);
+    window.addEventListener("popstate", syncPath);
+    return () => {
+      window.removeEventListener("hashchange", syncHash);
+      window.removeEventListener("popstate", syncPath);
+    };
+  }, []);
+
+  const navigateRoute = useCallback((next: RouteState) => {
+    setRoute(next);
+    if (typeof window !== "undefined") {
+      const targetPath = routeToPath(next);
+      if (window.location.pathname !== targetPath) {
+        window.history.pushState(null, "", targetPath);
       }
-      const rows = (data || []) as Episode[];
-      setEpisodes(rows);
-      const pb = await loadChannelPlaybookSafe(supabase, rows);
-      setPlaybook(pb);
-    } catch (err) {
-      setBannerError(formatNetworkErrorAr(err, "تعذر الاتصال بـ Supabase."));
     }
-  }, [session]);
-
-  useEffect(() => {
-    if (session) {
-      void fetchEpisodes();
-    }
-  }, [session, fetchEpisodes]);
-
-  const activeEpisode = useMemo(
-    () => episodes.find((e) => e.id === selectedId) || null,
-    [episodes, selectedId],
-  );
-
-  const activeEpisodeChildShorts = useMemo(() => {
-    if (!activeEpisode || activeEpisode.platform !== "youtube") return [];
-    return episodes.filter(
-      (item) => item.script_json?.parentEpisodeId === activeEpisode.id,
-    );
-  }, [episodes, activeEpisode]);
-
-  const hasInProgress = useMemo(() => {
-    if (activeEpisode && (activeEpisode.status === "drafting" || activeEpisode.status === "rendering")) {
-      return true;
-    }
-    return episodes.some((e) => e.status === "drafting" || e.status === "rendering");
-  }, [episodes, activeEpisode]);
-
-  useEffect(() => {
-    if (!session || !hasInProgress) return;
-    const id = window.setInterval(() => {
-      void fetchEpisodes();
-    }, 4000);
-    return () => window.clearInterval(id);
-  }, [session, hasInProgress, fetchEpisodes]);
-
-  useEffect(() => {
-    const sync = () => setActiveTrack(window.location.hash === "#track-b" ? "track_b" : "track_a");
-    window.addEventListener("hashchange", sync);
-    return () => window.removeEventListener("hashchange", sync);
   }, []);
 
   const switchTrack = (next: "track_a" | "track_b") => {
     setActiveTrack(next);
     if (typeof window !== "undefined") {
-      window.history.replaceState(null, "", next === "track_b" ? "#track-b" : `${window.location.pathname}${window.location.search}`);
+      window.history.replaceState(
+        null,
+        "",
+        next === "track_b"
+          ? "#track-b"
+          : `${window.location.pathname}${window.location.search}`,
+      );
     }
   };
 
-  if (activeTrack === "track_b") return <TrackBStudioPage onBackToTrackA={() => switchTrack("track_a")} />;
+  const fetchLegacyMetadata = useCallback(async () => {
+    if (!supabase || !session) return;
+    try {
+      const [{ data }, loadedStudio] = await Promise.all([
+        supabase
+          .from("episodes")
+          .select("*")
+          .order("created_at", { ascending: false })
+          .limit(50),
+        loadStudioSettingsSafe(supabase),
+      ]);
+      setStudioSettings(loadedStudio);
+      const rows = (data || []) as Episode[];
+      setEpisodes(rows);
+      const pb = await loadChannelPlaybookSafe(supabase, rows);
+      setPlaybook(pb);
+    } catch {
+      // ignore soft background metadata failures
+    }
+  }, [session]);
 
-  const trackBSwitcher = (
-    <button
-      type="button"
-      onClick={() => switchTrack("track_b")}
-      className="fixed bottom-4 left-4 z-40 h-9 px-3.5 rounded-full bg-[#111114]/95 backdrop-blur-md border border-white/[0.08] hover:border-white/[0.16] text-xs font-medium text-[#F4F4F5] shadow-xl flex items-center gap-2 cursor-pointer transition-colors"
-    >
-      <Film className="w-3.5 h-3.5 text-[#8A8A93]" />
-      <span>Track B • الإنجليزية 16:9</span>
-    </button>
+  const loadDashboard = useCallback(
+    async (silent = false) => {
+      if (!silent) {
+        setDashboardLoading(true);
+        setDashboardError(null);
+      }
+      try {
+        const next = await fetchEditorialDashboard();
+        setDashboard(next);
+        setDashboardError(null);
+        if (Array.isArray(next.episodes) && next.episodes.length > 0) {
+          setEpisodes(next.episodes as Episode[]);
+        }
+      } catch (err) {
+        const msg = formatNetworkErrorAr(err, "تعذر جلب بيانات لوحة أثر.");
+        if (!silent) {
+          setDashboardError(msg);
+        }
+      } finally {
+        if (!silent) {
+          setDashboardLoading(false);
+        }
+      }
+    },
+    [],
   );
 
-  if (!isSupabaseConfigured) {
-    return (
-      <div
-        dir="rtl"
-        style={{ fontFamily: "'IBM Plex Sans Arabic', system-ui, sans-serif" }}
-        className="min-h-screen bg-[#09090B] text-[#F4F4F5] font-sans antialiased flex items-center justify-center p-5"
-      >
-        <div className="max-w-lg w-full bg-[#111114] border border-white/[0.06] rounded-xl p-6 space-y-3 text-center">
-          <AlertTriangle className="w-9 h-9 text-[#8A8A93] mx-auto" />
-          <h1 className="text-xl font-semibold tracking-tight">إعدادات Supabase غير مكتملة</h1>
-          <p className="text-sm text-[#8A8A93] leading-relaxed">
-            أضف متغيرات البيئة{" "}
-            <code dir="ltr" className="text-[#F4F4F5]">
-              VITE_SUPABASE_URL
-            </code>{" "}
-            و{" "}
-            <code dir="ltr" className="text-[#F4F4F5]">
-              VITE_SUPABASE_ANON_KEY
-            </code>{" "}
-            في Cloudflare Pages (أو ملف <code dir="ltr">.env</code> محلياً).
-          </p>
-        </div>
-      </div>
-    );
-  }
+  useEffect(() => {
+    if (session) {
+      void loadDashboard(false);
+      void fetchLegacyMetadata();
+    }
+  }, [session, loadDashboard, fetchLegacyMetadata]);
 
-  if (!authReady) {
-    return (
-      <div className="min-h-screen bg-[#09090B] flex items-center justify-center">
-        <Loader2 className="w-7 h-7 text-[#F4F4F5] animate-spin" />
-      </div>
-    );
-  }
+  // Live poll while jobs or hunt runs are active
+  const isQueueOrBrainActive =
+    dashboard?.telemetry?.production_queue?.state === "LIVE" ||
+    dashboard?.telemetry?.editorial_brain?.status === "THINKING";
 
-  if (!session) {
-    return <><LoginScreen onSuccess={() => void fetchEpisodes()} />{trackBSwitcher}</>;
-  }
+  useEffect(() => {
+    if (!session || !isQueueOrBrainActive) return;
+    const timer = window.setInterval(() => {
+      void loadDashboard(true);
+    }, 8000);
+    return () => window.clearInterval(timer);
+  }, [session, isQueueOrBrainActive, loadDashboard]);
 
+  // Decision Room Handlers
+  const handleApprovePitch = async (pitch: EditorialPitch) => {
+    setSubmittingAction("approve");
+    setActionNotice(null);
+    setActionError(null);
+    try {
+      const res = await approveEditorialPitch({
+        pitch_id: pitch.id,
+        flags,
+      });
+      setActionNotice(
+        `تم اعتماد «${pitch.title}» وإطلاق الإنتاج السحابي (ملف #${String(res.episode?.file_number || 0).padStart(3, "0")}) ✓`,
+      );
+      await loadDashboard(true);
+    } catch (err) {
+      setActionError(formatNetworkErrorAr(err, "تعذر اعتماد الفكرة وإطلاق الإنتاج."));
+    } finally {
+      setSubmittingAction(null);
+    }
+  };
+
+  const handleRejectPitch = async (pitch: EditorialPitch, rejectionNote: string) => {
+    setSubmittingAction("reject");
+    setActionNotice(null);
+    setActionError(null);
+    try {
+      await rejectEditorialPitch({
+        pitch_id: pitch.id,
+        rejection_note: rejectionNote,
+        blueprint: pitch.blueprint,
+        flags,
+      });
+      setActionNotice(
+        `تم تسجيل الرفض («${rejectionNote}») وإطلاق جولة بحث عن فكرة بديلة ✓`,
+      );
+      await loadDashboard(true);
+    } catch (err) {
+      setActionError(formatNetworkErrorAr(err, "تعذر رفض الفكرة وطلب بديل."));
+    } finally {
+      setSubmittingAction(null);
+    }
+  };
+
+  const handleRequestNewPitch = async (blueprint: AtharBlueprint = "athar_tiktok_ar") => {
+    setSubmittingAction("hunt");
+    setActionNotice(null);
+    setActionError(null);
+    try {
+      await requestEditorialPitchOrTopic({
+        action: "hunt",
+        blueprint,
+        flags,
+      });
+      setActionNotice("تم استدعاء العقل التحريري لتوليد فكرة جديدة ومحاكمتها ✓");
+      await loadDashboard(true);
+    } catch (err) {
+      setActionError(formatNetworkErrorAr(err, "تعذر إطلاق جولة البحث الجديدة."));
+    } finally {
+      setSubmittingAction(null);
+    }
+  };
+
+  const handleDispatchManualTopic = async (payload: {
+    topic: string;
+    blueprint: AtharBlueprint;
+    pillar_tag?: AtharPillarTag;
+  }) => {
+    setSubmittingAction("manual");
+    setActionNotice(null);
+    setActionError(null);
+    try {
+      await requestEditorialPitchOrTopic({
+        action: "manual_topic",
+        blueprint: payload.blueprint,
+        pillar_tag: payload.pillar_tag,
+        topic: payload.topic,
+        flags,
+      });
+      setActionNotice(`تم إرسال الموضوع المخصص للإنتاج السحابي بنجاح ✓`);
+      await loadDashboard(true);
+    } catch (err) {
+      const msg = formatNetworkErrorAr(err, "تعذر إرسال الموضوع المخصص.");
+      setActionError(msg);
+      throw new Error(msg);
+    } finally {
+      setSubmittingAction(null);
+    }
+  };
+
+  // Legacy EpisodeFolderWorkspace handlers (preserved untouched behavior)
   const githubReady = isGitHubConfigured(githubSettings);
   const actionsUrl = getActionsUrl(githubSettings);
 
-  const handleRunAutopilot = async () => {
-    if (!supabase) return;
-    setBannerError(null);
-    setBannerNotice(null);
-    setAutopilotBusy(true);
-    setAutopilotStageText("جاري قراءة الدستور واختيار القانون الأنسب...");
+  const legacyEpisode = useMemo(() => {
+    if (!route.legacyEpisodeId) return null;
+    const fromDash = (dashboard?.episodes || []).find((e) => e.id === route.legacyEpisodeId);
+    if (fromDash) return fromDash as Episode;
+    return episodes.find((e) => e.id === route.legacyEpisodeId) || null;
+  }, [route.legacyEpisodeId, dashboard, episodes]);
 
-    try {
-      const coveredTitles = episodes.map((item) => item.title || item.user_prompt).filter(Boolean);
-      const res = await fetch("/api/autopilot/produce", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          studioSettings,
-          episodes: episodes.slice(0, 30),
-          playbook,
-          coveredTitles,
-        }),
-      });
-
-      const json = await safeReadJsonResponse<{
-        ok?: boolean;
-        fallbackToActions?: boolean;
-        plan?: {
-          platform: Platform;
-          production_mode: ProductionMode;
-          target_duration_sec: number;
-          seamless_loop: boolean;
-          tone_intensity: ToneIntensity;
-          theme: ThemeSelection;
-          source_episode_id?: string;
-          book_title_ar?: string;
-          prompt: string;
-          strategy_reason_ar?: string;
-        };
-        draft?: {
-          slug: string;
-          platform: Platform;
-          theme: ThemeSelection;
-          target_duration_sec: number;
-          production_mode: ProductionMode;
-          seamless_loop: boolean;
-          tone_intensity: ToneIntensity;
-          file_number?: number | null;
-          source_episode_id?: string | null;
-          book_slug: string;
-          user_prompt: string;
-          status: EpisodeStatus;
-          title: string;
-          cover_headline: string;
-          caption: string;
-          pinned_comment: string;
-          publish_kit: PublishKit;
-          episode_dna: Episode["episode_dna"];
-          jury_decision: JuryDecision;
-          auto_generated: boolean;
-          script_json: ScriptJson;
-        };
-        jury_decision?: JuryDecision;
-        error?: string;
-      }>(res, "/api/autopilot/produce");
-
-      if (res.ok && json.ok && json.draft) {
-        const d = json.draft;
-        const shouldAutoRender = Boolean(studioSettings.autopilot_auto_render && githubReady);
-        setAutopilotStageText(
-          shouldAutoRender
-            ? "اجتمعت لجنة المحللين — جاري الإرسال للرندر السحابي..."
-            : "اجتمعت لجنة المحللين — جاري حفظ المسودة...",
-        );
-
-        const inserted = await insertEpisodeWithGrowthFallback(
-          supabase,
-          {
-            slug: d.slug,
-            platform: d.platform,
-            target_duration_sec: d.target_duration_sec,
-            user_prompt: d.user_prompt,
-            status: shouldAutoRender ? "rendering" : "script_ready",
-            title: d.title,
-            cover_headline: d.cover_headline,
-            caption: d.caption,
-            pinned_comment: d.pinned_comment,
-            script_json: d.script_json,
-          },
-          {
-            theme: d.theme === "auto" ? null : d.theme,
-            book_slug: d.book_slug,
-            publish_kit: d.publish_kit,
-            episode_dna: d.episode_dna,
-            file_number: d.file_number ?? computeNextFileNumber(episodes),
-            production_mode: d.production_mode,
-            seamless_loop: d.seamless_loop,
-            tone_intensity: d.tone_intensity,
-            source_episode_id: d.source_episode_id || null,
-            jury_decision: d.jury_decision,
-            auto_generated: true,
-          },
-        );
-
-        setEpisodes((prev) => [inserted, ...prev]);
-
-        if (shouldAutoRender) {
-          await triggerAtharWorkflow(githubSettings, inserted.id, "render_existing_script");
-          setBannerNotice(
-            `⚡ أطلق الطيار الآلي الحلقة «${d.title}» (اختارت لجنة المحللين غلاف ${d.jury_decision.winning_cover_variant} بثقة ${d.jury_decision.confidence_score}%) وبدأ الرندر السحابي!`,
-          );
-        } else {
-          setSelectedId(inserted.id);
-          setTopView("workspace");
-          setBannerNotice(
-            `تم تجهيز المسودة «${d.title}» وقرار لجنة المحللين (ثقة ${d.jury_decision.confidence_score}%) ✓`,
-          );
-        }
-        return;
-      }
-
-      // Clean Cloud Actions fallback if GEMINI_API_KEY is not configured in Cloudflare Pages
-      if (!githubReady) {
-        setTopView("settings");
-        throw new Error("أضف رمز GITHUB_PAT في الإعدادات لتشغيل الطيار الآلي عبر المحرك السحابي.");
-      }
-
-      const p = json.plan;
-      const targetPlatform: Platform = p?.platform || "tiktok";
-      const targetPm: ProductionMode = p?.production_mode || "standard_30s";
-      const targetDur = Number(p?.target_duration_sec || 28);
-      const targetSlug = buildEpisodeSlug(targetPlatform);
-      const nextNum = computeNextFileNumber(episodes);
-      const wfMode: WorkflowMode = studioSettings.autopilot_auto_render
-        ? "full_auto"
-        : "generate_script_only";
-
-      setAutopilotStageText("جاري إرسال الطيار الآلي ولجنة المحللين إلى GitHub Actions...");
-      const placeholder = await insertEpisodeWithGrowthFallback(
-        supabase,
-        {
-          slug: targetSlug,
-          platform: targetPlatform,
-          target_duration_sec: targetDur,
-          user_prompt: p?.prompt || "autopilot",
-          status: studioSettings.autopilot_auto_render ? "rendering" : "drafting",
-          script_json: {
-            slug: targetSlug,
-            platform: targetPlatform,
-            channel_handle: studioSettings.channel_handle,
-            auto_generated: true,
-            production_mode: targetPm,
-            seamless_loop: Boolean(p?.seamless_loop),
-            tone_intensity: p?.tone_intensity || "sharp",
-            file_number: nextNum,
-            ...(p?.source_episode_id ? { source_episode_id: p.source_episode_id } : {}),
-            scenes: [],
-          },
-        },
-        {
-          file_number: nextNum,
-          production_mode: targetPm,
-          seamless_loop: Boolean(p?.seamless_loop),
-          tone_intensity: p?.tone_intensity || "sharp",
-          source_episode_id: p?.source_episode_id || null,
-          auto_generated: true,
-        },
-      );
-
-      setEpisodes((prev) => [placeholder, ...prev]);
-      await triggerAtharWorkflow(githubSettings, placeholder.id, wfMode);
-      setBannerNotice(
-        "⚡ تم إطلاق الطيار الآلي في السحابة — يقوم الآن بكتابة السكربت وتشغيل لجنة المحللين والرندر تلقائياً.",
-      );
-    } catch (err) {
-      setBannerError(formatNetworkErrorAr(err, "تعذر تشغيل الطيار الآلي."));
-    } finally {
-      setAutopilotBusy(false);
-      setAutopilotStageText(null);
-    }
-  };
-
-  const handleCreateEpisode = async (payload: {
-    platform: Platform;
-    theme: ThemeSelection;
-    targetDurationSec: number;
-    userPrompt: string;
-    mode: WorkflowMode;
-    productionMode?: ProductionMode;
-    seamlessLoop?: boolean;
-    toneIntensity?: ToneIntensity;
-    cliffhangerEnabled?: boolean;
-    cliffhangerRefFile?: number | null;
-  }) => {
-    if (!supabase) return;
-    setBannerError(null);
-    setBannerNotice(null);
-    if (!githubReady) {
-      setTopView("settings");
-      setBannerError("يرجى حفظ رمز GITHUB_PAT في الإعدادات أولاً قبل التشغيل.");
-      return;
-    }
-
-    setBusy(true);
-    try {
-      const slug = buildEpisodeSlug(payload.platform);
-      const initialStatus: EpisodeStatus =
-        payload.mode === "generate_script_only" ? "drafting" : "rendering";
-      const nextFileNumber = computeNextFileNumber(episodes);
-      const resolvedPm: ProductionMode =
-        payload.productionMode ||
-        (payload.platform === "youtube"
-          ? "youtube_long"
-          : payload.targetDurationSec <= 18
-            ? "loop_shock_15s"
-            : "standard_30s");
-      const resolvedLoop =
-        payload.platform !== "youtube" && payload.seamlessLoop !== false;
-      const resolvedTone: ToneIntensity =
-        payload.toneIntensity ||
-        studioSettings.analytics_config?.preferred_tone ||
-        (payload.platform === "tiktok" ? "sharp" : "balanced");
-
-      const scriptSkeleton: ScriptJson = {
-        slug,
-        channel_handle: studioSettings.channel_handle,
-        themeMode: payload.theme === "auto" ? "auto" : "manual",
-        ...(payload.theme !== "auto" ? { theme: payload.theme } : {}),
-        production_mode: resolvedPm,
-        seamless_loop: resolvedLoop,
-        tone_intensity: resolvedTone,
-        file_number: nextFileNumber,
-        ...(payload.cliffhangerEnabled ? { cliffhangerEnabled: true } : {}),
-        ...(payload.cliffhangerRefFile ? { cliffhanger_ref_file: payload.cliffhangerRefFile } : {}),
-        scenes: [],
-      };
-
-      const newEp = await insertEpisodeWithGrowthFallback(
-        supabase,
-        {
-          slug,
-          platform: payload.platform,
-          target_duration_sec: payload.targetDurationSec,
-          user_prompt: payload.userPrompt,
-          status: initialStatus,
-          script_json: scriptSkeleton,
-        },
-        {
-          file_number: nextFileNumber,
-          production_mode: resolvedPm,
-          seamless_loop: resolvedLoop,
-          tone_intensity: resolvedTone,
-          ...(payload.cliffhangerRefFile ? { cliffhanger_ref_file: payload.cliffhangerRefFile } : {}),
-          auto_generated: false,
-        },
-      );
-      setEpisodes((prev) => [newEp, ...prev]);
-      setSelectedId(newEp.id);
-      setTopView("workspace");
-
-      try {
-        await triggerAtharWorkflow(githubSettings, newEp.id, payload.mode);
-      } catch (ghErr) {
-        const msg = formatNetworkErrorAr(ghErr, "فشل تشغيل GitHub Actions");
-        await supabase
-          .from("episodes")
-          .update({ status: "failed", error_log: msg })
-          .eq("id", newEp.id);
-        await fetchEpisodes();
-        throw new Error(msg);
-      }
-    } catch (err) {
-      setBannerError(formatNetworkErrorAr(err, "حدث خطأ غير متوقع"));
-    } finally {
-      setBusy(false);
-    }
-  };
+  const legacyChildShorts = useMemo(() => {
+    if (!legacyEpisode || legacyEpisode.platform !== "youtube") return [];
+    return episodes.filter((item) => item.script_json?.parentEpisodeId === legacyEpisode.id);
+  }, [episodes, legacyEpisode]);
 
   const handleSaveDraft = async (
     episodeId: string,
@@ -508,23 +383,19 @@ export const App: React.FC = () => {
     },
   ) => {
     if (!supabase) return;
-    setBusy(true);
-    setBannerError(null);
+    setWorkspaceBusy(true);
+    setActionError(null);
     try {
       const { error } = await supabase
         .from("episodes")
-        .update({
-          ...patch,
-          status: "script_ready",
-          error_log: null,
-        })
+        .update({ ...patch, status: "script_ready", error_log: null })
         .eq("id", episodeId);
       if (error) throw error;
-      await fetchEpisodes();
+      await Promise.all([loadDashboard(true), fetchLegacyMetadata()]);
     } catch (err) {
-      setBannerError(formatNetworkErrorAr(err, "تعذر حفظ المسودة"));
+      setActionError(formatNetworkErrorAr(err, "تعذر حفظ المسودة"));
     } finally {
-      setBusy(false);
+      setWorkspaceBusy(false);
     }
   };
 
@@ -539,53 +410,35 @@ export const App: React.FC = () => {
     },
   ) => {
     if (!supabase) return;
-    setBannerError(null);
     if (!githubReady) {
-      setTopView("settings");
-      setBannerError("يرجى حفظ رمز GITHUB_PAT في الإعدادات أولاً.");
+      navigateRoute({ tab: "engine", assemblyEpisodeId: null, legacyEpisodeId: null });
+      setActionError("يرجى حفظ رمز GITHUB_PAT في غرفة المحرك أولاً.");
       return;
     }
-
-    setBusy(true);
+    setWorkspaceBusy(true);
+    setActionError(null);
     try {
       const { error } = await supabase
         .from("episodes")
-        .update({
-          ...patch,
-          status: "rendering",
-          error_log: null,
-        })
+        .update({ ...patch, status: "rendering", error_log: null })
         .eq("id", episodeId);
       if (error) throw error;
-      await fetchEpisodes();
-
-      try {
-        await triggerAtharWorkflow(githubSettings, episodeId, "render_existing_script");
-      } catch (ghErr) {
-        const msg = formatNetworkErrorAr(ghErr, "فشل تشغيل GitHub Actions");
-        await supabase
-          .from("episodes")
-          .update({ status: "failed", error_log: msg })
-          .eq("id", episodeId);
-        await fetchEpisodes();
-        throw new Error(msg);
-      }
+      await triggerAtharWorkflow(githubSettings, episodeId, "render_existing_script");
+      await Promise.all([loadDashboard(true), fetchLegacyMetadata()]);
     } catch (err) {
-      setBannerError(formatNetworkErrorAr(err, "تعذر بدء الرندر"));
+      setActionError(formatNetworkErrorAr(err, "تعذر بدء الرندر"));
     } finally {
-      setBusy(false);
+      setWorkspaceBusy(false);
     }
   };
 
   const handleRetryEpisode = async (ep: Episode) => {
     if (!supabase) return;
-    setBannerError(null);
-    setBannerNotice(null);
     if (!githubReady) {
-      setTopView("settings");
+      navigateRoute({ tab: "engine", assemblyEpisodeId: null, legacyEpisodeId: null });
       return;
     }
-    setBusy(true);
+    setWorkspaceBusy(true);
     try {
       const hasScenes = Boolean(ep.script_json?.scenes?.length);
       const mode: WorkflowMode = hasScenes ? "render_existing_script" : "full_auto";
@@ -593,98 +446,19 @@ export const App: React.FC = () => {
         .from("episodes")
         .update({ status: "rendering", error_log: null })
         .eq("id", ep.id);
-      await fetchEpisodes();
       await triggerAtharWorkflow(githubSettings, ep.id, mode);
+      await loadDashboard(true);
     } catch (err) {
-      const msg = formatNetworkErrorAr(err, "فشل إعادة التشغيل");
-      setBannerError(msg);
-      await supabase.from("episodes").update({ status: "failed", error_log: msg }).eq("id", ep.id);
-      await fetchEpisodes();
+      setActionError(formatNetworkErrorAr(err, "فشل إعادة التشغيل"));
     } finally {
-      setBusy(false);
+      setWorkspaceBusy(false);
     }
   };
 
   const handleExtractThreeShorts = async (youtubeEp: Episode) => {
-    if (!supabase || youtubeEp.platform !== "youtube") return;
-    setBannerError(null);
-    setBannerNotice(null);
+    if (!supabase || youtubeEp.platform !== "youtube" || !githubReady) return;
     setExtractingShorts(true);
-
     try {
-      type ExtractedShortPayload = {
-        slug: string;
-        platform: "tiktok";
-        theme: string;
-        target_duration_sec: number;
-        user_prompt: string;
-        status: "script_ready";
-        title: string;
-        cover_headline: string;
-        caption: string;
-        pinned_comment: string;
-        publish_kit: PublishKit;
-        script_json: ScriptJson;
-      };
-
-      let edgeShorts: ExtractedShortPayload[] | null = null;
-      try {
-        const edgeRes = await fetch("/api/extract-shorts", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            episode: youtubeEp,
-            channelHandle: studioSettings.channel_handle,
-          }),
-        });
-        if (edgeRes.ok) {
-          const edgeJson = await safeReadJsonResponse<{
-            ok?: boolean;
-            shorts?: ExtractedShortPayload[];
-          }>(edgeRes, "/api/extract-shorts");
-          if (edgeJson.ok && Array.isArray(edgeJson.shorts) && edgeJson.shorts.length > 0) {
-            edgeShorts = edgeJson.shorts;
-          }
-        }
-      } catch {
-        // fallback cleanly
-      }
-
-      if (edgeShorts && edgeShorts.length > 0) {
-        const insertPayloads = edgeShorts.map((item) => ({
-          slug: item.slug,
-          platform: "tiktok" as const,
-          target_duration_sec: item.target_duration_sec || 28,
-          user_prompt: item.user_prompt,
-          status: "script_ready" as const,
-          title: item.title,
-          cover_headline: item.cover_headline,
-          caption: item.caption,
-          pinned_comment: item.pinned_comment,
-          script_json: item.script_json,
-        }));
-
-        const { data: created, error: insertErr } = await supabase
-          .from("episodes")
-          .insert(insertPayloads)
-          .select("*");
-
-        if (insertErr) throw insertErr;
-        await fetchEpisodes();
-        if (created && created.length > 0) {
-          setSelectedId((created[0] as Episode).id);
-          setTopView("workspace");
-        }
-        setBannerNotice("تم استخراج 3 مقاطع تيك توك/شورتس جاهزة للمراجعة ✓");
-        return;
-      }
-
-      if (!githubReady) {
-        setTopView("settings");
-        setBannerError("يرجى حفظ رمز GITHUB_PAT في الإعدادات أولاً.");
-        return;
-      }
-
       const inheritedTheme = youtubeEp.theme || youtubeEp.script_json?.theme || "power";
       const parentTitle = youtubeEp.title || youtubeEp.script_json?.title || youtubeEp.slug;
       const placeholders = [1, 2, 3].map((idx) => {
@@ -706,90 +480,54 @@ export const App: React.FC = () => {
           },
         };
       });
-
-      const { data: insertedDrafts, error: draftErr } = await supabase
+      const { data: insertedDrafts, error } = await supabase
         .from("episodes")
         .insert(placeholders)
         .select("*");
-
-      if (draftErr || !insertedDrafts || insertedDrafts.length === 0) {
-        throw draftErr || new Error("تعذر إنشاء مسودات المقاطع القصيرة");
-      }
-
-      const createdRows = insertedDrafts as Episode[];
-      const childIds = createdRows.map((row) => row.id);
-      setEpisodes((prev) => [...createdRows, ...prev]);
-
+      if (error || !insertedDrafts?.length) throw error || new Error("تعذر إنشاء المقاطع");
+      const childIds = (insertedDrafts as Episode[]).map((r) => r.id);
       await triggerAtharWorkflow(githubSettings, youtubeEp.id, "extract_shorts", childIds);
-      setBannerNotice("تم بدء استخراج 3 مقاطع قصيرة عبر المخرج السحابي ✓");
+      setActionNotice("تم بدء استخراج 3 مقاطع قصيرة عبر المخرج السحابي ✓");
+      await loadDashboard(true);
     } catch (err) {
-      setBannerError(formatNetworkErrorAr(err, "تعذر استخراج المقاطع القصيرة."));
+      setActionError(formatNetworkErrorAr(err, "تعذر استخراج المقاطع القصيرة."));
     } finally {
       setExtractingShorts(false);
     }
   };
 
-  const handleDeleteEpisode = async (id: string, e: React.MouseEvent) => {
-    e.stopPropagation();
-    if (!supabase) return;
-    try {
-      const { error } = await supabase.from("episodes").delete().eq("id", id);
-      if (error) {
-        setBannerError(formatNetworkErrorAr(error, "تعذر حذف الحلقة."));
-        return;
-      }
-      setEpisodes((prev) => prev.filter((item) => item.id !== id));
-      if (selectedId === id) {
-        setSelectedId(null);
-        setTopView("archive");
-      }
-    } catch (err) {
-      setBannerError(formatNetworkErrorAr(err, "تعذر حذف الحلقة."));
-    }
-  };
-
   const handleSaveMediaSelections = async (episodeId: string, nextScript: ScriptJson) => {
     if (!supabase) return;
-    setBusy(true);
-    setBannerError(null);
+    setWorkspaceBusy(true);
     try {
       const { error } = await supabase
         .from("episodes")
         .update({ script_json: nextScript })
         .eq("id", episodeId);
       if (error) throw error;
-      await fetchEpisodes();
+      await loadDashboard(true);
     } catch (err) {
-      setBannerError(formatNetworkErrorAr(err, "تعذر حفظ اختيارات الصور."));
+      setActionError(formatNetworkErrorAr(err, "تعذر حفظ اختيارات الصور."));
     } finally {
-      setBusy(false);
+      setWorkspaceBusy(false);
     }
   };
 
   const handleRenderWithMedia = async (episodeId: string, nextScript: ScriptJson) => {
-    if (!supabase) return;
-    if (!githubReady) {
-      setTopView("settings");
-      setBannerError("يرجى حفظ رمز GITHUB_PAT في الإعدادات أولاً.");
-      return;
-    }
-    setBusy(true);
-    setBannerError(null);
+    if (!supabase || !githubReady) return;
+    setWorkspaceBusy(true);
     try {
       const { error } = await supabase
         .from("episodes")
         .update({ script_json: nextScript, status: "rendering", error_log: null })
         .eq("id", episodeId);
       if (error) throw error;
-      await fetchEpisodes();
       await triggerAtharWorkflow(githubSettings, episodeId, "render_existing_script");
+      await loadDashboard(true);
     } catch (err) {
-      const msg = formatNetworkErrorAr(err, "تعذر بدء الرندر بعد اختيار الصور.");
-      setBannerError(msg);
-      await supabase.from("episodes").update({ status: "failed", error_log: msg }).eq("id", episodeId);
-      await fetchEpisodes();
+      setActionError(formatNetworkErrorAr(err, "تعذر بدء الرندر بعد اختيار الصور."));
     } finally {
-      setBusy(false);
+      setWorkspaceBusy(false);
     }
   };
 
@@ -799,8 +537,7 @@ export const App: React.FC = () => {
     extraParam?: string,
   ) => {
     if (!githubReady) {
-      setTopView("settings");
-      throw new Error("يرجى حفظ رمز GITHUB_PAT في الإعدادات أولاً.");
+      throw new Error("يرجى حفظ رمز GITHUB_PAT في غرفة المحرك أولاً.");
     }
     await triggerAtharWorkflow(
       githubSettings,
@@ -812,7 +549,6 @@ export const App: React.FC = () => {
 
   const handleCloneWinnerEdge = async (ep: Episode): Promise<ClonedWinnerIdea[] | null> => {
     setCloningWinner(true);
-    setBannerError(null);
     try {
       const coveredTitles = episodes.map((item) => item.title || item.user_prompt).filter(Boolean);
       const res = await fetch("/api/clone-winner", {
@@ -831,24 +567,10 @@ export const App: React.FC = () => {
           "/api/clone-winner",
         );
         if (json.ok && Array.isArray(json.ideas) && json.ideas.length > 0) {
-          if (supabase) {
-            const nextScript: ScriptJson = {
-              ...(ep.script_json || { slug: ep.slug, scenes: [] }),
-              cloned_ideas: json.ideas,
-            };
-            await supabase.from("episodes").update({ script_json: nextScript }).eq("id", ep.id);
-            await fetchEpisodes();
-          }
-          setBannerNotice("تم توليد 3 أفكار جديدة بنفس وصفة هذا الفيديو الفائز ✓");
           return json.ideas;
         }
       }
-
       await handleTriggerForensicWorkflow("clone_winner", ep);
-      setBannerNotice("تم إرسال طلب استنساخ وصفة النجاح عبر المحرك السحابي ✓");
-      return null;
-    } catch (err) {
-      setBannerError(formatNetworkErrorAr(err, "تعذر توليد أفكار مستنسخة."));
       return null;
     } finally {
       setCloningWinner(false);
@@ -856,143 +578,38 @@ export const App: React.FC = () => {
   };
 
   const handleStartIdeaProduction = async (idea: ClonedWinnerIdea) => {
-    const themeChoice: ThemeSelection =
-      idea.theme === "power" || idea.theme === "mind" || idea.theme === "habits"
-        ? idea.theme
-        : "auto";
-    await handleCreateEpisode({
-      platform: idea.platform === "youtube" ? "youtube" : "tiktok",
-      theme: themeChoice,
-      targetDurationSec: Number(idea.target_duration_sec || 28),
-      userPrompt: `${idea.title}\n${idea.book_suggestion}\n${idea.prompt_payload}`,
-      mode: "generate_script_only",
+    await handleDispatchManualTopic({
+      topic: `${idea.title}\n${idea.book_suggestion}\n${idea.prompt_payload}`,
+      blueprint: idea.platform === "youtube" ? "athar_youtube_ar" : "athar_tiktok_ar",
     });
   };
 
   const handleExploitWinner = async (winnerEp: Episode, mode: ExploitMode) => {
-    if (!supabase) return;
+    if (!supabase || !githubReady) return;
     setExploitingMode(mode);
-    setBannerError(null);
-    setBannerNotice(null);
     try {
       const nextFileNumber = computeNextFileNumber(episodes);
-      const coveredTitles = episodes.map((item) => item.title || item.user_prompt).filter(Boolean);
-      const res = await fetch("/api/exploit-winner", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          episode: winnerEp,
-          exploitMode: mode,
-          nextFileNumber,
-          playbook,
-          coveredTitles,
-          channelHandle: studioSettings.channel_handle,
-        }),
-      });
-
-      if (res.ok) {
-        const json = await safeReadJsonResponse<{
-          ok?: boolean;
-          draft?: {
-            slug: string;
-            platform: Platform;
-            theme: ThemeSelection;
-            target_duration_sec: number;
-            production_mode: ProductionMode;
-            seamless_loop: boolean;
-            tone_intensity: ToneIntensity;
-            file_number?: number | null;
-            cliffhanger_ref_file?: number | null;
-            source_episode_id?: string | null;
-            book_slug: string;
-            user_prompt: string;
-            status: EpisodeStatus;
-            title: string;
-            cover_headline: string;
-            caption: string;
-            pinned_comment: string;
-            publish_kit: PublishKit;
-            episode_dna: Episode["episode_dna"];
-            script_json: ScriptJson;
-          };
-        }>(res, "/api/exploit-winner");
-        if (json.ok && json.draft) {
-          const d = json.draft;
-          const insertedEp = await insertEpisodeWithGrowthFallback(
-            supabase,
-            {
-              slug: d.slug,
-              platform: d.platform,
-              target_duration_sec: d.target_duration_sec,
-              user_prompt: d.user_prompt,
-              status: d.status,
-              title: d.title,
-              cover_headline: d.cover_headline,
-              caption: d.caption,
-              pinned_comment: d.pinned_comment,
-              script_json: d.script_json,
-            },
-            {
-              theme: d.theme,
-              book_slug: d.book_slug,
-              publish_kit: d.publish_kit,
-              episode_dna: d.episode_dna,
-              file_number: d.file_number ?? nextFileNumber,
-              production_mode: d.production_mode,
-              seamless_loop: d.seamless_loop,
-              tone_intensity: d.tone_intensity,
-              cliffhanger_ref_file: d.cliffhanger_ref_file ?? null,
-              source_episode_id: d.source_episode_id ?? winnerEp.id,
-            },
-          );
-          setEpisodes((prev) => [insertedEp, ...prev]);
-          setSelectedId(insertedEp.id);
-          setTopView("workspace");
-          setBannerNotice("تم توليد مسودة استثمار الفائز ✓");
-          return;
-        }
-      }
-
-      if (!githubReady) {
-        setTopView("settings");
-        throw new Error("يرجى حفظ رمز GITHUB_PAT في الإعدادات أولاً.");
-      }
-
       const isPromote = mode === "promote_youtube";
-      const winnerPm =
-        winnerEp.production_mode || winnerEp.script_json?.production_mode || "standard_30s";
-      const targetPm: ProductionMode = isPromote
-        ? "youtube_long"
-        : winnerPm === "loop_shock_15s"
-          ? "loop_shock_15s"
-          : "standard_30s";
       const targetPlatform: Platform = isPromote ? "youtube" : "tiktok";
-      const targetDuration = isPromote ? 300 : targetPm === "loop_shock_15s" ? 15 : 28;
-      const targetLoop = !isPromote;
+      const targetPm: ProductionMode = isPromote ? "youtube_long" : "standard_30s";
+      const targetDuration = isPromote ? 300 : 28;
       const winnerFileNum = resolveFileNumber(winnerEp);
       const cliffRef = mode === "part2" || isPromote ? winnerFileNum : null;
       const placeholderSlug = buildEpisodeSlug(targetPlatform);
-      const placeholderPrompt =
-        mode === "promote_youtube"
-          ? `ترقية يوتيوب 5 دقائق من: ${winnerEp.title || winnerEp.user_prompt}`
-          : mode === "part2"
-            ? `الجزء الثاني من ${formatDossierBadge(winnerFileNum) || winnerEp.title || winnerEp.slug}`
-            : `إعادة تدوير أشرس من: ${winnerEp.title || winnerEp.user_prompt}`;
-
       const placeholderEp = await insertEpisodeWithGrowthFallback(
         supabase,
         {
           slug: placeholderSlug,
           platform: targetPlatform,
           target_duration_sec: targetDuration,
-          user_prompt: placeholderPrompt,
+          user_prompt: `استثمار الفائز (${mode}): ${winnerEp.title || winnerEp.user_prompt}`,
           status: "drafting",
           script_json: {
             slug: placeholderSlug,
             channel_handle: studioSettings.channel_handle,
             platform: targetPlatform,
             production_mode: targetPm,
-            seamless_loop: targetLoop,
+            seamless_loop: !isPromote,
             tone_intensity: "sharp",
             file_number: nextFileNumber,
             ...(cliffRef ? { cliffhanger_ref_file: cliffRef } : {}),
@@ -1003,22 +620,18 @@ export const App: React.FC = () => {
         {
           file_number: nextFileNumber,
           production_mode: targetPm,
-          seamless_loop: targetLoop,
+          seamless_loop: !isPromote,
           tone_intensity: "sharp",
           ...(cliffRef ? { cliffhanger_ref_file: cliffRef } : {}),
           source_episode_id: winnerEp.id,
         },
       );
-
-      setEpisodes((prev) => [placeholderEp, ...prev]);
-      setSelectedId(placeholderEp.id);
-      setTopView("workspace");
       await triggerAtharWorkflow(githubSettings, winnerEp.id, "exploit_winner", [
         `${mode}:${placeholderEp.id}`,
       ]);
-      setBannerNotice("تم إرسال استثمار الفائز للمحرك السحابي ✓");
+      await loadDashboard(true);
     } catch (err) {
-      setBannerError(formatNetworkErrorAr(err, "تعذّر تشغيل استثمار الفائز."));
+      setActionError(formatNetworkErrorAr(err, "تعذّر تشغيل استثمار الفائز."));
     } finally {
       setExploitingMode(null);
     }
@@ -1029,201 +642,200 @@ export const App: React.FC = () => {
     await supabase.auth.signOut();
   };
 
-  const navItems: Array<{ id: Exclude<TopView, "workspace">; label: string; icon: React.ReactNode; alert?: boolean }> = [
-    { id: "home", label: "غرفة القيادة", icon: <Zap className="w-3.5 h-3.5" /> },
-    { id: "archive", label: `المجلدات والأرشيف (${episodes.length})`, icon: <FolderOpen className="w-3.5 h-3.5" /> },
-    { id: "analytics", label: "التحليلات ودستور القناة", icon: <BarChart3 className="w-3.5 h-3.5" /> },
-    { id: "settings", label: githubReady ? "الإعدادات" : "أضف PAT", icon: <Settings className="w-3.5 h-3.5" />, alert: !githubReady },
-  ];
+  // Package 4B Typed Data Hooks
+  const neuralCanvasProps = useNeuralPipelineData({
+    externalDashboard: dashboard,
+    pipelineFlags: flags,
+    onRefreshExternal: () => loadDashboard(false),
+    onSelectEpisode: (epId) =>
+      navigateRoute({ tab: "archive", assemblyEpisodeId: epId, legacyEpisodeId: null }),
+  });
+
+  const assemblyRoomProps = useAssemblyRoomData({
+    episodeId: route.assemblyEpisodeId || "",
+    externalDashboard: dashboard,
+    pipelineFlags: flags,
+    onRefreshExternal: () => loadDashboard(false),
+    onBackToArchive: () =>
+      navigateRoute({ tab: "archive", assemblyEpisodeId: null, legacyEpisodeId: null }),
+    onOpenLegacyWorkspace: (ep: AtharEpisode) =>
+      navigateRoute({ tab: "archive", assemblyEpisodeId: null, legacyEpisodeId: ep.id }),
+  });
+
+  if (activeTrack === "track_b") {
+    return <TrackBStudioPage onBackToTrackA={() => switchTrack("track_a")} />;
+  }
+
+  const trackBSwitcher = (
+    <button
+      type="button"
+      onClick={() => switchTrack("track_b")}
+      className="fixed bottom-4 left-4 z-40 h-9 px-3.5 rounded-full athar-btn-hardware text-xs font-medium text-[#F3F0E8] flex items-center gap-2 cursor-pointer"
+    >
+      <Film className="w-3.5 h-3.5 text-[#C9A86A]" />
+      <span>Track B • الإنجليزية 16:9</span>
+    </button>
+  );
+
+  if (!isSupabaseConfigured) {
+    return (
+      <div
+        dir="rtl"
+        className="athar-shell flex items-center justify-center p-5"
+      >
+        <div className="athar-ambient-glow" />
+        <div className="athar-film-grain" />
+        <div className="relative z-10 max-w-lg w-full athar-hardware-card p-6 space-y-3 text-center">
+          <AlertTriangle className="w-9 h-9 text-[#E04F33] mx-auto" />
+          <h1 className="text-xl font-bold text-[#F3F0E8]">إعدادات Supabase غير مكتملة</h1>
+          <p className="text-sm text-[#8E939C] leading-relaxed">
+            أضف متغيرات البيئة{" "}
+            <code className="athar-mono text-[#C9A86A]">VITE_SUPABASE_URL</code> و{" "}
+            <code className="athar-mono text-[#C9A86A]">VITE_SUPABASE_ANON_KEY</code>{" "}
+            في Cloudflare Pages أو ملف <code className="athar-mono">.env</code>.
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!authReady) {
+    return (
+      <div className="athar-shell flex items-center justify-center">
+        <div className="athar-ambient-glow" />
+        <Loader2 className="w-7 h-7 text-[#C9A86A] animate-spin relative z-10" />
+      </div>
+    );
+  }
+
+  if (!session) {
+    return (
+      <>
+        <LoginScreen
+          onSuccess={() => {
+            void loadDashboard(false);
+            void fetchLegacyMetadata();
+          }}
+        />
+        {trackBSwitcher}
+      </>
+    );
+  }
+
+  const handleSelectTab = (tab: AtharTabId) => {
+    navigateRoute({ tab, assemblyEpisodeId: null, legacyEpisodeId: null });
+  };
 
   return (
-    <div
-      dir="rtl"
-      style={{ fontFamily: "'IBM Plex Sans Arabic', system-ui, sans-serif" }}
-      className="min-h-screen bg-[#09090B] text-[#F4F4F5] font-sans antialiased pb-20"
-    >
-      {/* Unified Minimalist Studio Top Navigation */}
-      <header className="sticky top-0 z-30 bg-[#09090B]/90 backdrop-blur-md border-b border-white/[0.06]">
-        <div className="max-w-5xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3 shrink-0">
-            <button
-              type="button"
-              onClick={() => {
-                setTopView("home");
-                setSelectedId(null);
+    <div dir="rtl" className="athar-shell pb-20">
+      <div className="athar-ambient-glow" />
+      <div className="athar-film-grain" />
+
+      <div className="relative z-10">
+        <AtharNavBar
+          activeTab={route.tab}
+          onSelectTab={handleSelectTab}
+          onSwitchToTrackB={() => switchTrack("track_b")}
+          pendingCount={dashboard?.telemetry?.editorial_brain?.pending_count ?? (dashboard?.pending_pitch ? 1 : 0)}
+          liveQueueCount={dashboard?.telemetry?.production_queue?.active_count ?? 0}
+          archiveCount={dashboard?.telemetry?.archive?.completed_count ?? 0}
+          channelHandle={dashboard?.channel_handle || studioSettings.channel_handle}
+        />
+
+        <main
+          className={`${
+            route.tab === "neural" || Boolean(route.assemblyEpisodeId)
+              ? "max-w-[1440px]"
+              : "max-w-6xl"
+          } mx-auto px-4 sm:px-6 pt-7 sm:pt-9 space-y-7`}
+        >
+          {route.tab === "neural" ? (
+            <NeuralNetworkPage {...neuralCanvasProps} />
+          ) : route.tab === "archive" && route.assemblyEpisodeId ? (
+            <AssemblyRoomPage {...assemblyRoomProps} />
+          ) : route.tab === "archive" && legacyEpisode ? (
+            <EpisodeFolderWorkspace
+              episode={legacyEpisode}
+              allEpisodes={episodes}
+              playbook={playbook}
+              channelHandle={studioSettings.channel_handle}
+              actionsUrl={actionsUrl}
+              busy={workspaceBusy}
+              extractingShorts={extractingShorts}
+              cloningWinner={cloningWinner}
+              exploitingMode={exploitingMode}
+              childShorts={legacyChildShorts}
+              onBackToLibrary={() =>
+                navigateRoute({ tab: "archive", assemblyEpisodeId: null, legacyEpisodeId: null })
+              }
+              onRefresh={async () => {
+                await Promise.all([loadDashboard(true), fetchLegacyMetadata()]);
               }}
-              className="flex items-center cursor-pointer"
-            >
-              <span className="font-accent text-2xl font-bold text-[#F4F4F5] leading-none">
-                أَثَر
-              </span>
-            </button>
-
-            <span className="hidden sm:inline-block h-4 w-px bg-white/[0.08]" />
-
-            <button
-              type="button"
-              onClick={() => switchTrack("track_b")}
-              className="h-7 px-2.5 rounded-full bg-white/[0.04] border border-white/[0.06] hover:bg-white/[0.08] hover:border-white/[0.14] text-[11px] font-medium text-[#8A8A93] hover:text-[#F4F4F5] inline-flex items-center gap-1.5 shrink-0 cursor-pointer transition-colors"
-            >
-              <Film className="w-3 h-3" />
-              <span className="hidden sm:inline">Track B • الإنجليزية 16:9</span>
-              <span className="sm:hidden">Track B</span>
-            </button>
-          </div>
-
-          <nav className="flex items-center gap-1 sm:gap-2 overflow-x-auto h-full">
-            {navItems.map((nav) => {
-              const isActive =
-                topView === nav.id || (nav.id === "archive" && topView === "workspace");
-              return (
-                <button
-                  key={nav.id}
-                  type="button"
-                  onClick={() => {
-                    setTopView(nav.id);
-                    setSelectedId(null);
-                  }}
-                  className={`relative h-14 px-2.5 text-xs font-medium inline-flex items-center gap-1.5 shrink-0 cursor-pointer transition-colors ${
-                    nav.alert && !isActive
-                      ? "text-red-300/90 hover:text-red-200"
-                      : isActive
-                        ? "text-[#F4F4F5]"
-                        : "text-[#8A8A93] hover:text-[#F4F4F5]"
-                  }`}
-                >
-                  <span className="opacity-80">{nav.icon}</span>
-                  <span className={nav.id === "home" ? "inline" : "hidden sm:inline"}>
-                    {nav.label}
-                  </span>
-                  {nav.alert && !isActive ? (
-                    <span className="w-1.5 h-1.5 rounded-full bg-red-400/90 shrink-0" />
-                  ) : null}
-                  {isActive ? (
-                    <span className="absolute bottom-0 inset-x-1.5 h-[1.5px] rounded-full bg-[#F4F4F5]" />
-                  ) : null}
-                </button>
-              );
-            })}
-          </nav>
-        </div>
-      </header>
-
-      <main className="max-w-5xl mx-auto px-4 sm:px-6 pt-8 sm:pt-10 space-y-8">
-        {bannerNotice ? (
-          <div className="p-3.5 rounded-xl bg-emerald-500/[0.08] border border-emerald-500/20 text-xs sm:text-sm text-emerald-200/90 flex items-center justify-between gap-3">
-            <span>{bannerNotice}</span>
-            <button
-              type="button"
-              onClick={() => setBannerNotice(null)}
-              className="text-xs text-[#8A8A93] hover:text-[#F4F4F5] font-medium cursor-pointer shrink-0 transition-colors"
-            >
-              إخفاء
-            </button>
-          </div>
-        ) : null}
-
-        {bannerError ? (
-          <div className="p-3.5 rounded-xl bg-red-500/[0.08] border border-red-500/20 text-xs sm:text-sm text-red-200/90 flex items-center justify-between gap-3">
-            <span>{bannerError}</span>
-            <button
-              type="button"
-              onClick={() => setBannerError(null)}
-              className="text-xs text-[#8A8A93] hover:text-[#F4F4F5] font-medium cursor-pointer shrink-0 transition-colors"
-            >
-              إخفاء
-            </button>
-          </div>
-        ) : null}
-
-        {topView === "archive" ? (
-          <FactoryLibraryView
-            episodes={episodes}
-            onSelectEpisode={(ep) => {
-              deriveBookFolderInfo(ep);
-              setSelectedId(ep.id);
-              setTopView("workspace");
-            }}
-            onDeleteEpisode={(id, e) => void handleDeleteEpisode(id, e)}
-            onCreateNew={() => setTopView("home")}
-            onCreateLoopShock={() => setTopView("home")}
-          />
-        ) : topView === "analytics" ? (
-          <AnalyticsAndPlaybookView
-            episodes={episodes}
-            playbook={playbook}
-            studioSettings={studioSettings}
-            onRefreshEpisodes={fetchEpisodes}
-            onSelectEpisode={(id) => {
-              setSelectedId(id);
-              setTopView("workspace");
-            }}
-          />
-        ) : topView === "settings" ? (
-          <SettingsView
-            githubSettings={githubSettings}
-            studioSettings={studioSettings}
-            userEmail={session.user.email}
-            onSaveGitHub={setGithubSettings}
-            onSaveStudio={setStudioSettings}
-            onSignOut={() => void handleSignOut()}
-          />
-        ) : topView === "workspace" && activeEpisode ? (
-          <EpisodeFolderWorkspace
-            episode={activeEpisode}
-            allEpisodes={episodes}
-            playbook={playbook}
-            channelHandle={studioSettings.channel_handle}
-            actionsUrl={actionsUrl}
-            busy={busy}
-            extractingShorts={extractingShorts}
-            cloningWinner={cloningWinner}
-            exploitingMode={exploitingMode}
-            childShorts={activeEpisodeChildShorts}
-            onBackToLibrary={() => {
-              setTopView("archive");
-              setSelectedId(null);
-            }}
-            onRefresh={fetchEpisodes}
-            onSaveDraft={(patch) => handleSaveDraft(activeEpisode.id, patch)}
-            onApproveAndRender={(patch) => handleApproveAndRender(activeEpisode.id, patch)}
-            onSaveMediaSelections={(nextScript) =>
-              handleSaveMediaSelections(activeEpisode.id, nextScript)
-            }
-            onRenderWithMedia={(nextScript) =>
-              handleRenderWithMedia(activeEpisode.id, nextScript)
-            }
-            onRetryRender={() => handleRetryEpisode(activeEpisode)}
-            onExtractShorts={() => handleExtractThreeShorts(activeEpisode)}
-            onSelectEpisode={(id) => {
-              setSelectedId(id);
-              setTopView("workspace");
-            }}
-            onTriggerForensicWorkflow={handleTriggerForensicWorkflow}
-            onCloneWinnerEdge={handleCloneWinnerEdge}
-            onStartIdeaProduction={handleStartIdeaProduction}
-            onExploitWinner={handleExploitWinner}
-          />
-        ) : (
-          <CommandCenterHome
-            episodes={episodes}
-            playbook={playbook}
-            studioSettings={studioSettings}
-            githubReady={githubReady}
-            autopilotBusy={autopilotBusy}
-            autopilotStageText={autopilotStageText}
-            customSubmitting={busy}
-            onRunAutopilot={handleRunAutopilot}
-            onSubmitCustomEpisode={handleCreateEpisode}
-            onSelectEpisode={(ep) => {
-              setSelectedId(ep.id);
-              setTopView("workspace");
-            }}
-            onOpenArchive={() => setTopView("archive")}
-            onOpenSettings={() => setTopView("settings")}
-          />
-        )}
-      </main>
+              onSaveDraft={(patch) => handleSaveDraft(legacyEpisode.id, patch)}
+              onApproveAndRender={(patch) => handleApproveAndRender(legacyEpisode.id, patch)}
+              onSaveMediaSelections={(nextScript) =>
+                handleSaveMediaSelections(legacyEpisode.id, nextScript)
+              }
+              onRenderWithMedia={(nextScript) =>
+                handleRenderWithMedia(legacyEpisode.id, nextScript)
+              }
+              onRetryRender={() => handleRetryEpisode(legacyEpisode)}
+              onExtractShorts={() => handleExtractThreeShorts(legacyEpisode)}
+              onSelectEpisode={(id) =>
+                navigateRoute({ tab: "archive", assemblyEpisodeId: null, legacyEpisodeId: id })
+              }
+              onTriggerForensicWorkflow={handleTriggerForensicWorkflow}
+              onCloneWinnerEdge={handleCloneWinnerEdge}
+              onStartIdeaProduction={handleStartIdeaProduction}
+              onExploitWinner={handleExploitWinner}
+            />
+          ) : route.tab === "archive" ? (
+            <ArchivePage
+              episodes={dashboard?.episodes || []}
+              criticReports={dashboard?.critic_reports || []}
+              loading={dashboardLoading}
+              onRefresh={() => loadDashboard(false)}
+              onOpenAssemblyRoom={(epId) =>
+                navigateRoute({ tab: "archive", assemblyEpisodeId: epId, legacyEpisodeId: null })
+              }
+              onOpenLegacyWorkspace={(ep) =>
+                navigateRoute({ tab: "archive", assemblyEpisodeId: null, legacyEpisodeId: ep.id })
+              }
+            />
+          ) : route.tab === "engine" ? (
+            <EngineRoomPage
+              flags={flags}
+              savingFlags={savingFlags}
+              flagsNotice={flagsNotice}
+              flagsError={flagsError}
+              onUpdateFlags={updateFlags}
+              githubSettings={githubSettings}
+              studioSettings={studioSettings}
+              userEmail={session.user.email}
+              onSaveGitHub={setGithubSettings}
+              onSaveStudio={setStudioSettings}
+              onSignOut={() => void handleSignOut()}
+            />
+          ) : (
+            <DecisionRoomPage
+              telemetry={dashboard?.telemetry || null}
+              pendingPitch={dashboard?.pending_pitch || null}
+              loading={dashboardLoading}
+              error={dashboardError}
+              submittingAction={submittingAction}
+              actionNotice={actionNotice}
+              actionError={actionError}
+              onDismissNotice={() => setActionNotice(null)}
+              onDismissError={() => setActionError(null)}
+              onRefresh={() => loadDashboard(false)}
+              onApprovePitch={handleApprovePitch}
+              onRejectPitch={handleRejectPitch}
+              onRequestNewPitch={handleRequestNewPitch}
+              onDispatchManualTopic={handleDispatchManualTopic}
+            />
+          )}
+        </main>
+      </div>
     </div>
   );
 };

@@ -1,0 +1,260 @@
+:root {
+  --athar-canvas: #0A0B0D;
+  --athar-surface-top: #16191E;
+  --athar-surface-bottom: #121417;
+  --athar-surface-recessed: #0D0E11;
+  --athar-gold: #C9A86A;
+  --athar-gold-bright: #D8B97F;
+  --athar-gold-soft: rgba(201, 168, 106, 0.14);
+  --athar-gold-hairline: rgba(201, 168, 106, 0.34);
+  --athar-signal: #E04F33;
+  --athar-signal-deep: #C83E37;
+  --athar-signal-soft: rgba(224, 79, 51, 0.16);
+  --athar-ink: #F3F0E8;
+  --athar-muted: #8E939C;
+  --athar-dim: #555A63;
+  --athar-hairline: rgba(255, 255, 255, 0.08);
+  --athar-hairline-top: rgba(255, 255, 255, 0.14);
+  --athar-font-sans: "IBM Plex Sans Arabic", system-ui, -apple-system, sans-serif;
+  --athar-font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+.athar-shell {
+  position: relative;
+  min-height: 100vh;
+  background-color: var(--athar-canvas);
+  color: var(--athar-ink);
+  font-family: var(--athar-font-sans);
+  overflow-x: clip;
+}
+
+/* Warm archival gold ambient radial wash behind the matte hardware surface */
+.athar-ambient-glow {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  background-image:
+    radial-gradient(ellipse 68% 45% at 50% -6%, rgba(201, 168, 106, 0.11) 0%, rgba(201, 168, 106, 0.03) 42%, transparent 72%),
+    radial-gradient(circle at 12% 88%, rgba(224, 79, 51, 0.045) 0%, transparent 50%),
+    radial-gradient(circle at 88% 72%, rgba(201, 168, 106, 0.045) 0%, transparent 52%);
+}
+
+/* Tactile non-interactive film grain overlay */
+.athar-film-grain {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1;
+  opacity: 0.03;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160' viewBox='0 0 160 160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)' opacity='1'/%3E%3C/svg%3E");
+}
+
+/* Tactile Matte Hardware Card */
+.athar-hardware-card {
+  position: relative;
+  border-radius: 20px;
+  background: linear-gradient(168deg, var(--athar-surface-top) 0%, var(--athar-surface-bottom) 60%, #0F1114 100%);
+  border: 1px solid var(--athar-hairline);
+  border-top-color: var(--athar-hairline-top);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.07),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.45),
+    0 20px 44px -16px rgba(0, 0, 0, 0.82),
+    0 4px 12px -2px rgba(0, 0, 0, 0.55);
+}
+
+.athar-hardware-card-gold {
+  border-top-color: rgba(201, 168, 106, 0.42);
+  box-shadow:
+    inset 0 1px 0 rgba(201, 168, 106, 0.16),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.5),
+    0 24px 52px -18px rgba(0, 0, 0, 0.88),
+    0 0 0 1px rgba(201, 168, 106, 0.08);
+}
+
+.athar-recessed-well {
+  border-radius: 14px;
+  background: linear-gradient(180deg, #0B0C0F 0%, #0E1014 100%);
+  border: 1px solid rgba(255, 255, 255, 0.055);
+  box-shadow:
+    inset 0 2px 6px rgba(0, 0, 0, 0.65),
+    0 1px 0 rgba(255, 255, 255, 0.04);
+}
+
+.athar-mono {
+  font-family: var(--athar-font-mono);
+  direction: ltr;
+  unicode-bidi: isolate;
+  font-variant-numeric: tabular-nums;
+}
+
+.athar-btn-gold {
+  background: linear-gradient(180deg, #D6B77C 0%, #C9A86A 55%, #B89352 100%);
+  color: #0A0B0D;
+  border: 1px solid rgba(255, 244, 222, 0.35);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.45),
+    0 10px 24px -8px rgba(201, 168, 106, 0.45);
+  transition: transform 140ms ease, filter 160ms ease, box-shadow 160ms ease;
+}
+
+.athar-btn-gold:hover:not(:disabled) {
+  filter: brightness(1.06);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.55),
+    0 14px 28px -8px rgba(201, 168, 106, 0.58);
+}
+
+.athar-btn-gold:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.athar-btn-danger-outline {
+  background: rgba(200, 62, 55, 0.08);
+  color: #F4B9AE;
+  border: 1px solid rgba(224, 79, 51, 0.42);
+  box-shadow:
+    inset 0 1px 0 rgba(224, 79, 51, 0.14),
+    0 6px 18px -8px rgba(200, 62, 55, 0.35);
+  transition: background-color 160ms ease, border-color 160ms ease, transform 140ms ease;
+}
+
+.athar-btn-danger-outline:hover:not(:disabled) {
+  background: rgba(224, 79, 51, 0.16);
+  border-color: rgba(224, 79, 51, 0.72);
+  color: #FFE4DF;
+}
+
+.athar-btn-danger-outline:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.athar-btn-hardware {
+  background: linear-gradient(180deg, #1B1E24 0%, #14161B 100%);
+  color: var(--athar-ink);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-top-color: rgba(255, 255, 255, 0.15);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.06),
+    0 6px 16px -6px rgba(0, 0, 0, 0.65);
+  transition: border-color 160ms ease, background 160ms ease, transform 140ms ease;
+}
+
+.athar-btn-hardware:hover:not(:disabled) {
+  border-color: rgba(201, 168, 106, 0.42);
+  color: #FFFFFF;
+}
+
+.athar-btn-hardware:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.athar-skeleton {
+  position: relative;
+  overflow: hidden;
+  background: #14171C;
+  border-radius: 10px;
+}
+
+.athar-skeleton::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  transform: translateX(100%);
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(201, 168, 106, 0.08) 50%,
+    transparent 100%
+  );
+  animation: athar-shimmer 1.6s infinite;
+}
+
+@keyframes athar-shimmer {
+  100% {
+    transform: translateX(-100%);
+  }
+}
+
+@keyframes athar-led-pulse {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.86);
+  }
+}
+
+.athar-led-pulse {
+  animation: athar-led-pulse 1.5s ease-in-out infinite;
+}
+
+@keyframes athar-dot-blink {
+  0%, 100% {
+    opacity: 0.95;
+  }
+  50% {
+    opacity: 0.28;
+  }
+}
+
+.athar-dot-blink {
+  animation: athar-dot-blink 1.4s ease-in-out infinite;
+}
+
+.athar-dot-blink-delay {
+  animation: athar-dot-blink 1.4s ease-in-out 0.45s infinite;
+}
+
+/* Package 4B: GPU-composited 60fps Cubic Bezier light pulse keyframes */
+@keyframes athar-bezier-pulse-flow {
+  0% {
+    stroke-dashoffset: 184;
+  }
+  100% {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes athar-bezier-pulse-fast {
+  0% {
+    stroke-dashoffset: 164;
+  }
+  100% {
+    stroke-dashoffset: 0;
+  }
+}
+
+.athar-bezier-pulse-gold {
+  stroke-dasharray: 22 162;
+  stroke-linecap: round;
+  animation: athar-bezier-pulse-flow 2.3s linear infinite;
+  will-change: stroke-dashoffset;
+}
+
+.athar-bezier-pulse-signal {
+  stroke-dasharray: 24 140;
+  stroke-linecap: round;
+  animation: athar-bezier-pulse-fast 1.45s linear infinite;
+  will-change: stroke-dashoffset;
+}
+
+/* Package 4B: Assembly Room hardware timeline hairline grid & playhead */
+.athar-timeline-grid {
+  background-image: linear-gradient(
+    to right,
+    rgba(255, 255, 255, 0.04) 1px,
+    transparent 1px
+  );
+  background-size: 48px 100%;
+}
+
+.athar-playhead-beam {
+  will-change: transform;
+  box-shadow:
+    0 0 12px rgba(224, 79, 51, 0.85),
+    0 0 24px rgba(224, 79, 51, 0.35);
+}
