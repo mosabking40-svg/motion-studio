@@ -7,10 +7,10 @@ import logging
 import os
 import re
 from typing import Any, Callable, Sequence
-import urllib.error
-import urllib.request
 
 from pydantic import BaseModel, ConfigDict
+
+from engine.core.gemini_models import call_gemini_generate_content
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -21,11 +21,6 @@ ENV_ENABLE_VISUAL_CRITIC = "ENABLE_VISUAL_CRITIC"
 _FALSY_VALUES: frozenset[str] = frozenset({"false", "0", "no", "off", "disabled"})
 _TRUTHY_VALUES: frozenset[str] = frozenset({"true", "1", "yes", "on", "enabled"})
 
-_DEFAULT_GEMINI_MODELS: tuple[str, ...] = (
-    "gemini-2.5-flash",
-    "gemini-flash-latest",
-    "gemini-2.5-flash-lite",
-)
 _FENCED_JSON_RE = re.compile(r"```(?:json)?\s*(.*?)\s*```", re.IGNORECASE | re.DOTALL)
 
 MEDIA_REF_KEYS: tuple[str, ...] = (
@@ -149,60 +144,24 @@ def call_free_gemini_json(
     system_prompt: str = "",
     temperature: float = 0.2,
     timeout_sec: float = 60.0,
-    models: Sequence[str] = _DEFAULT_GEMINI_MODELS,
+    models: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """
-    Invoke the repo's configured free-tier Gemini API (`GEMINI_API_KEY`) or Track-B
-    failover credentials (for text-only calls) with zero new paid APIs.
+    Invoke the repo's configured free-tier Gemini API (`GEMINI_API_KEY`) using
+    unified dynamic `ListModels` discovery, or Track-B failover credentials (for
+    text-only calls) with zero new paid APIs.
     """
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if api_key:
-        last_err: Exception | None = None
-        for model in models:
-            url = (
-                f"https://generativelanguage.googleapis.com/v1beta/models/"
-                f"{model}:generateContent?key={api_key}"
-            )
-            payload: dict[str, Any] = {
-                "contents": [{"role": "user", "parts": list(parts)}],
-                "generationConfig": {
-                    "temperature": temperature,
-                    "responseMimeType": "application/json",
-                },
-            }
-            if system_prompt:
-                payload["systemInstruction"] = {"parts": [{"text": system_prompt}]}
-
-            req = urllib.request.Request(
-                url,
-                data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-                headers={"Content-Type": "application/json; charset=utf-8"},
-                method="POST",
-            )
-            try:
-                with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
-                    parsed = json.loads(resp.read().decode("utf-8"))
-                cands = parsed.get("candidates") or []
-                resp_parts = (cands[0].get("content") or {}).get("parts") or []
-                texts = [
-                    str(p.get("text") or "")
-                    for p in resp_parts
-                    if isinstance(p, dict) and not p.get("thought") and p.get("text")
-                ]
-                raw_txt = "\n".join(texts).strip()
-                return extract_json_object_from_text(raw_txt)
-            except (
-                urllib.error.HTTPError,
-                urllib.error.URLError,
-                TimeoutError,
-                OSError,
-                json.JSONDecodeError,
-                IndexError,
-                ValueError,
-            ) as exc:
-                last_err = exc
-                continue
-        raise RuntimeError(f"Gemini free-tier critic request failed across models: {last_err}")
+        return call_gemini_generate_content(
+            api_key=api_key,
+            parts=parts,
+            system_prompt=system_prompt,
+            temperature=temperature,
+            timeout_sec=timeout_sec,
+            models=models,
+            log_prefix="[critic]",
+        )
 
     # Text-only calls can also fall back to Track-B's existing free credential waterfall
     has_images = any(isinstance(p, dict) and ("inline_data" in p or "inlineData" in p) for p in parts)

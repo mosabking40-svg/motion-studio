@@ -14,12 +14,11 @@ import logging
 import os
 import re
 from typing import Any, Callable, Literal, Sequence
-import urllib.error
-import urllib.request
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from engine.core.blueprints import BlueprintId, ProductionBlueprint, get_blueprint
+from engine.core.gemini_models import call_gemini_generate_content
 from engine.editorial.anti_cliche_memory import (
     AntiClicheMemory,
     SupabaseEditorialClient,
@@ -39,13 +38,6 @@ ApprovalMode = Literal["manual", "auto"]
 PitchStatus = Literal["pending_approval", "approved", "rejected"]
 
 LLMJsonCaller = Callable[[str, str], dict[str, Any]]
-
-_DEFAULT_GEMINI_MODELS: tuple[str, ...] = (
-    "gemini-2.5-flash",
-    "gemini-flash-latest",
-    "gemini-2.5-flash-lite",
-)
-_FENCED_JSON_RE = re.compile(r"```(?:json)?\s*(.*?)\s*```", re.IGNORECASE | re.DOTALL)
 
 
 def validate_thumbnail_concept(concept: str | None, *, required: bool = False) -> str | None:
@@ -270,47 +262,14 @@ def _default_gemini_json_caller(system_prompt: str, user_prompt: str) -> dict[st
     """
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if api_key:
-        last_err: Exception | None = None
-        for model in _DEFAULT_GEMINI_MODELS:
-            url = (
-                f"https://generativelanguage.googleapis.com/v1beta/models/"
-                f"{model}:generateContent?key={api_key}"
-            )
-            payload = {
-                "systemInstruction": {"parts": [{"text": system_prompt}]},
-                "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
-                "generationConfig": {
-                    "temperature": 0.45,
-                    "responseMimeType": "application/json",
-                },
-            }
-            req = urllib.request.Request(
-                url,
-                data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-                headers={"Content-Type": "application/json; charset=utf-8"},
-                method="POST",
-            )
-            try:
-                with urllib.request.urlopen(req, timeout=90) as resp:
-                    parsed = json.loads(resp.read().decode("utf-8"))
-                cands = parsed.get("candidates") or []
-                parts = (cands[0].get("content") or {}).get("parts") or []
-                texts = [
-                    str(p.get("text") or "")
-                    for p in parts
-                    if isinstance(p, dict) and not p.get("thought") and p.get("text")
-                ]
-                raw_txt = "\n".join(texts).strip()
-                m = _FENCED_JSON_RE.search(raw_txt)
-                if m:
-                    raw_txt = m.group(1).strip()
-                obj = json.loads(raw_txt)
-                if isinstance(obj, dict):
-                    return obj
-            except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, json.JSONDecodeError, IndexError) as exc:
-                last_err = exc
-                continue
-        raise RuntimeError(f"Gemini Pitch Court call failed across models: {last_err}")
+        return call_gemini_generate_content(
+            api_key=api_key,
+            parts=[{"text": user_prompt}],
+            system_prompt=system_prompt,
+            temperature=0.45,
+            timeout_sec=90.0,
+            log_prefix="[pitch-court]",
+        )
 
     # Fallback to TrackB failover vault reader if GEMINI_API_KEY wasn't directly set in env
     from track_b.llm_client import TrackBLLMClient

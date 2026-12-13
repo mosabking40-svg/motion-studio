@@ -27,6 +27,11 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 from engine.core.blueprints import get_blueprint  # noqa: E402
+from engine.core.gemini_models import (  # noqa: E402
+    call_gemini_generate_content,
+    discover_gemini_models as _discover_unified_gemini_models,
+    redact_api_key,
+)
 from engine.core.locks import (  # noqa: E402
     compute_locked_total_frames,
     enforce_card_copy_constraints,
@@ -1346,243 +1351,37 @@ CAMPAIGN REQUIREMENTS FOR ALL 3 EXTRACTED SHORTS:
 OUTPUT STRICTLY VALID JSON `{{"shorts": [...]}}` WITH NO MARKDOWN FENCES OR COMMENTARY."""
 
 
-NON_TEXT_MODEL_KEYWORDS = (
-    "embedding",
-    "imagen",
-    "veo",
-    "tts",
-    "audio",
-    "robotics",
-    "computer-use",
-    "aqa",
-    "-image",
-    "image-generation",
-)
-
-
-def _fetch_models_for_version(api_version: str, api_key: str) -> List[str]:
-    models: List[str] = []
-    page_token = ""
-    for _ in range(5):
-        qs = f"key={api_key}&pageSize=100"
-        if page_token:
-            qs += f"&pageToken={page_token}"
-        url = f"https://generativelanguage.googleapis.com/{api_version}/models?{qs}"
-        req = urllib.request.Request(url, method="GET")
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-        for m in data.get("models") or []:
-            methods = m.get("supportedGenerationMethods") or []
-            if "generateContent" not in methods:
-                continue
-            raw_name = str(m.get("name") or "")
-            short_name = re.sub(r"^models/", "", raw_name).strip()
-            low = short_name.lower()
-            if "gemini" not in low:
-                continue
-            if any(bad in low for bad in NON_TEXT_MODEL_KEYWORDS):
-                continue
-            models.append(short_name)
-        page_token = str(data.get("nextPageToken") or "").strip()
-        if not page_token:
-            break
-    return models
-
-
-def _rank_model(api_version: str, name: str) -> Tuple[int, int, int, str]:
-    low = name.lower()
-    is_lite = 1 if ("lite" in low or "8b" in low) else 0
-    ver_bonus = 0 if api_version == "v1beta" else 1
-
-    # Priority 1: Latest gemini-3 Flash models
-    if "gemini-3" in low and "flash" in low:
-        tier = 1
-    # Priority 2: gemini-flash-latest or gemini-2.5-flash variants
-    elif low == "gemini-flash-latest" or "gemini-2.5-flash" in low:
-        tier = 2
-    # Priority 3: Any other gemini-*-flash* model
-    elif "flash" in low:
-        tier = 3
-    # Priority 4: Any other gemini-3* or gemini-2.5* text model supporting generateContent
-    elif "gemini-3" in low or "gemini-2.5" in low:
-        tier = 4
-    else:
-        tier = 5
-
-    # Prefer gemini-3.0 / gemini-3 / gemini-2.5-flash over flash-latest / older versions inside same tier
-    sub_rank = 0
-    if "gemini-3" in low:
-        sub_rank = 0
-    elif "gemini-2.5" in low:
-        sub_rank = 1
-    elif "flash-latest" in low:
-        sub_rank = 2
-    elif "gemini-2.0" in low:
-        sub_rank = 3
-    else:
-        sub_rank = 4
-
-    return (tier, is_lite, sub_rank + ver_bonus, name)
-
-
 def discover_gemini_models(api_key: str) -> List[Tuple[str, str]]:
     """
-    Dynamically queries Gemini ListModels on v1beta (and v1 fallback), filters to active
-    text generateContent models, prints them for CI logs, and ranks them by priority.
+    Dynamically queries unified `v1beta` Gemini `ListModels` (process-cached),
+    returning `("v1beta", normalized_model_id)` tuples for downstream callers.
     """
-    discovered: List[Tuple[str, str]] = []
-    seen_names = set()
-
-    for api_version in ("v1beta", "v1"):
-        try:
-            names = _fetch_models_for_version(api_version, api_key)
-            for name in names:
-                if name not in seen_names:
-                    seen_names.add(name)
-                    discovered.append((api_version, name))
-        except Exception as exc:
-            print(f"[cloud-director] ListModels {api_version} warning: {exc}", flush=True)
-
-    if not discovered:
-        print(
-            "[cloud-director] ListModels returned no candidates; using built-in fallback list.",
-            flush=True,
-        )
-        return [
-            ("v1beta", "gemini-3-flash-preview"),
-            ("v1beta", "gemini-flash-latest"),
-            ("v1beta", "gemini-2.5-flash"),
-            ("v1", "gemini-2.5-flash"),
-        ]
-
-    ranked = sorted(discovered, key=lambda item: _rank_model(item[0], item[1]))
+    ranked = _discover_unified_gemini_models(api_key)
     print(
         f"[cloud-director] Discovered Gemini generateContent models ({len(ranked)}): "
-        f"{[f'{v}/{m}' for v, m in ranked]}",
+        f"{[f'v1beta/{m}' for m in ranked]}",
         flush=True,
     )
-    return ranked
+    return [("v1beta", m) for m in ranked]
 
 
-def _extract_json_from_response(parsed: Dict[str, Any], require_script_keys: bool = True) -> Dict[str, Any]:
-    candidates = parsed.get("candidates") or []
-    if not candidates:
-        raise ValueError(f"Empty Gemini candidates: {str(parsed)[:400]}")
-    parts = (candidates[0].get("content") or {}).get("parts") or []
-    non_thought_texts = [
-        str(p.get("text") or "")
-        for p in parts
-        if isinstance(p, dict) and not p.get("thought") and p.get("text")
-    ]
-    text = (
-        "\n".join(non_thought_texts)
-        if non_thought_texts
-        else str((parts[-1] if parts else {}).get("text") or "")
-    ).strip()
-
-    if text.startswith("```"):
-        text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.DOTALL).strip()
-
-    try:
-        obj = json.loads(text)
-    except json.JSONDecodeError:
-        start = text.find("{")
-        end = text.rfind("}")
-        if start != -1 and end > start:
-            obj = json.loads(text[start : end + 1])
-        else:
-            raise
-
-    if not isinstance(obj, dict):
-        raise ValueError("Parsed response is not a JSON object")
-    if require_script_keys and (
-        not isinstance(obj.get("scenes"), list) and not isinstance(obj.get("shorts"), list)
-    ):
+def _validate_script_keys(obj: Dict[str, Any]) -> None:
+    if not isinstance(obj.get("scenes"), list) and not isinstance(obj.get("shorts"), list):
         raise ValueError("Parsed JSON is missing valid 'scenes' or 'shorts' list")
-    return obj
-
-
-def _post_generate_content(
-    api_version: str,
-    model_name: str,
-    api_key: str,
-    prompt: str,
-    use_json_mime: bool,
-    require_script_keys: bool = True,
-) -> Dict[str, Any]:
-    url = (
-        f"https://generativelanguage.googleapis.com/{api_version}/models/"
-        f"{model_name}:generateContent?key={api_key}"
-    )
-    gen_cfg: Dict[str, Any] = {"temperature": 0.55 if not require_script_keys else 0.65}
-    if use_json_mime:
-        gen_cfg["responseMimeType"] = "application/json"
-
-    body = {
-        "contents": [{"parts": [{"text": prompt}]}],
-        "generationConfig": gen_cfg,
-    }
-    payload = json.dumps(body, ensure_ascii=False).encode("utf-8")
-    req = urllib.request.Request(
-        url,
-        data=payload,
-        headers={"Content-Type": "application/json; charset=utf-8"},
-        method="POST",
-    )
-    with urllib.request.urlopen(req, timeout=150) as resp:
-        raw = resp.read().decode("utf-8")
-    return _extract_json_from_response(json.loads(raw), require_script_keys=require_script_keys)
 
 
 def call_gemini_json(prompt: str, api_key: str, require_script_keys: bool = False) -> Dict[str, Any]:
     candidates = discover_gemini_models(api_key)
-    errors: List[str] = []
-
-    for api_version, model_name in candidates:
-        print(f"[cloud-director] Trying {api_version}/{model_name}...", flush=True)
-        use_json_mime = True
-
-        for attempt in range(1, 4):
-            try:
-                result = _post_generate_content(
-                    api_version,
-                    model_name,
-                    api_key,
-                    prompt,
-                    use_json_mime=use_json_mime,
-                    require_script_keys=require_script_keys,
-                )
-                print(f"[cloud-director] Success with {api_version}/{model_name}", flush=True)
-                return result
-            except urllib.error.HTTPError as exc:
-                err_body = exc.read().decode("utf-8", errors="replace")[:400]
-                msg = f"{api_version}/{model_name} HTTP {exc.code}: {err_body}"
-                print(f"[cloud-director] {msg}", flush=True)
-
-                if exc.code == 400 and use_json_mime:
-                    print(
-                        f"[cloud-director] Retrying {api_version}/{model_name} without responseMimeType...",
-                        flush=True,
-                    )
-                    use_json_mime = False
-                    continue
-
-                if exc.code in (500, 502, 503, 504) and attempt == 1:
-                    time.sleep(2.0)
-                    continue
-
-                errors.append(msg)
-                break
-            except Exception as exc:
-                msg = f"{api_version}/{model_name} error: {exc}"
-                print(f"[cloud-director] {msg}", flush=True)
-                if attempt == 1:
-                    time.sleep(1.5)
-                    continue
-                errors.append(msg)
-                break
-
-    raise RuntimeError("All discovered Gemini models failed:\n" + "\n".join(errors[-8:]))
+    model_ids = [model_name for _, model_name in candidates]
+    return call_gemini_generate_content(
+        api_key=api_key,
+        parts=[{"text": prompt}],
+        temperature=0.65 if require_script_keys else 0.55,
+        timeout_sec=150.0,
+        models=model_ids,
+        response_validator=_validate_script_keys if require_script_keys else None,
+        log_prefix="[cloud-director]",
+    )
 
 
 def call_gemini_flash(prompt: str, api_key: str) -> Dict[str, Any]:
@@ -3773,5 +3572,6 @@ if __name__ == "__main__":
     try:
         main()
     except Exception as exc:
-        print(f"[cloud-director] Error: {exc}", file=sys.stderr, flush=True)
+        safe_err = redact_api_key(str(exc), os.environ.get("GEMINI_API_KEY", ""))
+        print(f"[cloud-director] Error: {safe_err}", file=sys.stderr, flush=True)
         sys.exit(1)
