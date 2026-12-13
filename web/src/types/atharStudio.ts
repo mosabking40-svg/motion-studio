@@ -214,6 +214,7 @@ export interface StudioIncident {
   actionUrl?: string;
   read: boolean;
   fingerprint?: string;
+  historical?: boolean;
 }
 
 export interface DiagnosticWorkflowRunSummary {
@@ -238,6 +239,7 @@ export interface EditorialDiagnosticsResponse {
   };
   supabase: InfrastructureServiceHealth;
   github_actions: InfrastructureServiceHealth;
+  latest_run?: DiagnosticWorkflowRunSummary | null;
   recent_runs: DiagnosticWorkflowRunSummary[];
   incidents: Array<Omit<StudioIncident, "read">>;
   warnings?: string[];

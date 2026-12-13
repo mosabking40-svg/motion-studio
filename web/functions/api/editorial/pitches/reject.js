@@ -85,30 +85,48 @@ export async function handleRejectPitchRequest(request, env, fetchImpl = fetch) 
   const blueprint = String(body.blueprint || rejectedPitch.blueprint || "athar_tiktok_ar").trim();
   const platform = blueprintToPlatform(blueprint);
   const slug = buildEditorialSlug(platform);
-  const huntEpRes = await supabaseRestRequest(supa, "episodes", {
-    method: "POST",
-    headers: { Prefer: "return=representation" },
-    body: {
+  const huntBody = {
+    slug,
+    platform,
+    target_duration_sec: platform === "youtube" ? 300 : 30,
+    user_prompt: "autopilot",
+    status: "drafting",
+    auto_generated: true,
+    script_json: {
       slug,
       platform,
-      target_duration_sec: platform === "youtube" ? 300 : 30,
-      user_prompt: "autopilot",
-      status: "drafting",
+      blueprint_id: blueprint,
+      pillar_tag: rejectedPitch.pillar_tag || "",
       auto_generated: true,
-      script_json: {
-        slug,
-        platform,
-        blueprint_id: blueprint,
-        pillar_tag: rejectedPitch.pillar_tag || "",
-        auto_generated: true,
-        rejected_pitch_id: pitchId,
-        pipeline_flags: flags,
-        scenes: [],
-      },
+      rejected_pitch_id: pitchId,
+      pipeline_flags: flags,
+      scenes: [],
     },
+  };
+  let huntEpRes = await supabaseRestRequest(supa, "episodes", {
+    method: "POST",
+    headers: { Prefer: "return=representation" },
+    body: huntBody,
     fetchImpl,
     extraSecrets: secrets,
   });
+
+  if (!huntEpRes.ok) {
+    huntEpRes = await supabaseRestRequest(supa, "episodes", {
+      method: "POST",
+      headers: { Prefer: "return=representation" },
+      body: {
+        slug,
+        platform,
+        target_duration_sec: huntBody.target_duration_sec,
+        user_prompt: huntBody.user_prompt,
+        status: huntBody.status,
+        script_json: huntBody.script_json,
+      },
+      fetchImpl,
+      extraSecrets: secrets,
+    });
+  }
 
   if (!huntEpRes.ok || !Array.isArray(huntEpRes.data) || !huntEpRes.data[0]) {
     return jsonResponse(
@@ -126,10 +144,11 @@ export async function handleRejectPitchRequest(request, env, fetchImpl = fetch) 
     gh,
     {
       episodeId: huntEpisode.id,
-      mode: "generate_script_only",
+      mode: flags.APPROVAL_MODE === "auto" ? "full_auto" : "generate_script_only",
       flags,
       pitchId: rejectedPitch.id,
       blueprint,
+      pillarTag: rejectedPitch.pillar_tag || "",
     },
     fetchImpl,
     secrets,

@@ -62,8 +62,10 @@ export interface AssemblyTimelineModel {
   globalRepairs: CriticAppliedRepair[];
 }
 
-const BANNED_MEDIA_RE =
-  /👤|avatar[-_ ]?placeholder|default[-_ ]?user|fallback[-_ ]?motif|procedural[-_ ]?svg/i;
+const BANNED_MEDIA_RE = new RegExp(
+  "\\u{1F464}|avatar[-_ ]?placeholder|default[-_ ]?user|fallback[-_ ]?motif|procedural[-_ ]?svg",
+  "iu",
+);
 
 export function formatAtharFileBadge(
   fileNumber: number | null | undefined,

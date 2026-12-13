@@ -378,6 +378,8 @@ export async function handleDiagnosticsRequest(request, env, fetchImpl = fetch) 
           detail: `Inspected ${recentRuns.length} recent render-video.yml runs`,
         };
 
+        const latestRun = recentRuns[0] || null;
+        const latestSucceeded = Boolean(latestRun && latestRun.conclusion === "success");
         const failedRuns = recentRuns.filter((r) => r.conclusion === "failure");
         const jobDetails = await Promise.all(
           failedRuns.map(async (run) => {
@@ -430,12 +432,16 @@ export async function handleDiagnosticsRequest(request, env, fetchImpl = fetch) 
             }
 
             const runLabel = run.run_number !== null ? `#${run.run_number}` : `#${run.id}`;
+            const isHistorical = Boolean(latestSucceeded && run.id !== latestRun?.id);
             return {
               id: `gh-run-failure-${run.id}`,
               fingerprint: `gh-run-failure:${run.id}:${failedJobName}:${failedStepName}`,
-              severity: "critical",
+              severity: isHistorical ? "warning" : "critical",
+              historical: isHistorical,
               source: "GitHub Actions",
-              messageAr: `فشل تشغيل render-video.yml ${runLabel} — الوظيفة «${failedJobName}» عند الخطوة «${failedStepName}»`,
+              messageAr: isHistorical
+                ? `تنبيه تاريخي: فشل سابق لـ render-video.yml ${runLabel} — الوظيفة «${failedJobName}» عند الخطوة «${failedStepName}» (أحدث تشغيل نجح)`
+                : `فشل تشغيل render-video.yml ${runLabel} — الوظيفة «${failedJobName}» عند الخطوة «${failedStepName}»`,
               technicalDetails: [
                 `workflow: render-video.yml`,
                 `run_id: ${run.id}`,
@@ -445,6 +451,7 @@ export async function handleDiagnosticsRequest(request, env, fetchImpl = fetch) 
                 `failed_step: ${failedStepName}`,
                 `status: ${run.status}`,
                 `conclusion: ${run.conclusion}`,
+                `historical: ${isHistorical}`,
                 `created_at: ${run.created_at || ""}`,
                 `updated_at: ${run.updated_at || ""}`,
                 ...(jobsNote ? [jobsNote] : []),
@@ -497,6 +504,7 @@ export async function handleDiagnosticsRequest(request, env, fetchImpl = fetch) 
       },
       supabase: supabaseHealth,
       github_actions: githubHealth,
+      latest_run: recentRuns[0] || null,
       recent_runs: recentRuns,
       incidents,
       warnings,

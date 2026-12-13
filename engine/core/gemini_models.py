@@ -28,6 +28,9 @@ EXCLUDED_MODEL_KEYWORDS: tuple[str, ...] = (
     "aqa",
     "veo",
     "audio",
+    "native-audio",
+    "lyria",
+    "deep-research",
     "robotics",
     "computer-use",
     "-image",
@@ -65,6 +68,7 @@ def _fingerprint_api_key(api_key: str) -> str:
 def normalize_model_id(model_id: str) -> str:
     """Strip whitespace, slashes, and any repeated leading `models/` prefixes."""
     cleaned = str(model_id or "").strip().lstrip("/")
+    cleaned = cleaned.removeprefix("models/").lstrip("/")
     while cleaned.lower().startswith("models/"):
         cleaned = cleaned[len("models/") :].lstrip("/")
     if cleaned.lower() == "models":
@@ -134,7 +138,7 @@ def _rank_model_key(clean_id: str) -> tuple[int, int, int, int, int, int, str]:
         stability_rank = 0
 
     non_gemini = 0 if "gemini" in low else 1
-    return (family_tier, -major, -minor, stability_rank, non_gemini, len(clean_id), low)
+    return (non_gemini, family_tier, stability_rank, -major, -minor, len(clean_id), low)
 
 
 def filter_and_rank_models(raw_models: Sequence[dict[str, Any]]) -> list[str]:
@@ -328,21 +332,27 @@ def call_gemini_generate_content(
         candidate_ids = list(DEFAULT_FALLBACK_GEMINI_MODELS)
 
     errors: list[str] = []
+    diag_tag = log_prefix if "[gemini]" in log_prefix.lower() else f"[gemini] {log_prefix}".strip()
     for model_id in candidate_ids:
         url = build_generate_content_url(model_id, clean_key)
         redacted_url = redact_api_key(url, clean_key)
         use_json_mime = bool(response_mime_type)
+        use_system_instruction = bool(system_prompt)
 
-        for _attempt in range(2):
+        for _attempt in range(3):
             gen_cfg: dict[str, Any] = {"temperature": temperature}
             if use_json_mime and response_mime_type:
                 gen_cfg["responseMimeType"] = response_mime_type
 
+            active_parts = list(parts)
+            if system_prompt and not use_system_instruction:
+                active_parts = [{"text": f"{system_prompt}\n\n"}] + active_parts
+
             payload: dict[str, Any] = {
-                "contents": [{"role": "user", "parts": list(parts)}],
+                "contents": [{"role": "user", "parts": active_parts}],
                 "generationConfig": gen_cfg,
             }
-            if system_prompt:
+            if system_prompt and use_system_instruction:
                 payload["systemInstruction"] = {"parts": [{"text": system_prompt}]}
 
             req = urllib.request.Request(
@@ -365,12 +375,19 @@ def call_gemini_generate_content(
                     exc=exc,
                     api_key=clean_key,
                 )
-                _LOGGER.warning("%s HTTP error: %s", log_prefix, diag)
-                print(f"{log_prefix} HTTP error: {diag}", flush=True)
+                _LOGGER.warning("%s HTTP error: %s", diag_tag, diag)
+                print(f"{diag_tag} HTTP error: {diag}", flush=True)
 
-                if exc.code == 400 and use_json_mime:
-                    use_json_mime = False
-                    continue
+                if exc.code == 400:
+                    if use_system_instruction and ("instruction" in diag.lower() or "developer" in diag.lower()):
+                        use_system_instruction = False
+                        continue
+                    if use_json_mime:
+                        use_json_mime = False
+                        continue
+                    if use_system_instruction:
+                        use_system_instruction = False
+                        continue
 
                 errors.append(diag)
                 break

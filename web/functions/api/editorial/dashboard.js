@@ -44,6 +44,27 @@ const EPISODE_COLUMNS = [
   "created_at",
 ].join(",");
 
+const CORE_EPISODE_COLUMNS = [
+  "id",
+  "slug",
+  "platform",
+  "target_duration_sec",
+  "user_prompt",
+  "status",
+  "title",
+  "caption",
+  "pinned_comment",
+  "cover_headline",
+  "script_json",
+  "video_url",
+  "cover_url",
+  "cover_a_url",
+  "cover_b_url",
+  "actual_duration_sec",
+  "error_log",
+  "created_at",
+].join(",");
+
 const CRITIC_COLUMNS = [
   "id",
   "episode_number",
@@ -190,11 +211,23 @@ export async function handleDashboardRequest(request, env, fetchImpl = fetch) {
       fetchGithubQueueSnapshot(gh, fetchImpl, secrets),
     ]);
 
-  if (!pendingRes.ok && !episodesRes.ok) {
+  let resolvedEpisodesRes = episodesRes;
+  if (!resolvedEpisodesRes.ok) {
+    const fallbackEpRes = await supabaseRestRequest(
+      supa,
+      `episodes?select=${CORE_EPISODE_COLUMNS}&order=created_at.desc&limit=80`,
+      { method: "GET", apiKey: readKey, fetchImpl, extraSecrets: secrets },
+    );
+    if (fallbackEpRes.ok) {
+      resolvedEpisodesRes = fallbackEpRes;
+    }
+  }
+
+  if (!pendingRes.ok && !resolvedEpisodesRes.ok) {
     return jsonResponse(
       {
         ok: false,
-        error: pendingRes.error || episodesRes.error || "Failed to load editorial dashboard.",
+        error: pendingRes.error || resolvedEpisodesRes.error || "Failed to load editorial dashboard.",
       },
       502,
     );
@@ -203,7 +236,7 @@ export async function handleDashboardRequest(request, env, fetchImpl = fetch) {
   const pendingPitches = Array.isArray(pendingRes.data) ? pendingRes.data : [];
   const recentPitches = Array.isArray(recentPitchesRes.data) ? recentPitchesRes.data : [];
   const reports = Array.isArray(reportsRes.data) ? reportsRes.data : [];
-  const rawEpisodes = Array.isArray(episodesRes.data) ? episodesRes.data : [];
+  const rawEpisodes = Array.isArray(resolvedEpisodesRes.data) ? resolvedEpisodesRes.data : [];
 
   // Index critic_council_reports by episode_number and pitch_id for lossless merge
   const reportByEpisodeNum = new Map();

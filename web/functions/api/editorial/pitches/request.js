@@ -135,7 +135,7 @@ export async function handlePitchRequestEndpoint(request, env, fetchImpl = fetch
   }
   const episode = epRes.data[0];
 
-  const wfMode = isManual ? "full_auto" : "generate_script_only";
+  const wfMode = isManual || flags.APPROVAL_MODE === "auto" ? "full_auto" : "generate_script_only";
   const dispatch = await dispatchRenderWorkflow(
     gh,
     {
@@ -143,6 +143,7 @@ export async function handlePitchRequestEndpoint(request, env, fetchImpl = fetch
       mode: wfMode,
       flags,
       blueprint,
+      pillarTag,
     },
     fetchImpl,
     secrets,

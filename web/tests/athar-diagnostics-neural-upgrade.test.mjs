@@ -271,12 +271,14 @@ test("diagnostics_endpoint_audits_last_5_runs_failed_job_step_and_auth_401", asy
   assert.equal(data.recent_runs.length, 5);
   assert.equal(data.supabase.status, "connected");
   assert.equal(data.github_actions.status, "connected");
-  assert.equal(data.ok, false);
+  assert.equal(data.ok, true);
+  assert.equal(data.latest_run.run_number, 105);
   assert.equal(data.incidents.length, 2);
 
   const inc904 = data.incidents.find((i) => i.id === "gh-run-failure-904");
   assert.ok(inc904);
-  assert.equal(inc904.severity, "critical");
+  assert.equal(inc904.severity, "warning");
+  assert.equal(inc904.historical, true);
   assert.equal(inc904.source, "GitHub Actions");
   assert.match(inc904.messageAr, /#104/);
   assert.match(inc904.messageAr, /render-remotion-video/);
@@ -287,8 +289,62 @@ test("diagnostics_endpoint_audits_last_5_runs_failed_job_step_and_auth_401", asy
 
   const inc902 = data.incidents.find((i) => i.id === "gh-run-failure-902");
   assert.ok(inc902);
+  assert.equal(inc902.severity, "warning");
+  assert.equal(inc902.historical, true);
   assert.match(inc902.messageAr, /editorial-director/);
   assert.match(inc902.messageAr, /Generate Arabic TTS audio/);
+
+  // 1b. When the newest run itself FAILED, that newest failure stays critical + active (ok=false)
+  const latestFailFetch = async (rawUrl, init) => {
+    const url = new URL(rawUrl);
+    if (url.pathname.endsWith("/actions/workflows/render-video.yml/runs")) {
+      return jsonRes({
+        workflow_runs: [
+          {
+            id: 906,
+            run_number: 106,
+            status: "completed",
+            conclusion: "failure",
+            created_at: "2026-12-13T11:00:00Z",
+            updated_at: "2026-12-13T11:02:00Z",
+            html_url: "https://github.com/mosabking40-svg/motion-studio/actions/runs/906",
+            display_title: "Latest failed run",
+          },
+          ...mockRuns,
+        ],
+      });
+    }
+    if (url.pathname.endsWith("/actions/runs/906/jobs")) {
+      return jsonRes({
+        jobs: [
+          {
+            name: "render",
+            conclusion: "failure",
+            steps: [{ name: "Resolve target episode or slug", conclusion: "failure" }],
+          },
+        ],
+      });
+    }
+    return fetchMock(rawUrl, init);
+  };
+  const activeFailRes = await handleDiagnosticsRequest(
+    new Request("https://example.pages.dev/api/editorial/diagnostics", { method: "GET" }),
+    {
+      SUPABASE_URL: "https://mock-athar.supabase.co",
+      SUPABASE_KEY: "supa-alias-key-123456",
+      GITHUB_PAT: "ghp_alias_pat_123456",
+      GITHUB_OWNER: "mosabking40-svg",
+      GITHUB_REPO: "motion-studio",
+    },
+    latestFailFetch,
+  );
+  assert.equal(activeFailRes.status, 200);
+  const activeFailData = await activeFailRes.json();
+  assert.equal(activeFailData.ok, false);
+  const inc906 = activeFailData.incidents.find((i) => i.id === "gh-run-failure-906");
+  assert.ok(inc906);
+  assert.equal(inc906.severity, "critical");
+  assert.equal(inc906.historical, false);
 
   // 2. Expired 401 tokens + rate limit 403 handled cleanly as JSON
   const authFailFetch = async (rawUrl) => {
@@ -565,4 +621,102 @@ test("neural_pipeline_graph_80_to_110_beziers_3_pins_tiered_and_hover_illuminati
   assert.match(engineHtml, /سجل أعطال وملاحظات الاستوديو \(Live Diagnostics\)/);
   assert.match(engineHtml, /إعادة الفحص/);
   assert.match(engineHtml, /مسح السجل/);
+});
+
+test("diagnostics_dismissal_persistence_and_no_resurrection_of_old_runs", async () => {
+  const { diag } = await loadStudioBundle();
+  const {
+    STUDIO_DISMISSED_FINGERPRINTS_STORAGE_KEY,
+    clearStudioDiagnostics,
+    dismissStudioIncident,
+    getDismissedIncidentFingerprints,
+    getStudioDiagnostics,
+    getUnreadErrorCount,
+    mergeServerDiagnostics,
+    reloadStudioDiagnosticsFromStorage,
+    restoreDismissedDiagnostics,
+  } = diag;
+
+  const restoreLs = installMockLocalStorage(reloadStudioDiagnosticsFromStorage);
+  try {
+    restoreDismissedDiagnostics();
+    clearStudioDiagnostics();
+
+    // Historical warnings (#89, #88, #86) never light red unread LED dot
+    const oldRuns = [
+      {
+        id: "gh-run-failure-89",
+        fingerprint: "gh-run-failure:89:generate-script:Generate script",
+        severity: "warning",
+        historical: true,
+        source: "GitHub Actions",
+        messageAr: "تنبيه تاريخي #89",
+        technicalDetails: "run_id: 89",
+        timestamp: "2026-12-13T10:00:00.000Z",
+      },
+      {
+        id: "gh-run-failure-88",
+        fingerprint: "gh-run-failure:88:render:Resolve target episode or slug",
+        severity: "warning",
+        historical: true,
+        source: "GitHub Actions",
+        messageAr: "تنبيه تاريخي #88",
+        technicalDetails: "run_id: 88",
+        timestamp: "2026-12-13T09:00:00.000Z",
+      },
+      {
+        id: "gh-run-failure-86",
+        fingerprint: "gh-run-failure:86:generate-script:Generate script",
+        severity: "critical",
+        historical: false,
+        source: "GitHub Actions",
+        messageAr: "فشل #86",
+        technicalDetails: "run_id: 86",
+        timestamp: "2026-12-13T08:00:00.000Z",
+      },
+    ];
+
+    mergeServerDiagnostics(oldRuns);
+    assert.equal(getStudioDiagnostics().length, 3);
+    // Only non-historical #86 increments unreadErrorCount
+    assert.equal(getUnreadErrorCount(), 1);
+
+    // Dismiss #86 individually and clear remaining historical items (#89, #88)
+    dismissStudioIncident("gh-run-failure:86:generate-script:Generate script");
+    assert.equal(getStudioDiagnostics().length, 2);
+    clearStudioDiagnostics();
+    assert.equal(getStudioDiagnostics().length, 0);
+    assert.ok(getDismissedIncidentFingerprints().length >= 3);
+
+    // Simulate reload + re-scan: historical #89/#88/#86 MUST NOT resurrect
+    reloadStudioDiagnosticsFromStorage();
+    const persistedKeys = JSON.parse(
+      globalThis.localStorage.getItem(STUDIO_DISMISSED_FINGERPRINTS_STORAGE_KEY),
+    );
+    assert.ok(Array.isArray(persistedKeys) && persistedKeys.length >= 3);
+
+    mergeServerDiagnostics(oldRuns);
+    assert.equal(getStudioDiagnostics().length, 0);
+    assert.equal(getUnreadErrorCount(), 0);
+
+    // Brand-new run (#90) with a fresh run_id/fingerprint DOES appear immediately
+    mergeServerDiagnostics([
+      ...oldRuns,
+      {
+        id: "gh-run-failure-90",
+        fingerprint: "gh-run-failure:90:render:Verify output deliverables",
+        severity: "critical",
+        historical: false,
+        source: "GitHub Actions",
+        messageAr: "فشل تشغيل #90",
+        technicalDetails: "run_id: 90",
+        timestamp: "2026-12-13T12:00:00.000Z",
+      },
+    ]);
+    assert.equal(getStudioDiagnostics().length, 1);
+    assert.equal(getStudioDiagnostics()[0].id, "gh-run-failure-90");
+    assert.equal(getUnreadErrorCount(), 1);
+  } finally {
+    restoreLs();
+  }
 });

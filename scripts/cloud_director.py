@@ -3308,15 +3308,39 @@ def main() -> None:
     source_episode_id = ""
     ep: Dict[str, Any] = {}
 
+    resolved_pitch_id: Optional[str] = None
+    raw_pillar_from_ep = ""
+    raw_blueprint_from_ep = str(os.environ.get("ATHAR_BLUEPRINT") or "").strip()
+    outro_question_from_pitch = ""
+    pitch_context: Optional[Dict[str, Any]] = None
+
     if args.episode_file:
         ep = json.loads(Path(args.episode_file).read_text(encoding="utf-8"))
         prompt_text = str(ep.get("user_prompt") or prompt_text).strip()
+        sj = ep.get("script_json") if isinstance(ep.get("script_json"), dict) else {}
+        if sj.get("blueprint_id") or sj.get("blueprint"):
+            raw_blueprint_from_ep = str(sj.get("blueprint_id") or sj.get("blueprint") or "").strip()
         platform = str(ep.get("platform") or platform).strip().lower()
+        if raw_blueprint_from_ep == "athar_youtube_ar":
+            platform = "youtube"
+        elif raw_blueprint_from_ep == "athar_tiktok_ar" and platform not in ("youtube",):
+            platform = "tiktok"
         if platform not in ("tiktok", "youtube"):
             platform = "tiktok"
         duration = int(ep.get("target_duration_sec") or duration)
         slug = str(ep.get("slug") or slug).strip()
-        sj = ep.get("script_json") if isinstance(ep.get("script_json"), dict) else {}
+        raw_pillar_from_ep = str(sj.get("pillar_tag") or ep.get("pillar_tag") or "").strip()
+        outro_question_from_pitch = str(sj.get("outro_question") or "").strip()
+        resolved_pitch_id = str(sj.get("pitch_id") or ep.get("pitch_id") or "").strip() or None
+        if resolved_pitch_id or sj.get("story_source") or sj.get("hook_3s") or sj.get("angle"):
+            pitch_context = {
+                "pitch_id": resolved_pitch_id,
+                "pillar_tag": raw_pillar_from_ep,
+                "story_source": str(sj.get("story_source") or ""),
+                "hook_3s": str(sj.get("hook_3s") or ""),
+                "angle": str(sj.get("angle") or ""),
+                "outro_question": outro_question_from_pitch,
+            }
         theme_mode = str(sj.get("themeMode") or "").strip().lower()
         if theme_mode == "auto":
             preferred_theme = ""
@@ -3356,14 +3380,40 @@ def main() -> None:
     playbook, memory = fetch_learning_context_from_supabase()
 
     is_auto_generated = bool(args.autopilot or args.editorial_brain or ep.get("auto_generated"))
-    requested_pillar = validate_pillar_tag(args.pillar) if args.pillar else PILLAR_TAGS[int(time.time()) % len(PILLAR_TAGS)]
-    pitch_context: Optional[Dict[str, Any]] = None
-    outro_question_from_pitch = ""
+    raw_pillar_env = str(args.pillar or raw_pillar_from_ep or os.environ.get("ATHAR_PILLAR_TAG") or "").strip()
+    has_explicit_pillar = False
+    if raw_pillar_env:
+        try:
+            requested_pillar = validate_pillar_tag(raw_pillar_env)
+            has_explicit_pillar = True
+        except ValueError:
+            requested_pillar = PILLAR_TAGS[int(time.time()) % len(PILLAR_TAGS)]
+    else:
+        requested_pillar = PILLAR_TAGS[int(time.time()) % len(PILLAR_TAGS)]
 
     if args.editorial_brain or args.autopilot or (ep and ep.get("auto_generated") and (not prompt_text or prompt_text.lower() in ("autopilot", "auto"))):
-        blueprint_target = "athar_youtube_ar" if platform == "youtube" else "athar_tiktok_ar"
-        seeds = hunt_rare_facts(requested_pillar)
+        blueprint_target = (
+            "athar_youtube_ar"
+            if (platform == "youtube" or raw_blueprint_from_ep == "athar_youtube_ar")
+            else "athar_tiktok_ar"
+        )
         mem = AntiClicheMemory()
+        seeds = hunt_rare_facts(requested_pillar)
+        fresh_seeds, _blocked_seeds = mem.filter_fact_seeds(seeds)
+        if not fresh_seeds:
+            for alt_pillar in PILLAR_TAGS:
+                if alt_pillar == requested_pillar:
+                    continue
+                alt_seeds = hunt_rare_facts(alt_pillar)
+                alt_fresh, _ = mem.filter_fact_seeds(alt_seeds)
+                if alt_fresh:
+                    print(
+                        f"[cloud-director] Pillar '{requested_pillar}' yielded no fresh seeds after AntiClicheMemory filter; rotated to '{alt_pillar}'.",
+                        flush=True,
+                    )
+                    requested_pillar = alt_pillar
+                    seeds = alt_seeds
+                    break
         gate_res = run_pitch_court_and_gate(
             seeds,
             blueprint_id=blueprint_target,
@@ -3384,8 +3434,12 @@ def main() -> None:
                         {
                             "status": gate_res.status,
                             "halted": True,
+                            "should_render": False,
                             "approval_mode": gate_res.approval_mode,
+                            "episode_id": str(ep.get("id") or "").strip(),
+                            "slug": slug,
                             "pitch_id": gate_res.pitch_id,
+                            "pillar_tag": requested_pillar,
                             "reason": gate_res.reason,
                             "pitch": gate_res.pitch.model_dump(),
                         },
@@ -3396,7 +3450,10 @@ def main() -> None:
                     encoding="utf-8",
                 )
             return
+        resolved_pitch_id = gate_res.pitch_id or resolved_pitch_id
         pitch_context = gate_res.pitch.model_dump()
+        if resolved_pitch_id:
+            pitch_context["pitch_id"] = resolved_pitch_id
         outro_question_from_pitch = gate_res.pitch.outro_question
         prompt_text = (
             f"{gate_res.pitch.title}\n"
@@ -3443,7 +3500,7 @@ def main() -> None:
         file_number=file_number,
         cliffhanger_ref_file=cliffhanger_ref_file,
         channel_handle=channel_handle,
-        pillar_tag=requested_pillar if args.pillar or pitch_context else "",
+        pillar_tag=requested_pillar if (has_explicit_pillar or pitch_context or is_auto_generated) else "",
         pitch_context=pitch_context,
     )
     print(
@@ -3470,10 +3527,15 @@ def main() -> None:
             try:
                 expanded_raw = call_gemini_flash(expand_prompt, api_key)
                 ex_cnt, ex_wc = _count_short_words(expanded_raw)
-                if 7 <= ex_cnt <= 9 and 65 <= ex_wc <= 85:
+                if (7 <= ex_cnt <= 9 and 65 <= ex_wc <= 85) or (
+                    (sc_cnt < 7 or sc_cnt > 9) and 7 <= ex_cnt <= 9 and ex_wc > 0
+                ):
                     raw = expanded_raw
             except Exception:
                 pass
+    resolved_pillar_for_meta = (
+        requested_pillar if (has_explicit_pillar or pitch_context or is_auto_generated) else ""
+    )
     meta = postprocess_director_output(
         raw,
         slug,
@@ -3489,7 +3551,7 @@ def main() -> None:
         source_episode_id=source_episode_id,
         channel_handle=channel_handle,
         auto_generated=is_auto_generated,
-        pillar_tag=requested_pillar if args.pillar or pitch_context else "",
+        pillar_tag=resolved_pillar_for_meta,
         outro_question=outro_question_from_pitch,
     )
     run_analyst_jury(meta, api_key, playbook_context=playbook)
@@ -3509,13 +3571,33 @@ def main() -> None:
         enable_visual_critic=False,
         episode_id=str(ep.get("id") or slug),
         episode_number=file_number,
-        pitch_id=(pitch_context or {}).get("pitch_id") if isinstance(pitch_context, dict) else None,
+        pitch_id=resolved_pitch_id,
         persist_to_supabase=False,
     )
     repaired_sj["critic_council_report"] = council_report.to_dict()
     meta["script_json"] = repaired_sj
     meta["critic_council_report"] = council_report.to_dict()
     if platform != "youtube":
+        sc_list = meta["script_json"].get("scenes") if isinstance(meta["script_json"].get("scenes"), list) else []
+        if sc_list and isinstance(sc_list[-1], dict):
+            last_sc = sc_list[-1]
+            last_disp = str(last_sc.get("displayText") or last_sc.get("narration") or "").strip()
+            last_sp = str(last_sc.get("spokenText") or last_sc.get("narration_tashkeel") or last_disp).strip()
+            if last_disp and not last_disp.endswith("؟"):
+                if last_disp.endswith("?"):
+                    fixed_disp = last_disp[:-1] + "؟"
+                    fixed_sp = (last_sp[:-1] + "؟") if last_sp.endswith("?") else (last_sp.rstrip(".!") + "؟")
+                elif outro_question_from_pitch.strip():
+                    q_fix = outro_question_from_pitch.strip().rstrip("?.!") + "؟"
+                    fixed_disp = q_fix if len(last_disp.split()) > 10 else f"{last_disp.rstrip('.!')} {q_fix}".strip()
+                    fixed_sp = q_fix if len(last_disp.split()) > 10 else f"{last_sp.rstrip('.!')} {q_fix}".strip()
+                else:
+                    fixed_disp = last_disp.rstrip(".!?") + "؟"
+                    fixed_sp = last_sp.rstrip(".!?") + "؟"
+                last_sc["displayText"] = fixed_disp
+                last_sc["narration"] = fixed_disp
+                last_sc["spokenText"] = fixed_sp
+                last_sc["narration_tashkeel"] = fixed_sp
         validate_athar_tiktok_script(meta["script_json"], strict=True)
     if not council_report.passed:
         raise RuntimeError(
@@ -3524,14 +3606,23 @@ def main() -> None:
             f"code_violations={council_report.code_guard.get('violations_found')}"
         )
 
+    ep_id_val = str(ep.get("id") or "").strip()
+    meta["halted"] = False
+    meta["should_render"] = True
+    meta["slug"] = slug
+    meta["episode_id"] = ep_id_val
+    meta["pitch_id"] = resolved_pitch_id
+    meta["pillar_tag"] = resolved_pillar_for_meta or str(meta["script_json"].get("pillar_tag") or "").strip()
+    if resolved_pitch_id:
+        meta["script_json"]["pitch_id"] = resolved_pitch_id
+
     meta["script_json"]["voice"] = voice_cfg["edge_tts_voice"]
     meta["script_json"]["voice_config"] = voice_cfg
     meta["user_prompt"] = prompt_text
     meta["platform"] = platform
     meta["target_duration_sec"] = int(duration)
     if args.episode_file:
-        ep_id_val = str(ep.get("id") or slug)
-        write_episode_workspace(meta["script_json"], episode_id=ep_id_val)
+        write_episode_workspace(meta["script_json"], episode_id=ep_id_val or slug)
 
     out_script_path = Path(args.out_script) if args.out_script else Path("src") / "videos" / slug / "script.json"
     out_script_path.parent.mkdir(parents=True, exist_ok=True)
@@ -3550,10 +3641,10 @@ def main() -> None:
     # Sanity check 1:1 parity summary (ignoring pure punctuation tokens like '—' / '…' in narration_tashkeel)
     total_scenes = len(meta["script_json"]["scenes"])
     mismatches = [
-        sc["id"]
+        sc.get("id")
         for sc in meta["script_json"]["scenes"]
-        if len([t for t in sc["displayText"].split() if _is_word_token(t)])
-        != len([t for t in sc["spokenText"].split() if _is_word_token(t)])
+        if len([t for t in str(sc.get("displayText") or sc.get("narration") or "").split() if _is_word_token(t)])
+        != len([t for t in str(sc.get("spokenText") or sc.get("narration_tashkeel") or sc.get("displayText") or sc.get("narration") or "").split() if _is_word_token(t)])
     ]
     if mismatches:
         raise RuntimeError(f"Word parity check failed on scenes: {mismatches}")

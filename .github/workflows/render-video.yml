@@ -7,8 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       episode_id:
-        description: "Supabase episode UUID (for Athar Studio)"
-        required: true
+        description: "Supabase episode UUID (optional for auto-hunt/autopilot)"
+        required: false
+        default: ""
         type: string
       mode:
         description: "Pipeline execution mode"
@@ -29,6 +30,36 @@ on:
         required: false
         default: ""
         type: string
+      blueprint:
+        description: "Editorial blueprint override (athar_tiktok_ar | athar_youtube_ar)"
+        required: false
+        default: ""
+        type: string
+      pillar_tag:
+        description: "Editorial pillar tag override"
+        required: false
+        default: ""
+        type: string
+      approval_mode:
+        description: "Editorial approval gate override (manual | auto)"
+        required: false
+        default: ""
+        type: string
+      enable_script_critic:
+        description: "Enable Tier-1 StoryScriptCritic override (true | false)"
+        required: false
+        default: ""
+        type: string
+      enable_code_guard:
+        description: "Enable Tier-2 CodeGuardCritic override (true | false)"
+        required: false
+        default: ""
+        type: string
+      enable_visual_critic:
+        description: "Enable Tier-3 VisualDirectorCritic override (true | false)"
+        required: false
+        default: ""
+        type: string
   push:
     branches:
       - main
@@ -45,19 +76,30 @@ on:
       - ".github/workflows/render-video.yml"
       - ".npmrc"
 
+env:
+  PYTHONPATH: ${{ github.workspace }}
+
 jobs:
   generate-script:
     name: Generate Episode Script (Fast)
-    if: github.event_name == 'workflow_dispatch' && inputs.mode == 'generate_script_only'
+    if: github.event_name == 'workflow_dispatch' && (inputs.mode == 'generate_script_only' || inputs.mode == 'full_auto')
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    outputs:
+      should_render: ${{ steps.script_gate.outputs.should_render }}
+      episode_id: ${{ steps.script_gate.outputs.episode_id }}
+      slug: ${{ steps.script_gate.outputs.slug }}
     env:
+      PYTHONPATH: ${{ github.workspace }}
       SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
       SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-      ENABLE_SCRIPT_CRITIC: ${{ vars.ENABLE_SCRIPT_CRITIC || 'true' }}
-      ENABLE_CODE_GUARD: ${{ vars.ENABLE_CODE_GUARD || 'true' }}
-      ENABLE_VISUAL_CRITIC: ${{ vars.ENABLE_VISUAL_CRITIC || 'true' }}
+      APPROVAL_MODE: ${{ inputs.approval_mode || vars.APPROVAL_MODE || 'manual' }}
+      ATHAR_BLUEPRINT: ${{ inputs.blueprint || '' }}
+      ATHAR_PILLAR_TAG: ${{ inputs.pillar_tag || '' }}
+      ENABLE_SCRIPT_CRITIC: ${{ inputs.enable_script_critic || vars.ENABLE_SCRIPT_CRITIC || 'true' }}
+      ENABLE_CODE_GUARD: ${{ inputs.enable_code_guard || vars.ENABLE_CODE_GUARD || 'true' }}
+      ENABLE_VISUAL_CRITIC: ${{ inputs.enable_visual_critic || vars.ENABLE_VISUAL_CRITIC || 'true' }}
 
     steps:
       - name: Checkout repository
@@ -74,21 +116,66 @@ jobs:
           pip install -r requirements.txt
 
       - name: Generate script via Gemini ListModels & sync to Supabase
+        id: script_gate
         shell: bash
         run: |
           set -o pipefail
           {
-            python scripts/supabase_sync.py fetch --episode-id "${{ inputs.episode_id }}" --out /tmp/episode.json
-            python scripts/cloud_director.py --episode-file /tmp/episode.json --out-meta /tmp/director-meta.json
-            python scripts/supabase_sync.py update \
-              --episode-id "${{ inputs.episode_id }}" \
-              --status script_ready \
-              --clear-error \
-              --meta-file /tmp/director-meta.json
+            EP_ID="${{ inputs.episode_id }}"
+            if [ -n "$EP_ID" ]; then
+              python scripts/supabase_sync.py fetch --episode-id "$EP_ID" --out /tmp/episode.json
+              EP_HAS_SCENES="$(python -c "import json; ep=json.load(open('/tmp/episode.json', encoding='utf-8')); sj=ep.get('script_json') if isinstance(ep.get('script_json'), dict) else {}; print('true' if len(sj.get('scenes') or []) > 0 else 'false')")"
+              if [ "$EP_HAS_SCENES" = "true" ] && [ "${{ inputs.mode }}" = "full_auto" ]; then
+                SLUG="$(python -c "import json; print((json.load(open('/tmp/episode.json', encoding='utf-8')).get('slug') or '').strip())")"
+                echo "[generate-script] Existing scenes detected for episode ${EP_ID} (slug=${SLUG}); forwarding straight to render."
+                echo "should_render=true" >> "$GITHUB_OUTPUT"
+                echo "episode_id=${EP_ID}" >> "$GITHUB_OUTPUT"
+                echo "slug=${SLUG}" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+              python scripts/cloud_director.py --episode-file /tmp/episode.json --out-meta /tmp/director-meta.json
+            else
+              python scripts/cloud_director.py --autopilot --out-meta /tmp/director-meta.json
+            fi
+
+            HALTED="$(python -c "import json; m=json.load(open('/tmp/director-meta.json', encoding='utf-8')); print('true' if m.get('halted') else 'false')")"
+            if [ "$HALTED" = "true" ]; then
+              echo "[generate-script] Manual approval gate active; halting cleanly with should_render=false."
+              if [ -n "$EP_ID" ]; then
+                python scripts/supabase_sync.py cleanup-hunt --episode-id "$EP_ID" || true
+              fi
+              echo "should_render=false" >> "$GITHUB_OUTPUT"
+              echo "episode_id=" >> "$GITHUB_OUTPUT"
+              echo "slug=" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+
+            SLUG="$(python -c "import json; m=json.load(open('/tmp/director-meta.json', encoding='utf-8')); print((m.get('slug') or '').strip())")"
+            if [ -z "$EP_ID" ]; then
+              python scripts/supabase_sync.py create-from-meta --meta-file /tmp/director-meta.json --status script_ready --out-json /tmp/created-episode.json
+              EP_ID="$(python -c "import json; print((json.load(open('/tmp/created-episode.json', encoding='utf-8')).get('id') or '').strip())")"
+              CREATED_SLUG="$(python -c "import json; print((json.load(open('/tmp/created-episode.json', encoding='utf-8')).get('slug') or '').strip())")"
+              if [ -n "$CREATED_SLUG" ]; then SLUG="$CREATED_SLUG"; fi
+            else
+              python scripts/supabase_sync.py update \
+                --episode-id "$EP_ID" \
+                --status script_ready \
+                --clear-error \
+                --meta-file /tmp/director-meta.json
+            fi
+
+            if [ "${{ inputs.mode }}" = "generate_script_only" ]; then
+              echo "[generate-script] Script saved as script_ready for mode=generate_script_only; skipping video render."
+              echo "should_render=false" >> "$GITHUB_OUTPUT"
+            else
+              echo "should_render=true" >> "$GITHUB_OUTPUT"
+            fi
+            echo "episode_id=${EP_ID}" >> "$GITHUB_OUTPUT"
+            echo "slug=${SLUG}" >> "$GITHUB_OUTPUT"
           } 2>&1 | tee /tmp/pipeline-error.log
 
       - name: Mark episode failed in Supabase on error
-        if: failure()
+        if: failure() && inputs.episode_id != ''
         shell: bash
         run: |
           if [ ! -s /tmp/pipeline-error.log ]; then
@@ -105,6 +192,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
+      PYTHONPATH: ${{ github.workspace }}
       SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
       SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
@@ -154,6 +242,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
+      PYTHONPATH: ${{ github.workspace }}
       SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
       SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
@@ -212,10 +301,30 @@ jobs:
 
   render:
     name: Render Video Artifact
-    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.mode != 'generate_script_only' && inputs.mode != 'extract_shorts' && inputs.mode != 'analyze_analytics' && inputs.mode != 'run_forensic' && inputs.mode != 'clone_winner' && inputs.mode != 'exploit_winner')
+    needs: [generate-script]
+    if: >-
+      !cancelled() &&
+      needs.generate-script.result != 'failure' &&
+      needs.generate-script.result != 'cancelled' &&
+      (
+        github.event_name == 'push' ||
+        (
+          github.event_name == 'workflow_dispatch' &&
+          inputs.mode != 'extract_shorts' &&
+          inputs.mode != 'analyze_analytics' &&
+          inputs.mode != 'run_forensic' &&
+          inputs.mode != 'clone_winner' &&
+          inputs.mode != 'exploit_winner' &&
+          (
+            (needs.generate-script.result == 'success' && needs.generate-script.outputs.should_render == 'true') ||
+            (needs.generate-script.result == 'skipped' && inputs.mode != 'generate_script_only')
+          )
+        )
+      )
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
+      PYTHONPATH: ${{ github.workspace }}
       SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
       SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
@@ -224,9 +333,12 @@ jobs:
       PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
       UNSPLASH_ACCESS_KEY: ${{ secrets.UNSPLASH_ACCESS_KEY }}
       PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
-      ENABLE_SCRIPT_CRITIC: ${{ vars.ENABLE_SCRIPT_CRITIC || 'true' }}
-      ENABLE_CODE_GUARD: ${{ vars.ENABLE_CODE_GUARD || 'true' }}
-      ENABLE_VISUAL_CRITIC: ${{ vars.ENABLE_VISUAL_CRITIC || 'true' }}
+      APPROVAL_MODE: ${{ inputs.approval_mode || vars.APPROVAL_MODE || 'manual' }}
+      ATHAR_BLUEPRINT: ${{ inputs.blueprint || '' }}
+      ATHAR_PILLAR_TAG: ${{ inputs.pillar_tag || '' }}
+      ENABLE_SCRIPT_CRITIC: ${{ inputs.enable_script_critic || vars.ENABLE_SCRIPT_CRITIC || 'true' }}
+      ENABLE_CODE_GUARD: ${{ inputs.enable_code_guard || vars.ENABLE_CODE_GUARD || 'true' }}
+      ENABLE_VISUAL_CRITIC: ${{ inputs.enable_visual_critic || vars.ENABLE_VISUAL_CRITIC || 'true' }}
 
     steps:
       - name: Checkout repository
@@ -251,25 +363,42 @@ jobs:
           set -o pipefail
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             {
-              python scripts/supabase_sync.py fetch --episode-id "${{ inputs.episode_id }}" --out /tmp/episode.json
-              python scripts/supabase_sync.py update --episode-id "${{ inputs.episode_id }}" --status rendering --clear-error
+              TARGET_EP_ID="${{ needs.generate-script.outputs.episode_id }}"
+              if [ -z "$TARGET_EP_ID" ]; then
+                TARGET_EP_ID="${{ inputs.episode_id }}"
+              fi
+              if [ -z "$TARGET_EP_ID" ]; then
+                python scripts/supabase_sync.py resolve-latest-ready --out-json /tmp/resolved-latest.json
+                TARGET_EP_ID="$(python -c "import json; print((json.load(open('/tmp/resolved-latest.json', encoding='utf-8')).get('id') or '').strip())")"
+              fi
+              if [ -z "$TARGET_EP_ID" ]; then
+                echo "[render] Error: Could not resolve target episode_id from workflow outputs, inputs, or Supabase script_ready rows." >&2
+                exit 1
+              fi
 
-              SLUG="$(python -c "import json; print(json.load(open('/tmp/episode.json', encoding='utf-8'))['slug'])")"
+              python scripts/supabase_sync.py fetch --episode-id "$TARGET_EP_ID" --out /tmp/episode.json
+              python scripts/supabase_sync.py update --episode-id "$TARGET_EP_ID" --status rendering --clear-error
+
+              SLUG="$(python -c "import json; print((json.load(open('/tmp/episode.json', encoding='utf-8')).get('slug') or '').strip())")"
+              if [ -z "$SLUG" ]; then
+                SLUG="${{ needs.generate-script.outputs.slug }}"
+              fi
+              if [ -z "$SLUG" ]; then
+                echo "[render] Error: Resolved episode ${TARGET_EP_ID} has empty slug." >&2
+                exit 1
+              fi
               PLATFORM="$(python -c "import json; print(json.load(open('/tmp/episode.json', encoding='utf-8')).get('platform') or 'tiktok')")"
               HAS_SCENES="$(python -c "import json; sj=json.load(open('/tmp/episode.json', encoding='utf-8')).get('script_json') or {}; print('true' if isinstance(sj, dict) and len(sj.get('scenes') or []) > 0 else 'false')")"
 
-              if [ "${{ inputs.mode }}" = "full_auto" ] || [ "$HAS_SCENES" = "false" ]; then
+              if [ "$HAS_SCENES" = "false" ] || ([ "${{ inputs.mode }}" = "full_auto" ] && [ "${{ needs.generate-script.result }}" != "success" ]); then
                 python scripts/cloud_director.py \
                   --episode-file /tmp/episode.json \
                   --out-script "src/videos/${SLUG}/script.json" \
                   --out-meta /tmp/director-meta.json
-                RESOLVED_TITLE="$(python -c "import json; print((json.load(open('/tmp/director-meta.json', encoding='utf-8'))).get('title') or '')")"
-                RESOLVED_PROMPT="$(python -c "import json; m=json.load(open('/tmp/director-meta.json', encoding='utf-8')); print(m.get('user_prompt') or m.get('title') or '')")"
-                RESOLVED_MODE="$(python -c "import json; print((json.load(open('/tmp/director-meta.json', encoding='utf-8'))).get('production_mode') or '')")"
                 RESOLVED_PLAT="$(python -c "import json; sj=json.load(open('/tmp/director-meta.json', encoding='utf-8')).get('script_json') or {}; print(sj.get('platform') or 'tiktok')")"
                 if [ -n "$RESOLVED_PLAT" ]; then PLATFORM="$RESOLVED_PLAT"; fi
                 python scripts/supabase_sync.py update \
-                  --episode-id "${{ inputs.episode_id }}" \
+                  --episode-id "$TARGET_EP_ID" \
                   --status rendering \
                   --meta-file /tmp/director-meta.json
               else
@@ -279,6 +408,7 @@ jobs:
                   --out-script "src/videos/${SLUG}/script.json"
               fi
 
+              echo "episode_id=${TARGET_EP_ID}" >> "$GITHUB_OUTPUT"
               echo "slug=${SLUG}" >> "$GITHUB_OUTPUT"
               echo "platform=${PLATFORM}" >> "$GITHUB_OUTPUT"
               echo "script_updated=true" >> "$GITHUB_OUTPUT"
@@ -410,7 +540,9 @@ jobs:
           {
             SLUG="${{ steps.detect.outputs.slug }}"
             if [ "${{ steps.detect.outputs.is_cloud }}" = "true" ]; then
-              python scripts/media_fetcher.py --script "src/videos/${SLUG}/script.json" --episode-id "${{ inputs.episode_id }}"
+              EP_ARG="${{ steps.detect.outputs.episode_id || inputs.episode_id }}"
+              if [ -z "$EP_ARG" ]; then EP_ARG="$SLUG"; fi
+              python scripts/media_fetcher.py --script "src/videos/${SLUG}/script.json" --episode-id "${EP_ARG}"
             else
               HAS_MEDIA_QUERIES="$(python -c "import json; s=json.load(open('src/videos/${SLUG}/script.json', encoding='utf-8')); print('true' if (s.get('book_title_en') or any(sc.get('visual_search_query_en') or sc.get('template') for sc in s.get('scenes', []))) else 'false')")"
               if [ "$HAS_MEDIA_QUERIES" = "true" ]; then
@@ -438,7 +570,7 @@ jobs:
           set -o pipefail
           {
             SLUG="${{ steps.detect.outputs.slug }}"
-            EP_ARG="${{ inputs.episode_id }}"
+            EP_ARG="${{ steps.detect.outputs.episode_id || inputs.episode_id }}"
             if [ -z "$EP_ARG" ]; then EP_ARG="$SLUG"; fi
             python scripts/media_fetcher.py --script "src/videos/${SLUG}/script.json" --episode-id "${EP_ARG}" --verify-only
           } 2>&1 | tee -a /tmp/pipeline-error.log
@@ -449,7 +581,7 @@ jobs:
           {
             mkdir -p out
             SLUG="${{ steps.detect.outputs.slug }}"
-            EP_ARG="${{ inputs.episode_id }}"
+            EP_ARG="${{ steps.detect.outputs.episode_id || inputs.episode_id }}"
             if [ -z "$EP_ARG" ]; then EP_ARG="$SLUG"; fi
             python scripts/cloud_director.py \
               --slug "${SLUG}" \
@@ -488,7 +620,7 @@ jobs:
             rm -f "out/${SLUG}-raw.mp4"
             ls -lh "out/${SLUG}.mp4"
             BOOK_SLUG="$(python -c "import sys; sys.path.insert(0, 'scripts'); import json, factory_paths; s=json.load(open('src/videos/${SLUG}/script.json', encoding='utf-8')); print(factory_paths.derive_book_slug(s))")"
-            EP_ARG="${{ inputs.episode_id }}"
+            EP_ARG="${{ steps.detect.outputs.episode_id || inputs.episode_id }}"
             if [ -z "$EP_ARG" ]; then EP_ARG="$SLUG"; fi
             RENDERS_DIR="episodes/${BOOK_SLUG}/${EP_ARG}/renders"
             mkdir -p "$RENDERS_DIR"
@@ -527,10 +659,11 @@ jobs:
           set -o pipefail
           {
             SLUG="${{ steps.detect.outputs.slug }}"
+            EP_ARG="${{ steps.detect.outputs.episode_id || needs.generate-script.outputs.episode_id || inputs.episode_id }}"
             VIDEO_URL="https://github.com/${{ github.repository }}/releases/download/ep-${SLUG}/${SLUG}.mp4"
             ACTUAL_SEC="$(python -c "import json; t=json.load(open('src/videos/${SLUG}/timings.json', encoding='utf-8')); print(round((t.get('totalMs') or t.get('audioDurationMs') or 0)/1000, 2))")"
             python scripts/supabase_sync.py upload \
-              --episode-id "${{ inputs.episode_id }}" \
+              --episode-id "${EP_ARG}" \
               --slug "${SLUG}" \
               --video-url "${VIDEO_URL}" \
               --cover-a "out/cover_a.png" \
@@ -542,11 +675,16 @@ jobs:
       - name: Mark episode failed in Supabase on error
         if: failure() && github.event_name == 'workflow_dispatch'
         run: |
+          EP_ARG="${{ steps.detect.outputs.episode_id || needs.generate-script.outputs.episode_id || inputs.episode_id }}"
+          if [ -z "$EP_ARG" ]; then
+            echo "No episode_id available to mark failed in Supabase."
+            exit 0
+          fi
           if [ ! -s /tmp/pipeline-error.log ]; then
             echo "Render workflow failed. Check Actions log: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" > /tmp/pipeline-error.log
           fi
           python scripts/supabase_sync.py update \
-            --episode-id "${{ inputs.episode_id }}" \
+            --episode-id "${EP_ARG}" \
             --status failed \
             --error-log-file /tmp/pipeline-error.log
 

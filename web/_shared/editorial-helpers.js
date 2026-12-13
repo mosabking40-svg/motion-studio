@@ -275,12 +275,39 @@ export async function allocateNextEpisodeNumber(supa, fallbackBaseline = 0, fetc
 
 export async function dispatchRenderWorkflow(
   gh,
-  { episodeId, mode, flags, pitchId = null, blueprint = null },
+  {
+    episodeId = "",
+    mode,
+    flags,
+    pitchId = null,
+    blueprint = null,
+    pillarTag = null,
+    childEpisodeIds = null,
+  },
   fetchImpl = fetch,
   extraSecrets = [],
 ) {
   const normalizedFlags = normalizePipelineFlags(flags);
   const secrets = [gh.token, ...extraSecrets].filter(Boolean);
+  const inputs = {
+    episode_id: String(episodeId || ""),
+    mode: String(mode || "full_auto"),
+    approval_mode: normalizedFlags.APPROVAL_MODE,
+    enable_script_critic: normalizedFlags.ENABLE_SCRIPT_CRITIC ? "true" : "false",
+    enable_code_guard: normalizedFlags.ENABLE_CODE_GUARD ? "true" : "false",
+    enable_visual_critic: normalizedFlags.ENABLE_VISUAL_CRITIC ? "true" : "false",
+  };
+  if (blueprint && String(blueprint).trim()) {
+    inputs.blueprint = String(blueprint).trim();
+  }
+  if (pillarTag && String(pillarTag).trim()) {
+    inputs.pillar_tag = String(pillarTag).trim();
+  }
+  if (Array.isArray(childEpisodeIds) && childEpisodeIds.length > 0) {
+    inputs.child_episode_ids = childEpisodeIds.map((id) => String(id).trim()).filter(Boolean).join(",");
+  } else if (typeof childEpisodeIds === "string" && childEpisodeIds.trim()) {
+    inputs.child_episode_ids = childEpisodeIds.trim();
+  }
 
   if (!gh.configured) {
     return {
@@ -290,7 +317,7 @@ export async function dispatchRenderWorkflow(
       dispatch_payload: {
         workflow: "render-video.yml",
         ref: gh.ref || "main",
-        inputs: { episode_id: episodeId, mode },
+        inputs,
         flags: normalizedFlags,
         pitch_id: pitchId,
         blueprint,
@@ -300,10 +327,6 @@ export async function dispatchRenderWorkflow(
 
   const endpoint = `https://api.github.com/repos/${encodeURIComponent(gh.owner)}/${encodeURIComponent(gh.repo)}/actions/workflows/render-video.yml/dispatches`;
   const ref = gh.ref || "main";
-  const inputs = {
-    episode_id: String(episodeId),
-    mode: String(mode || "full_auto"),
-  };
 
   let res;
   try {

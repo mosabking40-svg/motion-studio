@@ -7,12 +7,15 @@ import {
   ChevronUp,
   Copy,
   ExternalLink,
+  Eye,
+  EyeOff,
   Loader2,
   Plus,
   RefreshCw,
   ShieldAlert,
   Sliders,
   Trash2,
+  X,
 } from "lucide-react";
 import { MicroLedDot, type MicroLedStatus } from "../components/icons/DotMatrixIcons";
 import { SettingsView } from "../components/SettingsView";
@@ -83,9 +86,12 @@ export const EngineRoomPage: React.FC<EngineRoomPageProps> = ({
   // Live Studio Diagnostics Store
   const {
     incidents,
+    dismissedFingerprints,
     unreadErrorCount,
     mergeServerDiagnostics,
     markAllRead,
+    dismissIncident,
+    restoreDismissed,
     clearAll,
   } = useStudioDiagnostics();
   const [diagnosticsScan, setDiagnosticsScan] =
@@ -94,6 +100,7 @@ export const EngineRoomPage: React.FC<EngineRoomPageProps> = ({
   const [diagnosticsScanError, setDiagnosticsScanError] = useState<string | null>(null);
   const [expandedDetailsIds, setExpandedDetailsIds] = useState<Record<string, boolean>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [showHiddenHistory, setShowHiddenHistory] = useState(false);
 
   // Blacklist state
   const [blacklist, setBlacklist] = useState<EditorialBlacklistItem[]>([]);
@@ -212,8 +219,22 @@ export const EngineRoomPage: React.FC<EngineRoomPageProps> = ({
   };
 
   const handleClearLog = () => {
-    clearAll();
+    const serverKeys = (diagnosticsScan?.incidents || [])
+      .map((item) => item.fingerprint || item.id)
+      .filter(Boolean);
+    clearAll(serverKeys);
     setDiagnosticsScanError(null);
+  };
+
+  const handleRestoreHidden = () => {
+    restoreDismissed();
+    if (diagnosticsScan?.incidents && diagnosticsScan.incidents.length > 0) {
+      mergeServerDiagnostics(diagnosticsScan.incidents, {
+        markRead: true,
+        includeDismissed: true,
+      });
+    }
+    setShowHiddenHistory(false);
   };
 
   const handleAddTerm = async (e: React.FormEvent) => {
@@ -279,6 +300,11 @@ export const EngineRoomPage: React.FC<EngineRoomPageProps> = ({
 
   const criticalCount = incidents.filter((inc) => inc.severity === "critical").length;
   const recentRuns = diagnosticsScan?.recent_runs || [];
+  const latestRun = diagnosticsScan?.latest_run || recentRuns[0] || null;
+  const dismissedSet = new Set(dismissedFingerprints);
+  const hiddenServerIncidents = (diagnosticsScan?.incidents || []).filter(
+    (item) => dismissedSet.has(item.id) || (item.fingerprint ? dismissedSet.has(item.fingerprint) : false),
+  );
 
   return (
     <div className="space-y-6">
@@ -371,6 +397,28 @@ export const EngineRoomPage: React.FC<EngineRoomPageProps> = ({
               <span className="athar-mono text-[11px] px-2 py-0.5 rounded-md bg-white/[0.04] border border-white/[0.08] text-[#8E939C]">
                 {incidents.length} INCIDENTS
               </span>
+              {latestRun ? (
+                <a
+                  href={latestRun.html_url || "#"}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="athar-mono text-[11px] px-2.5 py-0.5 rounded-md bg-white/[0.04] border border-white/[0.08] hover:border-[#C9A86A]/45 text-[#F3F0E8] inline-flex items-center gap-1.5"
+                >
+                  <MicroLedDot
+                    status={
+                      latestRun.status === "in_progress" || latestRun.status === "queued"
+                        ? "thinking"
+                        : latestRun.conclusion === "success"
+                          ? "active"
+                          : "warning"
+                    }
+                    size="xs"
+                  />
+                  <span>
+                    #{latestRun.run_number ?? latestRun.id} • {latestRun.conclusion || latestRun.status}
+                  </span>
+                </a>
+              ) : null}
             </div>
             <p className="text-xs text-[#8E939C]">
               رصد فوري لأخطاء الطلبات، صلاحيات Supabase، ومخرجات آخر 5 تشغيلات لملف{" "}
@@ -378,7 +426,26 @@ export const EngineRoomPage: React.FC<EngineRoomPageProps> = ({
             </p>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {hiddenServerIncidents.length > 0 ? (
+              <button
+                type="button"
+                onClick={() => setShowHiddenHistory((prev) => !prev)}
+                className="h-9 px-3.5 rounded-xl athar-btn-hardware text-xs font-semibold inline-flex items-center gap-1.5 text-[#C9A86A] hover:text-[#F3F0E8] cursor-pointer"
+              >
+                {showHiddenHistory ? (
+                  <EyeOff className="w-3.5 h-3.5" />
+                ) : (
+                  <Eye className="w-3.5 h-3.5" />
+                )}
+                <span>
+                  {showHiddenHistory
+                    ? "إخفاء السجل المخفي"
+                    : `إظهار السجل المخفي (${hiddenServerIncidents.length})`}
+                </span>
+              </button>
+            ) : null}
+
             <button
               type="button"
               disabled={scanningDiagnostics}
@@ -508,10 +575,20 @@ export const EngineRoomPage: React.FC<EngineRoomPageProps> = ({
                       </span>
                     </div>
 
-                    {/* Monospace Timestamp */}
-                    <span className="athar-mono text-[11px] text-[#8E939C]">
-                      {formatDiagTimestamp(inc.timestamp)}
-                    </span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {/* Monospace Timestamp */}
+                      <span className="athar-mono text-[11px] text-[#8E939C]">
+                        {formatDiagTimestamp(inc.timestamp)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => dismissIncident(inc.fingerprint || inc.id)}
+                        title="تجاهل هذا التنبيه"
+                        className="w-7 h-7 rounded-lg athar-btn-hardware inline-flex items-center justify-center text-[#8E939C] hover:text-[#F3F0E8] cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   </div>
 
                   {/* Clear Arabic Summary */}
@@ -577,6 +654,52 @@ export const EngineRoomPage: React.FC<EngineRoomPageProps> = ({
             })}
           </div>
         )}
+
+        {showHiddenHistory && hiddenServerIncidents.length > 0 ? (
+          <div className="pt-3 border-t border-white/[0.08] space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="athar-mono text-[11px] text-[#8E939C]">
+                ARCHIVED / DISMISSED HISTORICAL INCIDENTS ({hiddenServerIncidents.length})
+              </span>
+              <button
+                type="button"
+                onClick={handleRestoreHidden}
+                className="h-8 px-3 rounded-lg athar-btn-hardware text-[11px] font-semibold text-[#C9A86A] hover:text-[#F3F0E8] cursor-pointer"
+              >
+                استعادة السجل المخفي
+              </button>
+            </div>
+            <div className="space-y-2 opacity-80">
+              {hiddenServerIncidents.map((inc) => (
+                <div
+                  key={inc.id}
+                  className="athar-recessed-well p-3.5 flex flex-wrap items-center justify-between gap-2.5"
+                >
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                      <span className="athar-mono text-[#C9A86A]">{inc.source}</span>
+                      <span className="athar-mono text-[#8E939C]">
+                        {formatDiagTimestamp(inc.timestamp)}
+                      </span>
+                    </div>
+                    <p className="text-xs text-[#F3F0E8]">{inc.messageAr}</p>
+                  </div>
+                  {inc.actionUrl ? (
+                    <a
+                      href={inc.actionUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="h-7 px-2.5 rounded-lg athar-btn-hardware text-[11px] text-[#8E939C] hover:text-[#F3F0E8] inline-flex items-center gap-1"
+                    >
+                      <ExternalLink className="w-3 h-3" />
+                      <span>فتح التشغيل</span>
+                    </a>
+                  ) : null}
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : null}
       </section>
 
       {/* Section 1: Critic Council & Approval Mode Hardware Controls */}

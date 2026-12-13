@@ -40,6 +40,7 @@ from track_b.visual_media_matcher import (  # noqa: E402
     resolve_episode_visual_media,
     sanitize_concrete_image_query,
 )
+from engine.core.gemini_models import call_gemini_generate_content, discover_gemini_models  # noqa: E402
 from engine.core.technique_router import apply_technique_routing_to_scene  # noqa: E402
 from engine.guards.asset_guard import contains_banned_placeholder, validate_scene_asset  # noqa: E402
 
@@ -597,22 +598,12 @@ def _resolve_gemini_vision_model(api_key: str) -> str:
     global _CACHED_VISION_MODEL
     if _CACHED_VISION_MODEL:
         return _CACHED_VISION_MODEL
-    list_url = f"https://generativelanguage.googleapis.com/v1beta/models?key={urllib.parse.quote(api_key)}"
-    data = http_get_json(list_url, timeout=8.0)
-    names: List[str] = []
-    if isinstance(data, dict):
-        for item in data.get("models") or []:
-            methods = item.get("supportedGenerationMethods") or []
-            if "generateContent" not in methods:
-                continue
-            raw_name = str(item.get("name") or "").replace("models/", "")
-            if raw_name and "flash" in raw_name.lower():
-                names.append(raw_name)
-    for pref in ("gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"):
-        if pref in names:
-            _CACHED_VISION_MODEL = pref
-            return pref
-    _CACHED_VISION_MODEL = names[0] if names else "gemini-2.5-flash"
+    models = discover_gemini_models(api_key, timeout_sec=8.0)
+    for model_id in models:
+        if "flash" in model_id.lower():
+            _CACHED_VISION_MODEL = model_id
+            return model_id
+    _CACHED_VISION_MODEL = models[0] if models else ""
     return _CACHED_VISION_MODEL
 
 
@@ -647,8 +638,6 @@ def verify_image_relevance_with_gemini(
         mime = "image/png"
 
     b64 = base64.b64encode(thumb_bytes).decode("ascii")
-    model = _resolve_gemini_vision_model(key)
-    api_url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={urllib.parse.quote(key)}"
 
     hook_rule = (
         "- THIS IS SCENE 1 (HOOK): the image MUST show a clear human face, human silhouette, eye, or classical human statue portrait up close or medium framing. REJECT tiny distant figures in wide mountain/nature landscapes, objects alone, cabins, warships, cannons, or cells."
@@ -667,38 +656,23 @@ def verify_image_relevance_with_gemini(
         "- Mark relevant=false if the photo is cliché/absurd for psychology/negotiation (cannons, artillery, warships, microscopic cells, abandoned cabins, blank brick walls, random animals)."
     )
 
-    payload = {
-        "contents": [
-            {
-                "role": "user",
-                "parts": [
-                    {"text": prompt_txt},
-                    {"inline_data": {"mime_type": mime, "data": b64}},
-                ],
-            }
-        ],
-        "generationConfig": {
-            "temperature": 0.1,
-            "maxOutputTokens": 120,
-            "responseMimeType": "application/json",
-        },
-    }
-
-    req = urllib.request.Request(
-        api_url,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
     try:
-        with urllib.request.urlopen(req, timeout=12.0) as resp:
-            raw_json = json.loads(resp.read().decode("utf-8"))
-        text_out = (
-            (((raw_json.get("candidates") or [{}])[0].get("content") or {}).get("parts") or [{}])[0].get("text")
-            or ""
+        discovered = discover_gemini_models(key, timeout_sec=8.0)
+        vision_models = [m for m in discovered if "flash" in m.lower()] + [
+            m for m in discovered if "flash" not in m.lower()
+        ]
+        parsed = call_gemini_generate_content(
+            api_key=key,
+            parts=[
+                {"text": prompt_txt},
+                {"inline_data": {"mime_type": mime, "data": b64}},
+            ],
+            temperature=0.1,
+            timeout_sec=12.0,
+            models=vision_models[:6] or None,
+            response_mime_type="application/json",
+            log_prefix="[media-vision]",
         )
-        cleaned = re.sub(r"^```(?:json)?|```$", "", text_out.strip(), flags=re.IGNORECASE).strip()
-        parsed = json.loads(cleaned)
         relevant = bool(parsed.get("relevant", True))
         has_human = bool(parsed.get("has_human_or_statue", True))
         reason = str(parsed.get("reason") or "")

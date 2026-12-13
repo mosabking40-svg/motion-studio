@@ -635,3 +635,127 @@ test("design_system_ui_states_dotmatrix_and_4b_contracts_integrity", async () =>
   assert.match(neuralPageSrc, /data-package-4b-host="LiveNeuralPipelineCanvas"/);
   assert.match(assemblyPageSrc, /data-package-4b-host="LiveAssemblyRoom"/);
 });
+
+test("workflow_dispatch_contract_aligns_1_to_1_with_render_video_yml", async () => {
+  const workflowSrc = await readFile(
+    path.resolve(WEB_ROOT, "..", ".github", "workflows", "render-video.yml"),
+    "utf8",
+  );
+  const inputsSection = workflowSrc.split(/\bworkflow_dispatch:\s*\n\s*inputs:\s*\n/)[1]?.split(/\n\s{2}push:/)[0] || "";
+  assert.ok(inputsSection.length > 0, "workflow_dispatch.inputs section missing from render-video.yml");
+
+  const declaredInputs = new Set();
+  for (const match of inputsSection.matchAll(/^\s{6}([a-zA-Z0-9_]+):/gm)) {
+    declaredInputs.add(match[1]);
+  }
+  assert.ok(declaredInputs.size > 0 && declaredInputs.size <= 10, `Expected 1..10 inputs, found ${declaredInputs.size}`);
+  for (const reqKey of [
+    "episode_id",
+    "mode",
+    "child_episode_ids",
+    "blueprint",
+    "pillar_tag",
+    "approval_mode",
+    "enable_script_critic",
+    "enable_code_guard",
+    "enable_visual_critic",
+  ]) {
+    assert.equal(declaredInputs.has(reqKey), true, `Missing workflow_dispatch input '${reqKey}'`);
+  }
+
+  const backend = createEditorialMockBackend({ nextEpisodeStart: 201 });
+
+  // 1. Fresh pitch hunt with manual approval ON
+  const huntManualRes = await handlePitchRequestEndpoint(
+    new Request("https://example.pages.dev/api/editorial/pitches/request", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "request_pitch",
+        blueprint: "athar_tiktok_ar",
+        pillar_tag: "rare_cases",
+        flags: { APPROVAL_MODE: "manual", ENABLE_SCRIPT_CRITIC: true, ENABLE_CODE_GUARD: true, ENABLE_VISUAL_CRITIC: true },
+      }),
+    }),
+    TEST_ENV,
+    backend.fetchImpl,
+  );
+  assert.equal(huntManualRes.status, 200);
+  const huntManualData = await huntManualRes.json();
+  assert.equal(huntManualData.dispatch_payload.inputs.mode, "generate_script_only");
+  assert.equal(huntManualData.dispatch_payload.inputs.approval_mode, "manual");
+
+  // 2. Fresh pitch hunt with manual approval OFF (auto)
+  const huntAutoRes = await handlePitchRequestEndpoint(
+    new Request("https://example.pages.dev/api/editorial/pitches/request", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "request_pitch",
+        blueprint: "athar_tiktok_ar",
+        flags: { APPROVAL_MODE: "auto", ENABLE_SCRIPT_CRITIC: false },
+      }),
+    }),
+    TEST_ENV,
+    backend.fetchImpl,
+  );
+  assert.equal(huntAutoRes.status, 200);
+  const huntAutoData = await huntAutoRes.json();
+  assert.equal(huntAutoData.dispatch_payload.inputs.mode, "full_auto");
+  assert.equal(huntAutoData.dispatch_payload.inputs.approval_mode, "auto");
+  assert.equal(huntAutoData.dispatch_payload.inputs.enable_script_critic, "false");
+
+  // 3. Approve + Reject + Manual topic dispatches
+  await handleApprovePitchRequest(
+    new Request("https://example.pages.dev/api/editorial/pitches/approve", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pitch_id: "11111111-1111-4111-8111-111111111111" }),
+    }),
+    TEST_ENV,
+    backend.fetchImpl,
+  );
+  await handleRejectPitchRequest(
+    new Request("https://example.pages.dev/api/editorial/pitches/reject", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        pitch_id: "11111111-1111-4111-8111-111111111111",
+        rejection_note: "قصة مكررة",
+        flags: { APPROVAL_MODE: "manual" },
+      }),
+    }),
+    TEST_ENV,
+    backend.fetchImpl,
+  );
+  await handlePitchRequestEndpoint(
+    new Request("https://example.pages.dev/api/editorial/pitches/request", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "manual_topic",
+        blueprint: "athar_youtube_ar",
+        topic: "قصة احتكار المصابيح الكهربائية في العالم",
+      }),
+    }),
+    TEST_ENV,
+    backend.fetchImpl,
+  );
+
+  assert.equal(backend.githubDispatches.length, 5);
+  for (const dispatch of backend.githubDispatches) {
+    const sentInputs = dispatch.body?.inputs || {};
+    for (const key of Object.keys(sentInputs)) {
+      assert.equal(
+        declaredInputs.has(key),
+        true,
+        `Undeclared workflow_dispatch input key '${key}' emitted in payload`,
+      );
+      assert.equal(
+        typeof sentInputs[key],
+        "string",
+        `workflow_dispatch input '${key}' must be serialized as string`,
+      );
+    }
+  }
+});

@@ -6,7 +6,9 @@ import type {
 } from "../types/atharStudio";
 
 export const STUDIO_DIAGNOSTICS_STORAGE_KEY = "athar_studio_diagnostics_v1";
+export const STUDIO_DISMISSED_FINGERPRINTS_STORAGE_KEY = "athar_studio_dismissed_fingerprints_v1";
 export const MAX_STUDIO_INCIDENTS = 30;
+export const MAX_DISMISSED_FINGERPRINTS = 120;
 
 export interface RecordStudioIncidentInput {
   id?: string;
@@ -18,6 +20,7 @@ export interface RecordStudioIncidentInput {
   actionUrl?: string;
   read?: boolean;
   fingerprint?: string;
+  historical?: boolean;
 }
 
 export type ServerStudioIncidentInput = Omit<StudioIncident, "read"> & {
@@ -28,6 +31,7 @@ type Listener = () => void;
 
 const listeners = new Set<Listener>();
 let cachedIncidents: StudioIncident[] | null = null;
+let cachedDismissed: string[] | null = null;
 
 function getSafeStorage(): Storage | null {
   try {
@@ -83,10 +87,11 @@ function normalizeIncident(raw: unknown): StudioIncident | null {
     ...(typeof obj.actionUrl === "string" && obj.actionUrl.trim()
       ? { actionUrl: obj.actionUrl.trim() }
       : {}),
-    read: Boolean(obj.read),
+    read: Boolean(obj.read) || Boolean(obj.historical),
     ...(typeof obj.fingerprint === "string" && obj.fingerprint.trim()
       ? { fingerprint: obj.fingerprint.trim() }
       : {}),
+    ...(typeof obj.historical === "boolean" ? { historical: obj.historical } : {}),
   };
 }
 
@@ -127,17 +132,61 @@ function writeToStorage(items: StudioIncident[]): void {
   }
 }
 
+function readDismissedFromStorage(): string[] {
+  const storage = getSafeStorage();
+  if (!storage) return [];
+  try {
+    const raw = storage.getItem(STUDIO_DISMISSED_FINGERPRINTS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .map((item) => String(item || "").trim())
+      .filter(Boolean)
+      .slice(0, MAX_DISMISSED_FINGERPRINTS);
+  } catch {
+    return [];
+  }
+}
+
+function writeDismissedToStorage(keys: string[]): void {
+  const storage = getSafeStorage();
+  if (!storage) return;
+  try {
+    storage.setItem(
+      STUDIO_DISMISSED_FINGERPRINTS_STORAGE_KEY,
+      JSON.stringify(keys.slice(0, MAX_DISMISSED_FINGERPRINTS)),
+    );
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function ensureDismissedLoaded(): string[] {
+  if (cachedDismissed === null) {
+    cachedDismissed = readDismissedFromStorage();
+  }
+  return cachedDismissed;
+}
+
 function ensureLoaded(): StudioIncident[] {
   if (cachedIncidents === null) {
     cachedIncidents = readFromStorage();
   }
+  ensureDismissedLoaded();
   return cachedIncidents;
 }
 
-function commitIncidents(next: StudioIncident[]): StudioIncident[] {
-  const trimmed = sortAndTrimIncidents(next);
-  cachedIncidents = trimmed;
-  writeToStorage(trimmed);
+function commitDismissed(nextKeys: string[]): string[] {
+  const deduped = Array.from(
+    new Set(nextKeys.map((k) => String(k || "").trim()).filter(Boolean)),
+  ).slice(0, MAX_DISMISSED_FINGERPRINTS);
+  cachedDismissed = deduped;
+  writeDismissedToStorage(deduped);
+  return deduped;
+}
+
+function notifyListeners(): void {
   for (const listener of listeners) {
     try {
       listener();
@@ -145,6 +194,13 @@ function commitIncidents(next: StudioIncident[]): StudioIncident[] {
       // Keep notification loop resilient
     }
   }
+}
+
+function commitIncidents(next: StudioIncident[]): StudioIncident[] {
+  const trimmed = sortAndTrimIncidents(next);
+  cachedIncidents = trimmed;
+  writeToStorage(trimmed);
+  notifyListeners();
   return trimmed;
 }
 
@@ -153,13 +209,8 @@ function commitIncidents(next: StudioIncident[]): StudioIncident[] {
  */
 export function reloadStudioDiagnosticsFromStorage(): StudioIncident[] {
   cachedIncidents = readFromStorage();
-  for (const listener of listeners) {
-    try {
-      listener();
-    } catch {
-      // ignore
-    }
-  }
+  cachedDismissed = readDismissedFromStorage();
+  notifyListeners();
   return cachedIncidents;
 }
 
@@ -167,8 +218,15 @@ export function getStudioDiagnostics(): StudioIncident[] {
   return ensureLoaded();
 }
 
+export function getDismissedIncidentFingerprints(): string[] {
+  return ensureDismissedLoaded();
+}
+
 export function getUnreadErrorCount(): number {
-  return ensureLoaded().reduce((count, item) => (item.read ? count : count + 1), 0);
+  return ensureLoaded().reduce(
+    (count, item) => (item.read || item.historical ? count : count + 1),
+    0,
+  );
 }
 
 export function subscribeStudioDiagnostics(listener: Listener): () => void {
@@ -221,19 +279,27 @@ export function recordStudioIncident(input: RecordStudioIncidentInput): StudioIn
 
 export function mergeServerDiagnostics(
   serverIncidents: ServerStudioIncidentInput[],
-  options: { markRead?: boolean } = {},
+  options: { markRead?: boolean; includeDismissed?: boolean } = {},
 ): StudioIncident[] {
   if (!Array.isArray(serverIncidents) || serverIncidents.length === 0) {
     return ensureLoaded();
   }
 
+  const dismissedSet = options.includeDismissed ? new Set<string>() : new Set(ensureDismissedLoaded());
   const current = [...ensureLoaded()];
   for (const raw of serverIncidents) {
     const normalized = normalizeIncident({
       ...raw,
-      read: options.markRead ? true : Boolean(raw.read),
+      read: Boolean(raw.historical) || (options.markRead ? true : Boolean(raw.read)),
     });
     if (!normalized) continue;
+
+    if (
+      dismissedSet.has(normalized.id) ||
+      (normalized.fingerprint && dismissedSet.has(normalized.fingerprint))
+    ) {
+      continue;
+    }
 
     const matchIdx = current.findIndex(
       (item) =>
@@ -246,12 +312,12 @@ export function mergeServerDiagnostics(
       current[matchIdx] = {
         ...normalized,
         id: existing.id,
-        read: options.markRead ? true : existing.read,
+        read: Boolean(raw.historical) || (options.markRead ? true : existing.read),
       };
     } else {
       current.unshift({
         ...normalized,
-        read: options.markRead ? true : Boolean(raw.read),
+        read: Boolean(raw.historical) || (options.markRead ? true : Boolean(raw.read)),
       });
     }
   }
@@ -265,7 +331,43 @@ export function markAllDiagnosticsRead(): void {
   commitIncidents(current.map((item) => (item.read ? item : { ...item, read: true })));
 }
 
-export function clearStudioDiagnostics(): void {
+export function dismissStudioIncident(idOrFingerprint: string): StudioIncident[] {
+  const target = String(idOrFingerprint || "").trim();
+  if (!target) return ensureLoaded();
+
+  const current = ensureLoaded();
+  const keysToDismiss = [target];
+  const nextList = current.filter((item) => {
+    const matches = item.id === target || item.fingerprint === target;
+    if (matches) {
+      keysToDismiss.push(item.id);
+      if (item.fingerprint) keysToDismiss.push(item.fingerprint);
+    }
+    return !matches;
+  });
+
+  commitDismissed([...keysToDismiss, ...ensureDismissedLoaded()]);
+  return commitIncidents(nextList);
+}
+
+export function restoreDismissedDiagnostics(): void {
+  commitDismissed([]);
+  notifyListeners();
+}
+
+export function clearStudioDiagnostics(extraFingerprints: string[] = []): void {
+  const current = ensureLoaded();
+  const keysToDismiss: string[] = [];
+  for (const item of current) {
+    if (item.fingerprint) keysToDismiss.push(item.fingerprint);
+    if (item.id) keysToDismiss.push(item.id);
+  }
+  for (const extra of extraFingerprints) {
+    if (extra && String(extra).trim()) keysToDismiss.push(String(extra).trim());
+  }
+  if (keysToDismiss.length > 0) {
+    commitDismissed([...keysToDismiss, ...ensureDismissedLoaded()]);
+  }
   commitIncidents([]);
 }
 
@@ -275,17 +377,25 @@ export function useStudioDiagnostics() {
     getStudioDiagnostics,
     getStudioDiagnostics,
   );
+  const dismissedFingerprints = useSyncExternalStore(
+    subscribeStudioDiagnostics,
+    getDismissedIncidentFingerprints,
+    getDismissedIncidentFingerprints,
+  );
   const unreadErrorCount = incidents.reduce(
-    (count, item) => (item.read ? count : count + 1),
+    (count, item) => (item.read || item.historical ? count : count + 1),
     0,
   );
 
   return {
     incidents,
+    dismissedFingerprints,
     unreadErrorCount,
     recordIncident: recordStudioIncident,
     mergeServerDiagnostics,
     markAllRead: markAllDiagnosticsRead,
+    dismissIncident: dismissStudioIncident,
+    restoreDismissed: restoreDismissedDiagnostics,
     clearAll: clearStudioDiagnostics,
   };
 }

@@ -370,12 +370,45 @@ class SupabaseEditorialClient:
         else:
             raise TypeError(f"Unsupported critic council report type: {type(report).__name__}")
 
-        res = self.request(
-            "POST",
-            "rest/v1/critic_council_reports",
-            json_body=row,
-            extra_headers={"Prefer": "return=representation"},
-        )
+        if not isinstance(row, dict):
+            raise TypeError(f"Unsupported critic council report row type: {type(row).__name__}")
+
+        import uuid as _uuid
+
+        try:
+            res = self.request(
+                "POST",
+                "rest/v1/critic_council_reports",
+                json_body=row,
+                extra_headers={"Prefer": "return=representation"},
+            )
+        except RuntimeError as exc:
+            err_low = str(exc).lower()
+            raw_pitch_id = row.get("pitch_id")
+            is_invalid_uuid = False
+            if raw_pitch_id is not None:
+                try:
+                    _uuid.UUID(str(raw_pitch_id).strip())
+                except Exception:
+                    is_invalid_uuid = True
+            if row.get("pitch_id") is not None and (
+                is_invalid_uuid
+                or "pitch_id" in err_low
+                or "foreign key" in err_low
+                or "23503" in err_low
+                or "22p02" in err_low
+                or "invalid input syntax for type uuid" in err_low
+            ):
+                fallback_row = dict(row)
+                fallback_row["pitch_id"] = None
+                res = self.request(
+                    "POST",
+                    "rest/v1/critic_council_reports",
+                    json_body=fallback_row,
+                    extra_headers={"Prefer": "return=representation"},
+                )
+            else:
+                raise
         if isinstance(res, list) and res and isinstance(res[0], dict):
             return res[0]
         if isinstance(res, dict):

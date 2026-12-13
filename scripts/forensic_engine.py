@@ -28,7 +28,6 @@ from cloud_director import (
     build_prompt,
     call_gemini_flash,
     clean_label,
-    discover_gemini_models,
     fetch_learning_context_from_supabase,
     fetch_studio_settings_from_supabase,
     postprocess_director_output,
@@ -38,6 +37,7 @@ from factory_paths import build_episode_dna, build_timeline_map, derive_book_slu
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
+from engine.core.gemini_models import call_gemini_generate_content  # noqa: E402
 from engine.critics import CriticCouncil  # noqa: E402
 from engine.editorial.anti_cliche_memory import allocate_next_episode_number  # noqa: E402
 
@@ -72,45 +72,14 @@ def _extract_arbitrary_json(parsed: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def call_gemini_parts_json(parts: List[Dict[str, Any]], api_key: str, temperature: float = 0.35) -> Dict[str, Any]:
-    models = discover_gemini_models(api_key)
-    errors: List[str] = []
-    for api_version, model_name in models:
-        url = (
-            f"https://generativelanguage.googleapis.com/{api_version}/models/"
-            f"{model_name}:generateContent?key={api_key}"
-        )
-        use_mime = True
-        for attempt in range(1, 3):
-            gen_cfg: Dict[str, Any] = {"temperature": temperature}
-            if use_mime:
-                gen_cfg["responseMimeType"] = "application/json"
-            body = {"contents": [{"parts": parts}], "generationConfig": gen_cfg}
-            req = urllib.request.Request(
-                url,
-                data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
-                headers={"Content-Type": "application/json; charset=utf-8"},
-                method="POST",
-            )
-            try:
-                with urllib.request.urlopen(req, timeout=120) as resp:
-                    return _extract_arbitrary_json(json.loads(resp.read().decode("utf-8")))
-            except urllib.error.HTTPError as exc:
-                err_txt = exc.read().decode("utf-8", errors="replace")[:300]
-                if exc.code == 400 and use_mime:
-                    use_mime = False
-                    continue
-                if exc.code in (500, 502, 503, 504) and attempt == 1:
-                    time.sleep(1.5)
-                    continue
-                errors.append(f"{api_version}/{model_name} HTTP {exc.code}: {err_txt}")
-                break
-            except Exception as exc:
-                if attempt == 1:
-                    time.sleep(1.5)
-                    continue
-                errors.append(f"{api_version}/{model_name}: {exc}")
-                break
-    raise RuntimeError("All Gemini calls failed:\n" + "\n".join(errors[-6:]))
+    return call_gemini_generate_content(
+        api_key=api_key,
+        parts=parts,
+        temperature=temperature,
+        timeout_sec=120.0,
+        response_mime_type="application/json",
+        log_prefix="[forensic]",
+    )
 
 
 def _load_image_part(src: str) -> Optional[Dict[str, Any]]:

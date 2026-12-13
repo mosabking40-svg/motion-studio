@@ -163,6 +163,31 @@ def _patch_episode_with_optional(
             raise
 
 
+def _insert_episode_with_optional(
+    supabase_url: str,
+    service_key: str,
+    core_payload: Dict[str, Any],
+    optional_fields: Dict[str, Any],
+) -> Dict[str, Any]:
+    merged = {**core_payload, **optional_fields} if optional_fields else core_payload
+    try:
+        res = supabase_rest_request("POST", f"{supabase_url}/rest/v1/episodes", service_key, merged)
+    except RuntimeError as exc:
+        if optional_fields and ("column" in str(exc).lower() or "400" in str(exc) or "pgrst" in str(exc).lower()):
+            print(
+                f"[supabase-sync] Optional columns unavailable on remote insert; retrying core payload ({exc})",
+                flush=True,
+            )
+            res = supabase_rest_request("POST", f"{supabase_url}/rest/v1/episodes", service_key, core_payload)
+        else:
+            raise
+    if isinstance(res, list) and res and isinstance(res[0], dict):
+        return res[0]
+    if isinstance(res, dict):
+        return res
+    raise RuntimeError(f"Unexpected response inserting episode row: {res!r}")
+
+
 def cmd_update(args: argparse.Namespace) -> None:
     supabase_url, service_key = get_supabase_config()
     payload: Dict[str, Any] = {}
@@ -220,6 +245,7 @@ def cmd_update(args: argparse.Namespace) -> None:
             "user_prompt",
             "platform",
             "target_duration_sec",
+            "contact_sheet_url",
         ):
             if meta.get(key) is not None:
                 optional_fields[key] = meta[key]
@@ -435,12 +461,132 @@ def cmd_upload(args: argparse.Namespace) -> None:
             "source_episode_id",
             "jury_decision",
             "auto_generated",
+            "contact_sheet_url",
         ):
             if script_obj.get(opt_k) is not None:
                 optional_fields[opt_k] = script_obj[opt_k]
+        if "contact_sheet_url" not in optional_fields:
+            cc = script_obj.get("critic_council_report") if isinstance(script_obj.get("critic_council_report"), dict) else {}
+            vc = cc.get("visual_critic") if isinstance(cc.get("visual_critic"), dict) else {}
+            if vc.get("contact_sheet_url"):
+                optional_fields["contact_sheet_url"] = vc["contact_sheet_url"]
 
     _patch_episode_with_optional(supabase_url, service_key, args.episode_id, patch_payload, optional_fields)
     print(f"[supabase-sync] Completed upload & synced episode {args.episode_id}", flush=True)
+
+
+def cmd_create_from_meta(args: argparse.Namespace) -> None:
+    supabase_url, service_key = get_supabase_config()
+    meta_file = Path(args.meta_file)
+    if not meta_file.is_file():
+        raise FileNotFoundError(f"Meta file not found: {meta_file}")
+    meta = json.loads(meta_file.read_text(encoding="utf-8"))
+    if meta.get("halted"):
+        raise RuntimeError("Refusing to create episode row from a halted approval-gate metadata payload.")
+
+    slug = str(meta.get("slug") or f"athar-{int(time.time())}").strip()
+    core_payload: Dict[str, Any] = {
+        "slug": slug,
+        "user_prompt": str(meta.get("user_prompt") or meta.get("title") or slug).strip(),
+        "platform": str(meta.get("platform") or "tiktok").strip(),
+        "target_duration_sec": int(meta.get("target_duration_sec") or 30),
+        "status": str(args.status or "script_ready").strip(),
+    }
+    for key in ("title", "cover_headline", "caption", "pinned_comment", "script_json"):
+        if meta.get(key) is not None:
+            core_payload[key] = meta[key]
+
+    optional_fields: Dict[str, Any] = {}
+    for key in (
+        "theme",
+        "publish_kit",
+        "book_slug",
+        "episode_dna",
+        "timeline_map",
+        "forensic_diagnosis",
+        "performance_tier",
+        "composite_score",
+        "file_number",
+        "production_mode",
+        "seamless_loop",
+        "tone_intensity",
+        "cliffhanger_ref_file",
+        "source_episode_id",
+        "jury_decision",
+        "auto_generated",
+        "contact_sheet_url",
+    ):
+        if meta.get(key) is not None:
+            optional_fields[key] = meta[key]
+
+    row = _insert_episode_with_optional(supabase_url, service_key, core_payload, optional_fields)
+    result = {"id": str(row.get("id") or ""), "slug": str(row.get("slug") or slug)}
+    if args.out_json:
+        out_p = Path(args.out_json)
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        out_p.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    print(f"[supabase-sync] Created episode id={result['id']} slug={result['slug']}", flush=True)
+
+
+def cmd_cleanup_hunt(args: argparse.Namespace) -> None:
+    eid = str(args.episode_id or "").strip()
+    if not eid:
+        print("[supabase-sync] cleanup-hunt: empty episode_id, nothing to remove.", flush=True)
+        return
+    supabase_url, service_key = get_supabase_config()
+    q = urllib.parse.urlencode({"id": f"eq.{eid}", "select": "id,status,script_json"})
+    rows = supabase_rest_request("GET", f"{supabase_url}/rest/v1/episodes?{q}", service_key)
+    if not isinstance(rows, list) or not rows:
+        print(f"[supabase-sync] cleanup-hunt: episode {eid} not found.", flush=True)
+        return
+    row = rows[0] if isinstance(rows[0], dict) else {}
+    sj = row.get("script_json") if isinstance(row.get("script_json"), dict) else {}
+    scenes = sj.get("scenes") if isinstance(sj.get("scenes"), list) else []
+    status_val = str(row.get("status") or "").strip()
+    if scenes or status_val not in ("drafting", "pending", ""):
+        print(
+            f"[supabase-sync] cleanup-hunt: preserving episode {eid} (status={status_val}, scenes={len(scenes)}).",
+            flush=True,
+        )
+        return
+    del_q = urllib.parse.urlencode({"id": f"eq.{eid}"})
+    supabase_rest_request("DELETE", f"{supabase_url}/rest/v1/episodes?{del_q}", service_key)
+    print(f"[supabase-sync] cleanup-hunt: removed temporary hunt placeholder {eid}.", flush=True)
+
+
+def cmd_resolve_latest_ready(args: argparse.Namespace) -> None:
+    supabase_url, service_key = get_supabase_config()
+    q = urllib.parse.urlencode(
+        {
+            "status": "eq.script_ready",
+            "select": "id,slug,script_json,created_at",
+            "order": "created_at.desc",
+            "limit": "5",
+        }
+    )
+    rows = supabase_rest_request("GET", f"{supabase_url}/rest/v1/episodes?{q}", service_key)
+    candidates = [r for r in (rows or []) if isinstance(r, dict) and r.get("id")]
+    chosen: Optional[Dict[str, Any]] = None
+    for row in candidates:
+        sj = row.get("script_json") if isinstance(row.get("script_json"), dict) else {}
+        scenes = sj.get("scenes") if isinstance(sj.get("scenes"), list) else []
+        if scenes:
+            chosen = row
+            break
+    if chosen is None and candidates:
+        chosen = candidates[0]
+    if not chosen:
+        raise RuntimeError("No episode with status='script_ready' found in Supabase.")
+
+    result = {
+        "id": str(chosen.get("id") or "").strip(),
+        "slug": str(chosen.get("slug") or "").strip(),
+    }
+    if args.out_json:
+        out_p = Path(args.out_json)
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        out_p.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    print(f"[supabase-sync] Resolved latest script_ready id={result['id']} slug={result['slug']}", flush=True)
 
 
 def parse_args() -> argparse.Namespace:
@@ -485,6 +631,17 @@ def parse_args() -> argparse.Namespace:
     p_shorts.add_argument("--target-ids", default="")
     p_shorts.add_argument("--shorts-file", required=True)
 
+    p_create = sub.add_parser("create-from-meta", help="Create episode row from generated director meta JSON")
+    p_create.add_argument("--meta-file", required=True)
+    p_create.add_argument("--status", default="script_ready")
+    p_create.add_argument("--out-json", default="")
+
+    p_cleanup = sub.add_parser("cleanup-hunt", help="Remove empty hunt placeholder when manual approval halts")
+    p_cleanup.add_argument("--episode-id", default="")
+
+    p_resolve = sub.add_parser("resolve-latest-ready", help="Resolve newest script_ready episode ID and slug")
+    p_resolve.add_argument("--out-json", default="")
+
     return parser.parse_args()
 
 
@@ -498,6 +655,12 @@ def main() -> None:
         cmd_upload(args)
     elif args.command == "save-shorts":
         cmd_save_shorts(args)
+    elif args.command == "create-from-meta":
+        cmd_create_from_meta(args)
+    elif args.command == "cleanup-hunt":
+        cmd_cleanup_hunt(args)
+    elif args.command == "resolve-latest-ready":
+        cmd_resolve_latest_ready(args)
 
 
 if __name__ == "__main__":
