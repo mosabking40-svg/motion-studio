@@ -89,7 +89,7 @@ jobs:
     name: Generate Episode Script (Fast)
     if: github.event_name == 'workflow_dispatch' && (inputs.mode == 'generate_script_only' || inputs.mode == 'full_auto')
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 12
     outputs:
       should_render: ${{ steps.script_gate.outputs.should_render }}
       episode_id: ${{ steps.script_gate.outputs.episode_id }}

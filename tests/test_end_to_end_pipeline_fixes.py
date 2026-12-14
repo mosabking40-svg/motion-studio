@@ -115,7 +115,9 @@ class TestEndToEndPipelineFixes(unittest.TestCase):
             step_runs = "\n".join(str(s.get("run") or "") for s in jobs[py_job]["steps"])
             self.assertIn("pip install -r requirements.txt", step_runs)
 
-        gen_outputs = jobs["generate-script"]["outputs"]
+        gen_job = jobs["generate-script"]
+        self.assertGreaterEqual(int(gen_job["timeout-minutes"]), 12)
+        gen_outputs = gen_job["outputs"]
         self.assertIn("should_render", gen_outputs)
         self.assertIn("episode_id", gen_outputs)
         self.assertIn("slug", gen_outputs)
@@ -130,6 +132,7 @@ class TestEndToEndPipelineFixes(unittest.TestCase):
                 {"name": "models/embedding-001", "supportedGenerationMethods": ["embedContent", "generateContent"]},
                 {"name": "models/deep-research-pro-preview-12-2025", "supportedGenerationMethods": ["generateContent"]},
                 {"name": "models/gemini-2.5-flash-preview-tts", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-3.5-flash", "supportedGenerationMethods": ["generateContent"]},
                 {"name": "models/gemini-3-flash-preview", "supportedGenerationMethods": ["generateContent"]},
                 {"name": "models/gemini-2.5-flash", "supportedGenerationMethods": ["generateContent"]},
                 {"name": "models/gemini-2.5-pro", "supportedGenerationMethods": ["generateContent"]},
@@ -145,7 +148,7 @@ class TestEndToEndPipelineFixes(unittest.TestCase):
                 return _JsonResp(list_payload)
             body = json.loads(req.data.decode("utf-8"))
             calls.append({"url": url, "body": body})
-            if "/gemini-2.5-flash:" in url:
+            if "/gemini-3.5-flash:" in url:
                 raise _http_err(url, 404, "Not Found", {"error": {"message": "retired"}})
             if "/gemini-3-flash-preview:" in url:
                 raise _http_err(url, 429, "Quota exceeded", {"error": {"message": "rate limit"}})
@@ -164,9 +167,10 @@ class TestEndToEndPipelineFixes(unittest.TestCase):
             mock.patch("sys.stdout", stdout_buf),
         ):
             ranked = discover_gemini_models("AIzaSecretKeyXYZ987")
-            self.assertEqual(ranked[0], "gemini-2.5-flash")
-            self.assertLess(ranked.index("gemini-2.5-flash"), ranked.index("gemini-3-flash-preview"))
+            self.assertEqual(ranked[0], "gemini-3.5-flash")
+            self.assertLess(ranked.index("gemini-3.5-flash"), ranked.index("gemini-3-flash-preview"))
             self.assertLess(ranked.index("gemini-3-flash-preview"), ranked.index("gemini-2.5-pro"))
+            self.assertLess(ranked.index("gemini-2.5-pro"), ranked.index("gemini-2.5-flash"))
             self.assertEqual(ranked[-1], "gemma-3-27b-it")
             self.assertTrue(all("models/" not in m for m in ranked))
 
