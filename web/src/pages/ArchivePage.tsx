@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from "react";
 import {
   CheckCircle2,
+  Download,
   Film,
   Grid3X3,
   RefreshCw,
@@ -18,6 +19,22 @@ import {
 } from "../types/atharStudio";
 
 type ArchiveFilter = "all" | "tiktok" | "youtube";
+
+function isYoutubeEpisode(ep: AtharEpisode): boolean {
+  const bp = ep.blueprint_id || ep.script_json?.blueprint_id;
+  return ep.platform === "youtube" || bp === "athar_youtube_ar";
+}
+
+function buildArchiveDownloadHref(rawUrl: string, slug: string): string {
+  const clean = rawUrl.trim();
+  if (
+    /^https:\/\/github\.com\/mosabking40-svg\/motion-studio\/releases\/download\//i.test(clean) ||
+    /\.supabase\.co\/storage\/v1\/object\/public\//i.test(clean)
+  ) {
+    return `/api/download?url=${encodeURIComponent(clean)}&name=${encodeURIComponent(slug)}&ext=mp4`;
+  }
+  return clean;
+}
 
 interface ArchivePageProps {
   episodes: AtharEpisode[];
@@ -63,10 +80,12 @@ export const ArchivePage: React.FC<ArchivePageProps> = ({
   const filteredEpisodes = useMemo(() => {
     const q = query.trim().toLowerCase();
     return episodes.filter((ep) => {
-      if (filter === "tiktok" && ep.platform !== "tiktok") return false;
-      if (filter === "youtube" && ep.platform !== "youtube") return false;
+      const yt = isYoutubeEpisode(ep);
+      if (filter === "tiktok" && yt) return false;
+      if (filter === "youtube" && !yt) return false;
       if (!q) return true;
-      const numStr = ep.file_number ? `#${String(ep.file_number).padStart(3, "0")}` : "";
+      const resolvedNum = ep.file_number ?? ep.episode_number ?? ep.script_json?.file_number ?? ep.script_json?.episode_number;
+      const numStr = resolvedNum ? `#${String(resolvedNum).padStart(3, "0")}` : "";
       const hay = [
         ep.title,
         ep.user_prompt,
@@ -106,14 +125,9 @@ export const ArchivePage: React.FC<ArchivePageProps> = ({
       {/* Header & Filter Bar */}
       <div className="athar-hardware-card p-5 sm:p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="space-y-1">
-            <h1 className="text-xl sm:text-2xl font-bold text-[#F3F0E8]">
-              أرشيف ملفات أثر
-            </h1>
-            <p className="text-xs sm:text-sm text-[#8E939C]">
-              سجلّ الحلقات الوثائقية المرقّمة تسلسلياً مع تقارير مجلس النقّاد ولوحات الفحص البصري 3×3.
-            </p>
-          </div>
+          <h1 className="text-xl sm:text-2xl font-bold text-[#F3F0E8]">
+            أرشيف ملفات أثر
+          </h1>
 
           <button
             type="button"
@@ -186,30 +200,38 @@ export const ArchivePage: React.FC<ArchivePageProps> = ({
           ))}
         </div>
       ) : filteredEpisodes.length === 0 ? (
-        <div className="athar-hardware-card p-10 text-center space-y-2">
-          <Film className="w-8 h-8 text-[#8E939C] mx-auto" />
-          <p className="text-sm font-semibold text-[#F3F0E8]">
-            لا توجد ملفات مطابقة للبحث الحالي
-          </p>
-          <p className="text-xs text-[#8E939C]">
-            جرّب تبديل الفلتر إلى «الكل» أو إطلاق إنتاج حلقة جديدة من غرفة القرار.
-          </p>
+        <div className="athar-hardware-card athar-architectural-backdrop px-6 py-7 sm:px-8 sm:py-8 text-center space-y-2.5 overflow-hidden">
+          <div className="relative z-10 space-y-2">
+            <Film className="w-7 h-7 text-[#C9A86A]/75 mx-auto" />
+            <p className="text-sm font-semibold text-[#F3F0E8]">
+              لا توجد ملفات مطابقة للبحث الحالي
+            </p>
+          </div>
         </div>
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
           {filteredEpisodes.map((ep) => {
-            const isYoutube = ep.platform === "youtube";
-            const fileNum = ep.file_number ?? ep.script_json?.file_number ?? null;
+            const isYoutube = isYoutubeEpisode(ep);
+            const fileNum =
+              ep.file_number ??
+              ep.episode_number ??
+              ep.script_json?.file_number ??
+              ep.script_json?.episode_number ??
+              null;
             const fileBadge = fileNum
               ? `ملف أثر #${String(fileNum).padStart(3, "0")}`
               : `#${ep.slug.slice(-6)}`;
             const thumb = ep.cover_url || ep.cover_a_url || ep.cover_b_url || null;
             const contactSheet = ep.contact_sheet_url || ep.script_json?.contact_sheet_url || null;
+            const downloadHref =
+              ep.status === "completed" && ep.video_url
+                ? buildArchiveDownloadHref(ep.video_url, ep.slug)
+                : null;
             const critic =
               ep.critic_report ||
               (fileNum ? reportByEpisodeNumber.get(fileNum) || null : null);
             const blueprintKey =
-              (ep.script_json?.blueprint_id as keyof typeof BLUEPRINT_LABELS_AR | undefined) ||
+              ((ep.blueprint_id || ep.script_json?.blueprint_id) as keyof typeof BLUEPRINT_LABELS_AR | undefined) ||
               (isYoutube ? "athar_youtube_ar" : "athar_tiktok_ar");
             const pillarKey = ep.script_json?.pillar_tag as AtharPillarTag | undefined;
 
@@ -303,20 +325,35 @@ export const ArchivePage: React.FC<ArchivePageProps> = ({
                       {new Date(ep.created_at).toLocaleDateString("en-GB")}
                     </span>
 
-                    {critic ? (
-                      <span className="inline-flex items-center gap-1 text-[#C9A86A]">
-                        {critic.overall_passed ? (
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                        ) : (
-                          <ShieldCheck className="w-3.5 h-3.5 text-[#E04F33]" />
-                        )}
-                        <span className="athar-mono">
-                          {critic.overall_passed ? "COUNCIL OK" : "REVIEW"}
+                    <div className="flex items-center gap-2.5">
+                      {downloadHref ? (
+                        <a
+                          href={downloadHref}
+                          download
+                          onClick={(e) => e.stopPropagation()}
+                          title="تحميل MP4"
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#C9A86A]/12 border border-[#C9A86A]/35 text-[#C9A86A] hover:bg-[#C9A86A]/20 transition-colors"
+                        >
+                          <Download className="w-3 h-3" />
+                          <span className="athar-mono text-[10px]">MP4</span>
+                        </a>
+                      ) : null}
+
+                      {critic ? (
+                        <span className="inline-flex items-center gap-1 text-[#C9A86A]">
+                          {critic.overall_passed ? (
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                          ) : (
+                            <ShieldCheck className="w-3.5 h-3.5 text-[#E04F33]" />
+                          )}
+                          <span className="athar-mono">
+                            {critic.overall_passed ? "COUNCIL OK" : "REVIEW"}
+                          </span>
                         </span>
-                      </span>
-                    ) : (
-                      <span>معاينة الملف</span>
-                    )}
+                      ) : (
+                        <span>معاينة الملف</span>
+                      )}
+                    </div>
                   </div>
                 </div>
               </article>

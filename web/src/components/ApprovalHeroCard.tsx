@@ -123,50 +123,47 @@ export const ApprovalHeroCard: React.FC<ApprovalHeroCardProps> = ({
     return (
       <section
         aria-label="لا توجد فكرة بانتظار القرار"
-        className="athar-hardware-card p-7 sm:p-10 text-center space-y-5"
+        className="athar-hardware-card athar-architectural-backdrop px-6 py-7 sm:px-8 sm:py-8 text-center space-y-4 overflow-hidden"
       >
-        <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full athar-recessed-well border-white/[0.08] text-xs text-[#8E939C]">
-          <MicroLedDot status="active" size="xs" />
-          <span>المحكمة التحريرية هادئة</span>
-        </div>
+        <div className="relative z-10 space-y-4">
+          <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full athar-recessed-well border-white/[0.08] text-xs text-[#8E939C]">
+            <MicroLedDot status="active" size="xs" />
+            <span>المحكمة التحريرية جاهزة</span>
+          </div>
 
-        <div className="space-y-2 max-w-lg mx-auto">
           <h2 className="text-xl sm:text-2xl font-bold text-[#F3F0E8]">
             لا توجد فكرة بانتظار القرار حالياً
           </h2>
-          <p className="text-sm text-[#8E939C] leading-relaxed">
-            يمكنك إطلاق جولة صيد فوري لاختيار أفضل فكرة من أصل 5 زوايا موثّقة، أو إدخال موضوعك المخصص مباشرة للإنتاج.
-          </p>
-        </div>
 
-        <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
-          <button
-            type="button"
-            disabled={submittingAction !== null}
-            onClick={() => void onRequestNewPitch("athar_tiktok_ar")}
-            className="h-12 px-6 rounded-xl athar-btn-gold text-sm font-bold inline-flex items-center gap-2 cursor-pointer disabled:opacity-50"
-          >
-            {submittingAction === "hunt" ? (
-              <Loader2 className="w-4 h-4 animate-spin" />
-            ) : (
-              <Sparkles className="w-4 h-4" />
-            )}
-            <span>
-              {submittingAction === "hunt"
-                ? "جاري استدعاء العقل التحريري..."
-                : "اطلب فكرة جديدة الآن"}
-            </span>
-          </button>
+          <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+            <button
+              type="button"
+              disabled={submittingAction !== null}
+              onClick={() => void onRequestNewPitch("athar_tiktok_ar")}
+              className="h-11 px-6 rounded-xl athar-btn-gold text-sm font-bold inline-flex items-center gap-2 cursor-pointer disabled:opacity-50"
+            >
+              {submittingAction === "hunt" ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Sparkles className="w-4 h-4" />
+              )}
+              <span>
+                {submittingAction === "hunt"
+                  ? "جاري استدعاء العقل التحريري..."
+                  : "اطلب فكرة جديدة الآن"}
+              </span>
+            </button>
 
-          <button
-            type="button"
-            disabled={submittingAction !== null}
-            onClick={onOpenManualTopic}
-            className="h-12 px-5 rounded-xl athar-btn-hardware text-sm font-semibold inline-flex items-center gap-2 cursor-pointer disabled:opacity-50"
-          >
-            <Plus className="w-4 h-4 text-[#C9A86A]" />
-            <span>إدخال موضوع يدوياً</span>
-          </button>
+            <button
+              type="button"
+              disabled={submittingAction !== null}
+              onClick={onOpenManualTopic}
+              className="h-11 px-5 rounded-xl athar-btn-hardware text-sm font-semibold inline-flex items-center gap-2 cursor-pointer disabled:opacity-50"
+            >
+              <Plus className="w-4 h-4 text-[#C9A86A]" />
+              <span>إدخال موضوع يدوياً</span>
+            </button>
+          </div>
         </div>
       </section>
     );

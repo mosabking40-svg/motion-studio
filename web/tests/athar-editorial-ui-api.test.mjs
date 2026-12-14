@@ -388,8 +388,10 @@ test("dashboard_telemetry_aggregation_and_contact_sheet_merge", async () => {
   assert.equal(data.telemetry.archive.completed_count, 1);
   assert.equal(data.telemetry.archive.next_episode_number_preview, 99);
 
-  // Episode #98 gets merged with critic_council_reports #98 contact_sheet_url
+  // Episode #98 gets merged with critic_council_reports #98 contact_sheet_url + normalized archive fields
   assert.equal(data.episodes[0].file_number, 98);
+  assert.equal(data.episodes[0].episode_number, 98);
+  assert.equal(data.episodes[0].blueprint_id, "athar_tiktok_ar");
   assert.match(data.episodes[0].contact_sheet_url, /sheet-98\.png/);
   assert.equal(data.episodes[0].critic_report.id, "33333333-3333-4333-8333-333333333331");
 });
@@ -659,6 +661,7 @@ test("workflow_dispatch_contract_aligns_1_to_1_with_render_video_yml", async () 
     "enable_script_critic",
     "enable_code_guard",
     "enable_visual_critic",
+    "hunt_only",
   ]) {
     assert.equal(declaredInputs.has(reqKey), true, `Missing workflow_dispatch input '${reqKey}'`);
   }
@@ -684,6 +687,7 @@ test("workflow_dispatch_contract_aligns_1_to_1_with_render_video_yml", async () 
   const huntManualData = await huntManualRes.json();
   assert.equal(huntManualData.dispatch_payload.inputs.mode, "generate_script_only");
   assert.equal(huntManualData.dispatch_payload.inputs.approval_mode, "manual");
+  assert.equal(huntManualData.dispatch_payload.inputs.hunt_only, "true");
 
   // 2. Fresh pitch hunt with manual approval OFF (auto)
   const huntAutoRes = await handlePitchRequestEndpoint(
@@ -703,10 +707,11 @@ test("workflow_dispatch_contract_aligns_1_to_1_with_render_video_yml", async () 
   const huntAutoData = await huntAutoRes.json();
   assert.equal(huntAutoData.dispatch_payload.inputs.mode, "full_auto");
   assert.equal(huntAutoData.dispatch_payload.inputs.approval_mode, "auto");
+  assert.equal(huntAutoData.dispatch_payload.inputs.hunt_only, "false");
   assert.equal(huntAutoData.dispatch_payload.inputs.enable_script_critic, "false");
 
   // 3. Approve + Reject + Manual topic dispatches
-  await handleApprovePitchRequest(
+  const appRes = await handleApprovePitchRequest(
     new Request("https://example.pages.dev/api/editorial/pitches/approve", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -715,7 +720,11 @@ test("workflow_dispatch_contract_aligns_1_to_1_with_render_video_yml", async () 
     TEST_ENV,
     backend.fetchImpl,
   );
-  await handleRejectPitchRequest(
+  const appData = await appRes.json();
+  assert.equal(appData.dispatch_payload.inputs.mode, "full_auto");
+  assert.equal(appData.dispatch_payload.inputs.hunt_only, "false");
+
+  const rejRes = await handleRejectPitchRequest(
     new Request("https://example.pages.dev/api/editorial/pitches/reject", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -728,7 +737,11 @@ test("workflow_dispatch_contract_aligns_1_to_1_with_render_video_yml", async () 
     TEST_ENV,
     backend.fetchImpl,
   );
-  await handlePitchRequestEndpoint(
+  const rejData = await rejRes.json();
+  assert.equal(rejData.dispatch_payload.inputs.mode, "generate_script_only");
+  assert.equal(rejData.dispatch_payload.inputs.hunt_only, "true");
+
+  const manRes = await handlePitchRequestEndpoint(
     new Request("https://example.pages.dev/api/editorial/pitches/request", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -741,6 +754,9 @@ test("workflow_dispatch_contract_aligns_1_to_1_with_render_video_yml", async () 
     TEST_ENV,
     backend.fetchImpl,
   );
+  const manData = await manRes.json();
+  assert.equal(manData.dispatch_payload.inputs.mode, "full_auto");
+  assert.equal(manData.dispatch_payload.inputs.hunt_only, "false");
 
   assert.equal(backend.githubDispatches.length, 5);
   for (const dispatch of backend.githubDispatches) {

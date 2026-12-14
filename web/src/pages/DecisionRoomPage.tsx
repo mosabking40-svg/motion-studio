@@ -53,14 +53,9 @@ export const DecisionRoomPage: React.FC<DecisionRoomPageProps> = ({
     <div className="space-y-6">
       {/* Compact Header Strip */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="space-y-1">
-          <h1 className="text-xl sm:text-2xl font-bold text-[#F3F0E8] tracking-tight">
-            غرفة القرار التنفيذي
-          </h1>
-          <p className="text-xs sm:text-sm text-[#8E939C]">
-            مراجعة الفكرة الفائزة من محكمة «5 إلى 1» والاعتماد الفوري خلال 30 ثانية.
-          </p>
-        </div>
+        <h1 className="text-xl sm:text-2xl font-bold text-[#F3F0E8] tracking-tight">
+          غرفة القرار
+        </h1>
 
         <button
           type="button"

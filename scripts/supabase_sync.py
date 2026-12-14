@@ -141,6 +141,18 @@ def cmd_fetch(args: argparse.Namespace) -> None:
         print(json.dumps(episode, ensure_ascii=False, indent=2))
 
 
+def _extract_unknown_column_name(err_text: str) -> Optional[str]:
+    for pat in (
+        r"Could not find the '([A-Za-z0-9_]+)' column",
+        r'column "([A-Za-z0-9_]+)" of relation',
+        r"column ([A-Za-z0-9_]+) does not exist",
+    ):
+        m = re.search(pat, err_text)
+        if m:
+            return m.group(1)
+    return None
+
+
 def _patch_episode_with_optional(
     supabase_url: str,
     service_key: str,
@@ -149,17 +161,29 @@ def _patch_episode_with_optional(
     optional_fields: Dict[str, Any],
 ) -> None:
     q = urllib.parse.urlencode({"id": f"eq.{episode_id}"})
-    merged = {**core_payload, **optional_fields} if optional_fields else core_payload
-    try:
-        supabase_rest_request("PATCH", f"{supabase_url}/rest/v1/episodes?{q}", service_key, merged)
-    except RuntimeError as exc:
-        if optional_fields and ("column" in str(exc).lower() or "400" in str(exc) or "pgrst" in str(exc).lower()):
-            print(
-                f"[supabase-sync] Optional columns unavailable on remote table; retrying core payload ({exc})",
-                flush=True,
-            )
-            supabase_rest_request("PATCH", f"{supabase_url}/rest/v1/episodes?{q}", service_key, core_payload)
-        else:
+    remaining_opt = dict(optional_fields) if optional_fields else {}
+    while True:
+        merged = {**core_payload, **remaining_opt} if remaining_opt else core_payload
+        try:
+            supabase_rest_request("PATCH", f"{supabase_url}/rest/v1/episodes?{q}", service_key, merged)
+            return
+        except RuntimeError as exc:
+            err_s = str(exc)
+            if remaining_opt and ("column" in err_s.lower() or "400" in err_s or "pgrst" in err_s.lower()):
+                bad_col = _extract_unknown_column_name(err_s)
+                if bad_col and bad_col in remaining_opt:
+                    print(
+                        f"[supabase-sync] Column '{bad_col}' unavailable on remote table; stripping and retrying PATCH.",
+                        flush=True,
+                    )
+                    remaining_opt.pop(bad_col, None)
+                    continue
+                print(
+                    f"[supabase-sync] Optional columns unavailable on remote table; retrying core payload ({exc})",
+                    flush=True,
+                )
+                supabase_rest_request("PATCH", f"{supabase_url}/rest/v1/episodes?{q}", service_key, core_payload)
+                return
             raise
 
 
@@ -169,17 +193,30 @@ def _insert_episode_with_optional(
     core_payload: Dict[str, Any],
     optional_fields: Dict[str, Any],
 ) -> Dict[str, Any]:
-    merged = {**core_payload, **optional_fields} if optional_fields else core_payload
-    try:
-        res = supabase_rest_request("POST", f"{supabase_url}/rest/v1/episodes", service_key, merged)
-    except RuntimeError as exc:
-        if optional_fields and ("column" in str(exc).lower() or "400" in str(exc) or "pgrst" in str(exc).lower()):
-            print(
-                f"[supabase-sync] Optional columns unavailable on remote insert; retrying core payload ({exc})",
-                flush=True,
-            )
-            res = supabase_rest_request("POST", f"{supabase_url}/rest/v1/episodes", service_key, core_payload)
-        else:
+    remaining_opt = dict(optional_fields) if optional_fields else {}
+    res = None
+    while True:
+        merged = {**core_payload, **remaining_opt} if remaining_opt else core_payload
+        try:
+            res = supabase_rest_request("POST", f"{supabase_url}/rest/v1/episodes", service_key, merged)
+            break
+        except RuntimeError as exc:
+            err_s = str(exc)
+            if remaining_opt and ("column" in err_s.lower() or "400" in err_s or "pgrst" in err_s.lower()):
+                bad_col = _extract_unknown_column_name(err_s)
+                if bad_col and bad_col in remaining_opt:
+                    print(
+                        f"[supabase-sync] Column '{bad_col}' unavailable on remote insert; stripping and retrying POST.",
+                        flush=True,
+                    )
+                    remaining_opt.pop(bad_col, None)
+                    continue
+                print(
+                    f"[supabase-sync] Optional columns unavailable on remote insert; retrying core payload ({exc})",
+                    flush=True,
+                )
+                res = supabase_rest_request("POST", f"{supabase_url}/rest/v1/episodes", service_key, core_payload)
+                break
             raise
     if isinstance(res, list) and res and isinstance(res[0], dict):
         return res[0]
@@ -246,6 +283,8 @@ def cmd_update(args: argparse.Namespace) -> None:
             "platform",
             "target_duration_sec",
             "contact_sheet_url",
+            "blueprint_id",
+            "episode_number",
         ):
             if meta.get(key) is not None:
                 optional_fields[key] = meta[key]
@@ -429,6 +468,19 @@ def cmd_upload(args: argparse.Namespace) -> None:
                 print(f"[supabase-sync] Non-fatal: skipped uploading {meta_name} ({exc})", flush=True)
 
     if isinstance(script_obj, dict):
+        if script_obj.get("title") and str(script_obj["title"]).strip():
+            patch_payload["title"] = str(script_obj["title"]).strip()
+        if script_obj.get("coverHeadline") and str(script_obj["coverHeadline"]).strip():
+            patch_payload["cover_headline"] = str(script_obj["coverHeadline"]).strip()
+        resolved_bp = str(
+            script_obj.get("blueprint_id")
+            or script_obj.get("blueprint")
+            or ("athar_youtube_ar" if str(script_obj.get("platform") or "").strip().lower() == "youtube" else "athar_tiktok_ar")
+        ).strip()
+        resolved_plat = "youtube" if (str(script_obj.get("platform") or "").strip().lower() == "youtube" or resolved_bp == "athar_youtube_ar") else "tiktok"
+        patch_payload["platform"] = resolved_plat
+        script_obj["platform"] = resolved_plat
+        script_obj["blueprint_id"] = resolved_bp
         if cover_a_url or cover_b_url:
             covers_meta = script_obj.get("covers") if isinstance(script_obj.get("covers"), dict) else {}
             if cover_a_url:
@@ -449,6 +501,18 @@ def cmd_upload(args: argparse.Namespace) -> None:
     elif isinstance(script_obj, dict) and script_obj.get("theme"):
         optional_fields["theme"] = str(script_obj["theme"]).strip()
     if isinstance(script_obj, dict):
+        if script_obj.get("blueprint_id"):
+            optional_fields["blueprint_id"] = str(script_obj["blueprint_id"]).strip()
+        ep_num_raw = script_obj.get("file_number") if script_obj.get("file_number") is not None else script_obj.get("episode_number")
+        try:
+            if ep_num_raw is not None and int(ep_num_raw) > 0:
+                ep_num_int = int(ep_num_raw)
+                script_obj["file_number"] = ep_num_int
+                script_obj["episode_number"] = ep_num_int
+                optional_fields["file_number"] = ep_num_int
+                optional_fields["episode_number"] = ep_num_int
+        except Exception:
+            pass
         for opt_k in (
             "publish_kit",
             "episode_dna",
@@ -470,6 +534,7 @@ def cmd_upload(args: argparse.Namespace) -> None:
             vc = cc.get("visual_critic") if isinstance(cc.get("visual_critic"), dict) else {}
             if vc.get("contact_sheet_url"):
                 optional_fields["contact_sheet_url"] = vc["contact_sheet_url"]
+                script_obj["contact_sheet_url"] = vc["contact_sheet_url"]
 
     _patch_episode_with_optional(supabase_url, service_key, args.episode_id, patch_payload, optional_fields)
     print(f"[supabase-sync] Completed upload & synced episode {args.episode_id}", flush=True)
@@ -515,6 +580,8 @@ def cmd_create_from_meta(args: argparse.Namespace) -> None:
         "jury_decision",
         "auto_generated",
         "contact_sheet_url",
+        "blueprint_id",
+        "episode_number",
     ):
         if meta.get(key) is not None:
             optional_fields[key] = meta[key]

@@ -283,19 +283,25 @@ export async function dispatchRenderWorkflow(
     blueprint = null,
     pillarTag = null,
     childEpisodeIds = null,
+    huntOnly = false,
   },
   fetchImpl = fetch,
   extraSecrets = [],
 ) {
   const normalizedFlags = normalizePipelineFlags(flags);
   const secrets = [gh.token, ...extraSecrets].filter(Boolean);
+  const resolvedMode = String(mode || "full_auto");
+  const isHuntOnly =
+    Boolean(huntOnly) ||
+    (resolvedMode === "generate_script_only" && normalizedFlags.APPROVAL_MODE === "manual");
   const inputs = {
     episode_id: String(episodeId || ""),
-    mode: String(mode || "full_auto"),
+    mode: resolvedMode,
     approval_mode: normalizedFlags.APPROVAL_MODE,
     enable_script_critic: normalizedFlags.ENABLE_SCRIPT_CRITIC ? "true" : "false",
     enable_code_guard: normalizedFlags.ENABLE_CODE_GUARD ? "true" : "false",
     enable_visual_critic: normalizedFlags.ENABLE_VISUAL_CRITIC ? "true" : "false",
+    hunt_only: isHuntOnly ? "true" : "false",
   };
   if (blueprint && String(blueprint).trim()) {
     inputs.blueprint = String(blueprint).trim();

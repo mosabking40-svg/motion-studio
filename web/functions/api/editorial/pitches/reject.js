@@ -149,6 +149,7 @@ export async function handleRejectPitchRequest(request, env, fetchImpl = fetch) 
       pitchId: rejectedPitch.id,
       blueprint,
       pillarTag: rejectedPitch.pillar_tag || "",
+      huntOnly: flags.APPROVAL_MODE === "manual",
     },
     fetchImpl,
     secrets,

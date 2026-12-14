@@ -340,6 +340,7 @@ export interface ScriptJson {
   seamless_loop?: boolean;
   tone_intensity?: ToneIntensity;
   file_number?: number | null;
+  episode_number?: number | null;
   cliffhanger_ref_file?: number | null;
   cliffhangerEnabled?: boolean;
   source_episode_id?: string | null;
@@ -397,12 +398,14 @@ export interface Episode {
   id: string;
   slug: string;
   platform: Platform;
+  blueprint_id?: string | null;
   theme?: ThemeId | null;
   target_duration_sec: number;
   production_mode?: ProductionMode | null;
   seamless_loop?: boolean | null;
   tone_intensity?: ToneIntensity | null;
   file_number?: number | null;
+  episode_number?: number | null;
   cliffhanger_ref_file?: number | null;
   source_episode_id?: string | null;
   user_prompt: string;

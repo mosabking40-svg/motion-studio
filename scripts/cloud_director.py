@@ -2945,14 +2945,20 @@ def sync_existing_episode(ep: Dict[str, Any], out_script_path: Path, out_meta_pa
     an existing Supabase episode row (after mobile script review/editing).
     """
     slug = str(ep.get("slug") or out_script_path.parent.name).strip()
-    platform = str(ep.get("platform") or "tiktok").strip().lower()
-    if platform not in ("tiktok", "youtube"):
-        platform = "tiktok"
-    duration = int(ep.get("target_duration_sec") or 30)
-
     script_json = ep.get("script_json")
     if not isinstance(script_json, dict) or not isinstance(script_json.get("scenes"), list) or not script_json["scenes"]:
         raise ValueError("Episode has no valid script_json.scenes to render.")
+
+    raw_bp = str(script_json.get("blueprint_id") or script_json.get("blueprint") or "").strip()
+    platform = str(ep.get("platform") or script_json.get("platform") or "tiktok").strip().lower()
+    if raw_bp == "athar_youtube_ar":
+        platform = "youtube"
+    elif raw_bp == "athar_tiktok_ar" and platform != "youtube":
+        platform = "tiktok"
+    if platform not in ("tiktok", "youtube"):
+        platform = "tiktok"
+    duration = int(ep.get("target_duration_sec") or 30)
+    script_json["blueprint_id"] = raw_bp or ("athar_youtube_ar" if platform == "youtube" else "athar_tiktok_ar")
 
     title = clean_label(ep.get("title") or script_json.get("title")) or "حلقة أثر"
     cover_headline = clean_label(ep.get("cover_headline") or script_json.get("coverHeadline")) or title
@@ -3240,6 +3246,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--editorial-brain", action="store_true", help="Run full Package 2 Editorial Brain (RareFactHunter + AntiClicheMemory + 5-to-1 Pitch Court + Approval Gate)")
     p.add_argument("--pillar", default="", help="Editorial pillar tag (brain_habits, decision_biases, rare_cases, money_psychology)")
     p.add_argument("--approval-mode", default="", choices=["", "manual", "auto"], help="Override APPROVAL_MODE (manual | auto)")
+    p.add_argument("--hunt-only", action="store_true", help="Explicit pitch-hunt-only run (may halt when APPROVAL_MODE=manual)")
     p.add_argument("--prompt", default="", help="Episode prompt / book / idea")
     p.add_argument("--platform", default="tiktok", choices=["tiktok", "youtube"])
     p.add_argument("--duration", type=int, default=30, help="Target duration in seconds")
@@ -3379,6 +3386,18 @@ def main() -> None:
     channel_handle = normalize_channel_handle(studio_settings.get("channel_handle"))
     playbook, memory = fetch_learning_context_from_supabase()
 
+    effective_approval_mode = (args.approval_mode or os.environ.get("APPROVAL_MODE") or "").strip().lower()
+    if effective_approval_mode not in ("manual", "auto"):
+        acfg = studio_settings.get("analytics_config") if isinstance(studio_settings.get("analytics_config"), dict) else {}
+        pflags = acfg.get("pipeline_flags") if isinstance(acfg.get("pipeline_flags"), dict) else {}
+        flag_mode = str(pflags.get("APPROVAL_MODE") or "").strip().lower()
+        if flag_mode in ("manual", "auto"):
+            effective_approval_mode = flag_mode
+        elif studio_settings.get("autopilot_auto_render") is True:
+            effective_approval_mode = "auto"
+        else:
+            effective_approval_mode = "manual"
+
     is_auto_generated = bool(args.autopilot or args.editorial_brain or ep.get("auto_generated"))
     raw_pillar_env = str(args.pillar or raw_pillar_from_ep or os.environ.get("ATHAR_PILLAR_TAG") or "").strip()
     has_explicit_pillar = False
@@ -3418,7 +3437,7 @@ def main() -> None:
             seeds,
             blueprint_id=blueprint_target,
             pillar_tag=requested_pillar,
-            approval_mode=args.approval_mode or None,
+            approval_mode=effective_approval_mode,
             memory=mem,
         )
         if gate_res.halted:
@@ -3612,8 +3631,17 @@ def main() -> None:
         )
 
     ep_id_val = str(ep.get("id") or "").strip()
+    resolved_bp_id = str(
+        meta["script_json"].get("blueprint_id")
+        or raw_blueprint_from_ep
+        or ("athar_youtube_ar" if platform == "youtube" else "athar_tiktok_ar")
+    ).strip()
+    meta["script_json"]["blueprint_id"] = resolved_bp_id
     meta["halted"] = False
     meta["should_render"] = True
+    meta["approval_mode"] = effective_approval_mode
+    meta["blueprint_id"] = resolved_bp_id
+    meta["episode_number"] = file_number
     meta["slug"] = slug
     meta["episode_id"] = ep_id_val
     meta["pitch_id"] = resolved_pitch_id

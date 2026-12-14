@@ -502,16 +502,18 @@ test("studio_diagnostics_store_30_item_cap_unread_count_and_api_auto_capture", a
     assert.match(captured[1].technicalDetails, /http_status:\s*502/);
 
     // Verify AtharNavBar pulsing unread dot when unreadErrorCount > 0 (rendered in same bundle!)
+    // AND verify @.athar953 handle and Track B button are completely removed from AtharNavBar
     const navHtml = renderToStaticMarkup(
       React.createElement(AtharNavBar, {
         activeTab: "decision",
         onSelectTab: () => {},
-        onSwitchToTrackB: () => {},
       }),
     );
     assert.match(navHtml, /data-unread-errors="3"/);
     assert.match(navHtml, /athar-led-pulse/);
     assert.match(navHtml, /#E04F33/);
+    assert.equal(navHtml.includes("@.athar953"), false, "AtharNavBar must not render @.athar953 handle");
+    assert.equal(/Track B/i.test(navHtml), false, "AtharNavBar must not render Track B button");
   } finally {
     globalThis.fetch = prevFetch;
     clearStudioDiagnostics();
@@ -597,6 +599,21 @@ test("neural_pipeline_graph_80_to_110_beziers_3_pins_tiered_and_hover_illuminati
   assert.match(canvasHtml, /data-port-pin="exec_director_router-in-2"/);
   assert.equal(/<svg[\s\S]*?<text[\s\S]*?<\/svg>/.test(canvasHtml), false);
 
+  // 5b. Performance guarantees: memoized static mesh, <= 16 ambient pulses, zero SVG <filter> blur, no NEURAL TOPOLOGY badge
+  const ambientPulseMatches = canvasHtml.match(/class="athar-bezier-pulse-ambient"/g) || [];
+  assert.ok(
+    ambientPulseMatches.length >= 1 && ambientPulseMatches.length <= 16,
+    `Expected 1..16 ambient pulses in STANDBY, got ${ambientPulseMatches.length}`,
+  );
+  assert.equal(/<filter\b|feGaussianBlur/i.test(canvasHtml), false, "LiveNeuralPipelineCanvas must not use SVG blur filters on wire paths");
+  assert.equal(canvasHtml.includes("NEURAL TOPOLOGY"), false, "NEURAL TOPOLOGY fluff badge must be removed");
+  const canvasSrc = await readFile(
+    path.join(WEB_ROOT, "src/components/neural/LiveNeuralPipelineCanvas.tsx"),
+    "utf8",
+  );
+  assert.match(canvasSrc, /React\.memo/);
+  assert.match(canvasSrc, /StaticBezierMeshLayer/);
+
   // 6. Dark custom scrollbar + EngineRoomPage Live Diagnostics section + zero forbidden colors
   const themeCss = await readFile(path.join(WEB_ROOT, "src/styles/athar-theme.css"), "utf8");
   assert.match(themeCss, /scrollbar-color:\s*#2A2F38\s+#16191E/i);
@@ -623,6 +640,8 @@ test("neural_pipeline_graph_80_to_110_beziers_3_pins_tiered_and_hover_illuminati
   assert.match(engineHtml, /سجل أعطال وملاحظات الاستوديو \(Live Diagnostics\)/);
   assert.match(engineHtml, /إعادة الفحص/);
   assert.match(engineHtml, /مسح السجل/);
+  assert.match(engineHtml, /مسارات الإنتاج الإضافية/);
+  assert.match(engineHtml, /Track B • الإنجليزية 16:9/);
 });
 
 test("diagnostics_dismissal_persistence_and_no_resurrection_of_old_runs", async () => {

@@ -60,6 +60,11 @@ on:
         required: false
         default: ""
         type: string
+      hunt_only:
+        description: "Hunt-only pitch discovery mode (true | false)"
+        required: false
+        default: "false"
+        type: string
   push:
     branches:
       - main
@@ -94,7 +99,8 @@ jobs:
       SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
       SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-      APPROVAL_MODE: ${{ inputs.approval_mode || vars.APPROVAL_MODE || 'manual' }}
+      APPROVAL_MODE: ${{ inputs.approval_mode || vars.APPROVAL_MODE || '' }}
+      HUNT_ONLY: ${{ inputs.hunt_only || 'false' }}
       ATHAR_BLUEPRINT: ${{ inputs.blueprint || '' }}
       ATHAR_PILLAR_TAG: ${{ inputs.pillar_tag || '' }}
       ENABLE_SCRIPT_CRITIC: ${{ inputs.enable_script_critic || vars.ENABLE_SCRIPT_CRITIC || 'true' }}
@@ -122,25 +128,35 @@ jobs:
           set -o pipefail
           {
             EP_ID="${{ inputs.episode_id }}"
+            HUNT_FLAG=""
+            if [ "${{ inputs.hunt_only || 'false' }}" = "true" ]; then
+              HUNT_FLAG="--hunt-only"
+            fi
+
             if [ -n "$EP_ID" ]; then
               python scripts/supabase_sync.py fetch --episode-id "$EP_ID" --out /tmp/episode.json
               EP_HAS_SCENES="$(python -c "import json; ep=json.load(open('/tmp/episode.json', encoding='utf-8')); sj=ep.get('script_json') if isinstance(ep.get('script_json'), dict) else {}; print('true' if len(sj.get('scenes') or []) > 0 else 'false')")"
               if [ "$EP_HAS_SCENES" = "true" ] && [ "${{ inputs.mode }}" = "full_auto" ]; then
                 SLUG="$(python -c "import json; print((json.load(open('/tmp/episode.json', encoding='utf-8')).get('slug') or '').strip())")"
+                if [ -z "$SLUG" ]; then
+                  echo "[generate-script] Error: Existing episode ${EP_ID} has empty slug." >&2
+                  exit 1
+                fi
                 echo "[generate-script] Existing scenes detected for episode ${EP_ID} (slug=${SLUG}); forwarding straight to render."
                 echo "should_render=true" >> "$GITHUB_OUTPUT"
                 echo "episode_id=${EP_ID}" >> "$GITHUB_OUTPUT"
                 echo "slug=${SLUG}" >> "$GITHUB_OUTPUT"
                 exit 0
               fi
-              python scripts/cloud_director.py --episode-file /tmp/episode.json --out-meta /tmp/director-meta.json
+              python scripts/cloud_director.py --episode-file /tmp/episode.json --out-meta /tmp/director-meta.json $HUNT_FLAG
             else
-              python scripts/cloud_director.py --autopilot --out-meta /tmp/director-meta.json
+              python scripts/cloud_director.py --autopilot --out-meta /tmp/director-meta.json $HUNT_FLAG
             fi
 
             HALTED="$(python -c "import json; m=json.load(open('/tmp/director-meta.json', encoding='utf-8')); print('true' if m.get('halted') else 'false')")"
+            META_MODE="$(python -c "import json; m=json.load(open('/tmp/director-meta.json', encoding='utf-8')); print((m.get('approval_mode') or 'manual').strip().lower())")"
             if [ "$HALTED" = "true" ]; then
-              echo "[generate-script] Manual approval gate active; halting cleanly with should_render=false."
+              echo "[generate-script] Manual approval gate active (hunt_only=${{ inputs.hunt_only || 'false' }}, approval_mode=${META_MODE}); halting cleanly with should_render=false."
               if [ -n "$EP_ID" ]; then
                 python scripts/supabase_sync.py cleanup-hunt --episode-id "$EP_ID" || true
               fi
@@ -164,10 +180,14 @@ jobs:
                 --meta-file /tmp/director-meta.json
             fi
 
-            if [ "${{ inputs.mode }}" = "generate_script_only" ]; then
-              echo "[generate-script] Script saved as script_ready for mode=generate_script_only; skipping video render."
+            if [ "${{ inputs.mode }}" = "generate_script_only" ] && { [ "${{ inputs.hunt_only || 'false' }}" = "true" ] || [ "$META_MODE" != "auto" ]; }; then
+              echo "[generate-script] Script saved as script_ready for hunt-only/manual generate_script_only; skipping video render."
               echo "should_render=false" >> "$GITHUB_OUTPUT"
             else
+              if [ -z "$EP_ID" ] || [ -z "$SLUG" ]; then
+                echo "[generate-script] Error: cannot proceed to render with empty episode_id='${EP_ID}' or slug='${SLUG}'." >&2
+                exit 1
+              fi
               echo "should_render=true" >> "$GITHUB_OUTPUT"
             fi
             echo "episode_id=${EP_ID}" >> "$GITHUB_OUTPUT"
@@ -333,7 +353,8 @@ jobs:
       PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
       UNSPLASH_ACCESS_KEY: ${{ secrets.UNSPLASH_ACCESS_KEY }}
       PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
-      APPROVAL_MODE: ${{ inputs.approval_mode || vars.APPROVAL_MODE || 'manual' }}
+      APPROVAL_MODE: ${{ inputs.approval_mode || vars.APPROVAL_MODE || '' }}
+      HUNT_ONLY: ${{ inputs.hunt_only || 'false' }}
       ATHAR_BLUEPRINT: ${{ inputs.blueprint || '' }}
       ATHAR_PILLAR_TAG: ${{ inputs.pillar_tag || '' }}
       ENABLE_SCRIPT_CRITIC: ${{ inputs.enable_script_critic || vars.ENABLE_SCRIPT_CRITIC || 'true' }}

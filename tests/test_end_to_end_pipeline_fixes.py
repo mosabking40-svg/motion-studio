@@ -100,8 +100,10 @@ class TestEndToEndPipelineFixes(unittest.TestCase):
             "enable_script_critic",
             "enable_code_guard",
             "enable_visual_critic",
+            "hunt_only",
         ):
             self.assertIn(key, inputs)
+        self.assertEqual(inputs["hunt_only"].get("default"), "false")
 
         wf_env = data.get("env") or {}
         self.assertEqual(wf_env.get("PYTHONPATH"), "${{ github.workspace }}")
@@ -505,6 +507,75 @@ class TestEndToEndPipelineFixes(unittest.TestCase):
                 {"pitch_id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc", "overall_passed": True}
             )
             self.assertEqual(r2["pitch_id"], None)
+
+    def test_supabase_sync_upload_persists_archive_fields_and_strips_only_unknown_column(self) -> None:
+        patch_bodies: list[dict] = []
+
+        def fake_rest(method, url, key, body=None):
+            if method == "PATCH":
+                patch_bodies.append(dict(body or {}))
+                if body and "blueprint_id" in body:
+                    raise RuntimeError("Supabase REST PATCH failed (400): Could not find the 'blueprint_id' column of 'episodes' in the schema cache")
+                if body and "episode_number" in body:
+                    raise RuntimeError("Supabase REST PATCH failed (400): Could not find the 'episode_number' column of 'episodes' in the schema cache")
+                return [{"id": "ep-yt-1", **body}]
+            return []
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            script_path = Path(tmpdir) / "script.json"
+            script_path.write_text(
+                json.dumps(
+                    {
+                        "slug": "athar-yt-99",
+                        "platform": "youtube",
+                        "blueprint_id": "athar_youtube_ar",
+                        "title": "لغز التفاوض الصامت",
+                        "file_number": 99,
+                        "contact_sheet_url": "https://cdn.example.com/sheet-99.png",
+                        "scenes": [{"id": "Scene01"}],
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            with (
+                mock.patch.dict(
+                    os.environ,
+                    {"SUPABASE_URL": "https://mock.supabase.co", "SUPABASE_SERVICE_ROLE_KEY": "svc-key"},
+                ),
+                mock.patch.object(supabase_sync, "supabase_rest_request", side_effect=fake_rest),
+                mock.patch.object(
+                    supabase_sync,
+                    "get_episode_workspace",
+                    return_value={"root": Path(tmpdir)},
+                ),
+            ):
+                supabase_sync.cmd_upload(
+                    argparse.Namespace(
+                        episode_id="ep-yt-1",
+                        slug="athar-yt-99",
+                        video="",
+                        video_url="https://github.com/mosabking40-svg/motion-studio/releases/download/ep-athar-yt-99/athar-yt-99.mp4",
+                        cover="",
+                        cover_a="",
+                        cover_b="",
+                        cover_url="https://cdn.example.com/cover-99.png",
+                        script=str(script_path),
+                        theme="power",
+                        actual_duration_sec=285.5,
+                    )
+                )
+
+        self.assertGreaterEqual(len(patch_bodies), 3)
+        final_patch = patch_bodies[-1]
+        self.assertEqual(final_patch["status"], "completed")
+        self.assertEqual(final_patch["platform"], "youtube")
+        self.assertEqual(final_patch["title"], "لغز التفاوض الصامت")
+        self.assertEqual(final_patch["file_number"], 99)
+        self.assertEqual(final_patch["contact_sheet_url"], "https://cdn.example.com/sheet-99.png")
+        self.assertIn("athar-yt-99.mp4", final_patch["video_url"])
+        self.assertNotIn("blueprint_id", final_patch)
+        self.assertNotIn("episode_number", final_patch)
 
 
 if __name__ == "__main__":

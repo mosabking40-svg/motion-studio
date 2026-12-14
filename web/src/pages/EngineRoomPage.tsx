@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import {
   Activity,
+  ArrowUpLeft,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -9,6 +10,7 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
+  Film,
   Loader2,
   Plus,
   RefreshCw,
@@ -47,6 +49,7 @@ interface EngineRoomPageProps {
   onSaveGitHub: (next: GitHubSettings) => void;
   onSaveStudio: (next: StudioSettings) => void;
   onSignOut: () => void;
+  onSwitchToTrackB?: () => void;
 }
 
 const CATEGORY_LABELS: Record<string, string> = {
@@ -82,6 +85,7 @@ export const EngineRoomPage: React.FC<EngineRoomPageProps> = ({
   onSaveGitHub,
   onSaveStudio,
   onSignOut,
+  onSwitchToTrackB,
 }) => {
   // Live Studio Diagnostics Store
   const {
@@ -310,14 +314,9 @@ export const EngineRoomPage: React.FC<EngineRoomPageProps> = ({
     <div className="space-y-6">
       {/* Header + Compact Live Infrastructure Health Indicator */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <div className="space-y-1">
-          <h1 className="text-xl sm:text-2xl font-bold text-[#F3F0E8]">
-            غرفة المحرك والتحكم
-          </h1>
-          <p className="text-xs sm:text-sm text-[#8E939C]">
-            تشخيص الأعطال الحي، إدارة القائمة السوداء للكليشيهات، ومفاتيح مجلس النقّاد الثلاثي.
-          </p>
-        </div>
+        <h1 className="text-xl sm:text-2xl font-bold text-[#F3F0E8]">
+          غرفة المحرك والتحكم
+        </h1>
 
         {/* Live Health Strip */}
         <div className="athar-hardware-card px-4 py-2.5 flex flex-wrap items-center gap-4">
@@ -377,53 +376,47 @@ export const EngineRoomPage: React.FC<EngineRoomPageProps> = ({
         }}
       >
         <div className="flex flex-wrap items-center justify-between gap-3 pb-3.5 border-b border-white/[0.08]">
-          <div className="space-y-1">
-            <div className="flex flex-wrap items-center gap-2.5">
-              <MicroLedDot
-                status={
-                  scanningDiagnostics
-                    ? "thinking"
-                    : criticalCount > 0
+          <div className="flex flex-wrap items-center gap-2.5">
+            <MicroLedDot
+              status={
+                scanningDiagnostics
+                  ? "thinking"
+                  : criticalCount > 0
+                    ? "warning"
+                    : incidents.length > 0
                       ? "warning"
-                      : incidents.length > 0
-                        ? "warning"
-                        : "active"
-                }
-                size="sm"
-              />
-              <h2 className="text-base sm:text-lg font-bold text-[#F3F0E8]">
-                سجل أعطال وملاحظات الاستوديو (Live Diagnostics)
-              </h2>
-              <span className="athar-mono text-[11px] px-2 py-0.5 rounded-md bg-white/[0.04] border border-white/[0.08] text-[#8E939C]">
-                {incidents.length} INCIDENTS
-              </span>
-              {latestRun ? (
-                <a
-                  href={latestRun.html_url || "#"}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="athar-mono text-[11px] px-2.5 py-0.5 rounded-md bg-white/[0.04] border border-white/[0.08] hover:border-[#C9A86A]/45 text-[#F3F0E8] inline-flex items-center gap-1.5"
-                >
-                  <MicroLedDot
-                    status={
-                      latestRun.status === "in_progress" || latestRun.status === "queued"
-                        ? "thinking"
-                        : latestRun.conclusion === "success"
-                          ? "active"
-                          : "warning"
-                    }
-                    size="xs"
-                  />
-                  <span>
-                    #{latestRun.run_number ?? latestRun.id} • {latestRun.conclusion || latestRun.status}
-                  </span>
-                </a>
-              ) : null}
-            </div>
-            <p className="text-xs text-[#8E939C]">
-              رصد فوري لأخطاء الطلبات، صلاحيات Supabase، ومخرجات آخر 5 تشغيلات لملف{" "}
-              <code className="athar-mono text-[#C9A86A]">render-video.yml</code> مع اسم الوظيفة والخطوة الفاشلة.
-            </p>
+                      : "active"
+              }
+              size="sm"
+            />
+            <h2 className="text-base sm:text-lg font-bold text-[#F3F0E8]">
+              سجل أعطال وملاحظات الاستوديو (Live Diagnostics)
+            </h2>
+            <span className="athar-mono text-[11px] px-2 py-0.5 rounded-md bg-white/[0.04] border border-white/[0.08] text-[#8E939C]">
+              {incidents.length} INCIDENTS
+            </span>
+            {latestRun ? (
+              <a
+                href={latestRun.html_url || "#"}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="athar-mono text-[11px] px-2.5 py-0.5 rounded-md bg-white/[0.04] border border-white/[0.08] hover:border-[#C9A86A]/45 text-[#F3F0E8] inline-flex items-center gap-1.5"
+              >
+                <MicroLedDot
+                  status={
+                    latestRun.status === "in_progress" || latestRun.status === "queued"
+                      ? "thinking"
+                      : latestRun.conclusion === "success"
+                        ? "active"
+                        : "warning"
+                  }
+                  size="xs"
+                />
+                <span>
+                  #{latestRun.run_number ?? latestRun.id} • {latestRun.conclusion || latestRun.status}
+                </span>
+              </a>
+            ) : null}
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -481,17 +474,12 @@ export const EngineRoomPage: React.FC<EngineRoomPageProps> = ({
         {incidents.length === 0 ? (
           <div className="athar-recessed-well p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-3">
-                <span className="w-9 h-9 rounded-xl bg-[#C9A86A]/15 border border-[#C9A86A]/35 inline-flex items-center justify-center shrink-0">
-                  <CheckCircle2 className="w-4.5 h-4.5 text-[#C9A86A]" />
+              <div className="flex items-center gap-2.5">
+                <span className="w-8 h-8 rounded-xl bg-[#C9A86A]/14 border border-[#C9A86A]/35 inline-flex items-center justify-center shrink-0">
+                  <CheckCircle2 className="w-4 h-4 text-[#C9A86A]" />
                 </span>
-                <div className="space-y-0.5">
-                  <div className="text-sm font-bold text-[#F3F0E8]">
-                    الاستوديو سليم — لا توجد أعطال أو تنبيهات مسجّلة
-                  </div>
-                  <div className="text-xs text-[#8E939C]">
-                    جميع مفاتيح الربط ومسارات الإنتاج تعمل ضمن النطاق الطبيعي.
-                  </div>
+                <div className="text-sm font-bold text-[#F3F0E8]">
+                  الاستوديو سليم — لا توجد أعطال مسجّلة
                 </div>
               </div>
 
@@ -501,11 +489,11 @@ export const EngineRoomPage: React.FC<EngineRoomPageProps> = ({
             </div>
 
             {recentRuns.length > 0 ? (
-              <div className="pt-3 border-t border-white/[0.06] space-y-2">
+              <div className="pt-3 border-t border-white/[0.06] space-y-2.5">
                 <div className="athar-mono text-[10px] text-[#C9A86A] uppercase tracking-wider">
                   RECENT render-video.yml RUNS ({recentRuns.length})
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
                   {recentRuns.map((run) => {
                     const isSuccess = run.conclusion === "success";
                     const isActive = run.status === "in_progress" || run.status === "queued";
@@ -515,10 +503,10 @@ export const EngineRoomPage: React.FC<EngineRoomPageProps> = ({
                         href={run.html_url || "#"}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="p-2.5 rounded-xl bg-[#121417] border border-white/[0.07] hover:border-[#C9A86A]/45 transition-colors flex flex-col gap-1"
+                        className="px-3 py-2.5 rounded-xl bg-[#121417] border border-white/[0.07] hover:border-[#C9A86A]/45 transition-colors flex flex-col justify-between gap-1.5"
                       >
-                        <div className="flex items-center justify-between gap-1.5">
-                          <span className="athar-mono text-[11px] font-semibold text-[#F3F0E8]">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="athar-mono text-xs font-semibold text-[#F3F0E8]">
                             #{run.run_number ?? run.id}
                           </span>
                           <MicroLedDot
@@ -526,8 +514,11 @@ export const EngineRoomPage: React.FC<EngineRoomPageProps> = ({
                             size="xs"
                           />
                         </div>
-                        <div className="athar-mono text-[10px] text-[#8E939C] truncate">
-                          {run.conclusion || run.status}
+                        <div className="flex items-center justify-between gap-1.5">
+                          <span className="athar-mono text-[10px] text-[#8E939C] truncate">
+                            {run.conclusion || run.status}
+                          </span>
+                          <ExternalLink className="w-2.5 h-2.5 text-[#555A63] shrink-0" />
                         </div>
                       </a>
                     );
@@ -727,19 +718,19 @@ export const EngineRoomPage: React.FC<EngineRoomPageProps> = ({
                 key: "ENABLE_SCRIPT_CRITIC",
                 code: "TIER 01",
                 title: "الناقد الإخراجي واللغوي",
-                desc: "يفحص القصة، الخطاف، التشكيل، وتكرار القوالب قبل التصدير.",
+                desc: "فحص السرد والخطاف والتشكيل قبل الرندر.",
               },
               {
                 key: "ENABLE_CODE_GUARD",
                 code: "TIER 02 • $0",
                 title: "الحارس الهندسي الحتمي",
-                desc: "تحقق برمجي حتمي ($0) من تساوي الكلمات والأصول والأبعاد.",
+                desc: "تحقق حتمي من الكلمات والأصول والأبعاد.",
               },
               {
                 key: "ENABLE_VISUAL_CRITIC",
                 code: "TIER 03 • 3×3",
                 title: "الناقد البصري Contact Sheet",
-                desc: "يفحص شبكة إطارات 3×3 للتأكد من التباين وخلو المشاهد من التداخل.",
+                desc: "فحص شبكة 3×3 للتباين وسلامة الإطار.",
               },
             ] as const
           ).map((item) => {
@@ -747,21 +738,21 @@ export const EngineRoomPage: React.FC<EngineRoomPageProps> = ({
             return (
               <div
                 key={item.key}
-                className="athar-recessed-well p-4 flex flex-col justify-between gap-4"
+                className="athar-recessed-well p-4 flex flex-col justify-between gap-3"
               >
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="athar-mono text-[10px] text-[#C9A86A]">
+                    <span className="athar-mono text-[10px] font-semibold text-[#C9A86A]">
                       {item.code}
                     </span>
                     <MicroLedDot status={enabled ? "active" : "idle"} size="xs" />
                   </div>
                   <div className="text-sm font-bold text-[#F3F0E8]">{item.title}</div>
-                  <p className="text-xs text-[#8E939C] leading-relaxed">{item.desc}</p>
+                  <p className="text-[11px] text-[#8E939C] leading-snug">{item.desc}</p>
                 </div>
 
-                <div className="flex items-center justify-between pt-2 border-t border-white/[0.06]">
-                  <span className="athar-mono text-[11px] text-[#8E939C]">
+                <div className="flex items-center justify-between gap-2 pt-2.5 border-t border-white/[0.06]">
+                  <span className="athar-mono text-[10.5px] text-[#8E939C] truncate">
                     {item.key}
                   </span>
                   <button
@@ -770,7 +761,7 @@ export const EngineRoomPage: React.FC<EngineRoomPageProps> = ({
                     aria-checked={enabled}
                     aria-label={item.title}
                     onClick={() => toggleFlag(item.key)}
-                    className={`relative w-12 h-6 rounded-full border transition-colors cursor-pointer ${
+                    className={`relative w-11 h-6 rounded-full border transition-colors cursor-pointer shrink-0 ${
                       enabled
                         ? "bg-[#C9A86A]/25 border-[#C9A86A]"
                         : "bg-[#121417] border-white/[0.14]"
@@ -779,7 +770,7 @@ export const EngineRoomPage: React.FC<EngineRoomPageProps> = ({
                     <span
                       className={`block w-4 h-4 rounded-full transition-transform ${
                         enabled
-                          ? "-translate-x-7 bg-[#C9A86A] shadow-[0_0_8px_rgba(201,168,106,0.9)]"
+                          ? "-translate-x-6 bg-[#C9A86A] shadow-[0_0_8px_rgba(201,168,106,0.9)]"
                           : "-translate-x-1 bg-[#8E939C]"
                       }`}
                     />
@@ -791,19 +782,14 @@ export const EngineRoomPage: React.FC<EngineRoomPageProps> = ({
         </div>
 
         {/* Approval Mode Segmented Control */}
-        <div className="athar-recessed-well p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="space-y-1">
-            <div className="flex items-center gap-2">
-              <span className="text-sm font-bold text-[#F3F0E8]">
-                نظام الموافقة التحريرية (APPROVAL_MODE)
-              </span>
-              <span className="athar-mono text-[11px] px-2 py-0.5 rounded bg-white/[0.04] border border-white/[0.08] text-[#C9A86A]">
-                {flags.APPROVAL_MODE.toUpperCase()}
-              </span>
-            </div>
-            <p className="text-xs text-[#8E939C]">
-              تحكّم ما إذا كانت الأفكار تتوقف في غرفة القرار لاعتمادك أم تنطلق مباشرة للرندر.
-            </p>
+        <div className="athar-recessed-well p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <span className="text-sm font-bold text-[#F3F0E8]">
+              نظام الموافقة التحريرية (APPROVAL_MODE)
+            </span>
+            <span className="athar-mono text-[11px] px-2 py-0.5 rounded bg-white/[0.04] border border-white/[0.08] text-[#C9A86A]">
+              {flags.APPROVAL_MODE.toUpperCase()}
+            </span>
           </div>
 
           <div
@@ -851,16 +837,11 @@ export const EngineRoomPage: React.FC<EngineRoomPageProps> = ({
       {/* Section 2: Editorial Blacklist Manager */}
       <section className="athar-hardware-card p-5 sm:p-7 space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-white/[0.08]">
-          <div className="space-y-0.5">
-            <div className="flex items-center gap-2">
-              <ShieldAlert className="w-4 h-4 text-[#E04F33]" />
-              <h2 className="text-base font-bold text-[#F3F0E8]">
-                القائمة السوداء للكليشيهات (Editorial Blacklist)
-              </h2>
-            </div>
-            <p className="text-xs text-[#8E939C]">
-              أي مصطلح أو كتاب أو مؤلف هنا يُحظر فوراً في مرحلة صيد الأفكار ومحكمة الاختيار.
-            </p>
+          <div className="flex items-center gap-2">
+            <ShieldAlert className="w-4 h-4 text-[#E04F33]" />
+            <h2 className="text-base font-bold text-[#F3F0E8]">
+              القائمة السوداء للكليشيهات (Editorial Blacklist)
+            </h2>
           </div>
 
           <button
@@ -978,7 +959,40 @@ export const EngineRoomPage: React.FC<EngineRoomPageProps> = ({
         )}
       </section>
 
-      {/* Section 3: Collapsible Legacy Studio & GitHub Connection Settings */}
+      {/* Section 3: Secondary Production Tracks (Track B 16:9 English Studio) */}
+      <section className="athar-hardware-card p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="flex items-center gap-3">
+          <span className="w-9 h-9 rounded-xl athar-recessed-well border border-[#C9A86A]/30 inline-flex items-center justify-center shrink-0">
+            <Film className="w-4 h-4 text-[#C9A86A]" />
+          </span>
+          <div className="space-y-0.5">
+            <h2 className="text-sm sm:text-base font-bold text-[#F3F0E8]">
+              مسارات الإنتاج الإضافية
+            </h2>
+            <p className="text-xs text-[#8E939C]">
+              Track B • استوديو الوثائقيات الإنجليزية 16:9
+            </p>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => {
+            if (onSwitchToTrackB) {
+              onSwitchToTrackB();
+            } else if (typeof window !== "undefined") {
+              window.location.hash = "#track-b";
+            }
+          }}
+          className="h-10 px-4 rounded-xl athar-btn-hardware text-xs font-semibold text-[#F3F0E8] hover:text-[#C9A86A] inline-flex items-center gap-2 cursor-pointer shrink-0 self-start sm:self-center"
+        >
+          <Film className="w-3.5 h-3.5 text-[#C9A86A]" />
+          <span>Track B • الإنجليزية 16:9</span>
+          <ArrowUpLeft className="w-3.5 h-3.5 text-[#8E939C]" />
+        </button>
+      </section>
+
+      {/* Section 4: Collapsible Legacy Studio & GitHub Connection Settings */}
       <section className="athar-hardware-card overflow-hidden">
         <button
           type="button"

@@ -792,11 +792,9 @@ export const App: React.FC = () => {
         <AtharNavBar
           activeTab={route.tab}
           onSelectTab={handleSelectTab}
-          onSwitchToTrackB={() => switchTrack("track_b")}
           pendingCount={dashboard?.telemetry?.editorial_brain?.pending_count ?? (dashboard?.pending_pitch ? 1 : 0)}
           liveQueueCount={dashboard?.telemetry?.production_queue?.active_count ?? 0}
           archiveCount={dashboard?.telemetry?.archive?.completed_count ?? 0}
-          channelHandle={dashboard?.channel_handle || studioSettings.channel_handle}
         />
 
         <main
@@ -872,6 +870,7 @@ export const App: React.FC = () => {
               onSaveGitHub={setGithubSettings}
               onSaveStudio={setStudioSettings}
               onSignOut={() => void handleSignOut()}
+              onSwitchToTrackB={() => switchTrack("track_b")}
             />
           ) : (
             <DecisionRoomPage

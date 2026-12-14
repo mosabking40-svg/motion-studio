@@ -23,9 +23,44 @@ import {
   buildNeuralPipelineGraph,
   getConnectedEdgeIds,
   getConnectedPeerIds,
+  type NeuralBezierEdge,
   type NeuralNodeDescriptor,
   type NeuralNodeStatus,
 } from "./neuralPipelineGraph";
+
+const MAX_AMBIENT_PULSES = 12;
+const MAX_LIVE_PULSES = 14;
+
+function getStaticEdgeStroke(edge: NeuralBezierEdge): string {
+  if (edge.pulse === "retrying") return "rgba(224, 79, 51, 0.42)";
+  if (edge.pulse === "active") return "rgba(201, 168, 106, 0.34)";
+  if (edge.layer === "primary") return "rgba(201, 168, 106, 0.22)";
+  if (edge.kind === "repair_loop") return "rgba(255, 255, 255, 0.08)";
+  return "rgba(201, 168, 106, 0.11)";
+}
+
+/**
+ * Memoized static 80-110 Cubic Bezier wire mesh.
+ * Never re-renders on hover or selection; dimmed via parent <g> opacity only.
+ */
+const StaticBezierMeshLayer = React.memo<{ edges: NeuralBezierEdge[] }>(
+  ({ edges }) => (
+    <>
+      {edges.map((edge) => (
+        <path
+          key={edge.id}
+          d={edge.d}
+          fill="none"
+          stroke={getStaticEdgeStroke(edge)}
+          strokeWidth={edge.layer === "primary" ? 1.4 : 1.05}
+          strokeDasharray={edge.kind === "repair_loop" ? "4 5" : undefined}
+          opacity={0.9}
+        />
+      ))}
+    </>
+  ),
+);
+StaticBezierMeshLayer.displayName = "StaticBezierMeshLayer";
 
 function statusToLed(status: NeuralNodeStatus): MicroLedStatus {
   if (status === "running") return "thinking";
@@ -106,17 +141,29 @@ export const LiveNeuralPipelineCanvas: React.FC<LiveNeuralPipelineCanvasProps> =
   const [huntError, setHuntError] = useState<string | null>(null);
   const [huntBlueprint, setHuntBlueprint] = useState<AtharBlueprint>("athar_tiktok_ar");
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [tabHidden, setTabHidden] = useState<boolean>(
+    () => typeof document !== "undefined" && document.visibilityState === "hidden",
+  );
 
   const hasLiveRuns =
     activeRuns.length > 0 || telemetry?.production_queue?.state === "LIVE";
 
   useEffect(() => {
-    if (!hasLiveRuns) return;
+    if (typeof document === "undefined") return;
+    const onVisChange = () => {
+      setTabHidden(document.visibilityState === "hidden");
+    };
+    document.addEventListener("visibilitychange", onVisChange);
+    return () => document.removeEventListener("visibilitychange", onVisChange);
+  }, []);
+
+  useEffect(() => {
+    if (!hasLiveRuns || tabHidden) return;
     const timer = window.setInterval(() => {
       setNowMs(Date.now());
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [hasLiveRuns]);
+  }, [hasLiveRuns, tabHidden]);
 
   const graph = useMemo(
     () =>
@@ -158,6 +205,39 @@ export const LiveNeuralPipelineCanvas: React.FC<LiveNeuralPipelineCanvasProps> =
     [graph.edges, activeFocusNodeId],
   );
 
+  const illuminatedEdges = useMemo(() => {
+    if (!activeFocusNodeId || illuminatedEdgeIds.size === 0) return [];
+    return graph.edges.filter((edge) => illuminatedEdgeIds.has(edge.id));
+  }, [graph.edges, activeFocusNodeId, illuminatedEdgeIds]);
+
+  // Strictly capped animated pulse subset (<= 12 ambient in standby, <= 14 active/retrying live)
+  const pulseEdges = useMemo(() => {
+    const liveEdges = graph.edges.filter(
+      (edge) => edge.pulse === "retrying" || edge.pulse === "active",
+    );
+    if (liveEdges.length > 0) {
+      const retrying = liveEdges.filter((edge) => edge.pulse === "retrying");
+      const active = liveEdges.filter((edge) => edge.pulse === "active");
+      if (retrying.length > 0 && active.length > 0) {
+        const half = Math.floor(MAX_LIVE_PULSES / 2);
+        const retryingTake = Math.min(retrying.length, Math.max(half, MAX_LIVE_PULSES - active.length));
+        const activeTake = Math.min(active.length, MAX_LIVE_PULSES - retryingTake);
+        return [
+          ...retrying.slice(0, retryingTake),
+          ...active.slice(0, activeTake),
+        ];
+      }
+      return [...retrying, ...active].slice(0, MAX_LIVE_PULSES);
+    }
+    const ambientPrimary = graph.edges.filter(
+      (edge) => edge.pulse === "ambient" && edge.layer === "primary",
+    );
+    const ambientRest = graph.edges.filter(
+      (edge) => edge.pulse === "ambient" && edge.layer !== "primary",
+    );
+    return [...ambientPrimary, ...ambientRest].slice(0, MAX_AMBIENT_PULSES);
+  }, [graph.edges]);
+
   const selectedPeers = useMemo(() => {
     if (!selectedNodeId) return [];
     const peerIds = getConnectedPeerIds(graph.edges, selectedNodeId);
@@ -195,22 +275,15 @@ export const LiveNeuralPipelineCanvas: React.FC<LiveNeuralPipelineCanvasProps> =
   };
 
   return (
-    <div className="space-y-5" data-component="LiveNeuralPipelineCanvas">
+    <div
+      className={`space-y-5 ${tabHidden ? "athar-animations-paused" : ""}`}
+      data-component="LiveNeuralPipelineCanvas"
+    >
       {/* Page Title & Live Action Controls */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="space-y-1">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <h1 className="text-xl sm:text-2xl font-bold text-[#F3F0E8]">
-              الشبكة العصبية الحية
-            </h1>
-            <span className="athar-mono text-[11px] px-2.5 py-0.5 rounded-md bg-[#C9A86A]/15 border border-[#C9A86A]/35 text-[#C9A86A]">
-              NEURAL TOPOLOGY · 5×BUS×8
-            </span>
-          </div>
-          <p className="text-xs sm:text-sm text-[#8E939C]">
-            مراقبة حية لتدفق البذور والذاكرة عبر الناقل المركزي إلى محكمة الأفكار ومجلس النقّاد الثلاثي.
-          </p>
-        </div>
+        <h1 className="text-xl sm:text-2xl font-bold text-[#F3F0E8]">
+          الشبكة العصبية الحية
+        </h1>
 
         <div className="flex flex-wrap items-center gap-2">
           <div className="inline-flex items-center p-1 rounded-xl athar-recessed-well gap-1">
@@ -387,7 +460,7 @@ export const LiveNeuralPipelineCanvas: React.FC<LiveNeuralPipelineCanvasProps> =
           <div className="athar-recessed-well p-2 sm:p-3 overflow-x-auto athar-scrollbar">
             {/* Shared Coordinate Container: Bottom SVG Wires + Top RTL HTML Node Cards */}
             <div
-              className="relative w-full min-w-[1100px] select-none rounded-[14px] overflow-hidden"
+              className="relative w-full min-w-[1100px] select-none rounded-[14px] overflow-hidden athar-neural-canvas-contain"
               style={{ aspectRatio: `${graph.width} / ${graph.height}` }}
               data-hybrid-canvas="html-svg"
             >
@@ -404,20 +477,6 @@ export const LiveNeuralPipelineCanvas: React.FC<LiveNeuralPipelineCanvasProps> =
                     <stop offset="50%" stopColor="#121418" />
                     <stop offset="100%" stopColor="#0E1014" />
                   </linearGradient>
-                  <filter id="atharGoldGlow" x="-20%" y="-20%" width="140%" height="140%">
-                    <feGaussianBlur stdDeviation="3.2" result="blur" />
-                    <feMerge>
-                      <feMergeNode in="blur" />
-                      <feMergeNode in="SourceGraphic" />
-                    </feMerge>
-                  </filter>
-                  <filter id="atharSignalGlow" x="-20%" y="-20%" width="140%" height="140%">
-                    <feGaussianBlur stdDeviation="3.8" result="blur" />
-                    <feMerge>
-                      <feMergeNode in="blur" />
-                      <feMergeNode in="SourceGraphic" />
-                    </feMerge>
-                  </filter>
                   <pattern
                     id="atharDotGrid"
                     width="24"
@@ -438,90 +497,63 @@ export const LiveNeuralPipelineCanvas: React.FC<LiveNeuralPipelineCanvasProps> =
                   fill="url(#atharDotGrid)"
                 />
 
-                {/* Base Cubic Bezier Wire Mesh (80-110 Wires) */}
-                <g data-layer="bezier-base">
-                  {graph.edges.map((edge) => {
-                    const isConnected = illuminatedEdgeIds.has(edge.id);
-                    const dimmed = Boolean(activeFocusNodeId) && !isConnected;
-                    const isRetrying = edge.pulse === "retrying";
-                    const baseStroke = isRetrying
-                      ? "rgba(224, 79, 51, 0.42)"
-                      : edge.pulse === "active"
-                        ? "rgba(201, 168, 106, 0.34)"
-                        : edge.layer === "primary"
-                          ? "rgba(201, 168, 106, 0.22)"
-                          : edge.kind === "repair_loop"
-                            ? "rgba(255, 255, 255, 0.08)"
-                            : "rgba(201, 168, 106, 0.11)";
-
-                    const stroke = isConnected
-                      ? isRetrying
-                        ? "#E04F33"
-                        : "#C9A86A"
-                      : baseStroke;
-
-                    const strokeWidth = isConnected
-                      ? 2.2
-                      : edge.layer === "primary"
-                        ? 1.4
-                        : 1.05;
-
-                    return (
-                      <path
-                        key={edge.id}
-                        d={edge.d}
-                        fill="none"
-                        stroke={stroke}
-                        strokeWidth={strokeWidth}
-                        strokeDasharray={edge.kind === "repair_loop" ? "4 5" : undefined}
-                        opacity={dimmed ? 0.14 : isConnected ? 1 : 0.92}
-                        style={{
-                          transition: "opacity 180ms ease, stroke 180ms ease",
-                        }}
-                      />
-                    );
-                  })}
+                {/* Memoized Base Cubic Bezier Wire Mesh (80-110 Wires; group-level opacity dim on hover) */}
+                <g
+                  data-layer="bezier-base"
+                  style={{
+                    opacity: activeFocusNodeId ? 0.24 : 1,
+                    transition: "opacity 160ms ease",
+                  }}
+                >
+                  <StaticBezierMeshLayer edges={graph.edges} />
                 </g>
 
-                {/* 60fps Animated Cubic Bezier Light Pulses (Active, Retrying & Ambient Standby) */}
-                <g data-layer="bezier-pulses">
-                  {graph.edges
-                    .filter((edge) => edge.pulse !== "none")
-                    .map((edge) => {
-                      const isConnected = illuminatedEdgeIds.has(edge.id);
-                      const dimmed = Boolean(activeFocusNodeId) && !isConnected;
+                {/* Lightweight Hover/Selected Illumination Overlay (8-16 connected paths only) */}
+                {illuminatedEdges.length > 0 ? (
+                  <g data-layer="bezier-hover">
+                    {illuminatedEdges.map((edge) => {
                       const isRetrying = edge.pulse === "retrying";
-                      const isAmbient = edge.pulse === "ambient";
-                      const baseOpacity = isAmbient ? 0.36 : 0.94;
-
                       return (
                         <path
-                          key={`pulse-${edge.id}`}
+                          key={`hover-${edge.id}`}
                           d={edge.d}
                           fill="none"
                           stroke={isRetrying ? "#E04F33" : "#C9A86A"}
-                          strokeWidth={isConnected ? 2.9 : isAmbient ? 1.8 : 2.35}
-                          filter={
-                            isAmbient && !isConnected
-                              ? undefined
-                              : isRetrying
-                                ? "url(#atharSignalGlow)"
-                                : "url(#atharGoldGlow)"
-                          }
-                          className={
-                            isRetrying
-                              ? "athar-bezier-pulse-signal"
-                              : isAmbient
-                                ? "athar-bezier-pulse-ambient"
-                                : "athar-bezier-pulse-gold"
-                          }
-                          opacity={dimmed ? 0.12 : isConnected ? 1 : baseOpacity}
-                          style={{
-                            transition: "opacity 180ms ease",
-                          }}
+                          strokeWidth={2.2}
+                          strokeDasharray={edge.kind === "repair_loop" ? "4 5" : undefined}
                         />
                       );
                     })}
+                  </g>
+                ) : null}
+
+                {/* Ultra-Light Capped Animated Pulse Overlay (<= 12 ambient or <= 14 live, zero SVG blur filters) */}
+                <g data-layer="bezier-pulses">
+                  {pulseEdges.map((edge) => {
+                    const isConnected = illuminatedEdgeIds.has(edge.id);
+                    const dimmed = Boolean(activeFocusNodeId) && !isConnected;
+                    const isRetrying = edge.pulse === "retrying";
+                    const isAmbient = edge.pulse === "ambient";
+                    const baseOpacity = isAmbient ? 0.42 : 0.92;
+
+                    return (
+                      <path
+                        key={`pulse-${edge.id}`}
+                        d={edge.d}
+                        fill="none"
+                        stroke={isRetrying ? "#E04F33" : "#C9A86A"}
+                        strokeWidth={isConnected ? 2.5 : isAmbient ? 1.75 : 2.15}
+                        className={
+                          isRetrying
+                            ? "athar-bezier-pulse-signal"
+                            : isAmbient
+                              ? "athar-bezier-pulse-ambient"
+                              : "athar-bezier-pulse-gold"
+                        }
+                        opacity={dimmed ? 0.14 : isConnected ? 1 : baseOpacity}
+                      />
+                    );
+                  })}
                 </g>
 
                 {/* Central Vertical Column: Shared Context Bus Geometry */}
@@ -721,7 +753,7 @@ export const LiveNeuralPipelineCanvas: React.FC<LiveNeuralPipelineCanvasProps> =
                       onBlur={() =>
                         setHoveredNodeId((prev) => (prev === node.id ? null : prev))
                       }
-                      className="absolute text-start rounded-[13px] cursor-pointer outline-none transition-all duration-150"
+                      className="absolute text-start rounded-[13px] cursor-pointer outline-none transition-[border-color,opacity] duration-150"
                       style={{
                         left: `${(node.x / graph.width) * 100}%`,
                         top: `${(node.y / graph.height) * 100}%`,

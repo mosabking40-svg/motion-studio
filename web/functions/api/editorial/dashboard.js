@@ -92,9 +92,22 @@ function deriveTierStatus(reportBlock) {
 }
 
 function resolveEpisodeFileNum(ep) {
-  const raw = ep?.file_number ?? ep?.script_json?.file_number ?? ep?.episode_dna?.file_number;
+  const raw =
+    ep?.file_number ??
+    ep?.episode_number ??
+    ep?.script_json?.file_number ??
+    ep?.script_json?.episode_number ??
+    ep?.episode_dna?.file_number;
   const n = Number(raw);
   return Number.isInteger(n) && n > 0 ? n : null;
+}
+
+function resolveEpisodeBlueprintId(ep) {
+  const explicit = String(ep?.blueprint_id || ep?.script_json?.blueprint_id || "").trim();
+  if (explicit) return explicit;
+  return String(ep?.platform || "").trim().toLowerCase() === "youtube"
+    ? "athar_youtube_ar"
+    : "athar_tiktok_ar";
 }
 
 function resolveEpisodePitchId(ep) {
@@ -253,6 +266,11 @@ export async function handleDashboardRequest(request, env, fetchImpl = fetch) {
 
   const enrichedEpisodes = rawEpisodes.map((ep) => {
     const fileNum = resolveEpisodeFileNum(ep);
+    const blueprintId = resolveEpisodeBlueprintId(ep);
+    const normalizedPlatform =
+      blueprintId === "athar_youtube_ar" || String(ep?.platform || "").toLowerCase() === "youtube"
+        ? "youtube"
+        : "tiktok";
     const pitchId = resolveEpisodePitchId(ep);
     const linkedReport =
       (pitchId ? reportByPitchId.get(pitchId) : null) ||
@@ -266,7 +284,10 @@ export async function handleDashboardRequest(request, env, fetchImpl = fetch) {
 
     return {
       ...ep,
+      platform: normalizedPlatform,
+      blueprint_id: blueprintId,
       file_number: fileNum,
+      episode_number: fileNum,
       contact_sheet_url: contactSheetUrl,
       critic_report: linkedReport,
     };

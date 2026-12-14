@@ -190,6 +190,7 @@ export async function handleApprovePitchRequest(request, env, fetchImpl = fetch)
       pitchId: pitch.id,
       blueprint,
       pillarTag: pitch.pillar_tag || "",
+      huntOnly: false,
     },
     fetchImpl,
     secrets,

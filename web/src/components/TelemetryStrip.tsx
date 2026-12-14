@@ -80,12 +80,12 @@ export const TelemetryStrip: React.FC<TelemetryStripProps> = ({
   return (
     <section
       aria-label="شريط قياس حالة المصنع"
-      className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4"
+      className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 sm:gap-4"
     >
       {/* 01 — Editorial Brain */}
-      <article className="athar-hardware-card p-4 sm:p-5 flex flex-col justify-between gap-4">
+      <article className="athar-hardware-card athar-telemetry-card p-4 flex flex-col justify-between gap-3.5">
         <div className="flex items-start justify-between gap-3">
-          <div className="space-y-1">
+          <div className="space-y-1.5 min-w-0">
             <div className="flex items-center gap-2">
               <span className="athar-mono text-[11px] font-semibold text-[#C9A86A]">
                 01
@@ -94,14 +94,14 @@ export const TelemetryStrip: React.FC<TelemetryStripProps> = ({
                 العقل التحريري
               </h2>
             </div>
-            <div className="flex items-center gap-2 pt-0.5">
+            <div className="flex items-center gap-2 min-h-[28px]">
               <MicroLedDot
                 status={isThinking ? "thinking" : "active"}
                 size="sm"
               />
               <span
                 dir="ltr"
-                className={`athar-mono text-base font-semibold tracking-wider ${
+                className={`athar-mono text-base font-semibold tracking-wider leading-none ${
                   isThinking ? "text-[#C9A86A]" : "text-[#F3F0E8]"
                 }`}
               >
@@ -111,15 +111,15 @@ export const TelemetryStrip: React.FC<TelemetryStripProps> = ({
           </div>
           <div className="athar-recessed-well p-2 shrink-0">
             <DotMatrixBrainIcon
-              className="w-7 h-7"
+              className="w-6 h-6"
               thinking={isThinking}
               active
             />
           </div>
         </div>
 
-        <div className="flex items-center justify-between gap-3 pt-2 border-t border-white/[0.06]">
-          <span className="text-[11px] text-[#8E939C]">
+        <div className="flex items-center justify-between gap-3 pt-2.5 border-t border-white/[0.06]">
+          <span className="text-[11px] text-[#8E939C] truncate">
             {isThinking ? "جاري صيد الأفكار..." : "المحكمة التحريرية جاهزة"}
           </span>
           <DotMatrixSparkline
@@ -130,9 +130,9 @@ export const TelemetryStrip: React.FC<TelemetryStripProps> = ({
       </article>
 
       {/* 02 — Critic Council */}
-      <article className="athar-hardware-card p-4 sm:p-5 flex flex-col justify-between gap-4">
+      <article className="athar-hardware-card athar-telemetry-card p-4 flex flex-col justify-between gap-3.5">
         <div className="flex items-start justify-between gap-3">
-          <div className="space-y-1">
+          <div className="space-y-1.5 min-w-0">
             <div className="flex items-center gap-2">
               <span className="athar-mono text-[11px] font-semibold text-[#C9A86A]">
                 02
@@ -141,19 +141,19 @@ export const TelemetryStrip: React.FC<TelemetryStripProps> = ({
                 مجلس النقّاد
               </h2>
             </div>
-            <div className="flex items-baseline gap-1.5 pt-0.5">
-              <span className="athar-mono text-2xl font-semibold text-[#F3F0E8]">
+            <div className="flex items-baseline gap-1.5 min-h-[28px]">
+              <span className="athar-mono text-[22px] font-semibold text-[#F3F0E8] leading-none">
                 {passRate !== null && passRate !== undefined ? `${passRate}%` : "--"}
               </span>
               <span className="text-[11px] text-[#8E939C]">أول تمريرة</span>
             </div>
           </div>
           <div className="athar-recessed-well p-2 shrink-0">
-            <DotMatrixCouncilIcon className="w-7 h-7" active={totalReports > 0} />
+            <DotMatrixCouncilIcon className="w-6 h-6" active={totalReports > 0} />
           </div>
         </div>
 
-        <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/[0.06]">
+        <div className="flex items-center justify-between gap-2 pt-2.5 border-t border-white/[0.06]">
           <span className="athar-mono text-[11px] text-[#8E939C]">
             {totalReports > 0 ? `${totalReports} تقرير` : "بانتظار تقارير"}
           </span>
@@ -186,9 +186,9 @@ export const TelemetryStrip: React.FC<TelemetryStripProps> = ({
       </article>
 
       {/* 03 — Production Queue */}
-      <article className="athar-hardware-card p-4 sm:p-5 flex flex-col justify-between gap-4">
+      <article className="athar-hardware-card athar-telemetry-card p-4 flex flex-col justify-between gap-3.5">
         <div className="flex items-start justify-between gap-3">
-          <div className="space-y-1">
+          <div className="space-y-1.5 min-w-0">
             <div className="flex items-center gap-2">
               <span className="athar-mono text-[11px] font-semibold text-[#C9A86A]">
                 03
@@ -197,14 +197,14 @@ export const TelemetryStrip: React.FC<TelemetryStripProps> = ({
                 طابور الإنتاج
               </h2>
             </div>
-            <div className="flex items-center gap-2 pt-0.5">
+            <div className="flex items-center gap-2 min-h-[28px]">
               <MicroLedDot
                 status={isQueueLive ? "warning" : "idle"}
                 size="sm"
               />
               <span
                 dir="ltr"
-                className={`athar-mono text-base font-semibold tracking-wider ${
+                className={`athar-mono text-base font-semibold tracking-wider leading-none ${
                   isQueueLive ? "text-[#E04F33]" : "text-[#F3F0E8]"
                 }`}
               >
@@ -213,12 +213,12 @@ export const TelemetryStrip: React.FC<TelemetryStripProps> = ({
             </div>
           </div>
           <div className="athar-recessed-well p-2 shrink-0">
-            <DotMatrixQueueIcon className="w-7 h-7" active={isQueueLive} />
+            <DotMatrixQueueIcon className="w-6 h-6" active={isQueueLive} />
           </div>
         </div>
 
-        <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/[0.06]">
-          <span className="text-[11px] text-[#8E939C]">
+        <div className="flex items-center justify-between gap-2 pt-2.5 border-t border-white/[0.06]">
+          <span className="text-[11px] text-[#8E939C] truncate">
             {isQueueLive ? "مهام نشطة في السحابة" : "لا توجد عمليات رندر حالياً"}
           </span>
           <span className="athar-mono text-xs font-semibold px-2 py-0.5 rounded-md bg-white/[0.04] border border-white/[0.07] text-[#F3F0E8]">
@@ -228,9 +228,9 @@ export const TelemetryStrip: React.FC<TelemetryStripProps> = ({
       </article>
 
       {/* 04 — Athar Archive */}
-      <article className="athar-hardware-card p-4 sm:p-5 flex flex-col justify-between gap-4">
+      <article className="athar-hardware-card athar-telemetry-card p-4 flex flex-col justify-between gap-3.5">
         <div className="flex items-start justify-between gap-3">
-          <div className="space-y-1">
+          <div className="space-y-1.5 min-w-0">
             <div className="flex items-center gap-2">
               <span className="athar-mono text-[11px] font-semibold text-[#C9A86A]">
                 04
@@ -239,16 +239,16 @@ export const TelemetryStrip: React.FC<TelemetryStripProps> = ({
                 أرشيف أثر
               </h2>
             </div>
-            <div className="pt-0.5">
+            <div className="flex items-center min-h-[28px]">
               <DotMatrixCounter value={completedCount} digits={3} prefix="" />
             </div>
           </div>
           <div className="athar-recessed-well p-2 shrink-0">
-            <DotMatrixArchiveIcon className="w-7 h-7" active={completedCount > 0} />
+            <DotMatrixArchiveIcon className="w-6 h-6" active={completedCount > 0} />
           </div>
         </div>
 
-        <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/[0.06]">
+        <div className="flex items-center justify-between gap-2 pt-2.5 border-t border-white/[0.06]">
           <span className="text-[11px] text-[#8E939C]">الملف القادم</span>
           <span className="athar-mono text-xs font-semibold text-[#C9A86A]">
             #{String(nextNum).padStart(3, "0")}
