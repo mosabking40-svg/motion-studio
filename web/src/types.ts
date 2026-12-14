@@ -345,6 +345,10 @@ export interface ScriptJson {
   cliffhangerEnabled?: boolean;
   source_episode_id?: string | null;
   title?: string;
+  description?: string | null;
+  thumbnail_url?: string | null;
+  video_url?: string | null;
+  hook_3s?: string | null;
   coverHeadline?: string;
   cover_a_headline?: string;
   cover_b_headline?: string;
@@ -384,6 +388,7 @@ export interface ScriptJson {
   covers?: {
     coverAUrl?: string;
     coverBUrl?: string;
+    coverUrl?: string;
   };
   postKit?: {
     caption?: string;
@@ -409,8 +414,14 @@ export interface Episode {
   cliffhanger_ref_file?: number | null;
   source_episode_id?: string | null;
   user_prompt: string;
+  topic?: string | null;
   status: EpisodeStatus;
+  raw_status?: string | null;
   title: string | null;
+  description?: string | null;
+  youtube_description?: string | null;
+  summary?: string | null;
+  hook?: string | null;
   caption: string | null;
   pinned_comment: string | null;
   cover_headline: string | null;
@@ -418,6 +429,7 @@ export interface Episode {
   book_slug?: string | null;
   episode_dna?: EpisodeDna | null;
   timeline_map?: TimelineMapEntry[] | null;
+  storyboard?: SceneSpec[] | { scenes?: SceneSpec[] } | null;
   forensic_diagnosis?: ForensicDiagnosis | null;
   performance_tier?: PerformanceTier | null;
   composite_score?: number | null;
@@ -425,6 +437,10 @@ export interface Episode {
   auto_generated?: boolean | null;
   script_json: ScriptJson | null;
   video_url: string | null;
+  render_url?: string | null;
+  mp4_url?: string | null;
+  thumbnail_url?: string | null;
+  poster_url?: string | null;
   cover_url: string | null;
   cover_a_url?: string | null;
   cover_b_url?: string | null;

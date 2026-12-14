@@ -86,6 +86,7 @@ class TestEndToEndPipelineFixes(unittest.TestCase):
         # PyYAML parses unquoted `on:` as boolean True
         on_block = data.get("on") if "on" in data else data.get(True)
         self.assertIsInstance(on_block, dict)
+        self.assertNotIn("push", on_block)
         wd = on_block["workflow_dispatch"]
         inputs = wd["inputs"]
         self.assertLessEqual(len(inputs), 10)
@@ -125,6 +126,10 @@ class TestEndToEndPipelineFixes(unittest.TestCase):
         render_job = jobs["render"]
         self.assertIn("generate-script", render_job["needs"])
         self.assertIn("should_render == 'true'", str(render_job["if"]))
+        self.assertNotIn("github.event_name == 'push'", str(render_job["if"]))
+        render_steps_text = "\n".join(str(s.get("run") or "") for s in render_job["steps"])
+        self.assertIn("--fallback-cover-url", render_steps_text)
+        self.assertIn('--cover "out/${SLUG}-cover.png"', render_steps_text)
 
     def test_unified_gemini_ranking_and_404_429_400_recovery(self) -> None:
         list_payload = {
@@ -425,6 +430,11 @@ class TestEndToEndPipelineFixes(unittest.TestCase):
             self.assertEqual(meta_out["episode_id"], "ep-approved-77")
             self.assertEqual(meta_out["pitch_id"], "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb")
             self.assertEqual(meta_out["pillar_tag"], "money_psychology")
+            self.assertEqual(meta_out["title"], "تأثير السعر على الدماغ")
+            self.assertIn("التجربة السلوكية", meta_out["description"])
+            self.assertEqual(meta_out["blueprint_id"], "athar_tiktok_ar")
+            self.assertEqual(meta_out["episode_number"], 77)
+            self.assertEqual(len(meta_out["storyboard"]), 7)
 
     def test_supabase_sync_helpers_and_critic_report_fk_resilience(self) -> None:
         # 1. cleanup-hunt deletes empty drafting trigger but preserves populated rows
@@ -577,9 +587,95 @@ class TestEndToEndPipelineFixes(unittest.TestCase):
         self.assertEqual(final_patch["title"], "لغز التفاوض الصامت")
         self.assertEqual(final_patch["file_number"], 99)
         self.assertEqual(final_patch["contact_sheet_url"], "https://cdn.example.com/sheet-99.png")
+        self.assertEqual(final_patch["thumbnail_url"], "https://cdn.example.com/cover-99.png")
+        self.assertEqual(final_patch["cover_url"], "https://cdn.example.com/cover-99.png")
+        self.assertIn("لغز التفاوض الصامت", final_patch["description"])
+        self.assertIn("لغز التفاوض الصامت", final_patch["caption"])
+        self.assertEqual(final_patch["storyboard"], [{"id": "Scene01"}])
         self.assertIn("athar-yt-99.mp4", final_patch["video_url"])
         self.assertNotIn("blueprint_id", final_patch)
         self.assertNotIn("episode_number", final_patch)
+
+    def test_cloud_director_generates_description_and_supabase_sync_upload_falls_back_cleanly(self) -> None:
+        desc = cloud_director.ensure_episode_description(
+            "#أثر #تطوير_الذات",
+            title="لماذا يشتري الناس الأغلى؟",
+            book_title_ar="اقتصاديات السلوك",
+            scenes=[{"displayText": "في تجربة شهيرة دفع المشاركون ضعف السعر لنفس القهوة."}],
+        )
+        self.assertIn("في تجربة شهيرة", desc)
+        self.assertIn("اقتصاديات السلوك", desc)
+        self.assertIn("#أثر", desc)
+
+        patch_bodies: list[dict] = []
+
+        def fake_rest(method, url, key, body=None):
+            if method == "PATCH":
+                patch_bodies.append(dict(body or {}))
+                for missing_col in ("thumbnail_url", "description", "storyboard", "blueprint_id", "episode_number"):
+                    if body and missing_col in body:
+                        raise RuntimeError(
+                            f"Supabase REST PATCH failed (400): Could not find the '{missing_col}' column of 'episodes' in the schema cache"
+                        )
+                return [{"id": "ep-fb-1", **body}]
+            return []
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cover_file = Path(tmpdir) / "cover.png"
+            cover_file.write_bytes(b"\x89PNG\r\n\x1a\nfake-cover")
+            script_path = Path(tmpdir) / "script.json"
+            script_path.write_text(
+                json.dumps(
+                    {
+                        "slug": "athar-tt-fb",
+                        "platform": "tiktok",
+                        "blueprint_id": "athar_tiktok_ar",
+                        "title": "تجربة السعر الغالي",
+                        "publish_kit": {
+                            "title": "تجربة السعر الغالي",
+                            "caption": "وصف الحلقة الجاهز للنشر #أثر #علم_النفس",
+                            "pinned_comment": "ما رأيك؟",
+                        },
+                        "scenes": [{"id": "Scene01", "displayText": "المشهد الأول"}],
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            with (
+                mock.patch.dict(
+                    os.environ,
+                    {"SUPABASE_URL": "https://mock.supabase.co", "SUPABASE_SERVICE_ROLE_KEY": "svc-key"},
+                ),
+                mock.patch.object(supabase_sync, "supabase_rest_request", side_effect=fake_rest),
+                mock.patch.object(supabase_sync, "upload_storage_file", side_effect=RuntimeError("Storage 503")),
+                mock.patch.object(supabase_sync, "get_episode_workspace", return_value={"root": Path(tmpdir)}),
+            ):
+                supabase_sync.cmd_upload(
+                    argparse.Namespace(
+                        episode_id="ep-fb-1",
+                        slug="athar-tt-fb",
+                        video="",
+                        video_url="https://github.com/mosabking40-svg/motion-studio/releases/download/ep-athar-tt-fb/athar-tt-fb.mp4",
+                        cover=str(cover_file),
+                        cover_a="",
+                        cover_b="",
+                        cover_url="",
+                        fallback_cover_url="https://github.com/mosabking40-svg/motion-studio/releases/download/ep-athar-tt-fb/athar-tt-fb-cover.png",
+                        script=str(script_path),
+                        theme="power",
+                        actual_duration_sec=30.5,
+                    )
+                )
+
+        final_patch = patch_bodies[-1]
+        self.assertEqual(final_patch["status"], "completed")
+        self.assertEqual(final_patch["title"], "تجربة السعر الغالي")
+        self.assertEqual(final_patch["caption"], "وصف الحلقة الجاهز للنشر #أثر #علم_النفس")
+        self.assertIn("athar-tt-fb-cover.png", final_patch["cover_url"])
+        self.assertIn("athar-tt-fb.mp4", final_patch["video_url"])
+        self.assertEqual(final_patch["script_json"]["thumbnail_url"], final_patch["cover_url"])
+        self.assertEqual(final_patch["script_json"]["description"], "وصف الحلقة الجاهز للنشر #أثر #علم_النفس")
 
 
 if __name__ == "__main__":

@@ -65,22 +65,6 @@ on:
         required: false
         default: "false"
         type: string
-  push:
-    branches:
-      - main
-      - master
-    paths:
-      - "src/videos/*/script.json"
-      - "src/shared/**"
-      - "src/config/**"
-      - "src/Root.tsx"
-      - "scripts/**"
-      - "public/voice/**"
-      - "public/sfx/music-bed.mp3"
-      - "public/sfx/dark_ambient_bed.wav"
-      - ".github/workflows/render-video.yml"
-      - ".npmrc"
-
 env:
   PYTHONPATH: ${{ github.workspace }}
 
@@ -142,7 +126,13 @@ jobs:
                   echo "[generate-script] Error: Existing episode ${EP_ID} has empty slug." >&2
                   exit 1
                 fi
-                echo "[generate-script] Existing scenes detected for episode ${EP_ID} (slug=${SLUG}); forwarding straight to render."
+                python scripts/supabase_sync.py backfill-meta --episode-file /tmp/episode.json --out-meta /tmp/director-meta.json
+                python scripts/supabase_sync.py update \
+                  --episode-id "$EP_ID" \
+                  --status script_ready \
+                  --clear-error \
+                  --meta-file /tmp/director-meta.json
+                echo "[generate-script] Existing scenes detected for episode ${EP_ID} (slug=${SLUG}); metadata synced and forwarding to render."
                 echo "should_render=true" >> "$GITHUB_OUTPUT"
                 echo "episode_id=${EP_ID}" >> "$GITHUB_OUTPUT"
                 echo "slug=${SLUG}" >> "$GITHUB_OUTPUT"
@@ -150,7 +140,11 @@ jobs:
               fi
               python scripts/cloud_director.py --episode-file /tmp/episode.json --out-meta /tmp/director-meta.json $HUNT_FLAG
             else
-              python scripts/cloud_director.py --autopilot --out-meta /tmp/director-meta.json $HUNT_FLAG
+              AUTOPILOT_APPROVAL_FLAG=""
+              if [ "${{ inputs.mode }}" = "full_auto" ] && [ "${{ inputs.hunt_only || 'false' }}" != "true" ] && [ -z "${{ inputs.approval_mode }}" ]; then
+                AUTOPILOT_APPROVAL_FLAG="--approval-mode auto"
+              fi
+              python scripts/cloud_director.py --autopilot --out-meta /tmp/director-meta.json $HUNT_FLAG $AUTOPILOT_APPROVAL_FLAG
             fi
 
             HALTED="$(python -c "import json; m=json.load(open('/tmp/director-meta.json', encoding='utf-8')); print('true' if m.get('halted') else 'false')")"
@@ -326,20 +320,15 @@ jobs:
       !cancelled() &&
       needs.generate-script.result != 'failure' &&
       needs.generate-script.result != 'cancelled' &&
+      github.event_name == 'workflow_dispatch' &&
+      inputs.mode != 'extract_shorts' &&
+      inputs.mode != 'analyze_analytics' &&
+      inputs.mode != 'run_forensic' &&
+      inputs.mode != 'clone_winner' &&
+      inputs.mode != 'exploit_winner' &&
       (
-        github.event_name == 'push' ||
-        (
-          github.event_name == 'workflow_dispatch' &&
-          inputs.mode != 'extract_shorts' &&
-          inputs.mode != 'analyze_analytics' &&
-          inputs.mode != 'run_forensic' &&
-          inputs.mode != 'clone_winner' &&
-          inputs.mode != 'exploit_winner' &&
-          (
-            (needs.generate-script.result == 'success' && needs.generate-script.outputs.should_render == 'true') ||
-            (needs.generate-script.result == 'skipped' && inputs.mode != 'generate_script_only')
-          )
-        )
+        (needs.generate-script.result == 'success' && needs.generate-script.outputs.should_render == 'true') ||
+        (needs.generate-script.result == 'skipped' && inputs.mode != 'generate_script_only')
       )
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -382,113 +371,58 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            {
-              TARGET_EP_ID="${{ needs.generate-script.outputs.episode_id }}"
-              if [ -z "$TARGET_EP_ID" ]; then
-                TARGET_EP_ID="${{ inputs.episode_id }}"
-              fi
-              if [ -z "$TARGET_EP_ID" ]; then
-                python scripts/supabase_sync.py resolve-latest-ready --out-json /tmp/resolved-latest.json
-                TARGET_EP_ID="$(python -c "import json; print((json.load(open('/tmp/resolved-latest.json', encoding='utf-8')).get('id') or '').strip())")"
-              fi
-              if [ -z "$TARGET_EP_ID" ]; then
-                echo "[render] Error: Could not resolve target episode_id from workflow outputs, inputs, or Supabase script_ready rows." >&2
-                exit 1
-              fi
-
-              python scripts/supabase_sync.py fetch --episode-id "$TARGET_EP_ID" --out /tmp/episode.json
-              python scripts/supabase_sync.py update --episode-id "$TARGET_EP_ID" --status rendering --clear-error
-
-              SLUG="$(python -c "import json; print((json.load(open('/tmp/episode.json', encoding='utf-8')).get('slug') or '').strip())")"
-              if [ -z "$SLUG" ]; then
-                SLUG="${{ needs.generate-script.outputs.slug }}"
-              fi
-              if [ -z "$SLUG" ]; then
-                echo "[render] Error: Resolved episode ${TARGET_EP_ID} has empty slug." >&2
-                exit 1
-              fi
-              PLATFORM="$(python -c "import json; print(json.load(open('/tmp/episode.json', encoding='utf-8')).get('platform') or 'tiktok')")"
-              HAS_SCENES="$(python -c "import json; sj=json.load(open('/tmp/episode.json', encoding='utf-8')).get('script_json') or {}; print('true' if isinstance(sj, dict) and len(sj.get('scenes') or []) > 0 else 'false')")"
-
-              if [ "$HAS_SCENES" = "false" ] || ([ "${{ inputs.mode }}" = "full_auto" ] && [ "${{ needs.generate-script.result }}" != "success" ]); then
-                python scripts/cloud_director.py \
-                  --episode-file /tmp/episode.json \
-                  --out-script "src/videos/${SLUG}/script.json" \
-                  --out-meta /tmp/director-meta.json
-                RESOLVED_PLAT="$(python -c "import json; sj=json.load(open('/tmp/director-meta.json', encoding='utf-8')).get('script_json') or {}; print(sj.get('platform') or 'tiktok')")"
-                if [ -n "$RESOLVED_PLAT" ]; then PLATFORM="$RESOLVED_PLAT"; fi
-                python scripts/supabase_sync.py update \
-                  --episode-id "$TARGET_EP_ID" \
-                  --status rendering \
-                  --meta-file /tmp/director-meta.json
-              else
-                python scripts/cloud_director.py \
-                  --episode-file /tmp/episode.json \
-                  --sync-existing \
-                  --out-script "src/videos/${SLUG}/script.json"
-              fi
-
-              echo "episode_id=${TARGET_EP_ID}" >> "$GITHUB_OUTPUT"
-              echo "slug=${SLUG}" >> "$GITHUB_OUTPUT"
-              echo "platform=${PLATFORM}" >> "$GITHUB_OUTPUT"
-              echo "script_updated=true" >> "$GITHUB_OUTPUT"
-              echo "is_cloud=true" >> "$GITHUB_OUTPUT"
-            } 2>&1 | tee -a /tmp/pipeline-error.log
-          else
-            BEFORE="${{ github.event.before }}"
-            if [ -n "$BEFORE" ] && [ "$BEFORE" != "0000000000000000000000000000000000000000" ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
-              CHANGED_FILES="$(git diff --name-only "$BEFORE" "${{ github.sha }}")"
-            elif git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
-              CHANGED_FILES="$(git diff --name-only HEAD~1 HEAD)"
-            else
-              CHANGED_FILES="$(git ls-files)"
+          {
+            TARGET_EP_ID="${{ needs.generate-script.outputs.episode_id }}"
+            if [ -z "$TARGET_EP_ID" ]; then
+              TARGET_EP_ID="${{ inputs.episode_id }}"
             fi
-
-            echo "Changed files:"
-            echo "$CHANGED_FILES"
-
-            CHANGED_SCRIPT="$(echo "$CHANGED_FILES" | grep -E '^src/videos/[^/]+/script\.json$' | head -n 1 || true)"
-            if [ -n "$CHANGED_SCRIPT" ]; then
-              SLUG="$(echo "$CHANGED_SCRIPT" | sed -E 's|^src/videos/([^/]+)/script\.json$|\1|')"
-              SCRIPT_UPDATED="true"
-            else
-              if [ -f "src/videos/ben-franklin-effect/script.json" ]; then
-                SLUG="ben-franklin-effect"
-              else
-                LATEST_SCRIPT=""
-                LATEST_TS=0
-                for f in src/videos/*/script.json; do
-                  [ -f "$f" ] || continue
-                  if grep -q '"slug"' "$f"; then
-                    TS="$(git log -1 --format=%ct -- "$f" 2>/dev/null || echo 0)"
-                    if [ "${TS:-0}" -ge "$LATEST_TS" ]; then
-                      LATEST_TS="${TS:-0}"
-                      LATEST_SCRIPT="$f"
-                    fi
-                  fi
-                done
-                if [ -n "$LATEST_SCRIPT" ]; then
-                  SLUG="$(basename "$(dirname "$LATEST_SCRIPT")")"
-                else
-                  SLUG="ben-franklin-effect"
-                fi
-              fi
-              SCRIPT_UPDATED="false"
+            if [ -z "$TARGET_EP_ID" ]; then
+              python scripts/supabase_sync.py resolve-latest-ready --out-json /tmp/resolved-latest.json
+              TARGET_EP_ID="$(python -c "import json; print((json.load(open('/tmp/resolved-latest.json', encoding='utf-8')).get('id') or '').strip())")"
             fi
-
-            if [ -z "$SLUG" ] || [ ! -f "src/videos/${SLUG}/script.json" ]; then
-              echo "Could not resolve valid script.json for slug: '${SLUG}'" >&2
+            if [ -z "$TARGET_EP_ID" ]; then
+              echo "[render] Error: Could not resolve target episode_id from workflow outputs, inputs, or Supabase script_ready rows." >&2
               exit 1
             fi
 
-            PLATFORM="$(python -c "import json; print(json.load(open('src/videos/${SLUG}/script.json', encoding='utf-8')).get('platform') or 'tiktok')")"
+            python scripts/supabase_sync.py fetch --episode-id "$TARGET_EP_ID" --out /tmp/episode.json
+            python scripts/supabase_sync.py update --episode-id "$TARGET_EP_ID" --status rendering --clear-error
+
+            SLUG="$(python -c "import json; print((json.load(open('/tmp/episode.json', encoding='utf-8')).get('slug') or '').strip())")"
+            if [ -z "$SLUG" ]; then
+              SLUG="${{ needs.generate-script.outputs.slug }}"
+            fi
+            if [ -z "$SLUG" ]; then
+              echo "[render] Error: Resolved episode ${TARGET_EP_ID} has empty slug." >&2
+              exit 1
+            fi
+            PLATFORM="$(python -c "import json; print(json.load(open('/tmp/episode.json', encoding='utf-8')).get('platform') or 'tiktok')")"
+            HAS_SCENES="$(python -c "import json; sj=json.load(open('/tmp/episode.json', encoding='utf-8')).get('script_json') or {}; print('true' if isinstance(sj, dict) and len(sj.get('scenes') or []) > 0 else 'false')")"
+
+            if [ "$HAS_SCENES" = "false" ] || ([ "${{ inputs.mode }}" = "full_auto" ] && [ "${{ needs.generate-script.result }}" != "success" ]); then
+              python scripts/cloud_director.py \
+                --episode-file /tmp/episode.json \
+                --out-script "src/videos/${SLUG}/script.json" \
+                --out-meta /tmp/director-meta.json
+              RESOLVED_PLAT="$(python -c "import json; sj=json.load(open('/tmp/director-meta.json', encoding='utf-8')).get('script_json') or {}; print(sj.get('platform') or 'tiktok')")"
+              if [ -n "$RESOLVED_PLAT" ]; then PLATFORM="$RESOLVED_PLAT"; fi
+              python scripts/supabase_sync.py update \
+                --episode-id "$TARGET_EP_ID" \
+                --status rendering \
+                --meta-file /tmp/director-meta.json
+            else
+              python scripts/cloud_director.py \
+                --episode-file /tmp/episode.json \
+                --sync-existing \
+                --out-script "src/videos/${SLUG}/script.json"
+            fi
+
+            echo "episode_id=${TARGET_EP_ID}" >> "$GITHUB_OUTPUT"
             echo "slug=${SLUG}" >> "$GITHUB_OUTPUT"
             echo "platform=${PLATFORM}" >> "$GITHUB_OUTPUT"
-            echo "script_updated=${SCRIPT_UPDATED}" >> "$GITHUB_OUTPUT"
-            echo "is_cloud=false" >> "$GITHUB_OUTPUT"
-            echo "Resolved slug=${SLUG}, platform=${PLATFORM}, script_updated=${SCRIPT_UPDATED}"
-          fi
+            echo "script_updated=true" >> "$GITHUB_OUTPUT"
+            echo "is_cloud=true" >> "$GITHUB_OUTPUT"
+          } 2>&1 | tee -a /tmp/pipeline-error.log
 
       - name: Setup Node.js 20
         uses: actions/setup-node@v4
@@ -682,13 +616,16 @@ jobs:
             SLUG="${{ steps.detect.outputs.slug }}"
             EP_ARG="${{ steps.detect.outputs.episode_id || needs.generate-script.outputs.episode_id || inputs.episode_id }}"
             VIDEO_URL="https://github.com/${{ github.repository }}/releases/download/ep-${SLUG}/${SLUG}.mp4"
+            FALLBACK_COVER_URL="https://github.com/${{ github.repository }}/releases/download/ep-${SLUG}/${SLUG}-cover.png"
             ACTUAL_SEC="$(python -c "import json; t=json.load(open('src/videos/${SLUG}/timings.json', encoding='utf-8')); print(round((t.get('totalMs') or t.get('audioDurationMs') or 0)/1000, 2))")"
             python scripts/supabase_sync.py upload \
               --episode-id "${EP_ARG}" \
               --slug "${SLUG}" \
               --video-url "${VIDEO_URL}" \
+              --cover "out/${SLUG}-cover.png" \
               --cover-a "out/cover_a.png" \
               --cover-b "out/cover_b.png" \
+              --fallback-cover-url "${FALLBACK_COVER_URL}" \
               --script "src/videos/${SLUG}/script.json" \
               --actual-duration-sec "${ACTUAL_SEC}"
           } 2>&1 | tee -a /tmp/pipeline-error.log

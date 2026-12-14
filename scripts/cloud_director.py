@@ -595,6 +595,71 @@ def ensure_arabic_field(text: Optional[str], fallback: str = "") -> str:
     return fallback
 
 
+def ensure_episode_description(
+    raw_caption: Any,
+    *,
+    title: str = "",
+    book_title_ar: str = "",
+    subtitle: str = "",
+    scenes: Optional[List[Dict[str, Any]]] = None,
+    hashtags: Optional[List[str]] = None,
+    channel_handle: str = DEFAULT_CHANNEL_HANDLE,
+) -> str:
+    """
+    Guarantees a non-empty Arabic publishing description (caption + hashtags/hook)
+    even when Gemini omits `caption` or provides only hashtags.
+    """
+    cleaned = clean_label(str(raw_caption or ""))
+    # Preserve line breaks if present in raw_caption while cleaning diacritics
+    raw_lines = [clean_label(ln) for ln in str(raw_caption or "").splitlines()]
+    raw_lines = [ln for ln in raw_lines if ln]
+    prose_without_tags = re.sub(r"#[^\s#]+", " ", cleaned).strip()
+    prose_words = [w for w in prose_without_tags.split() if len(w) > 1]
+
+    tags: List[str] = []
+    for h in (hashtags or []):
+        hs = clean_label(str(h))
+        if hs:
+            tags.append(hs if hs.startswith("#") else f"#{hs.replace(' ', '_')}")
+    for fallback_tag in ("#أثر", "#علم_النفس", "#ملخص_كتاب", "#تطوير_الذات", "#كتب"):
+        if len(tags) >= 5:
+            break
+        if fallback_tag not in tags:
+            tags.append(fallback_tag)
+    tags = tags[:7]
+
+    if len(prose_words) >= 3:
+        base_text = "\n".join(raw_lines) if raw_lines else cleaned
+    else:
+        scene_hook = ""
+        if isinstance(scenes, list):
+            snippets: List[str] = []
+            for sc in scenes[:2]:
+                if isinstance(sc, dict):
+                    txt = clean_label(sc.get("displayText") or sc.get("narration") or sc.get("spokenText") or "")
+                    if txt:
+                        snippets.append(txt)
+            scene_hook = " ".join(snippets).strip()
+        clean_title = clean_label(title)
+        clean_sub = clean_label(subtitle)
+        clean_book = clean_label(book_title_ar)
+        lead = clean_sub if len(clean_sub.split()) >= 4 else (scene_hook or clean_title)
+        parts: List[str] = []
+        if clean_title and clean_title not in lead:
+            parts.append(clean_title)
+        if lead:
+            parts.append(lead)
+        if clean_book and clean_book not in " ".join(parts):
+            parts.append(f"من كتاب: {clean_book}")
+        base_text = "\n\n".join(p for p in parts if p).strip() or "حلقة وثائقية من استوديو أثر."
+
+    missing_tags = [t for t in tags if t not in base_text]
+    if missing_tags:
+        base_text = f"{base_text}\n\n{' '.join(missing_tags)}".strip()
+    _ = channel_handle
+    return base_text
+
+
 def normalize_arabic(token: str) -> str:
     t = strip_diacritics(token)
     t = re.sub(r"[أإآ]", "ا", t)
@@ -2256,6 +2321,17 @@ def postprocess_director_output(
         if last_d.endswith("؟"):
             resolved_outro_question = last_d
 
+    caption = ensure_episode_description(
+        caption_raw or caption,
+        title=title,
+        book_title_ar=book_title_ar,
+        subtitle=subtitle,
+        scenes=scenes,
+        hashtags=hashtags,
+        channel_handle=resolved_handle,
+    )
+    publish_kit["caption"] = caption
+
     script_json: Dict[str, Any] = {
         "slug": slug,
         "platform": platform,
@@ -2272,6 +2348,7 @@ def postprocess_director_output(
         "metadata": metadata_block,
         **({"outro_question": resolved_outro_question} if resolved_outro_question else {}),
         "title": title,
+        "description": caption,
         "coverHeadline": cover_headline,
         "cover_a_headline": cover_a_headline,
         "cover_b_headline": cover_b_headline,
@@ -2300,7 +2377,7 @@ def postprocess_director_output(
         **({"cliffhanger_ref_file": resolved_cliff_ref} if resolved_cliff_ref else {}),
         **({"source_episode_id": source_episode_id} if source_episode_id else {}),
         "postKit": {
-            "caption": caption_raw or caption,
+            "caption": caption,
             "hashtags": hashtags,
             "pinnedComment": pinned_comment,
         },
@@ -2346,8 +2423,12 @@ def postprocess_director_output(
         "cover_a_headline": cover_a_headline,
         "cover_b_headline": cover_b_headline,
         "caption": caption,
+        "description": caption,
         "pinned_comment": pinned_comment,
         "publish_kit": publish_kit,
+        "blueprint_id": blueprint_id,
+        **({"episode_number": resolved_file_number} if resolved_file_number else {}),
+        "storyboard": scenes,
         "episode_dna": episode_dna,
         "timeline_map": timeline_map,
         "script_json": script_json,
@@ -2962,7 +3043,21 @@ def sync_existing_episode(ep: Dict[str, Any], out_script_path: Path, out_meta_pa
 
     title = clean_label(ep.get("title") or script_json.get("title")) or "حلقة أثر"
     cover_headline = clean_label(ep.get("cover_headline") or script_json.get("coverHeadline")) or title
-    caption = clean_label(ep.get("caption") or (script_json.get("postKit") or {}).get("caption"))
+    raw_caption = (
+        ep.get("description")
+        or ep.get("caption")
+        or (script_json.get("publish_kit") or {}).get("caption")
+        or (script_json.get("postKit") or {}).get("caption")
+        or script_json.get("description")
+    )
+    caption = ensure_episode_description(
+        raw_caption,
+        title=title,
+        book_title_ar=str(script_json.get("book_title_ar") or ""),
+        subtitle=str(script_json.get("subtitle") or ""),
+        scenes=script_json.get("scenes") or [],
+        hashtags=(script_json.get("postKit") or {}).get("hashtags") or [],
+    )
     pinned_comment = clean_label(ep.get("pinned_comment") or (script_json.get("postKit") or {}).get("pinnedComment"))
 
     script_json["slug"] = slug
@@ -2971,6 +3066,7 @@ def sync_existing_episode(ep: Dict[str, Any], out_script_path: Path, out_meta_pa
     script_json["fps"] = 60 if platform != "youtube" else (int(raw_fps) if raw_fps in (30, 60) else 30)
     script_json["targetDurationSec"] = duration
     script_json["title"] = title
+    script_json["description"] = caption
     script_json["coverHeadline"] = cover_headline
     raw_theme = str(script_json.get("theme") or ep.get("theme") or "power").strip().lower()
     resolved_theme = raw_theme if raw_theme in VALID_THEMES else "power"
@@ -3108,20 +3204,24 @@ def sync_existing_episode(ep: Dict[str, Any], out_script_path: Path, out_meta_pa
         encoding="utf-8",
     )
 
+    resolved_desc = caption or post_kit.get("caption", "") or publish_kit.get("caption", "")
     meta = {
         "title": title,
         "theme": resolved_theme,
         "book_slug": ws_info["book_slug"],
+        "blueprint_id": script_json["blueprint_id"],
         "production_mode": prod_mode,
         "seamless_loop": is_seamless,
         "tone_intensity": tone_val,
-        **({"file_number": script_json["file_number"]} if script_json.get("file_number") else {}),
+        **({"file_number": script_json["file_number"], "episode_number": script_json["file_number"]} if script_json.get("file_number") else {}),
         **({"cliffhanger_ref_file": script_json["cliffhanger_ref_file"]} if script_json.get("cliffhanger_ref_file") else {}),
         **({"source_episode_id": script_json["source_episode_id"]} if script_json.get("source_episode_id") else {}),
         "cover_headline": cover_headline,
-        "caption": caption or post_kit.get("caption", ""),
+        "caption": resolved_desc,
+        "description": resolved_desc,
         "pinned_comment": pinned_comment or post_kit.get("pinnedComment", ""),
         "publish_kit": publish_kit,
+        "storyboard": script_json.get("scenes") or [],
         "episode_dna": ws_info["episode_dna"],
         "timeline_map": ws_info["timeline_map"],
         "script_json": script_json,
@@ -3637,11 +3737,26 @@ def main() -> None:
         or ("athar_youtube_ar" if platform == "youtube" else "athar_tiktok_ar")
     ).strip()
     meta["script_json"]["blueprint_id"] = resolved_bp_id
+    if file_number:
+        meta["script_json"]["file_number"] = file_number
+        meta["script_json"]["episode_number"] = file_number
+    resolved_desc_main = str(
+        meta.get("description")
+        or meta.get("caption")
+        or (meta["script_json"].get("publish_kit") or {}).get("caption")
+        or (meta["script_json"].get("postKit") or {}).get("caption")
+        or ""
+    ).strip()
+    if resolved_desc_main:
+        meta["description"] = resolved_desc_main
+        meta["caption"] = resolved_desc_main
+        meta["script_json"]["description"] = resolved_desc_main
     meta["halted"] = False
     meta["should_render"] = True
     meta["approval_mode"] = effective_approval_mode
     meta["blueprint_id"] = resolved_bp_id
     meta["episode_number"] = file_number
+    meta["storyboard"] = meta["script_json"].get("scenes") or []
     meta["slug"] = slug
     meta["episode_id"] = ep_id_val
     meta["pitch_id"] = resolved_pitch_id

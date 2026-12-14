@@ -222,8 +222,8 @@ def _rank_model_key(clean_id: str) -> tuple[int, int, int, int, int, int, int, i
     return (
         non_gemini,
         deprecated_rank,
-        stability_rank,
         family_tier,
+        stability_rank,
         -major,
         -minor,
         is_lite,

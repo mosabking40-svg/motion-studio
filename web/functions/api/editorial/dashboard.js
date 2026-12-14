@@ -9,41 +9,6 @@ import {
   supabaseRestRequest,
 } from "../../../_shared/editorial-helpers.js";
 
-const EPISODE_COLUMNS = [
-  "id",
-  "slug",
-  "platform",
-  "theme",
-  "target_duration_sec",
-  "production_mode",
-  "seamless_loop",
-  "tone_intensity",
-  "file_number",
-  "user_prompt",
-  "status",
-  "title",
-  "caption",
-  "pinned_comment",
-  "cover_headline",
-  "publish_kit",
-  "episode_dna",
-  "timeline_map",
-  "forensic_diagnosis",
-  "performance_tier",
-  "composite_score",
-  "jury_decision",
-  "auto_generated",
-  "script_json",
-  "video_url",
-  "cover_url",
-  "cover_a_url",
-  "cover_b_url",
-  "contact_sheet_url",
-  "actual_duration_sec",
-  "error_log",
-  "created_at",
-].join(",");
-
 const CORE_EPISODE_COLUMNS = [
   "id",
   "slug",
@@ -64,6 +29,121 @@ const CORE_EPISODE_COLUMNS = [
   "error_log",
   "created_at",
 ].join(",");
+
+const COMPLETED_EPISODE_STATUSES = new Set([
+  "completed",
+  "ready",
+  "done",
+  "rendered",
+  "published",
+]);
+
+const RENDERING_EPISODE_STATUSES = new Set([
+  "rendering",
+  "in_progress",
+  "queued",
+  "processing",
+]);
+
+function pickNonEmptyString(...candidates) {
+  for (const cand of candidates) {
+    if (typeof cand === "string") {
+      const trimmed = cand.trim();
+      if (trimmed) return trimmed;
+    }
+  }
+  return null;
+}
+
+function normalizeDisplayImageUrl(raw) {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (/avatar[-_ ]?placeholder|default[-_ ]?user|fallback[-_ ]?motif|procedural[-_ ]?svg/i.test(trimmed)) {
+    return null;
+  }
+  if (
+    trimmed.startsWith("https://") ||
+    trimmed.startsWith("http://") ||
+    trimmed.startsWith("data:image/") ||
+    trimmed.startsWith("/")
+  ) {
+    return trimmed;
+  }
+  if (trimmed.startsWith("public/")) {
+    return `/${trimmed.slice("public/".length)}`;
+  }
+  return null;
+}
+
+function pickFirstValidImageUrl(...candidates) {
+  for (const cand of candidates) {
+    const valid = normalizeDisplayImageUrl(cand);
+    if (valid) return valid;
+  }
+  return null;
+}
+
+function extractThumbnailFromStoryboard(storyboard, scriptJson) {
+  const scenes = Array.isArray(storyboard)
+    ? storyboard
+    : Array.isArray(storyboard?.scenes)
+      ? storyboard.scenes
+      : Array.isArray(scriptJson?.scenes)
+        ? scriptJson.scenes
+        : [];
+
+  for (const sc of scenes) {
+    if (!sc || typeof sc !== "object") continue;
+    const assetUrls = Array.isArray(sc.assets)
+      ? sc.assets.flatMap((a) => (a && typeof a === "object" ? [a.url, a.source_url, a.localPath] : []))
+      : [];
+    const found = pickFirstValidImageUrl(
+      sc.customMediaDataUrl,
+      sc.selectedMediaUrl,
+      sc.mediaUrl,
+      sc.imageUrl,
+      sc.photoUrl,
+      sc.backgroundImage,
+      sc.visual_payload?.mediaUrl,
+      sc.mediaPath,
+      sc.bookCoverPath,
+      sc.localPath,
+      ...assetUrls,
+    );
+    if (found) return found;
+  }
+  return null;
+}
+
+function generateDescriptionFromMetadata(ep) {
+  const sj = ep?.script_json && typeof ep.script_json === "object" ? ep.script_json : {};
+  const scenes = Array.isArray(ep?.storyboard)
+    ? ep.storyboard
+    : Array.isArray(ep?.storyboard?.scenes)
+      ? ep.storyboard.scenes
+      : Array.isArray(sj.scenes)
+        ? sj.scenes
+        : [];
+  const snippets = [];
+  for (const sc of scenes.slice(0, 2)) {
+    if (!sc || typeof sc !== "object") continue;
+    const txt = pickNonEmptyString(sc.displayText, sc.narration, sc.narration_text, sc.spokenText);
+    if (txt) snippets.push(txt);
+  }
+  const hookLine = pickNonEmptyString(sj.hook_3s, sj.subtitle, snippets.join(" "));
+  const bookTitle = pickNonEmptyString(sj.book_title_ar, sj.episode_dna?.book_title_ar);
+  const rawPrompt = pickNonEmptyString(ep?.topic, ep?.user_prompt);
+  const promptLine = rawPrompt && !/^(autopilot|auto)$/i.test(rawPrompt) ? rawPrompt : null;
+  const body = hookLine || promptLine;
+  if (!body) return null;
+
+  const tags = Array.isArray(sj.postKit?.hashtags) && sj.postKit.hashtags.length > 0
+    ? sj.postKit.hashtags.slice(0, 5).join(" ")
+    : "#أثر";
+  const bookSuffix = bookTitle && !body.includes(bookTitle) ? `\nمن كتاب: ${bookTitle}` : "";
+  return `${body}${bookSuffix}\n\n${tags}`.trim();
+}
 
 const CRITIC_COLUMNS = [
   "id",
@@ -217,7 +297,7 @@ export async function handleDashboardRequest(request, env, fetchImpl = fetch) {
       ),
       supabaseRestRequest(
         supa,
-        `episodes?select=${EPISODE_COLUMNS}&order=created_at.desc&limit=80`,
+        "episodes?select=*&order=created_at.desc&limit=200",
         { method: "GET", apiKey: readKey, fetchImpl, extraSecrets: secrets },
       ),
       loadStudioFlagsFromSupabase(supa, fetchImpl, secrets),
@@ -228,7 +308,7 @@ export async function handleDashboardRequest(request, env, fetchImpl = fetch) {
   if (!resolvedEpisodesRes.ok) {
     const fallbackEpRes = await supabaseRestRequest(
       supa,
-      `episodes?select=${CORE_EPISODE_COLUMNS}&order=created_at.desc&limit=80`,
+      `episodes?select=${CORE_EPISODE_COLUMNS}&order=created_at.desc&limit=200`,
       { method: "GET", apiKey: readKey, fetchImpl, extraSecrets: secrets },
     );
     if (fallbackEpRes.ok) {
@@ -265,6 +345,7 @@ export async function handleDashboardRequest(request, env, fetchImpl = fetch) {
   }
 
   const enrichedEpisodes = rawEpisodes.map((ep) => {
+    const sj = ep?.script_json && typeof ep.script_json === "object" ? ep.script_json : null;
     const fileNum = resolveEpisodeFileNum(ep);
     const blueprintId = resolveEpisodeBlueprintId(ep);
     const normalizedPlatform =
@@ -277,17 +358,88 @@ export async function handleDashboardRequest(request, env, fetchImpl = fetch) {
       (fileNum ? reportByEpisodeNum.get(fileNum) : null) ||
       null;
     const contactSheetUrl =
-      ep.contact_sheet_url ||
-      ep.script_json?.contact_sheet_url ||
-      linkedReport?.contact_sheet_url ||
-      null;
+      pickFirstValidImageUrl(
+        ep?.contact_sheet_url,
+        sj?.contact_sheet_url,
+        linkedReport?.contact_sheet_url,
+      ) || null;
+
+    const rawPromptClean =
+      typeof ep?.user_prompt === "string" && !/^(autopilot|auto)$/i.test(ep.user_prompt.trim())
+        ? ep.user_prompt.trim()
+        : null;
+    const normalizedTitle = pickNonEmptyString(
+      ep?.title,
+      sj?.title,
+      ep?.publish_kit?.title,
+      sj?.publish_kit?.title,
+      ep?.topic,
+      rawPromptClean,
+      ep?.slug,
+    );
+    const normalizedDescription = pickNonEmptyString(
+      ep?.description,
+      ep?.caption,
+      ep?.youtube_description,
+      ep?.summary,
+      ep?.hook,
+      ep?.publish_kit?.caption,
+      sj?.description,
+      sj?.publish_kit?.caption,
+      sj?.postKit?.caption,
+      sj?.hook_3s,
+      sj?.subtitle,
+      generateDescriptionFromMetadata(ep),
+    );
+    const normalizedVideoUrl = pickNonEmptyString(
+      ep?.video_url,
+      ep?.render_url,
+      ep?.mp4_url,
+      sj?.video_url,
+    );
+    const normalizedThumbnailUrl =
+      pickFirstValidImageUrl(
+        ep?.thumbnail_url,
+        ep?.cover_url,
+        ep?.poster_url,
+        ep?.cover_a_url,
+        ep?.cover_b_url,
+        sj?.thumbnail_url,
+        sj?.covers?.coverAUrl,
+        sj?.covers?.coverBUrl,
+        sj?.customBookCoverUrl,
+      ) ||
+      extractThumbnailFromStoryboard(ep?.storyboard, sj) ||
+      contactSheetUrl;
+    const normalizedCoverUrl = pickFirstValidImageUrl(ep?.cover_url, normalizedThumbnailUrl);
+
+    const rawStatus = String(ep?.status || "").trim().toLowerCase();
+    let normalizedStatus = rawStatus || "drafting";
+    if (
+      COMPLETED_EPISODE_STATUSES.has(rawStatus) ||
+      (Boolean(normalizedVideoUrl) &&
+        !RENDERING_EPISODE_STATUSES.has(rawStatus) &&
+        rawStatus !== "failed")
+    ) {
+      normalizedStatus = "completed";
+    } else if (RENDERING_EPISODE_STATUSES.has(rawStatus)) {
+      normalizedStatus = "rendering";
+    }
 
     return {
       ...ep,
+      status: normalizedStatus,
+      raw_status: ep?.status || normalizedStatus,
       platform: normalizedPlatform,
       blueprint_id: blueprintId,
       file_number: fileNum,
       episode_number: fileNum,
+      title: normalizedTitle,
+      description: normalizedDescription,
+      caption: pickNonEmptyString(ep?.caption, normalizedDescription),
+      thumbnail_url: normalizedThumbnailUrl,
+      cover_url: normalizedCoverUrl,
+      video_url: normalizedVideoUrl,
       contact_sheet_url: contactSheetUrl,
       critic_report: linkedReport,
     };
@@ -308,7 +460,9 @@ export async function handleDashboardRequest(request, env, fetchImpl = fetch) {
   };
 
   // Compute archive totals & next sequential number preview
-  const completedEpisodes = enrichedEpisodes.filter((ep) => ep.status === "completed");
+  const completedEpisodes = enrichedEpisodes.filter(
+    (ep) => ep.status === "completed" || Boolean(ep.video_url),
+  );
   const maxFileNumber = enrichedEpisodes.reduce((maxVal, ep) => {
     const n = ep.file_number || 0;
     return n > maxVal ? n : maxVal;

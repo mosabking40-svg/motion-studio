@@ -145,12 +145,78 @@ def _extract_unknown_column_name(err_text: str) -> Optional[str]:
     for pat in (
         r"Could not find the '([A-Za-z0-9_]+)' column",
         r'column "([A-Za-z0-9_]+)" of relation',
-        r"column ([A-Za-z0-9_]+) does not exist",
+        r"column (?:[A-Za-z0-9_]+\.)?([A-Za-z0-9_]+) does not exist",
     ):
         m = re.search(pat, err_text)
         if m:
             return m.group(1)
     return None
+
+
+def _derive_description_from_script(script_obj: Optional[Dict[str, Any]]) -> str:
+    if not isinstance(script_obj, dict):
+        return ""
+    pk = script_obj.get("publish_kit") if isinstance(script_obj.get("publish_kit"), dict) else {}
+    post_kit = script_obj.get("postKit") if isinstance(script_obj.get("postKit"), dict) else {}
+    for cand in (
+        script_obj.get("description"),
+        pk.get("caption"),
+        post_kit.get("caption"),
+        script_obj.get("caption"),
+        script_obj.get("youtube_description"),
+        script_obj.get("summary"),
+    ):
+        s = str(cand or "").strip()
+        if s:
+            return s
+
+    title = str(script_obj.get("title") or "").strip()
+    subtitle = str(script_obj.get("subtitle") or "").strip()
+    scenes = script_obj.get("scenes") if isinstance(script_obj.get("scenes"), list) else []
+    snippets: list[str] = []
+    for sc in scenes[:2]:
+        if isinstance(sc, dict):
+            txt = str(sc.get("displayText") or sc.get("narration") or sc.get("spokenText") or "").strip()
+            if txt:
+                snippets.append(txt)
+    body = subtitle if len(subtitle.split()) >= 4 else " ".join(snippets).strip()
+    parts = [p for p in (title, body) if p and (p == title or p not in title)]
+    if not parts:
+        return ""
+    tags = post_kit.get("hashtags") if isinstance(post_kit.get("hashtags"), list) and post_kit.get("hashtags") else ["#أثر", "#علم_النفس", "#ملخص_كتاب"]
+    tag_line = " ".join(str(t).strip() for t in tags[:5] if str(t).strip())
+    joined = "\n\n".join(parts)
+    return f"{joined}\n\n{tag_line}".strip() if tag_line else joined
+
+
+def _extract_scene_image_fallback(script_obj: Optional[Dict[str, Any]]) -> str:
+    if not isinstance(script_obj, dict):
+        return ""
+    covers = script_obj.get("covers") if isinstance(script_obj.get("covers"), dict) else {}
+    for cand in (
+        script_obj.get("thumbnail_url"),
+        covers.get("coverAUrl"),
+        covers.get("coverBUrl"),
+        script_obj.get("customBookCoverUrl"),
+    ):
+        s = str(cand or "").strip()
+        if s.startswith(("http://", "https://")):
+            return s
+    scenes = script_obj.get("scenes") if isinstance(script_obj.get("scenes"), list) else []
+    for sc in scenes:
+        if not isinstance(sc, dict):
+            continue
+        for key in ("selectedMediaUrl", "mediaUrl", "imageUrl", "photoUrl", "backgroundImage"):
+            s = str(sc.get(key) or "").strip()
+            if s.startswith(("http://", "https://")):
+                return s
+        for asset in sc.get("assets") or []:
+            if isinstance(asset, dict):
+                for akey in ("url", "source_url"):
+                    s = str(asset.get(akey) or "").strip()
+                    if s.startswith(("http://", "https://")):
+                        return s
+    return str(script_obj.get("contact_sheet_url") or "").strip()
 
 
 def _patch_episode_with_optional(
@@ -262,6 +328,22 @@ def cmd_update(args: argparse.Namespace) -> None:
         for key in ("title", "cover_headline", "caption", "pinned_comment", "script_json"):
             if key in meta and meta[key] is not None:
                 payload[key] = meta[key]
+        if not payload.get("caption") and meta.get("description"):
+            payload["caption"] = meta["description"]
+        elif not payload.get("caption") and isinstance(meta.get("script_json"), dict):
+            derived_desc = _derive_description_from_script(meta["script_json"])
+            if derived_desc:
+                payload["caption"] = derived_desc
+
+        if meta.get("description") or payload.get("caption"):
+            optional_fields["description"] = meta.get("description") or payload.get("caption")
+        if meta.get("thumbnail_url"):
+            optional_fields["thumbnail_url"] = meta["thumbnail_url"]
+        if isinstance(meta.get("storyboard"), list) and meta["storyboard"]:
+            optional_fields["storyboard"] = meta["storyboard"]
+        elif isinstance(meta.get("script_json"), dict) and isinstance(meta["script_json"].get("scenes"), list) and meta["script_json"]["scenes"]:
+            optional_fields["storyboard"] = meta["script_json"]["scenes"]
+
         for key in (
             "theme",
             "publish_kit",
@@ -415,39 +497,58 @@ def cmd_upload(args: argparse.Namespace) -> None:
 
     cover_a_url = ""
     cover_b_url = ""
+    cover_main_url = ""
+    fallback_cover_url = str(getattr(args, "fallback_cover_url", "") or "").strip()
+
+    def _safe_upload_cover(obj_path: str, local_path: Path, label: str) -> str:
+        ctype = mimetypes.guess_type(str(local_path))[0] or "image/png"
+        print(f"[supabase-sync] Uploading {label} {local_path} ({local_path.stat().st_size} bytes)...", flush=True)
+        try:
+            return upload_storage_file(supabase_url, service_key, obj_path, local_path, ctype)
+        except Exception as exc:
+            if fallback_cover_url:
+                print(f"[supabase-sync] Warning: Storage upload failed for {label} ({exc}); falling back to release cover URL.", flush=True)
+                return ""
+            raise
 
     if args.cover_url:
         cover_a_url = args.cover_url.strip()
-        patch_payload["cover_url"] = cover_a_url
-    elif args.cover_a and Path(args.cover_a).is_file():
-        cover_path = Path(args.cover_a)
-        ctype = mimetypes.guess_type(str(cover_path))[0] or "image/png"
-        print(f"[supabase-sync] Uploading Cover A {cover_path} ({cover_path.stat().st_size} bytes)...", flush=True)
-        cover_a_url = upload_storage_file(
-            supabase_url, service_key, f"{folder_prefix}/renders/cover_a.png", cover_path, ctype
-        )
-        patch_payload["cover_url"] = cover_a_url
-    elif args.cover and Path(args.cover).is_file():
-        cover_path = Path(args.cover)
-        ctype = mimetypes.guess_type(str(cover_path))[0] or "image/png"
-        print(f"[supabase-sync] Uploading {cover_path} ({cover_path.stat().st_size} bytes)...", flush=True)
-        cover_a_url = upload_storage_file(
-            supabase_url, service_key, f"{folder_prefix}/renders/cover.png", cover_path, ctype
-        )
-        patch_payload["cover_url"] = cover_a_url
-
+        cover_main_url = cover_a_url
+    if args.cover_a and Path(args.cover_a).is_file():
+        cover_a_url = _safe_upload_cover(
+            f"{folder_prefix}/renders/cover_a.png",
+            Path(args.cover_a),
+            "Cover A",
+        ) or cover_a_url
     if args.cover_b and Path(args.cover_b).is_file():
-        cover_b_path = Path(args.cover_b)
-        ctype = mimetypes.guess_type(str(cover_b_path))[0] or "image/png"
-        print(f"[supabase-sync] Uploading Cover B {cover_b_path} ({cover_b_path.stat().st_size} bytes)...", flush=True)
-        cover_b_url = upload_storage_file(
-            supabase_url, service_key, f"{folder_prefix}/renders/cover_b.png", cover_b_path, ctype
+        cover_b_url = _safe_upload_cover(
+            f"{folder_prefix}/renders/cover_b.png",
+            Path(args.cover_b),
+            "Cover B",
         )
+    if args.cover and Path(args.cover).is_file() and not cover_main_url:
+        # Upload canonical cover only when not already identical to Cover A/B upload, or when A/B absent
+        if not (cover_a_url or cover_b_url):
+            cover_main_url = _safe_upload_cover(
+                f"{folder_prefix}/renders/cover.png",
+                Path(args.cover),
+                "Cover",
+            )
 
+    winning_cover_url = cover_main_url or cover_a_url or cover_b_url
     if isinstance(script_obj, dict):
         jury = script_obj.get("jury_decision")
         if isinstance(jury, dict) and str(jury.get("winning_cover_variant") or "").upper() == "B" and cover_b_url:
-            patch_payload["cover_url"] = cover_b_url
+            winning_cover_url = cover_b_url
+        elif cover_a_url:
+            winning_cover_url = cover_a_url
+
+    if not winning_cover_url and fallback_cover_url:
+        winning_cover_url = fallback_cover_url
+    if not winning_cover_url:
+        winning_cover_url = _extract_scene_image_fallback(script_obj)
+    if winning_cover_url:
+        patch_payload["cover_url"] = winning_cover_url
 
     if args.actual_duration_sec is not None:
         patch_payload["actual_duration_sec"] = args.actual_duration_sec
@@ -467,11 +568,22 @@ def cmd_upload(args: argparse.Namespace) -> None:
             except Exception as exc:
                 print(f"[supabase-sync] Non-fatal: skipped uploading {meta_name} ({exc})", flush=True)
 
+    resolved_description = ""
     if isinstance(script_obj, dict):
         if script_obj.get("title") and str(script_obj["title"]).strip():
             patch_payload["title"] = str(script_obj["title"]).strip()
         if script_obj.get("coverHeadline") and str(script_obj["coverHeadline"]).strip():
             patch_payload["cover_headline"] = str(script_obj["coverHeadline"]).strip()
+        resolved_description = _derive_description_from_script(script_obj)
+        if resolved_description:
+            patch_payload["caption"] = resolved_description
+            script_obj["description"] = resolved_description
+        pk_obj = script_obj.get("publish_kit") if isinstance(script_obj.get("publish_kit"), dict) else {}
+        post_obj = script_obj.get("postKit") if isinstance(script_obj.get("postKit"), dict) else {}
+        pinned = str(pk_obj.get("pinned_comment") or post_obj.get("pinnedComment") or "").strip()
+        if pinned:
+            patch_payload["pinned_comment"] = pinned
+
         resolved_bp = str(
             script_obj.get("blueprint_id")
             or script_obj.get("blueprint")
@@ -481,17 +593,23 @@ def cmd_upload(args: argparse.Namespace) -> None:
         patch_payload["platform"] = resolved_plat
         script_obj["platform"] = resolved_plat
         script_obj["blueprint_id"] = resolved_bp
-        if cover_a_url or cover_b_url:
+        if cover_a_url or cover_b_url or winning_cover_url:
             covers_meta = script_obj.get("covers") if isinstance(script_obj.get("covers"), dict) else {}
             if cover_a_url:
                 covers_meta["coverAUrl"] = cover_a_url
             if cover_b_url:
                 covers_meta["coverBUrl"] = cover_b_url
             script_obj["covers"] = covers_meta
+            if winning_cover_url:
+                script_obj["thumbnail_url"] = winning_cover_url
         script_obj["book_slug"] = book_slug
         patch_payload["script_json"] = script_obj
 
     optional_fields: Dict[str, Any] = {"book_slug": book_slug}
+    if winning_cover_url:
+        optional_fields["thumbnail_url"] = winning_cover_url
+    if resolved_description:
+        optional_fields["description"] = resolved_description
     if cover_a_url:
         optional_fields["cover_a_url"] = cover_a_url
     if cover_b_url:
@@ -503,6 +621,8 @@ def cmd_upload(args: argparse.Namespace) -> None:
     if isinstance(script_obj, dict):
         if script_obj.get("blueprint_id"):
             optional_fields["blueprint_id"] = str(script_obj["blueprint_id"]).strip()
+        if isinstance(script_obj.get("scenes"), list) and script_obj["scenes"]:
+            optional_fields["storyboard"] = script_obj["scenes"]
         ep_num_raw = script_obj.get("file_number") if script_obj.get("file_number") is not None else script_obj.get("episode_number")
         try:
             if ep_num_raw is not None and int(ep_num_raw) > 0:
@@ -535,6 +655,9 @@ def cmd_upload(args: argparse.Namespace) -> None:
             if vc.get("contact_sheet_url"):
                 optional_fields["contact_sheet_url"] = vc["contact_sheet_url"]
                 script_obj["contact_sheet_url"] = vc["contact_sheet_url"]
+        if not patch_payload.get("cover_url") and optional_fields.get("contact_sheet_url"):
+            patch_payload["cover_url"] = optional_fields["contact_sheet_url"]
+            optional_fields["thumbnail_url"] = optional_fields["contact_sheet_url"]
 
     _patch_episode_with_optional(supabase_url, service_key, args.episode_id, patch_payload, optional_fields)
     print(f"[supabase-sync] Completed upload & synced episode {args.episode_id}", flush=True)
@@ -560,8 +683,22 @@ def cmd_create_from_meta(args: argparse.Namespace) -> None:
     for key in ("title", "cover_headline", "caption", "pinned_comment", "script_json"):
         if meta.get(key) is not None:
             core_payload[key] = meta[key]
+    if not core_payload.get("caption") and meta.get("description"):
+        core_payload["caption"] = meta["description"]
+    elif not core_payload.get("caption") and isinstance(meta.get("script_json"), dict):
+        derived_desc = _derive_description_from_script(meta["script_json"])
+        if derived_desc:
+            core_payload["caption"] = derived_desc
 
     optional_fields: Dict[str, Any] = {}
+    if meta.get("description") or core_payload.get("caption"):
+        optional_fields["description"] = meta.get("description") or core_payload.get("caption")
+    if meta.get("thumbnail_url"):
+        optional_fields["thumbnail_url"] = meta["thumbnail_url"]
+    if isinstance(meta.get("storyboard"), list) and meta["storyboard"]:
+        optional_fields["storyboard"] = meta["storyboard"]
+    elif isinstance(meta.get("script_json"), dict) and isinstance(meta["script_json"].get("scenes"), list) and meta["script_json"]["scenes"]:
+        optional_fields["storyboard"] = meta["script_json"]["scenes"]
     for key in (
         "theme",
         "publish_kit",
@@ -619,6 +756,63 @@ def cmd_cleanup_hunt(args: argparse.Namespace) -> None:
     del_q = urllib.parse.urlencode({"id": f"eq.{eid}"})
     supabase_rest_request("DELETE", f"{supabase_url}/rest/v1/episodes?{del_q}", service_key)
     print(f"[supabase-sync] cleanup-hunt: removed temporary hunt placeholder {eid}.", flush=True)
+
+
+def cmd_backfill_meta(args: argparse.Namespace) -> None:
+    ep_file = Path(args.episode_file)
+    if not ep_file.is_file():
+        raise FileNotFoundError(f"Episode file not found: {ep_file}")
+    ep = json.loads(ep_file.read_text(encoding="utf-8"))
+    sj = ep.get("script_json") if isinstance(ep.get("script_json"), dict) else {}
+    plat = str(ep.get("platform") or sj.get("platform") or "tiktok").strip().lower()
+    if plat not in ("tiktok", "youtube"):
+        plat = "tiktok"
+    bp = str(
+        ep.get("blueprint_id")
+        or sj.get("blueprint_id")
+        or ("athar_youtube_ar" if plat == "youtube" else "athar_tiktok_ar")
+    ).strip()
+    title = str(
+        ep.get("title")
+        or sj.get("title")
+        or (ep.get("publish_kit") or {}).get("title")
+        or ep.get("user_prompt")
+        or ep.get("slug")
+        or "حلقة أثر"
+    ).strip()
+    sj_copy = dict(sj)
+    sj_copy["title"] = title
+    sj_copy["platform"] = plat
+    sj_copy["blueprint_id"] = bp
+    raw_desc = str(
+        ep.get("description")
+        or ep.get("caption")
+        or (sj_copy.get("publish_kit") or {}).get("caption")
+        or (sj_copy.get("postKit") or {}).get("caption")
+        or sj_copy.get("description")
+        or ""
+    ).strip()
+    desc = raw_desc or _derive_description_from_script(sj_copy)
+    if desc:
+        sj_copy["description"] = desc
+    fn = ep.get("file_number") or ep.get("episode_number") or sj_copy.get("file_number") or sj_copy.get("episode_number")
+    meta: Dict[str, Any] = {
+        "title": title,
+        "caption": desc,
+        "description": desc,
+        "blueprint_id": bp,
+        "storyboard": sj_copy.get("scenes") if isinstance(sj_copy.get("scenes"), list) else [],
+        "script_json": sj_copy,
+    }
+    try:
+        if fn is not None and int(fn) > 0:
+            meta["episode_number"] = int(fn)
+            meta["file_number"] = int(fn)
+    except Exception:
+        pass
+    out_p = Path(args.out_meta)
+    out_p.parent.mkdir(parents=True, exist_ok=True)
+    out_p.write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
 def cmd_resolve_latest_ready(args: argparse.Namespace) -> None:
@@ -689,6 +883,7 @@ def parse_args() -> argparse.Namespace:
     p_upload.add_argument("--cover-a", default="")
     p_upload.add_argument("--cover-b", default="")
     p_upload.add_argument("--cover-url", default="")
+    p_upload.add_argument("--fallback-cover-url", default="")
     p_upload.add_argument("--script", default="")
     p_upload.add_argument("--theme", default="")
     p_upload.add_argument("--actual-duration-sec", type=float, default=None)
@@ -709,6 +904,10 @@ def parse_args() -> argparse.Namespace:
     p_resolve = sub.add_parser("resolve-latest-ready", help="Resolve newest script_ready episode ID and slug")
     p_resolve.add_argument("--out-json", default="")
 
+    p_backfill = sub.add_parser("backfill-meta", help="Build normalized director meta JSON from existing episode row")
+    p_backfill.add_argument("--episode-file", required=True)
+    p_backfill.add_argument("--out-meta", required=True)
+
     return parser.parse_args()
 
 
@@ -728,6 +927,8 @@ def main() -> None:
         cmd_cleanup_hunt(args)
     elif args.command == "resolve-latest-ready":
         cmd_resolve_latest_ready(args)
+    elif args.command == "backfill-meta":
+        cmd_backfill_meta(args)
 
 
 if __name__ == "__main__":

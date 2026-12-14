@@ -127,6 +127,15 @@ function resolveAllowedStorageConfig(env) {
     }
   }
 
+  const ghOwner = String((env && env.GITHUB_OWNER) || "").trim();
+  const ghRepo = String((env && env.GITHUB_REPO) || "").trim();
+  if (/^[A-Za-z0-9_.-]+$/.test(ghOwner) && /^[A-Za-z0-9_.-]+$/.test(ghRepo)) {
+    const ghPrefix = `https://github.com/${ghOwner}/${ghRepo}/releases/download/`;
+    if (!prefixes.includes(ghPrefix)) {
+      prefixes.push(ghPrefix);
+    }
+  }
+
   return { prefixes, supabaseHosts };
 }
 

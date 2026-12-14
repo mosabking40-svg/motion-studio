@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
 
 import { handleDashboardRequest } from "../functions/api/editorial/dashboard.js";
 import { handleApprovePitchRequest } from "../functions/api/editorial/pitches/approve.js";
@@ -14,6 +15,39 @@ import { handleEditorialSettingsRequest } from "../functions/api/editorial/setti
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WEB_ROOT = path.resolve(__dirname, "..");
+const require = createRequire(import.meta.url);
+const { build } = require(path.join(WEB_ROOT, "node_modules/esbuild"));
+const React = require(path.join(WEB_ROOT, "node_modules/react"));
+const { renderToStaticMarkup } = require(path.join(WEB_ROOT, "node_modules/react-dom/server"));
+
+async function renderArchiveComponent(relEntryPath, exportName, props) {
+  const entryAbs = path.join(WEB_ROOT, relEntryPath);
+  const bundled = await build({
+    entryPoints: [entryAbs],
+    bundle: true,
+    write: false,
+    format: "cjs",
+    platform: "node",
+    jsx: "automatic",
+    define: { "import.meta.env": "{}" },
+    external: ["react", "react-dom"],
+    nodePaths: [path.join(WEB_ROOT, "node_modules")],
+  });
+  const mod = { exports: {} };
+  const fn = new Function("require", "module", "exports", bundled.outputFiles[0].text);
+  fn(
+    (id) => {
+      if (id === "react") return React;
+      if (id === "react-dom") return require(path.join(WEB_ROOT, "node_modules/react-dom"));
+      return require(id);
+    },
+    mod,
+    mod.exports,
+  );
+  const Comp = mod.exports[exportName];
+  assert.equal(typeof Comp, "function", `${exportName} must be exported from ${relEntryPath}`);
+  return renderToStaticMarkup(React.createElement(Comp, props));
+}
 
 const TEST_ENV = {
   SUPABASE_URL: "https://mock-athar.supabase.co",
@@ -643,7 +677,9 @@ test("workflow_dispatch_contract_aligns_1_to_1_with_render_video_yml", async () 
     path.resolve(WEB_ROOT, "..", ".github", "workflows", "render-video.yml"),
     "utf8",
   );
-  const inputsSection = workflowSrc.split(/\bworkflow_dispatch:\s*\n\s*inputs:\s*\n/)[1]?.split(/\n\s{2}push:/)[0] || "";
+  const onSection = workflowSrc.split(/\bon:\s*\n/)[1]?.split(/\nenv:/)[0] || "";
+  assert.equal(/^\s{2}push:/m.test(onSection), false, "render-video.yml on: must NOT contain push trigger");
+  const inputsSection = onSection.split(/\bworkflow_dispatch:\s*\n\s*inputs:\s*\n/)[1] || "";
   assert.ok(inputsSection.length > 0, "workflow_dispatch.inputs section missing from render-video.yml");
 
   const declaredInputs = new Set();
@@ -773,5 +809,249 @@ test("workflow_dispatch_contract_aligns_1_to_1_with_render_video_yml", async () 
         `workflow_dispatch input '${key}' must be serialized as string`,
       );
     }
+  }
+});
+
+test("dashboard_normalizes_legacy_and_new_episodes_without_hiding_completed_videos", async () => {
+  const backend = createEditorialMockBackend();
+  backend.episodes.splice(
+    0,
+    backend.episodes.length,
+    // 1. Newly rendered episode with explicit thumbnail_url & description
+    {
+      id: "ep-new-101",
+      slug: "athar-tt-new101",
+      platform: "tiktok",
+      file_number: 101,
+      title: "لماذا تخدعك الوعود السريعة؟",
+      description: "وصف نشر جاهز عن الانحياز اللحظي #أثر #علم_النفس",
+      thumbnail_url: "https://vssfuwvagfmhozoyqmxw.supabase.co/storage/v1/object/public/athar-outputs/new101-cover.png",
+      video_url: "https://github.com/mosabking40-svg/motion-studio/releases/download/ep-athar-tt-new101/athar-tt-new101.mp4",
+      status: "completed",
+      script_json: { slug: "athar-tt-new101", scenes: [] },
+      created_at: "2026-12-14T18:00:00.000Z",
+    },
+    // 2. Legacy episode with status='ready', topic, youtube_description, poster_url, mp4_url
+    {
+      id: "ep-legacy-ready",
+      slug: "athar-yt-legacy1",
+      platform: "youtube",
+      topic: "قصة احتكار المصابيح الكهربائية",
+      youtube_description: "قصة كارتل فيبوس وكيف تغير العالم الصناعي #أثر",
+      poster_url: "https://vssfuwvagfmhozoyqmxw.supabase.co/storage/v1/object/public/athar-outputs/legacy1-poster.jpg",
+      mp4_url: "https://vssfuwvagfmhozoyqmxw.supabase.co/storage/v1/object/public/athar-outputs/legacy1.mp4",
+      status: "ready",
+      user_prompt: "autopilot",
+      script_json: { slug: "athar-yt-legacy1", blueprint_id: "athar_youtube_ar", scenes: [] },
+      created_at: "2026-12-13T18:00:00.000Z",
+    },
+    // 3. Legacy episode with status='done', storyboard image, summary fallback, render_url
+    {
+      id: "ep-legacy-done",
+      slug: "athar-tt-legacy2",
+      platform: "tiktok",
+      title: null,
+      user_prompt: "تأثير بنجامين فرانكلين",
+      summary: "اطلب معروفاً صغيراً لتكسب احترام خصمك.",
+      render_url: "https://github.com/mosabking40-svg/motion-studio/releases/download/ep-athar-tt-legacy2/athar-tt-legacy2.mp4",
+      status: "done",
+      storyboard: [
+        { id: "Scene01", mediaUrl: "https://images.example.com/franklin-scene1.jpg", displayText: "تجربة نفسية غريبة" },
+      ],
+      script_json: { slug: "athar-tt-legacy2", scenes: [] },
+      created_at: "2026-12-12T18:00:00.000Z",
+    },
+    // 4. Legacy episode with status='published' & generated description from scenes
+    {
+      id: "ep-legacy-pub",
+      slug: "athar-tt-legacy3",
+      platform: "tiktok",
+      title: "فخ الإجماع الصامت",
+      video_url: "https://github.com/mosabking40-svg/motion-studio/releases/download/ep-athar-tt-legacy3/athar-tt-legacy3.mp4",
+      status: "published",
+      script_json: {
+        slug: "athar-tt-legacy3",
+        book_title_ar: "علم النفس الاجتماعي",
+        scenes: [{ id: "Scene01", displayText: "لماذا يصمت الجميع أمام القرار الخاطئ؟" }],
+      },
+      created_at: "2026-12-11T18:00:00.000Z",
+    },
+    // 5. Currently rendering episode (must stay visible as 'rendering' with no lost metadata)
+    {
+      id: "ep-rendering-102",
+      slug: "athar-tt-102",
+      platform: "tiktok",
+      file_number: 102,
+      title: "حلقة قيد الرندر حالياً",
+      user_prompt: "وهم السيطرة",
+      status: "rendering",
+      script_json: { slug: "athar-tt-102", scenes: [] },
+      created_at: "2026-12-14T19:00:00.000Z",
+    },
+  );
+
+  const res = await handleDashboardRequest(
+    new Request("https://example.pages.dev/api/editorial/dashboard", { method: "GET" }),
+    TEST_ENV,
+    backend.fetchImpl,
+  );
+  assert.equal(res.status, 200);
+  const data = await res.json();
+  assert.equal(data.ok, true);
+  assert.equal(data.episodes.length, 5);
+  assert.equal(data.telemetry.archive.completed_count, 4);
+  assert.equal(data.telemetry.production_queue.db_jobs_active, 1);
+
+  const [epNew, epReady, epDone, epPub, epRendering] = data.episodes;
+  assert.equal(epNew.status, "completed");
+  assert.equal(epNew.title, "لماذا تخدعك الوعود السريعة؟");
+  assert.match(epNew.description, /وصف نشر جاهز/);
+  assert.match(epNew.thumbnail_url, /new101-cover\.png/);
+  assert.match(epNew.video_url, /athar-tt-new101\.mp4/);
+
+  assert.equal(epReady.status, "completed");
+  assert.equal(epReady.title, "قصة احتكار المصابيح الكهربائية");
+  assert.match(epReady.description, /كارتل فيبوس/);
+  assert.match(epReady.thumbnail_url, /legacy1-poster\.jpg/);
+  assert.match(epReady.video_url, /legacy1\.mp4/);
+
+  assert.equal(epDone.status, "completed");
+  assert.equal(epDone.title, "تأثير بنجامين فرانكلين");
+  assert.match(epDone.description, /معروفاً صغيراً/);
+  assert.equal(epDone.thumbnail_url, "https://images.example.com/franklin-scene1.jpg");
+  assert.match(epDone.video_url, /athar-tt-legacy2\.mp4/);
+
+  assert.equal(epPub.status, "completed");
+  assert.match(epPub.description, /لماذا يصمت الجميع/);
+  assert.match(epPub.description, /#أثر/);
+
+  assert.equal(epRendering.status, "rendering");
+});
+
+test("archive_page_and_drawer_render_thumbnail_title_copyable_description_and_mp4_download", async () => {
+  const episodes = [
+    {
+      id: "ep-arch-1",
+      slug: "athar-tt-arch1",
+      platform: "tiktok",
+      file_number: 108,
+      title: "فخ التفاوض الصامت",
+      description: "لماذا يخسر من يتكلم أولاً في أي صفقة؟\n\n#أثر #التفاوض",
+      caption: "لماذا يخسر من يتكلم أولاً في أي صفقة؟\n\n#أثر #التفاوض",
+      pinned_comment: "ما أصعب موقف تفاوضي واجهته؟",
+      cover_headline: "قوة الصمت",
+      thumbnail_url: "https://vssfuwvagfmhozoyqmxw.supabase.co/storage/v1/object/public/athar-outputs/arch1-cover.png",
+      cover_url: "https://vssfuwvagfmhozoyqmxw.supabase.co/storage/v1/object/public/athar-outputs/arch1-cover.png",
+      video_url: "https://github.com/mosabking40-svg/motion-studio/releases/download/ep-athar-tt-arch1/athar-tt-arch1.mp4",
+      status: "completed",
+      script_json: {
+        slug: "athar-tt-arch1",
+        blueprint_id: "athar_tiktok_ar",
+        scenes: [{ id: "Scene01", displayText: "في لحظة الصمت ينكشف الطرف الأضعف." }],
+      },
+      user_prompt: "فخ التفاوض الصامت",
+      actual_duration_sec: 30,
+      error_log: null,
+      created_at: "2026-12-14T18:30:00.000Z",
+    },
+    {
+      id: "ep-arch-2",
+      slug: "athar-yt-arch2",
+      platform: "youtube",
+      file_number: 109,
+      title: "حلقة بدون صورة مع فيديو مباشر",
+      description: "وصف لحلقة قديمة تعتمد على الفيديو الاحتياطي.",
+      caption: null,
+      pinned_comment: null,
+      cover_headline: null,
+      cover_url: null,
+      thumbnail_url: null,
+      video_url: "https://vssfuwvagfmhozoyqmxw.supabase.co/storage/v1/object/public/athar-outputs/arch2.mp4",
+      status: "ready",
+      raw_status: "ready",
+      script_json: { slug: "athar-yt-arch2", blueprint_id: "athar_youtube_ar", scenes: [] },
+      user_prompt: "حلقة قديمة",
+      actual_duration_sec: 240,
+      error_log: null,
+      created_at: "2026-12-14T17:30:00.000Z",
+    },
+    {
+      id: "ep-arch-3",
+      slug: "athar-tt-arch3",
+      platform: "tiktok",
+      file_number: 110,
+      title: "حلقة قيد المعالجة",
+      description: null,
+      caption: null,
+      pinned_comment: null,
+      cover_headline: null,
+      cover_url: null,
+      thumbnail_url: null,
+      video_url: null,
+      status: "rendering",
+      script_json: { slug: "athar-tt-arch3", blueprint_id: "athar_tiktok_ar", scenes: [] },
+      user_prompt: "تأثير الهالة",
+      actual_duration_sec: null,
+      error_log: null,
+      created_at: "2026-12-14T19:00:00.000Z",
+    },
+  ];
+
+  const archiveHtml = await renderArchiveComponent("src/pages/ArchivePage.tsx", "ArchivePage", {
+    episodes,
+    criticReports: [],
+    loading: false,
+    onRefresh: async () => {},
+    onOpenAssemblyRoom: () => {},
+  });
+
+  // 1. Thumbnail image + <video preload="metadata"> fallback + rendering badge
+  assert.match(archiveHtml, /<img[^>]+arch1-cover\.png/);
+  assert.match(archiveHtml, /<video[^>]+src="[^"]*arch2\.mp4"[^>]+preload="metadata"/);
+  assert.match(archiveHtml, /جاري الرندر/);
+  assert.match(archiveHtml, /ملف أثر #108/);
+  assert.match(archiveHtml, /9:16/);
+  assert.match(archiveHtml, /16:9/);
+
+  // 2. Title + copyable title button + description + copyable description button
+  assert.match(archiveHtml, /فخ التفاوض الصامت/);
+  assert.match(archiveHtml, /نسخ العنوان/);
+  assert.match(archiveHtml, /لماذا يخسر من يتكلم أولاً في أي صفقة؟/);
+  assert.match(archiveHtml, /نسخ الوصف/);
+
+  // 3. Direct MP4 download button routed through /api/download for both completed and legacy 'ready'
+  assert.match(archiveHtml, /href="\/api\/download\?url=[^"]*athar-tt-arch1\.mp4[^"]*ext=mp4"/);
+  assert.match(archiveHtml, /href="\/api\/download\?url=[^"]*arch2\.mp4[^"]*ext=mp4"/);
+  assert.match(archiveHtml, /تحميل الفيديو/);
+
+  // 4. EpisodeDetailDrawer renders full copyable description, title copy, and MP4 download
+  const drawerHtml = await renderArchiveComponent(
+    "src/components/EpisodeDetailDrawer.tsx",
+    "EpisodeDetailDrawer",
+    {
+      episode: episodes[0],
+      criticReport: null,
+      onClose: () => {},
+      onOpenAssemblyRoom: () => {},
+    },
+  );
+  assert.match(drawerHtml, /فخ التفاوض الصامت/);
+  assert.match(drawerHtml, /نسخ العنوان/);
+  assert.match(drawerHtml, /الوصف الكامل للنشر/);
+  assert.match(drawerHtml, /لماذا يخسر من يتكلم أولاً في أي صفقة؟/);
+  assert.match(drawerHtml, /نسخ الوصف/);
+  assert.match(drawerHtml, /ما أصعب موقف تفاوضي واجهته؟/);
+  assert.match(drawerHtml, /href="\/api\/download\?url=[^"]*athar-tt-arch1\.mp4[^"]*ext=mp4"/);
+  assert.match(drawerHtml, /تحميل الفيديو/);
+
+  // 5. Palette & debt hygiene on modified archive UI files
+  for (const rel of [
+    "src/pages/ArchivePage.tsx",
+    "src/components/EpisodeDetailDrawer.tsx",
+    "src/lib/archiveHelpers.ts",
+  ]) {
+    const src = await readFile(path.join(WEB_ROOT, rel), "utf8");
+    assert.equal(/violet|purple|#8b5cf6|#a855f7|#00ffff|neon/i.test(src), false, `Forbidden color in ${rel}`);
+    assert.equal(/\/\/\s*TODO|@ts-ignore|@ts-expect-error/.test(src), false, `Forbidden TODO/@ts-ignore in ${rel}`);
   }
 });
