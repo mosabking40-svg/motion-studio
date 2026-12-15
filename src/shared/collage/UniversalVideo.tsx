@@ -281,6 +281,14 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
 
   // Pavlovian Frame-0 rubber ink-stamp entrance (stiffness: 190, scale 1.45 -> 1.0)
   const resolvedFileNum = file_number ?? script?.file_number;
+  const cleanSceneCaption = (sc: (typeof script.scenes)[number]): string => {
+    const raw =
+      (typeof sc.narration_text === "string" && sc.narration_text.trim()) ||
+      (typeof sc.narration === "string" && sc.narration.trim()) ||
+      sc.displayText ||
+      "";
+    return /[\u0600-\u06FF]/.test(raw) ? raw.replace(/\?+/g, "؟").trim() : raw.trim();
+  };
   const stampEntrance = spring({
     frame,
     fps,
@@ -360,8 +368,9 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
               if (!st) return null;
               const tpl = (sc.template || "").trim().toLowerCase();
               const arch = (sc.archetype || sc.type || "").trim();
-              const quoteTextNorm = normalizeArabicToken(sc.quoteText || sc.displayText || "");
-              const displayNorm = normalizeArabicToken(sc.displayText || "");
+              const captionDisplayText = cleanSceneCaption(sc);
+              const quoteTextNorm = normalizeArabicToken(sc.quoteText || captionDisplayText);
+              const displayNorm = normalizeArabicToken(captionDisplayText);
               const isCenteredPeakQuote =
                 (tpl === "peak_quote" || arch === "peak_quote") &&
                 (!sc.quoteText || quoteTextNorm === displayNorm);
@@ -402,7 +411,7 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
                 >
                   <WordPopCaptionStage
                     isFixedOverlay
-                    displayText={sc.displayText}
+                    displayText={captionDisplayText}
                     sceneWords={sceneWords}
                     wordTimings={sc.word_timings ?? st.word_timings}
                     sceneId={sc.id}
@@ -411,7 +420,7 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
                     highlightWords={sc.highlightWords}
                     highlightedPhrase={sceneHighlightPhrase || undefined}
                     fontRole={isBookCard ? "display" : "body"}
-                    fontSize={sc.displayText.trim().split(/\s+/).length > 6 ? 64 : 68}
+                    fontSize={captionDisplayText.split(/\s+/).filter(Boolean).length > 6 ? 64 : 68}
                   />
                 </Sequence>
               );

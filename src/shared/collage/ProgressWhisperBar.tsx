@@ -81,9 +81,9 @@ export const ProgressWhisperBar: React.FC<ProgressWhisperBarProps> = ({
     <div
       style={{
         position: "absolute",
-        top: isLandscape ? 32 : Math.max(155, tiktokSafeZone.top + 5),
+        top: isLandscape ? 32 : Math.max(142, tiktokSafeZone.top),
         left: isLandscape ? YOUTUBE_SAFE_ZONE.left : tiktokSafeZone.left,
-        right: isLandscape ? YOUTUBE_SAFE_ZONE.right : tiktokSafeZone.right,
+        right: isLandscape ? YOUTUBE_SAFE_ZONE.right : Math.max(255, tiktokSafeZone.right + 195),
         display: "flex",
         alignItems: "center",
         gap: 16,

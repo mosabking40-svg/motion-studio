@@ -135,8 +135,9 @@ def _build_blueprints() -> dict[str, ProductionBlueprint]:
             direction="rtl",
             target_duration_min_sec=26,
             target_duration_max_sec=33,
-            target_word_count_min=65,
-            target_word_count_max=85,
+            # Accepted hard validation range 55-105 Arabic words (70-90 recommended in prompts)
+            target_word_count_min=55,
+            target_word_count_max=105,
             safe_margins=track_a_margins,
             frame_zero_hook_enabled=True,
             closing_style="provocative_question",

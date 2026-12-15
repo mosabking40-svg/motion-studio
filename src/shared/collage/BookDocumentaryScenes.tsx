@@ -235,8 +235,8 @@ const AnimatedInkConnector: React.FC<{
  */
 const HERO_CARD_STAGE_STYLE: React.CSSProperties = {
   position: "absolute",
-  top: 76,
-  bottom: 16,
+  top: 196,
+  bottom: 24,
   left: 0,
   right: 0,
   display: "flex",
@@ -799,23 +799,34 @@ export const BookCardScene: React.FC<SceneTemplateProps> = ({
                 style={{ top: -18, right: -24 }}
               />
 
-              {/* Crimson Ink Stamp Badge */}
-              <InkStampBadge
-                text={stampLabel}
-                triggerFrame={stampFrame}
-                rotate={-8}
-                fontSize={34}
-                style={{ position: "absolute", top: 56, right: -28, zIndex: 30 }}
-              />
+              {/* Crimson Ink Stamp Badge — positioned cleanly in dedicated top header row above cover */}
+              {stampLabel ? (
+                <div
+                  style={{
+                    width: "100%",
+                    display: "flex",
+                    justifyContent: "flex-start",
+                    marginBottom: 14,
+                    zIndex: 30,
+                  }}
+                >
+                  <InkStampBadge
+                    text={stampLabel}
+                    triggerFrame={stampFrame}
+                    rotate={-4}
+                    fontSize={32}
+                  />
+                </div>
+              ) : null}
 
-              {/* Book Cover Graphic: ~30% larger true portrait (2:3) real book cover in 3D tilted jacket frame */}
+              {/* Book Cover Graphic: enlarged 9:16 presence (~13% larger) with zero badge overlap */}
               <BookCoverFrame
                 bookCoverSrc={resolvedAssets.bookCoverPath}
                 fallbackCutoutSrc={resolvedAssets.heroCutout}
                 bookTitle={arabicBookTitle}
                 bookSubtitle={dossierSubtitle}
-                width={340}
-                height={510}
+                width={384}
+                height={576}
                 delayFrames={0}
                 annotation={heroAnnotation}
               />
@@ -1575,69 +1586,74 @@ export const RealWorldCardScene: React.FC<SceneTemplateProps> = ({
                 </span>
               </div>
 
-              {/* Minimalist Practical Illustration Cutout with Lively Narration-Synced Float & Pop */}
-              <div
-                style={{
-                  width: "100%",
-                  height: 340,
-                  display: "flex",
-                  justifyContent: "center",
-                  alignItems: "center",
-                  transform: `translate3d(0px, ${pillowFloatY.toFixed(1)}px, 0px) rotate(${pillowFloatRot.toFixed(2)}deg) scale(${pillowPopPulse.toFixed(4)})`,
-                }}
-              >
-                <PaperCutout
-                  src={resolvedAssets.heroCutout}
-                  motif={resolvedAssets.heroMotif || "book"}
-                  focalPoint={scene.focalPoint ?? scene.focal_point}
-                  sceneDurationFrames={sceneDurationFrames}
-                  delayFrames={Math.round(0.13 * fps)}
-                  rotation={-1.5}
-                  maxWidth={420}
-                  maxHeight={330}
-                  shadowDepth="medium"
-                />
-              </div>
-
-              {/* Bold Practical Everyday Example + Live Checkmark Pop */}
-              <div
-                dir="rtl"
-                lang="ar"
-                style={{
-                  width: "100%",
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  gap: 18,
-                  backgroundColor: "rgba(255, 255, 255, 0.045)",
-                  borderRight: `6px solid ${palette.crimson}`,
-                  borderRadius: 6,
-                  padding: "18px 22px",
-                }}
-              >
-                <div style={{ flex: 1 }}>
-                  <div
-                    style={{
-                      fontFamily: ARABIC_FONT_FAMILIES.body,
-                      fontSize: 42,
-                      fontWeight: 700,
-                      color: palette.parchment,
-                      lineHeight: 1.52,
-                      wordSpacing: "0.05em",
-                    }}
-                  >
-                    {renderArabicSafeText(fieldNoteAction)}
-                  </div>
-                  <InkUnderline
-                    progress={actionUnderlineProg}
-                    color={palette.gold}
-                    variant="single"
-                    style={{ width: "86%", height: 12, marginTop: 6 }}
+              {/* Practical Illustration Cutout (hidden cleanly when absent — zero blank boxes) */}
+              {resolvedAssets.heroCutout ? (
+                <div
+                  style={{
+                    width: "100%",
+                    height: 360,
+                    display: "flex",
+                    justifyContent: "center",
+                    alignItems: "center",
+                    transform: `translate3d(0px, ${pillowFloatY.toFixed(1)}px, 0px) rotate(${pillowFloatRot.toFixed(2)}deg) scale(${pillowPopPulse.toFixed(4)})`,
+                  }}
+                >
+                  <PaperCutout
+                    src={resolvedAssets.heroCutout}
+                    alt={fieldNoteAction || fieldNoteLabel}
+                    motif={resolvedAssets.heroMotif || "book"}
+                    focalPoint={scene.focalPoint ?? scene.focal_point}
+                    sceneDurationFrames={sceneDurationFrames}
+                    delayFrames={Math.round(0.13 * fps)}
+                    rotation={-1.5}
+                    maxWidth={440}
+                    maxHeight={350}
+                    shadowDepth="medium"
                   />
                 </div>
+              ) : null}
 
-                <LiveCheckmarkPinPop triggerFrame={pinPopFrame} />
-              </div>
+              {/* Bold Practical Everyday Example + Live Checkmark Pop (hidden if empty) */}
+              {fieldNoteAction ? (
+                <div
+                  dir="rtl"
+                  lang="ar"
+                  style={{
+                    width: "100%",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 18,
+                    backgroundColor: "rgba(255, 255, 255, 0.045)",
+                    borderRight: `6px solid ${palette.crimson}`,
+                    borderRadius: 6,
+                    padding: "20px 24px",
+                  }}
+                >
+                  <div style={{ flex: 1 }}>
+                    <div
+                      style={{
+                        fontFamily: ARABIC_FONT_FAMILIES.body,
+                        fontSize: 42,
+                        fontWeight: 700,
+                        color: palette.parchment,
+                        lineHeight: 1.52,
+                        wordSpacing: "0.05em",
+                      }}
+                    >
+                      {renderArabicSafeText(fieldNoteAction)}
+                    </div>
+                    <InkUnderline
+                      progress={actionUnderlineProg}
+                      color={palette.gold}
+                      variant="single"
+                      style={{ width: "86%", height: 12, marginTop: 6 }}
+                    />
+                  </div>
+
+                  <LiveCheckmarkPinPop triggerFrame={pinPopFrame} />
+                </div>
+              ) : null}
             </div>
           </div>
 
@@ -1817,8 +1833,8 @@ export const HookCardScene: React.FC<SceneTemplateProps> = ({
               style={{
                 position: "relative",
                 width: "100%",
-                maxWidth: 888,
-                padding: "22px 26px 22px",
+                maxWidth: 940,
+                padding: "24px 28px 24px",
                 backgroundColor: "rgba(14, 13, 12, 0.95)",
                 backgroundImage: [
                   `radial-gradient(circle at 50% 42%, rgba(220, 38, 38, ${(0.18 + 0.08 * Math.sin(timeSec * 2.4)).toFixed(3)}) 0%, rgba(14, 13, 12, 0) 68%)`,
@@ -1936,81 +1952,87 @@ export const HookCardScene: React.FC<SceneTemplateProps> = ({
                 </div>
               ) : null}
 
-              {/* Archival Collage Cutouts with Continuous Living Motion */}
-              <div
-                dir="ltr"
-                style={{
-                  width: "100%",
-                  height: 300,
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  gap: 14,
-                  position: "relative",
-                }}
-              >
-                {resolvedAssets.secondaryCutout ? (
-                  <div
-                    style={{
-                      marginRight: -14,
-                      zIndex: 5,
-                      transform: `translate3d(0px, ${secondaryFloatY.toFixed(1)}px, 0px) rotate(${secondaryTilt.toFixed(2)}deg)`,
-                    }}
-                  >
-                    <PaperCutout
-                      src={resolvedAssets.secondaryCutout}
-                      motif="book"
-                      focalPoint={scene.focalPoint ?? scene.focal_point}
-                      sceneDurationFrames={sceneDurationFrames}
-                      delayFrames={Math.round(0.066 * fps)}
-                      rotation={-4.5}
-                      maxWidth={270}
-                      maxHeight={290}
-                      shadowDepth="high"
-                    />
-                  </div>
-                ) : null}
-
+              {/* Archival Collage Cutouts (only rendered when image/copy exists) */}
+              {resolvedAssets.heroCutout || resolvedAssets.secondaryCutout ? (
                 <div
+                  dir="ltr"
                   style={{
-                    zIndex: 10,
-                    transform: `translate3d(0px, ${heroFloatY.toFixed(1)}px, 0px) rotate(${heroTilt.toFixed(2)}deg) scale(${heroBreath.toFixed(4)})`,
+                    width: "100%",
+                    height: 320,
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    gap: 14,
+                    position: "relative",
                   }}
                 >
-                  <div
-                    aria-hidden
-                    style={{
-                      position: "absolute",
-                      inset: -16,
-                      borderRadius: "50%",
-                      border: `3.5px solid ${palette.crimson}`,
-                      transform: `scale(${stampRingScale.toFixed(4)})`,
-                      opacity: Math.min(0.85, 0.4 + impactSpring * 0.45),
-                      pointerEvents: "none",
-                    }}
-                  />
-                  <PaperCutout
-                    src={resolvedAssets.heroCutout}
-                    motif={resolvedAssets.heroMotif || "watch"}
-                    focalPoint={scene.focalPoint ?? scene.focal_point}
-                    sceneDurationFrames={sceneDurationFrames}
-                    delayFrames={0}
-                    rotation={2.8}
-                    maxWidth={340}
-                    maxHeight={310}
-                    annotation={{
-                      type: "circle",
-                      color: "crimson",
-                      startFrame: circleTrigger,
-                      durationFrames: circleDuration,
-                      strokeWidth: 7,
-                      insetPct: 9,
-                      seed: 91,
-                    }}
-                    shadowDepth="high"
-                  />
+                  {resolvedAssets.secondaryCutout ? (
+                    <div
+                      style={{
+                        marginRight: -14,
+                        zIndex: 5,
+                        transform: `translate3d(0px, ${secondaryFloatY.toFixed(1)}px, 0px) rotate(${secondaryTilt.toFixed(2)}deg)`,
+                      }}
+                    >
+                      <PaperCutout
+                        src={resolvedAssets.secondaryCutout}
+                        alt={heroHeadline || hookPillLabel}
+                        motif="book"
+                        focalPoint={scene.focalPoint ?? scene.focal_point}
+                        sceneDurationFrames={sceneDurationFrames}
+                        delayFrames={Math.round(0.066 * fps)}
+                        rotation={-4.5}
+                        maxWidth={290}
+                        maxHeight={310}
+                        shadowDepth="high"
+                      />
+                    </div>
+                  ) : null}
+
+                  {resolvedAssets.heroCutout ? (
+                    <div
+                      style={{
+                        zIndex: 10,
+                        transform: `translate3d(0px, ${heroFloatY.toFixed(1)}px, 0px) rotate(${heroTilt.toFixed(2)}deg) scale(${heroBreath.toFixed(4)})`,
+                      }}
+                    >
+                      <div
+                        aria-hidden
+                        style={{
+                          position: "absolute",
+                          inset: -16,
+                          borderRadius: "50%",
+                          border: `3.5px solid ${palette.crimson}`,
+                          transform: `scale(${stampRingScale.toFixed(4)})`,
+                          opacity: Math.min(0.85, 0.4 + impactSpring * 0.45),
+                          pointerEvents: "none",
+                        }}
+                      />
+                      <PaperCutout
+                        src={resolvedAssets.heroCutout}
+                        alt={heroHeadline || hookPillLabel}
+                        motif={resolvedAssets.heroMotif || "watch"}
+                        focalPoint={scene.focalPoint ?? scene.focal_point}
+                        sceneDurationFrames={sceneDurationFrames}
+                        delayFrames={0}
+                        rotation={2.8}
+                        maxWidth={375}
+                        maxHeight={330}
+                        annotation={{
+                          type: "circle",
+                          color: "crimson",
+                          startFrame: circleTrigger,
+                          durationFrames: circleDuration,
+                          strokeWidth: 7,
+                          insetPct: 9,
+                          seed: 91,
+                        }}
+                        shadowDepth="high"
+                      />
+                    </div>
+                  ) : null}
                 </div>
-              </div>
+              ) : null}
 
               {/* Fast Crimson Strikethrough Pill OR Dynamic Hook Keyword Pill (Obsidian pill) */}
               {strikeWord ? (
@@ -2275,8 +2297,8 @@ export const TwistCardScene: React.FC<SceneTemplateProps> = ({
               style={{
                 position: "relative",
                 width: "100%",
-                maxWidth: 868,
-                padding: "32px 36px 30px",
+                maxWidth: 928,
+                padding: "34px 38px 32px",
                 backgroundColor: "rgba(15, 14, 13, 0.95)",
                 backgroundImage: [
                   "radial-gradient(circle at 20% 24%, rgba(220, 38, 38, 0.16) 0%, rgba(15, 14, 13, 0) 62%)",

@@ -31,8 +31,14 @@ export const ARABIC_FONT_FAMILIES = {
   body: ibmPlexArabic.fontFamily,
 } as const;
 
+export const normalizeArabicQuestionPunctuation = (text: string): string => {
+  const raw = text || "";
+  if (!raw || !raw.includes("?")) return raw;
+  return /[\u0600-\u06FF]/.test(raw) ? raw.replace(/\?+/g, "؟") : raw;
+};
+
 export const normalizeArabicToken = (token: string): string => {
-  return token
+  return normalizeArabicQuestionPunctuation(token)
     .replace(/[\u064B-\u065F\u0670\u06D6-\u06ED\u0640]/g, "")
     .replace(/[أإآ]/g, "ا")
     .replace(/ة/g, "ه")
@@ -94,7 +100,8 @@ export const alignDisplayWordsToTimings = (
 ): AlignedDisplayWord[] => {
   const minWordFrames = Math.max(2, Math.round(0.066 * fps));
   const minOpeningGapPerWord = Math.max(3, Math.round(0.1 * fps));
-  const displayWords = displayText.trim().split(/\s+/).filter(Boolean);
+  const normalizedDisplay = normalizeArabicQuestionPunctuation(displayText);
+  const displayWords = normalizedDisplay.trim().split(/\s+/).filter(Boolean);
   if (displayWords.length === 0) return [];
 
   if (!sceneWords || sceneWords.length === 0) {
@@ -602,7 +609,7 @@ export const LiveWordHighlighter: React.FC<LiveWordHighlighterProps> = ({
   const alignedWords = useMemo(
     () =>
       alignDisplayWordsToTimings(
-        displayText,
+        normalizeArabicQuestionPunctuation(displayText),
         effectiveSceneWords,
         sceneStartFrame,
         sceneDurationFrames,
@@ -831,11 +838,11 @@ export const toConciseCardHeadline = (
   narrationText: string | undefined,
   maxWords = 5,
 ): string => {
-  const cleanCand = (candidate || "")
+  const cleanCand = normalizeArabicQuestionPunctuation(candidate || "")
     .replace(/[\u064B-\u065F\u0670\u06D6-\u06ED\u0640]/g, "")
     .replace(/\s+/g, " ")
     .trim();
-  const cleanNarr = (narrationText || "")
+  const cleanNarr = normalizeArabicQuestionPunctuation(narrationText || "")
     .replace(/[\u064B-\u065F\u0670\u06D6-\u06ED\u0640]/g, "")
     .replace(/\s+/g, " ")
     .trim();
@@ -932,7 +939,7 @@ export const WordPopCaptionStage: React.FC<{
       }}
     >
       <LiveWordHighlighter
-        displayText={displayText}
+        displayText={normalizeArabicQuestionPunctuation(displayText)}
         sceneWords={sceneWords}
         wordTimings={wordTimings}
         sceneId={sceneId}

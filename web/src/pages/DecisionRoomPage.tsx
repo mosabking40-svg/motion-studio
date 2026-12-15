@@ -1,8 +1,10 @@
 import React, { useState } from "react";
-import { RefreshCw } from "lucide-react";
+import { Archive, AlertTriangle, RefreshCw, Settings, X } from "lucide-react";
 import { ApprovalHeroCard } from "../components/ApprovalHeroCard";
 import { ManualTopicModal } from "../components/ManualTopicModal";
 import { TelemetryStrip } from "../components/TelemetryStrip";
+import { ThoughtLine } from "../components/ui/ThoughtLine";
+import type { StudioThoughtTraceView } from "../lib/studioThoughtTrace";
 import type {
   AtharBlueprint,
   AtharPillarTag,
@@ -18,6 +20,10 @@ interface DecisionRoomPageProps {
   submittingAction: "approve" | "reject" | "hunt" | "manual" | null;
   actionNotice: string | null;
   actionError: string | null;
+  thoughtTrace?: StudioThoughtTraceView | null;
+  onDismissThoughtTrace?: () => void;
+  onNavigateArchive?: () => void;
+  onNavigateEngine?: () => void;
   onDismissNotice: () => void;
   onDismissError: () => void;
   onRefresh: () => Promise<void>;
@@ -39,6 +45,10 @@ export const DecisionRoomPage: React.FC<DecisionRoomPageProps> = ({
   submittingAction,
   actionNotice,
   actionError,
+  thoughtTrace,
+  onDismissThoughtTrace,
+  onNavigateArchive,
+  onNavigateEngine,
   onDismissNotice,
   onDismissError,
   onRefresh,
@@ -70,6 +80,88 @@ export const DecisionRoomPage: React.FC<DecisionRoomPageProps> = ({
 
       {/* 4-Card Dot-Matrix Telemetry Strip */}
       <TelemetryStrip telemetry={telemetry} loading={loading} />
+
+      {/* Live AI-style Step-by-Step Studio Production ThoughtLine */}
+      {thoughtTrace?.visible ? (
+        <ThoughtLine
+          working={thoughtTrace.working}
+          workingLabel={thoughtTrace.workingLabel}
+          doneLabel={thoughtTrace.doneLabel}
+          steps={thoughtTrace.steps}
+          activeStepIndex={thoughtTrace.activeStepIndex}
+          startedAt={thoughtTrace.startedAt}
+          elapsedSeconds={thoughtTrace.elapsedSeconds}
+          statusTone={thoughtTrace.statusTone}
+          subtitle={thoughtTrace.subtitle}
+          defaultExpanded
+          footerAction={
+            !thoughtTrace.working ? (
+              thoughtTrace.statusTone === "error" ? (
+                <>
+                  <div className="flex items-center gap-2 text-xs text-[#FFE4DF]">
+                    <AlertTriangle className="w-4 h-4 text-[#E04F33] shrink-0" />
+                    <span>
+                      {thoughtTrace.errorMessage || "تعذر إكمال تشغيل المحرك السحابي."}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {onNavigateEngine ? (
+                      <button
+                        type="button"
+                        onClick={onNavigateEngine}
+                        className="h-9 px-3.5 rounded-xl athar-btn-hardware text-xs font-bold text-[#E04F33] border-[#E04F33]/40 inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Settings className="w-3.5 h-3.5" />
+                        <span>غرفة المحرك</span>
+                      </button>
+                    ) : null}
+                    {onDismissThoughtTrace ? (
+                      <button
+                        type="button"
+                        onClick={onDismissThoughtTrace}
+                        aria-label="إغلاق مسار التنفيذ"
+                        className="h-9 w-9 rounded-xl athar-btn-hardware inline-flex items-center justify-center text-[#8E939C] hover:text-[#F3F0E8] cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    ) : null}
+                  </div>
+                </>
+              ) : (
+                <>
+                  <span className="text-xs text-[#8E939C]">
+                    {thoughtTrace.completedEpisode
+                      ? "تم رفع الفيديو وحفظه بنجاح في الأرشيف."
+                      : "انتهى التنفيذ السحابي بنجاح."}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    {onNavigateArchive ? (
+                      <button
+                        type="button"
+                        onClick={onNavigateArchive}
+                        className="h-9 px-4 rounded-xl athar-btn-gold text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Archive className="w-3.5 h-3.5" />
+                        <span>عرض وتحميل في أرشيف أثر</span>
+                      </button>
+                    ) : null}
+                    {onDismissThoughtTrace ? (
+                      <button
+                        type="button"
+                        onClick={onDismissThoughtTrace}
+                        aria-label="إغلاق مسار التنفيذ"
+                        className="h-9 w-9 rounded-xl athar-btn-hardware inline-flex items-center justify-center text-[#8E939C] hover:text-[#F3F0E8] cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    ) : null}
+                  </div>
+                </>
+              )
+            ) : null
+          }
+        />
+      ) : null}
 
       {/* Action Feedback Banners */}
       {actionNotice ? (

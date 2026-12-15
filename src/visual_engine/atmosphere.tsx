@@ -44,9 +44,9 @@ export const EMOTION_TONE_PALETTE: Readonly<
     edgeRgba: "rgba(200, 50, 40, 0.18)",
   },
   stark_fact: {
-    primaryHex: "#4B6B8A",
-    glowRgba: "rgba(75, 107, 138, ALPHA)",
-    edgeRgba: "rgba(75, 107, 138, 0.18)",
+    primaryHex: "#C9A86A",
+    glowRgba: "rgba(201, 168, 106, ALPHA)",
+    edgeRgba: "rgba(201, 168, 106, 0.16)",
   },
   story: {
     primaryHex: "#E08E45",

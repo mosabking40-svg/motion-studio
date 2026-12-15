@@ -143,6 +143,8 @@ export interface ComparisonData {
 
 export interface StatTimelineData {
   value?: number;
+  to?: number;
+  target?: number;
   from?: number;
   prefix?: string;
   suffix?: string;
@@ -186,6 +188,7 @@ export interface VideoSceneSpec {
   id: string;
   archetype?: SceneArchetypeName;
   type?: SceneArchetypeName;
+  narration_text?: string;
   narration?: string;
   narration_tashkeel?: string;
   displayText: string;

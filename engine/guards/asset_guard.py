@@ -80,6 +80,101 @@ _IMAGE_REF_KEYS: tuple[str, ...] = (
     "backgroundAsset",
 )
 
+_PORTRAIT_INTENT_RE = re.compile(
+    r"\b(?:portrait|headshot|face|person|man|woman|boy|girl|psychologist|philosopher|author|"
+    r"scientist|king|emperor|ruler|thinker|speaker|human|close[- ]up\s+face)\b|"
+    r"(?:بورتريه|وجه|شخص|رجل|امرأة|عالم|فيلسوف|مؤلف|ملك|حاكم|مفكر|قائد)",
+    re.IGNORECASE,
+)
+
+_HISTORICAL_OR_OBJECT_TOPIC_RE = re.compile(
+    r"\b(?:tulip|bulb|flower|gold|coin|currency|market|crash|bubble|bank|ledger|chart|clock|"
+    r"hourglass|book|library|archive|document|scroll|manuscript|map|compass|chess|mirror|scale|"
+    r"balance|architecture|building|column|museum|history|historical|ancient|medieval|century|"
+    r"artifact|watch|key|lock|door|crown|throne|ship|bridge|mountain|economy|economic|trade)\b|"
+    r"(?:توليب|زهرة|بصلة|ذهب|عملة|سوق|فقاعة|انهيار|سقوط|أزمة|بنك|سجل|ساعة|كتاب|مكتبة|أرشيف|"
+    r"وثيقة|مخطوطة|خريطة|بوصلة|شطرنج|مرآة|ميزان|تاريخ|تاريخي|أثر|عصر|قرن|اقتصاد|تجارة)",
+    re.IGNORECASE,
+)
+
+
+def _is_non_portrait_historical_or_object_context(
+    topic_text: str,
+    visual_mode: str = "",
+) -> bool:
+    """Return True when scene/topic metadata indicates an object/historical subject without portrait intent."""
+    combined = f"{topic_text or ''} {visual_mode or ''}".strip()
+    if not combined:
+        return False
+    if _PORTRAIT_INTENT_RE.search(combined) or str(visual_mode or "").strip().lower() == "portrait":
+        return False
+    return bool(_HISTORICAL_OR_OBJECT_TOPIC_RE.search(combined))
+
+
+def _is_oversized_closeup_face_or_mouth(
+    faces: Sequence[tuple[int, int, int, int]],
+    img_w: int,
+    img_h: int,
+    gray_np: Any | None = None,
+    bgr_np: Any | None = None,
+    *,
+    is_frame_zero: bool = False,
+) -> tuple[bool, str]:
+    """
+    Detect close-up face or mouth/lower-face stock crops that visually dominate the frame
+    and do not belong in non-portrait historical/object scenes (especially Scene 01 Hook).
+    """
+    frame_area = float(max(1, img_w * img_h))
+    if faces:
+        max_face = max(faces, key=lambda b: b[2] * b[3])
+        area_ratio = (max_face[2] * max_face[3]) / frame_area
+        height_ratio = max_face[3] / float(max(1, img_h))
+        area_limit = 0.14 if is_frame_zero else 0.24
+        height_limit = 0.36 if is_frame_zero else 0.48
+        if area_ratio >= area_limit or height_ratio >= height_limit:
+            return (
+                True,
+                f"Oversized close-up face crop (area={area_ratio:.2f}, height={height_ratio:.2f}) rejected for non-portrait historical/object topic.",
+            )
+
+    if HAS_CV2 and cv2 is not None and HAS_NUMPY and np is not None and gray_np is not None:
+        cascades_dir = getattr(cv2.data, "haarcascades", "")
+        smile_xml = os.path.join(cascades_dir, "haarcascade_smile.xml")
+        if os.path.isfile(smile_xml):
+            try:
+                cascade = cv2.CascadeClassifier(smile_xml)
+                if not cascade.empty():
+                    eq_gray = cv2.equalizeHist(gray_np)
+                    min_mouth = (max(24, int(img_w * 0.28)), max(16, int(img_h * 0.14)))
+                    mouths = cascade.detectMultiScale(
+                        eq_gray,
+                        scaleFactor=1.15,
+                        minNeighbors=22,
+                        minSize=min_mouth,
+                    )
+                    if len(mouths) > 0:
+                        skin_ratio = 0.35
+                        if bgr_np is not None:
+                            ycrcb = cv2.cvtColor(bgr_np, cv2.COLOR_BGR2YCrCb)
+                            skin_mask = (
+                                (ycrcb[:, :, 1] >= 133)
+                                & (ycrcb[:, :, 1] <= 173)
+                                & (ycrcb[:, :, 2] >= 77)
+                                & (ycrcb[:, :, 2] <= 127)
+                            )
+                            skin_ratio = float(np.mean(skin_mask))
+                        if skin_ratio >= 0.30:
+                            largest_m = max(mouths, key=lambda b: b[2] * b[3])
+                            m_area = (largest_m[2] * largest_m[3]) / frame_area
+                            if m_area >= (0.06 if is_frame_zero else 0.10):
+                                return (
+                                    True,
+                                    f"Close-up mouth/skin crop (mouth_area={m_area:.2f}, skin={skin_ratio:.2f}) rejected for non-portrait historical/object topic.",
+                                )
+            except Exception:
+                pass
+    return False, ""
+
 
 @dataclass(frozen=True)
 class AssetGuardResult:
@@ -280,6 +375,8 @@ def inspect_image_asset(
     min_contrast_frame_zero: float = DEFAULT_FRAME_ZERO_MIN_CONTRAST,
     check_faces: bool = True,
     alt_or_metadata_text: str = "",
+    scene_topic_text: str = "",
+    visual_mode: str = "",
 ) -> AssetGuardResult:
     """
     Execute all deterministic quality, resolution, placeholder, luminance/contrast,
@@ -401,6 +498,34 @@ def inspect_image_asset(
         bgr_np = rgb_np[:, :, ::-1].copy()
 
     faces, eyes, backend = _detect_faces_and_eyes_cv2(gray_np, bgr_np=bgr_np)
+    non_portrait_topic = _is_non_portrait_historical_or_object_context(
+        f"{alt_or_metadata_text} {scene_topic_text}".strip(),
+        visual_mode=visual_mode,
+    )
+    if non_portrait_topic:
+        closeup_rejected, closeup_reason = _is_oversized_closeup_face_or_mouth(
+            faces,
+            width,
+            height,
+            gray_np=gray_np,
+            bgr_np=bgr_np,
+            is_frame_zero=frame_zero,
+        )
+        if closeup_rejected:
+            return AssetGuardResult(
+                passed=False,
+                reason=closeup_reason,
+                fallback_technique_id="clean_typography",
+                width=width,
+                height=height,
+                mean_luminance=round(mean_lum, 3),
+                contrast_std=round(contrast_std, 3),
+                has_face=bool(faces),
+                face_count=len(faces),
+                clipped_face=False,
+                detector_backend=backend,
+                face_boxes=tuple(faces),
+            )
     if faces:
         clipped = any(_is_face_clipped_at_edge(box, width, height) for box in faces)
         if clipped:
@@ -522,12 +647,28 @@ def validate_scene_asset(
             fallback_technique_id="clean_typography",
         )
 
+    topic_context = " ".join(
+        str(scene.get(k) or "").strip()
+        for k in (
+            "imagePrompt",
+            "imageAlt",
+            "visualQuery",
+            "visual_query",
+            "hookHeadline",
+            "secondaryText",
+            "displayText",
+            "narration",
+        )
+        if scene.get(k)
+    )
     result = inspect_image_asset(
         resolved,
         is_frame_zero=is_frame_zero,
         scene_index=scene_index,
         min_width=min_width,
         alt_or_metadata_text=str(scene.get("imageAlt") or scene.get("imagePrompt") or ""),
+        scene_topic_text=topic_context,
+        visual_mode=str(scene.get("visualMode") or scene.get("visual_mode") or ""),
     )
 
     if not result.passed:

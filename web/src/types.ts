@@ -329,6 +329,7 @@ export interface ScriptJson {
   audioDurationSec?: number;
   probedAudioDurationSec?: number;
   critic_council_summary?: Record<string, unknown>;
+  critic_council_report?: Record<string, unknown>;
   themeMode?: "auto" | "manual" | "resolved";
   channel_handle?: string;
   auto_generated?: boolean;

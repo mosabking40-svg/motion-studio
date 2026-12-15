@@ -553,7 +553,11 @@ def sanitize_arabic_text(text: str, strip_tashkeel: bool = False) -> str:
         s = re.sub(r"\s*[—–]{1,2}\s*", " — ", s)
     s = re.sub(r"[،,]{2,}", "،", s)
     s = re.sub(r"(?<!\.)\.\.(?!\.)", ".", s)
-    s = re.sub(r"[؟?]{2,}", "؟", s)
+    if ARABIC_CHAR_RE.search(s):
+        s = re.sub(r"\?+", "؟", s)
+        s = re.sub(r"؟{2,}", "؟", s)
+    else:
+        s = re.sub(r"[؟?]{2,}", "؟", s)
     s = re.sub(r"!{2,}", "!", s)
     s = re.sub(r"\s+([،.؛!؟:…])", r"\1", s)
     s = re.sub(r"([،؛:])([^\s\d،.؛!؟:…])", r"\1 \2", s)
@@ -802,7 +806,7 @@ def compute_scene_plan(
     if platform != "youtube":
         clamped_dur = max(26, min(33, dur))
         scenes = 7 if clamped_dur <= 28 else (8 if clamped_dur <= 31 else 9)
-        target_words = max(65, min(85, 70 if clamped_dur <= 28 else (78 if clamped_dur <= 31 else 84)))
+        target_words = max(70, min(90, 74 if clamped_dur <= 28 else (80 if clamped_dur <= 31 else 86)))
     else:
         words_per_sec = 135.0 / 60.0
         target_words = max(36, int(round(dur * words_per_sec)))
@@ -1133,16 +1137,16 @@ def build_prompt(
     theme_hint = (
         f'Use `"theme": "{preferred_theme}"`.'
         if preferred_theme in VALID_THEMES
-        else 'Choose the best mood `"theme"` automatically for the book/subject from: `"power"` (authority/strategy/dark manipulation/crimson+charcoal), '
-        '`"mind"` (psychology/philosophy/cognition/steel-blue+gold), or '
-        '`"habits"` (discipline/productivity/atomic habits/emerald+charcoal).'
+        else 'Choose the best mood `"theme"` automatically for the book/subject from: `"power"` (authority/strategy/signal-red+gold+charcoal), '
+        '`"mind"` (psychology/philosophy/warm-gold+charcoal), or '
+        '`"habits"` (discipline/productivity/bronze-gold+charcoal).'
     )
 
     if is_youtube:
         duration_guide = f"- Target narration budget: ~{total_words} Arabic words (~135 words/minute across {scene_count} scenes, ~{words_per_scene} words/scene)."
     else:
         duration_guide = (
-            f"- STRICT `athar_tiktok_ar` PACING (26-33s): Strictly {total_words} Arabic words TOTAL (HARD RANGE: 65-85 words) across {scene_count} (7-9) rapid scenes (~3.0-3.9s/scene). "
+            f"- STRICT `athar_tiktok_ar` PACING (26-33s): Aim for {total_words} Arabic words (recommended 70-90 words; accepted 55-105 words) across {scene_count} (7-9) rapid scenes (~3.0-3.9s/scene). "
             "Store author/source name EXCLUSIVELY inside `metadata.author` (STRICTLY FORBIDDEN to speak any author/book-author name inside `narration` or `narration_tashkeel`). "
             "Finish Final Scene (`template: \"peak_quote\"`) with a short, provocative closing debate question targeting comments (`outro_question`, ending with `؟`)."
         )
@@ -1920,12 +1924,20 @@ def postprocess_director_output(
         stat = sc.get("statData")
         if isinstance(stat, dict):
             stat_clean: Dict[str, Any] = {}
-            for nk in ("value", "from"):
-                if stat.get(nk) is not None:
-                    try:
-                        stat_clean[nk] = float(stat[nk]) if "." in str(stat[nk]) else int(stat[nk])
-                    except Exception:
-                        pass
+            raw_val = stat.get("value")
+            if raw_val is None:
+                raw_val = stat.get("to") if stat.get("to") is not None else (stat.get("target") if stat.get("target") is not None else stat.get("end"))
+            if raw_val is not None:
+                try:
+                    stat_clean["value"] = float(raw_val) if "." in str(raw_val) else int(raw_val)
+                except Exception:
+                    pass
+            raw_from = stat.get("from") if stat.get("from") is not None else stat.get("start")
+            if raw_from is not None:
+                try:
+                    stat_clean["from"] = float(raw_from) if "." in str(raw_from) else int(raw_from)
+                except Exception:
+                    pass
             for sk in ("prefix", "suffix"):
                 if isinstance(stat.get(sk), str):
                     stat_clean[sk] = stat[sk]
@@ -1938,6 +1950,15 @@ def postprocess_director_output(
                 stat_clean["timelineTicks"] = [
                     clean_label(str(t)) for t in stat["timelineTicks"][:4] if clean_label(str(t))
                 ]
+            if stat_clean.get("value") is None and isinstance(stat_clean.get("timelineTicks"), list) and stat_clean["timelineTicks"]:
+                tick_nums = [
+                    float(m) if "." in m else int(m)
+                    for m in re.findall(r"\b(\d{1,5}(?:\.\d+)?)\b", " ".join(stat_clean["timelineTicks"]))
+                ]
+                if tick_nums:
+                    stat_clean["value"] = tick_nums[-1]
+                    if stat_clean.get("from") is None and len(tick_nums) >= 2:
+                        stat_clean["from"] = tick_nums[0]
             if stat_clean:
                 scene_obj["statData"] = stat_clean
 
@@ -3187,6 +3208,7 @@ def sync_existing_episode(ep: Dict[str, Any], out_script_path: Path, out_meta_pa
         episode_id=str(ep.get("id") or slug),
         persist_to_supabase=False,
     )
+    _sync_final_captions_and_punctuation(script_json)
     script_json["critic_council_report"] = council_report.to_dict()
     if not council_report.passed:
         print(
@@ -3230,6 +3252,63 @@ def sync_existing_episode(ep: Dict[str, Any], out_script_path: Path, out_meta_pa
     if out_meta_path:
         out_meta_path.parent.mkdir(parents=True, exist_ok=True)
         out_meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def _sync_final_captions_and_punctuation(script: Dict[str, Any]) -> None:
+    """
+    Guarantee Remotion captions (`displayText`) derive strictly from the final post-critic
+    `narration_text` (normalized Arabic `?` -> `؟`, stripped of diacritics) rather than stale drafts/cards.
+    """
+    scenes = script.get("scenes") if isinstance(script.get("scenes"), list) else []
+    for sc in scenes:
+        if not isinstance(sc, dict):
+            continue
+        raw_final = str(
+            sc.get("narration_text")
+            or sc.get("narration")
+            or sc.get("displayText")
+            or ""
+        ).strip()
+        raw_spoken = str(
+            sc.get("spokenText")
+            or sc.get("narration_tashkeel")
+            or raw_final
+        ).strip()
+        if raw_final:
+            if ARABIC_CHAR_RE.search(raw_final):
+                raw_final = re.sub(r"\?+", "؟", raw_final)
+            if ARABIC_CHAR_RE.search(raw_spoken):
+                raw_spoken = re.sub(r"\?+", "؟", raw_spoken)
+            disp_clean, spoken_clean = enforce_word_parity(
+                sanitize_arabic_text(raw_final, strip_tashkeel=True),
+                sanitize_arabic_text(raw_spoken, strip_tashkeel=False) or raw_final,
+            )
+            sc["narration_text"] = disp_clean
+            sc["narration"] = disp_clean
+            sc["displayText"] = disp_clean
+            sc["spokenText"] = spoken_clean
+            sc["narration_tashkeel"] = spoken_clean
+        for card_k in (
+            "hookHeadline",
+            "secondaryText",
+            "quoteText",
+            "stampText",
+            "dossierTag",
+            "fieldNoteLabel",
+            "fieldNoteAction",
+            "hookKeyword",
+            "margin_note",
+        ):
+            cval = sc.get(card_k)
+            if isinstance(cval, str) and ARABIC_CHAR_RE.search(cval) and "?" in cval:
+                sc[card_k] = re.sub(r"\?+", "؟", cval)
+        for lk in ("steps", "dossier_items"):
+            lvals = sc.get(lk)
+            if isinstance(lvals, list):
+                sc[lk] = [
+                    re.sub(r"\?+", "؟", str(it)) if ARABIC_CHAR_RE.search(str(it)) else it
+                    for it in lvals
+                ]
 
 
 def write_remotion_props(
@@ -3292,6 +3371,7 @@ def write_remotion_props(
         episode_id=episode_id or slug,
         persist_to_supabase=True,
     )
+    _sync_final_captions_and_punctuation(script)
     script["critic_council_report"] = council_report.to_dict()
     if council_report.contact_sheet_url:
         script["contact_sheet_url"] = council_report.contact_sheet_url
@@ -3638,15 +3718,15 @@ def main() -> None:
             return len(sc_list), wc_sum
 
         sc_cnt, wc_cnt = _count_short_words(raw)
-        if sc_cnt < 7 or sc_cnt > 9 or wc_cnt < 65 or wc_cnt > 85:
+        if sc_cnt < 7 or sc_cnt > 9 or wc_cnt < 55 or wc_cnt > 105:
             expand_prompt = (
                 director_prompt
-                + f"\n\nCRITICAL LENGTH ENFORCEMENT: Your draft contained {sc_cnt} scenes and {wc_cnt} Arabic words, which falls outside the mandatory athar_tiktok_ar budget. Rewrite the full JSON to strictly 7-9 scenes and 65-85 total Arabic words across scenes, NO author names in spoken narration (put author only in metadata.author), and end the closing scene with a provocative debate question ending with `؟`."
+                + f"\n\nCRITICAL LENGTH ENFORCEMENT: Your draft contained {sc_cnt} scenes and {wc_cnt} Arabic words, which falls outside the mandatory athar_tiktok_ar budget. Rewrite the full JSON to strictly 7-9 scenes and 70-90 recommended (55-105 accepted) total Arabic words across scenes, NO author names in spoken narration (put author only in metadata.author), and end the closing scene with a provocative debate question ending with `؟`."
             )
             try:
                 expanded_raw = call_gemini_flash(expand_prompt, api_key)
                 ex_cnt, ex_wc = _count_short_words(expanded_raw)
-                if (7 <= ex_cnt <= 9 and 65 <= ex_wc <= 85) or (
+                if (7 <= ex_cnt <= 9 and 55 <= ex_wc <= 105) or (
                     (sc_cnt < 7 or sc_cnt > 9) and 7 <= ex_cnt <= 9 and ex_wc > 0
                 ):
                     raw = expanded_raw
@@ -3723,6 +3803,7 @@ def main() -> None:
             author_name=str((meta["script_json"].get("metadata") or {}).get("author") or ""),
             outro_question=outro_question_from_pitch,
         )
+        _sync_final_captions_and_punctuation(meta["script_json"])
     if not council_report.passed:
         raise RuntimeError(
             f"Pre-export CriticCouncil (Tiers 1-2) rejected script '{slug}': "
@@ -3879,7 +3960,7 @@ def validate_and_repair_athar_tiktok_script(
             "You are repairing an `athar_tiktok_ar` Arabic script JSON that failed validation.\n"
             f"Validation errors to fix:\n- " + "\n- ".join(report.errors) + "\n\n"
             "STRICT RULES:\n"
-            "1. Keep 7-9 scenes and 65-85 total Arabic words across scenes.\n"
+            "1. Keep 7-9 scenes and 70-90 recommended (55-105 accepted) total Arabic words across scenes.\n"
             "2. NEVER mention the author/source name in spoken narration (`narration`, `displayText`, `spokenText`, `narration_tashkeel`); keep it only in `metadata.author`.\n"
             "3. Ensure on-screen cards (`statData`, `hookHeadline`, `secondaryText`, `steps`, `comparisonData`) stay concise (3-6 words) and 100% consistent with narration numbers and polarity (do NOT alter factual narration unless needed for word count/question).\n"
             "4. Final scene narration and `outro_question` MUST end with `؟`.\n"

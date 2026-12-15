@@ -237,10 +237,18 @@ class TestPackage3CriticCouncil(unittest.TestCase):
         # Semantically misaligned technique repaired away from concept_physics
         self.assertNotEqual(repaired["scenes"][2]["technique_id"], "concept_physics")
 
-        # Word count within 65-85 & closing debate question ending with ؟
+        # Word count within accepted 55-105 range & closing debate question ending with ؟
         wc = sum(count_arabic_narration_words(sc["narration_text"]) for sc in repaired["scenes"])
-        self.assertTrue(65 <= wc <= 85, f"Expected 65-85 words, got {wc}")
+        self.assertTrue(55 <= wc <= 105, f"Expected 55-105 words, got {wc}")
         self.assertTrue(repaired["outro_question"].endswith("؟"))
+
+        # Verify a strong 91-word storyboard passes Tier 1 cleanly without false-positive rejection
+        sb_91 = _make_base_7_scene_tiktok_storyboard()
+        sb_91["scenes"][2]["narration_text"] += " وتحولت التفاصيل الصغيرة اليومية داخل المخيم المعزول إلى اختبارات حقيقية للانتماء والضغط الجماعي المتصاعد بين الفريقين كل مساء بلا توقف"
+        sb_91["scenes"][2]["narration"] = sb_91["scenes"][2]["narration_text"]
+        sb_91["scenes"][2]["displayText"] = sb_91["scenes"][2]["narration_text"]
+        rep_91, _ = StoryScriptCritic(max_retries=2, use_llm=False).evaluate_and_repair(sb_91)
+        self.assertTrue(rep_91.passed, msg=f"91-word script rejected unexpectedly: {rep_91.issues}")
 
         # Graceful LLM failure degradation test
         def failing_llm(_sys: str, _usr: str) -> dict:

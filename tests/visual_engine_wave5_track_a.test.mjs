@@ -1160,3 +1160,52 @@ test("Wave 5 Part 4e: Track-A 28s benchmark RTL stat order, retention default & 
   assert.ok(voicePySrc.includes("(2, 5, 10)") && voicePySrc.includes("[TTS] Active provider="), "Python TTS must retry Charon 4x (2/5/10s) and log active provider");
   assert.ok(voiceMjsSrc.includes("[2000, 5000, 10000]") && voiceMjsSrc.includes("[TTS] Active provider="), "Node TTS must retry Charon 4x (2/5/10s) and log active provider");
 });
+
+test("Pillar 1B Remotion fixes: StatTimeline 1637 target counter, Arabic question punctuation, and non-generic CleanTypographyFallback", async () => {
+  ensureTsxHooks();
+  const { buildTrackAVisualPayload } = await import(
+    pathToFileURL(path.join(REPO_ROOT, "src/visual_engine/verticalRtlAdapter.ts")).href
+  );
+  const { normalizeArabicQuestionPunctuation } = await import(
+    pathToFileURL(path.join(REPO_ROOT, "src/shared/collage/ArabicKineticText.tsx")).href
+  );
+  const { CleanTypographyFallback } = await import(
+    pathToFileURL(path.join(REPO_ROOT, "src/shared/collage/PaperCutout.tsx")).href
+  );
+  const { THEMES } = await import(
+    pathToFileURL(path.join(REPO_ROOT, "src/config/themes.ts")).href
+  );
+  const { EMOTION_TONE_PALETTE } = await import(
+    pathToFileURL(path.join(REPO_ROOT, "src/visual_engine/atmosphere.tsx")).href
+  );
+
+  const tulipPayload = buildTrackAVisualPayload(
+    {
+      id: "Scene04",
+      template: "stat_timeline",
+      displayText: "بين عامي 1634 و1637 انفجرت فقاعة التوليب",
+      statData: {
+        from: 1634,
+        to: 1637,
+        unitLabel: "سنة السقوط",
+        timelineTicks: ["1634", "1637"],
+      },
+      estimatedDurationSec: 3.5,
+    },
+    { direction: "rtl", sceneIndex: 3 },
+  );
+  assert.equal(tulipPayload.statValue, "1637");
+  assert.notEqual(tulipPayload.statValue, "30");
+
+  assert.equal(normalizeArabicQuestionPunctuation("هل تثق بحدسك الآن?"), "هل تثق بحدسك الآن؟");
+
+  const emptyFallbackHtml = renderWithRemotionContext(
+    React.createElement(CleanTypographyFallback, {}),
+    { width: 1080, height: 1920, fps: 60, durationInFrames: 90, frame: 10 },
+  );
+  assert.equal(emptyFallbackHtml, "");
+
+  // Zero sky-blue / cyan / emerald in active Athar themes & atmosphere tones
+  const serializedThemes = JSON.stringify({ THEMES, EMOTION_TONE_PALETTE });
+  assert.equal(/#4A89B8|#1E4E79|#109668|#34D399|#065F46|#4B6B8A|#38BDF8/i.test(serializedThemes), false);
+});

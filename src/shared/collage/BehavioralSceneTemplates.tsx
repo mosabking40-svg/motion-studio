@@ -56,11 +56,34 @@ const stripDiacritics = (text: string): string =>
     .replace(/\s+/g, " ")
     .trim();
 
+const parseFiniteNumeric = (raw: unknown): number | null => {
+  if (typeof raw === "number") return Number.isFinite(raw) ? raw : null;
+  if (typeof raw === "string") {
+    const cleaned = raw.replace(/[,٬]/g, "").trim();
+    if (!cleaned) return null;
+    const m = /(-?\d+(?:\.\d+)?)/.exec(cleaned);
+    if (!m) return null;
+    const parsed = Number(m[1]);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+};
+
+const extractAllNumbers = (text: string): number[] => {
+  const cleaned = String(text || "").replace(/[,٬]/g, "");
+  const out: number[] = [];
+  const re = /\b(\d{1,5}(?:\.\d+)?)\b/g;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(cleaned)) !== null) {
+    const parsed = Number(match[1]);
+    if (Number.isFinite(parsed)) out.push(parsed);
+  }
+  return out;
+};
+
 const extractFirstNumber = (text: string): number | null => {
-  const m = /\b(\d{1,5}(?:\.\d+)?)\b/.exec(text);
-  if (!m) return null;
-  const parsed = Number(m[1]);
-  return Number.isFinite(parsed) ? parsed : null;
+  const nums = extractAllNumbers(text);
+  return nums.length > 0 ? nums[0] : null;
 };
 
 /**
@@ -253,27 +276,30 @@ export const ComparisonScene: React.FC<BehavioralTemplateProps> = ({
                 ) : null}
               </div>
 
-              <div
-                style={{
-                  translate: `0px ${floatA.toFixed(1)}px`,
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  flexShrink: 0,
-                }}
-              >
-                <PaperCutout
-                  src={sideASrc}
-                  motif={sideAMotif}
-                  sceneDurationFrames={sceneDurationFrames}
-                  showTape={false}
-                  delayFrames={0}
-                  rotation={-2}
-                  maxWidth={isLandscape ? 290 : 250}
-                  maxHeight={isLandscape ? 270 : 250}
-                  shadowDepth="medium"
-                />
-              </div>
+              {sideAText || sideASrc ? (
+                <div
+                  style={{
+                    translate: `0px ${floatA.toFixed(1)}px`,
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    flexShrink: 0,
+                  }}
+                >
+                  <PaperCutout
+                    src={sideASrc}
+                    alt={sideAText || sideALabel}
+                    motif={sideAMotif}
+                    sceneDurationFrames={sceneDurationFrames}
+                    showTape={false}
+                    delayFrames={0}
+                    rotation={-2}
+                    maxWidth={isLandscape ? 310 : 275}
+                    maxHeight={isLandscape ? 290 : 270}
+                    shadowDepth="medium"
+                  />
+                </div>
+              ) : null}
             </div>
 
             {/* Central Contrasting VS Badge */}
@@ -384,27 +410,30 @@ export const ComparisonScene: React.FC<BehavioralTemplateProps> = ({
                 ) : null}
               </div>
 
-              <div
-                style={{
-                  translate: `0px ${floatB.toFixed(1)}px`,
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  flexShrink: 0,
-                }}
-              >
-                <PaperCutout
-                  src={sideBSrc}
-                  motif={sideBMotif}
-                  sceneDurationFrames={sceneDurationFrames}
-                  showTape={false}
-                  delayFrames={stdDelayB}
-                  rotation={2}
-                  maxWidth={isLandscape ? 290 : 250}
-                  maxHeight={isLandscape ? 270 : 250}
-                  shadowDepth="medium"
-                />
-              </div>
+              {sideBText || sideBSrc ? (
+                <div
+                  style={{
+                    translate: `0px ${floatB.toFixed(1)}px`,
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    flexShrink: 0,
+                  }}
+                >
+                  <PaperCutout
+                    src={sideBSrc}
+                    alt={sideBText || sideBLabel}
+                    motif={sideBMotif}
+                    sceneDurationFrames={sceneDurationFrames}
+                    showTape={false}
+                    delayFrames={stdDelayB}
+                    rotation={2}
+                    maxWidth={isLandscape ? 310 : 275}
+                    maxHeight={isLandscape ? 290 : 270}
+                    shadowDepth="medium"
+                  />
+                </div>
+              ) : null}
             </div>
           </div>
 
@@ -474,17 +503,6 @@ export const StatTimelineScene: React.FC<BehavioralTemplateProps> = ({
 
   const stat = scene.statData;
   const ka = scene.kineticAccent;
-  const targetVal =
-    stat?.value ??
-    ka?.to ??
-    extractFirstNumber(scene.displayText) ??
-    75;
-  const startVal =
-    stat?.from ??
-    ka?.from ??
-    (targetVal >= 1000 ? Math.max(0, targetVal - 80) : 0);
-  const prefix = stat?.prefix ?? ka?.prefix ?? "";
-  const suffix = stat?.suffix ?? ka?.suffix ?? (targetVal <= 100 && !stat?.isYear ? "%" : "");
   const unitLabel = stripDiacritics(
     stat?.unitLabel || stat?.subtitle || ka?.label || scene.secondaryText || scene.hookHeadline || "",
   );
@@ -492,6 +510,41 @@ export const StatTimelineScene: React.FC<BehavioralTemplateProps> = ({
     stat?.timelineTicks && stat.timelineTicks.length > 0
       ? stat.timelineTicks
       : ka?.ticks;
+  const tickNumbers = extractAllNumbers((ticks || []).join(" "));
+  const explicitFrom = parseFiniteNumeric(stat?.from) ?? parseFiniteNumeric(ka?.from);
+  const rawExplicitTarget =
+    parseFiniteNumeric(stat?.value) ??
+    parseFiniteNumeric(stat?.to) ??
+    parseFiniteNumeric(stat?.target) ??
+    parseFiniteNumeric(ka?.to);
+  const contextualNumbers = extractAllNumbers(
+    `${unitLabel} ${scene.secondaryText || ""} ${scene.hookHeadline || ""} ${scene.displayText || ""}`,
+  );
+  const yearFallbackTarget =
+    tickNumbers.length > 0
+      ? tickNumbers[tickNumbers.length - 1]
+      : contextualNumbers.find((n) => n >= 1000) ?? contextualNumbers[contextualNumbers.length - 1] ?? null;
+  const looksCorruptCountdown =
+    rawExplicitTarget !== null &&
+    explicitFrom !== null &&
+    explicitFrom >= 1000 &&
+    rawExplicitTarget < 100 &&
+    tickNumbers.some((n) => n >= 1000);
+  const targetVal =
+    (looksCorruptCountdown ? yearFallbackTarget : rawExplicitTarget) ??
+    yearFallbackTarget ??
+    extractFirstNumber(scene.displayText) ??
+    75;
+  const startVal =
+    explicitFrom ??
+    (tickNumbers.length >= 2 && tickNumbers[0] < targetVal
+      ? tickNumbers[0]
+      : targetVal >= 1000
+        ? Math.max(0, targetVal - 80)
+        : 0);
+  const prefix = stat?.prefix ?? ka?.prefix ?? "";
+  const isYearTarget = Boolean(stat?.isYear || (targetVal >= 1000 && targetVal <= 2150 && /سنة|عام/.test(unitLabel)));
+  const suffix = stat?.suffix ?? ka?.suffix ?? (targetVal <= 100 && !isYearTarget ? "%" : "");
 
   const enter = spring({
     frame,
@@ -549,7 +602,7 @@ export const StatTimelineScene: React.FC<BehavioralTemplateProps> = ({
         <SafeZoneBox
           style={{
             justifyContent: isLandscape ? "flex-start" : "center",
-            paddingTop: isLandscape ? 18 : 76,
+            paddingTop: isLandscape ? 18 : 112,
             paddingBottom: isLandscape ? 60 : 16,
           }}
         >
@@ -1186,7 +1239,7 @@ export const PauseDossierScene: React.FC<BehavioralTemplateProps> = ({
             style={{
               position: "relative",
               width: "100%",
-              maxWidth: isLandscape ? 1420 : 840,
+              maxWidth: isLandscape ? 1420 : 920,
               backgroundColor: "rgba(15, 14, 13, 0.96)",
               backgroundImage: [
                 "radial-gradient(circle at 84% 12%, rgba(220, 38, 38, 0.16) 0%, rgba(15, 14, 13, 0) 48%)",

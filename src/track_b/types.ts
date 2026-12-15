@@ -198,15 +198,15 @@ export const EDITORIAL_TOKENS = {
   bgGradient: `radial-gradient(circle at 50% 35%, ${ATHAR_PALETTE.charcoalElevated} 0%, ${ATHAR_PALETTE.charcoal} 75%)`,
   card: ATHAR_PALETTE.charcoalElevated,
   cardElevated: ATHAR_PALETTE.charcoalNested,
-  border: "#243047",
-  gridLine: "#1A2336",
+  border: "#26282E",
+  gridLine: "#1A1D22",
   crimson: ATHAR_PALETTE.redInk,
   crimsonMuted: ATHAR_PALETTE.redInkSoft,
   gold: ATHAR_PALETTE.gold,
   goldMuted: ATHAR_PALETTE.goldSoft,
-  teal: "#38BDF8",
+  teal: ATHAR_PALETTE.gold,
   textPrimary: ATHAR_PALETTE.editorialInk,
-  textSecondary: "#CBD5E1",
+  textSecondary: "#D8D2C6",
   textMuted: ATHAR_PALETTE.mutedInk,
 } as const;
 
@@ -236,7 +236,7 @@ export const resolveTrackBTheme = (
   const bg = overridePalette?.bg || cp?.bg || EDITORIAL_TOKENS.bg;
   const card = overridePalette?.surface || cp?.surface || EDITORIAL_TOKENS.card;
   const primary = overridePalette?.primary || cp?.primary || EDITORIAL_TOKENS.gold;
-  const accent = overridePalette?.accent || cp?.accent || EDITORIAL_TOKENS.teal;
+  const accent = overridePalette?.accent || cp?.accent || EDITORIAL_TOKENS.gold;
   const textPrimary = overridePalette?.text || cp?.text || EDITORIAL_TOKENS.textPrimary;
 
   return {

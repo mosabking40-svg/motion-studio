@@ -30,6 +30,7 @@ async function renderArchiveComponent(relEntryPath, exportName, props) {
     platform: "node",
     jsx: "automatic",
     define: { "import.meta.env": "{}" },
+    loader: { ".css": "empty" },
     external: ["react", "react-dom"],
     nodePaths: [path.join(WEB_ROOT, "node_modules")],
   });
@@ -995,6 +996,27 @@ test("archive_page_and_drawer_render_thumbnail_title_copyable_description_and_mp
       error_log: null,
       created_at: "2026-12-14T19:00:00.000Z",
     },
+    {
+      id: "ep-arch-4-failed",
+      slug: "athar-tt-1a276406c95-d5d8",
+      platform: "tiktok",
+      file_number: null,
+      title: "athar-tt-1a276406c95-d5d8",
+      description: null,
+      caption: null,
+      pinned_comment: null,
+      cover_headline: null,
+      cover_url: null,
+      thumbnail_url: null,
+      video_url: null,
+      status: "failed",
+      raw_status: "failed",
+      script_json: { slug: "athar-tt-1a276406c95-d5d8", blueprint_id: "athar_tiktok_ar", scenes: [] },
+      user_prompt: "athar-tt-1a276406c95-d5d8",
+      actual_duration_sec: null,
+      error_log: "Script validation error",
+      created_at: "2026-12-14T16:00:00.000Z",
+    },
   ];
 
   const archiveHtml = await renderArchiveComponent("src/pages/ArchivePage.tsx", "ArchivePage", {
@@ -1005,7 +1027,18 @@ test("archive_page_and_drawer_render_thumbnail_title_copyable_description_and_mp
     onOpenAssemblyRoom: () => {},
   });
 
-  // 1. Thumbnail image + <video preload="metadata"> fallback + rendering badge
+  // 1. Featured single newest completed hero + grouped older vault folder + isolated incomplete drawer
+  assert.match(archiveHtml, /data-archive-role="hero-featured"/);
+  assert.match(archiveHtml, /أحدث حلقة مكتملة/);
+  assert.match(archiveHtml, /data-archive-role="vault-folder"/);
+  assert.match(archiveHtml, /مجلد الحلقات السابقة/);
+  assert.match(archiveHtml, /data-archive-role="incomplete-drawer"/);
+  assert.match(archiveHtml, /محاولات قيد التحضير \/ متوقفة/);
+  assert.match(archiveHtml, /aria-expanded="false"/);
+  // Failed slug-only rows are isolated out of main grid (hidden until drawer is expanded)
+  assert.equal(archiveHtml.includes("athar-tt-1a276406c95-d5d8"), false);
+
+  // 2. Thumbnail image + <video preload="metadata"> fallback + rendering indicator + file badges
   assert.match(archiveHtml, /<img[^>]+arch1-cover\.png/);
   assert.match(archiveHtml, /<video[^>]+src="[^"]*arch2\.mp4"[^>]+preload="metadata"/);
   assert.match(archiveHtml, /جاري الرندر/);
@@ -1013,18 +1046,18 @@ test("archive_page_and_drawer_render_thumbnail_title_copyable_description_and_mp
   assert.match(archiveHtml, /9:16/);
   assert.match(archiveHtml, /16:9/);
 
-  // 2. Title + copyable title button + description + copyable description button
+  // 3. Title + copyable title button + description + copyable description button
   assert.match(archiveHtml, /فخ التفاوض الصامت/);
   assert.match(archiveHtml, /نسخ العنوان/);
   assert.match(archiveHtml, /لماذا يخسر من يتكلم أولاً في أي صفقة؟/);
   assert.match(archiveHtml, /نسخ الوصف/);
 
-  // 3. Direct MP4 download button routed through /api/download for both completed and legacy 'ready'
+  // 4. Direct MP4 download button routed through /api/download for both hero and older completed video
   assert.match(archiveHtml, /href="\/api\/download\?url=[^"]*athar-tt-arch1\.mp4[^"]*ext=mp4"/);
   assert.match(archiveHtml, /href="\/api\/download\?url=[^"]*arch2\.mp4[^"]*ext=mp4"/);
   assert.match(archiveHtml, /تحميل الفيديو/);
 
-  // 4. EpisodeDetailDrawer renders full copyable description, title copy, and MP4 download
+  // 5. EpisodeDetailDrawer renders full copyable description, title copy, and MP4 download
   const drawerHtml = await renderArchiveComponent(
     "src/components/EpisodeDetailDrawer.tsx",
     "EpisodeDetailDrawer",
@@ -1044,7 +1077,7 @@ test("archive_page_and_drawer_render_thumbnail_title_copyable_description_and_mp
   assert.match(drawerHtml, /href="\/api\/download\?url=[^"]*athar-tt-arch1\.mp4[^"]*ext=mp4"/);
   assert.match(drawerHtml, /تحميل الفيديو/);
 
-  // 5. Palette & debt hygiene on modified archive UI files
+  // 6. Palette & debt hygiene on modified archive UI files
   for (const rel of [
     "src/pages/ArchivePage.tsx",
     "src/components/EpisodeDetailDrawer.tsx",
@@ -1053,5 +1086,196 @@ test("archive_page_and_drawer_render_thumbnail_title_copyable_description_and_mp
     const src = await readFile(path.join(WEB_ROOT, rel), "utf8");
     assert.equal(/violet|purple|#8b5cf6|#a855f7|#00ffff|neon/i.test(src), false, `Forbidden color in ${rel}`);
     assert.equal(/\/\/\s*TODO|@ts-ignore|@ts-expect-error/.test(src), false, `Forbidden TODO/@ts-ignore in ${rel}`);
+  }
+});
+
+test("thoughtline_rtl_component_and_live_studio_trace_integration", async () => {
+  const { deriveStudioThoughtTraceState, ATHAR_PRODUCTION_STEPS } = await (async () => {
+    const entryAbs = path.join(WEB_ROOT, "src/lib/studioThoughtTrace.ts");
+    const bundled = await build({
+      entryPoints: [entryAbs],
+      bundle: true,
+      write: false,
+      format: "cjs",
+      platform: "node",
+      nodePaths: [path.join(WEB_ROOT, "node_modules")],
+    });
+    const mod = { exports: {} };
+    const fn = new Function("require", "module", "exports", bundled.outputFiles[0].text);
+    fn(require, mod, mod.exports);
+    return mod.exports;
+  })();
+
+  assert.equal(ATHAR_PRODUCTION_STEPS.length, 6);
+  assert.equal(ATHAR_PRODUCTION_STEPS[0], "إرسال الطلب إلى محرك أثر السحابي");
+  assert.equal(ATHAR_PRODUCTION_STEPS[5], "رفع الفيديو وحفظه في أرشيف أثر");
+
+  // 1. Live active studio trace via real dashboard payload
+  const activeTrace = deriveStudioThoughtTraceState({
+    sessionTrace: {
+      action: "manual",
+      topicLabel: "فقاعة التوليب 1637",
+      episodeId: "ep-live-1",
+      startedAt: Date.now() - 8500,
+    },
+    submittingAction: null,
+    dashboard: {
+      ok: true,
+      pending_pitch: null,
+      channel_handle: "@.athar953",
+      pipeline_flags: {
+        ENABLE_SCRIPT_CRITIC: true,
+        ENABLE_CODE_GUARD: true,
+        ENABLE_VISUAL_CRITIC: true,
+        APPROVAL_MODE: "manual",
+      },
+      critic_reports: [],
+      episodes: [
+        {
+          id: "ep-live-1",
+          slug: "athar-tt-live-1",
+          platform: "tiktok",
+          status: "rendering",
+          raw_status: "rendering",
+          title: "فقاعة التوليب 1637",
+          script_json: {
+            slug: "athar-tt-live-1",
+            scenes: [{ id: "Scene01", displayText: "تجربة" }],
+            critic_council_report: { passed: true },
+          },
+          created_at: new Date().toISOString(),
+        },
+      ],
+      telemetry: {
+        editorial_brain: { status: "READY", pending_count: 0, recent_scores: [4] },
+        critic_council: {
+          first_pass_rate_pct: 100,
+          total_reports: 1,
+          first_pass_count: 1,
+          triad: { script_critic: "passed", code_guard: "passed", visual_critic: "passed" },
+          latest_report_at: null,
+        },
+        production_queue: {
+          state: "LIVE",
+          active_count: 1,
+          github_runs_active: 1,
+          db_jobs_active: 1,
+          runs: [
+            {
+              id: 991,
+              name: "Athar Studio Cloud Render",
+              status: "in_progress",
+              conclusion: null,
+              html_url: null,
+              created_at: new Date().toISOString(),
+              jobs: [
+                {
+                  name: "render",
+                  status: "in_progress",
+                  conclusion: null,
+                  steps: [
+                    { name: "Render final MP4 video & dual A/B cover stills", status: "in_progress", conclusion: null },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+        archive: { completed_count: 1, total_episodes: 2, next_episode_number_preview: 103 },
+      },
+    },
+  });
+
+  assert.equal(activeTrace.visible, true);
+  assert.equal(activeTrace.working, true);
+  assert.equal(activeTrace.activeStepIndex, 4);
+
+  // 2. Render ThoughtLine inside DecisionRoomPage cleanly in SSR
+  const decisionHtml = await renderArchiveComponent("src/pages/DecisionRoomPage.tsx", "DecisionRoomPage", {
+    telemetry: null,
+    pendingPitch: null,
+    loading: false,
+    error: null,
+    submittingAction: null,
+    actionNotice: null,
+    actionError: null,
+    thoughtTrace: activeTrace,
+    onNavigateArchive: () => {},
+    onNavigateEngine: () => {},
+    onDismissNotice: () => {},
+    onDismissError: () => {},
+    onRefresh: async () => {},
+    onApprovePitch: async () => {},
+    onRejectPitch: async () => {},
+    onRequestNewPitch: async () => {},
+    onDispatchManualTopic: async () => {},
+  });
+
+  assert.match(decisionHtml, /data-component="ThoughtLine"/);
+  assert.match(decisionHtml, /data-working="true"/);
+  assert.match(decisionHtml, /إرسال الطلب إلى محرك أثر السحابي/);
+  assert.match(decisionHtml, /تجميع المشاهد والرندر السحابي للفيديو/);
+  assert.match(decisionHtml, /tl-dot-pulse/);
+  assert.match(decisionHtml, /tl-timer/);
+
+  // 3. Settled completion CTA + Error state CTA
+  const settledHtml = await renderArchiveComponent("src/pages/DecisionRoomPage.tsx", "DecisionRoomPage", {
+    telemetry: null,
+    pendingPitch: null,
+    loading: false,
+    error: null,
+    submittingAction: null,
+    actionNotice: null,
+    actionError: null,
+    thoughtTrace: {
+      ...activeTrace,
+      working: false,
+      activeStepIndex: 6,
+      statusTone: "gold",
+      doneLabel: "اكتمل إنتاج الحلقة خلال",
+      elapsedSeconds: 42.3,
+    },
+    onNavigateArchive: () => {},
+    onNavigateEngine: () => {},
+    onDismissNotice: () => {},
+    onDismissError: () => {},
+    onRefresh: async () => {},
+    onApprovePitch: async () => {},
+    onRejectPitch: async () => {},
+    onRequestNewPitch: async () => {},
+    onDispatchManualTopic: async () => {},
+  });
+  assert.match(settledHtml, /اكتمل إنتاج الحلقة خلال/);
+  assert.match(settledHtml, /عرض وتحميل في أرشيف أثر/);
+
+  // 4. Verify ThoughtLine RTL math + Athar palette & zero Node-only imports in web/functions/
+  const thoughtSrc = await readFile(path.join(WEB_ROOT, "src/components/ui/ThoughtLine.tsx"), "utf8");
+  const thoughtCss = await readFile(path.join(WEB_ROOT, "src/components/ui/ThoughtLine.css"), "utf8");
+  assert.match(thoughtSrc, /dirSign\s*=\s*getComputedStyle\(stack\)\.direction\s*===\s*["']rtl["']\s*\?\s*-1\s*:\s*1/);
+  assert.equal(/violet|purple|indigo|cyan|#38bdf8|#0ea5e9|#8b5cf6|neon/i.test(thoughtCss), false);
+  assert.match(thoughtCss, /#C9A86A/);
+  assert.match(thoughtCss, /#E04F33/);
+});
+
+test("web_functions_zero_node_imports_and_ts_debt_guard", async () => {
+  async function walkFiles(dir) {
+    const entries = await readdir(dir, { withFileTypes: true });
+    const out = [];
+    for (const ent of entries) {
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) {
+        out.push(...(await walkFiles(full)));
+      } else if (/\.(js|mjs|ts)$/.test(ent.name)) {
+        out.push(full);
+      }
+    }
+    return out;
+  }
+
+  const fnFiles = await walkFiles(path.join(WEB_ROOT, "functions"));
+  const nodeImportRe = /\b(?:from\s+["'](?:node:|fs(?:\/|$)|path|child_process|crypto|os|http|https|stream|buffer)["']|require\(["'](?:node:|fs|path|child_process|crypto|os|http|https|stream|buffer)["']\))/;
+  for (const file of fnFiles) {
+    const content = await readFile(file, "utf8");
+    assert.equal(nodeImportRe.test(content), false, `Node-only import found in ${file}`);
   }
 });

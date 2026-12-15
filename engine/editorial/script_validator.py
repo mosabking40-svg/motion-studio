@@ -3,7 +3,7 @@
 Enforces:
 1. Strict Author-Name Ban in Audio (`metadata.author` allowed; `narration_text` rejected/stripped)
 2. Provocative Closing Debate Question in Final 3 Seconds (`outro_question` ending with `؟`)
-3. Strict Arabic Word Budget (`65-85` words for `athar_tiktok_ar`)
+3. Arabic Word Budget (`55-105` accepted hard range for `athar_tiktok_ar`; `70-90` recommended prompt target)
 4. Orthographic Typo Audit (`وجبة`/`وجهة` contextual trap + common Arabic typos) AND
    Card-vs-Narration Semantic Consistency Audit (numeric mismatch & polarity contradiction)
 """
@@ -284,6 +284,49 @@ def audit_arabic_orthography(text: str) -> list[dict[str, str]]:
                 }
             )
     return findings
+
+
+def normalize_arabic_question_punctuation(text: str) -> str:
+    """Convert Latin `?` in Arabic copy/captions cleanly into Arabic question mark `؟`."""
+    raw = str(text or "")
+    if not raw or "?" not in raw:
+        return raw
+    if _ARABIC_LETTER_RE.search(raw):
+        return re.sub(r"\?+", "؟", raw)
+    return raw
+
+
+_INTERROGATIVE_STARTS_AR: tuple[str, ...] = (
+    "متى",
+    "هل",
+    "كيف",
+    "لماذا",
+    "اين",
+    "ماذا",
+    "كم",
+    "اي",
+    "من",
+    "ما",
+)
+
+_CLAUSE_SPLIT_RE = re.compile(r"[.،؛!؟?\n—–]+")
+
+
+def _split_arabic_clauses(text: str) -> list[str]:
+    """Split Arabic narration into distinct grammatical clauses for scoped polarity audits."""
+    return [part.strip() for part in _CLAUSE_SPLIT_RE.split(str(text or "")) if part.strip()]
+
+
+def _is_arabic_question(text: str) -> bool:
+    """Return True when card text is an interrogative prompt/question."""
+    stripped = str(text or "").strip()
+    if not stripped:
+        return False
+    if "؟" in stripped or "?" in stripped:
+        return True
+    norm = normalize_arabic_for_match(stripped)
+    first_tok = norm.split()[0] if norm.split() else ""
+    return first_tok in _INTERROGATIVE_STARTS_AR
 
 
 def repair_arabic_orthography(text: str) -> str:
@@ -627,9 +670,11 @@ def repair_card_narration_numeric_mismatch(scene: dict[str, Any]) -> bool:
 def audit_card_narration_consistency(scene: dict[str, Any]) -> list[str]:
     """
     Detect logical/semantic contradictions between on-screen card text and the scene's
-    spoken `narration_text` (numeric mismatches & opposite-polarity / negation conflicts).
+    spoken `narration_text` (numeric mismatches & clause-scoped opposite-polarity conflicts).
+    Questions and verbatim/near-verbatim substring quotes from narration never trigger
+    false-positive polarity contradictions against earlier separate clauses.
     """
-    narration = str(scene.get("narration") or scene.get("displayText") or "").strip()
+    narration = str(scene.get("narration_text") or scene.get("narration") or scene.get("displayText") or "").strip()
     if not narration:
         return []
     card_texts_for_nums, explicit_stat_nums = _collect_scene_card_texts(
@@ -652,41 +697,101 @@ def audit_card_narration_consistency(scene: dict[str, Any]) -> list[str]:
             f"{sid}: Card numeric value(s) {sorted(card_nums)} contradict narration numeric value(s) {sorted(narr_nums)}."
         )
 
-    # 2. Polarity / negation mismatch on shared topic tokens
+    # 2. Clause-scoped polarity / negation mismatch on matching claims
     narr_norm = normalize_arabic_for_match(narration)
-    narr_tokens = set(narr_norm.split())
-    narr_content = {t for t in narr_tokens if len(t) >= 3 and t not in _STOP_WORDS_AR and t not in _NEGATION_MARKERS_AR}
-    narr_has_neg = bool(narr_tokens & _NEGATION_MARKERS_AR)
+    clauses = _split_arabic_clauses(narration) or [narration]
+    clause_records: list[tuple[str, set[str], set[str], bool]] = []
+    for cl in clauses:
+        cl_norm = normalize_arabic_for_match(cl)
+        cl_tokens = set(cl_norm.split())
+        cl_content = {
+            t for t in cl_tokens
+            if len(t) >= 3 and t not in _STOP_WORDS_AR and t not in _NEGATION_MARKERS_AR
+        }
+        if cl_tokens:
+            clause_records.append((cl_norm, cl_tokens, cl_content, bool(cl_tokens & _NEGATION_MARKERS_AR)))
+
+    if not clause_records:
+        return errors
 
     for c_txt in card_texts:
-        c_norm = normalize_arabic_for_match(c_txt)
-        c_tokens = set(c_norm.split())
-        c_content = {t for t in c_tokens if len(t) >= 3 and t not in _STOP_WORDS_AR and t not in _NEGATION_MARKERS_AR}
-        if not c_content or not narr_content:
+        # Questions (e.g. Scene08 closing debate prompts) or verbatim/near-verbatim substrings of narration
+        # are never contradictory statements against earlier separate clauses.
+        if _is_arabic_question(c_txt):
             continue
-        shared = c_content & narr_content
-        overlap_ratio = len(shared) / float(min(len(c_content), len(narr_content)))
-        c_has_neg = bool(c_tokens & _NEGATION_MARKERS_AR)
+        c_norm = normalize_arabic_for_match(c_txt)
+        if not c_norm:
+            continue
+        if c_norm in narr_norm:
+            continue
 
-        if len(shared) >= 2 or overlap_ratio >= 0.5:
-            # Explicit negation flip on identical core claim
-            if c_has_neg != narr_has_neg:
-                errors.append(
-                    f"{sid}: Polarity contradiction between card ({c_txt!r}) and narration ({narration!r})."
-                )
+        c_tokens = set(c_norm.split())
+        c_content = {
+            t for t in c_tokens
+            if len(t) >= 3 and t not in _STOP_WORDS_AR and t not in _NEGATION_MARKERS_AR
+        }
+        if not c_content:
+            continue
+
+        # Select the best-matching clause in narration for scoped polarity comparison
+        best_clause = None
+        best_score = -1.0
+        best_shared_count = 0
+        for cl_norm, cl_tokens, cl_content, cl_has_neg in clause_records:
+            if not cl_content:
                 continue
-
-            # Opposite antonym pairs on the same claim
-            for pos_set, neg_set in _OPPOSITE_POLARITY_PAIRS:
-                c_pos = bool(c_tokens & pos_set)
-                c_neg = bool(c_tokens & neg_set)
-                n_pos = bool(narr_tokens & pos_set)
-                n_neg = bool(narr_tokens & neg_set)
-                if (c_pos and n_neg) or (c_neg and n_pos):
-                    errors.append(
-                        f"{sid}: Semantic antonym contradiction between card ({c_txt!r}) and narration ({narration!r})."
-                    )
+            shared = c_content & cl_content
+            overlap_ratio = len(shared) / float(min(len(c_content), len(cl_content)))
+            if overlap_ratio >= 0.80 and (len(shared) >= 2 or len(c_content) <= 3):
+                # Near-verbatim match with a clause in narration -> check if neg markers match too
+                if bool(c_tokens & _NEGATION_MARKERS_AR) == cl_has_neg:
+                    best_clause = None
+                    best_score = 999.0
                     break
+            if len(shared) >= 2 or overlap_ratio >= 0.5:
+                score = len(shared) + overlap_ratio
+                if score > best_score:
+                    best_score = score
+                    best_shared_count = len(shared)
+                    best_clause = (cl_tokens, cl_has_neg)
+
+        if best_score >= 999.0:
+            continue
+
+        # Fallback if a single-sentence claim spans across minor comma split
+        if best_clause is None:
+            narr_tokens_all = set(narr_norm.split())
+            narr_content_all = {
+                t for t in narr_tokens_all
+                if len(t) >= 3 and t not in _STOP_WORDS_AR and t not in _NEGATION_MARKERS_AR
+            }
+            shared_all = c_content & narr_content_all
+            overlap_all = len(shared_all) / float(max(1, min(len(c_content), len(narr_content_all))))
+            if len(shared_all) < 2 and overlap_all < 0.5:
+                continue
+            # Only check antonym polarity across whole narration when no single clause matched
+            target_tokens = narr_tokens_all
+            target_has_neg = None
+        else:
+            target_tokens, target_has_neg = best_clause
+
+        c_has_neg = bool(c_tokens & _NEGATION_MARKERS_AR)
+        if target_has_neg is not None and c_has_neg != target_has_neg and best_shared_count >= 2:
+            errors.append(
+                f"{sid}: Polarity contradiction between card ({c_txt!r}) and narration ({narration!r})."
+            )
+            continue
+
+        for pos_set, neg_set in _OPPOSITE_POLARITY_PAIRS:
+            c_pos = bool(c_tokens & pos_set)
+            c_neg = bool(c_tokens & neg_set)
+            n_pos = bool(target_tokens & pos_set)
+            n_neg = bool(target_tokens & neg_set)
+            if (c_pos and n_neg) or (c_neg and n_pos):
+                errors.append(
+                    f"{sid}: Semantic antonym contradiction between card ({c_txt!r}) and narration ({narration!r})."
+                )
+                break
 
     return errors
 
@@ -713,7 +818,7 @@ def validate_athar_tiktok_script(
     Validate a complete `athar_tiktok_ar` script against all Package 2 rules:
     1. Author/source name MUST NOT appear in `narration_text` (only in `metadata.author`)
     2. Provocative closing debate question (`outro_question` ending with `؟`) in final beat
-    3. Strict Arabic word count between 65 and 85 words
+    3. Accepted Arabic word count between `bp.target_word_count_min` (55) and `bp.target_word_count_max` (105) words (70-90 recommended)
     4. Orthographic typo audit (`وجبة`/`وجهة`, etc.) & card-vs-narration consistency
     """
     bp = get_blueprint("athar_tiktok_ar")
@@ -760,7 +865,7 @@ def validate_athar_tiktok_script(
     if last_narr and not last_narr.endswith("؟"):
         errors.append("Final scene narration must end with the provocative closing debate question ('؟').")
 
-    # Rule 3: Strict Arabic word budget (65-85 words)
+    # Rule 3: Arabic word budget (55-105 accepted hard range for athar_tiktok_ar)
     word_count = count_script_narration_words(script_json)
     if word_count < bp.target_word_count_min or word_count > bp.target_word_count_max:
         errors.append(
@@ -803,9 +908,11 @@ def validate_athar_tiktok_script(
 
 
 def _reconcile_narration_tracks(display_text: str, spoken_text: str) -> tuple[str, str]:
-    """Maintain clean caption displayText and diacritized spokenText without circular imports."""
-    clean_disp = re.sub(r"\s+", " ", strip_diacritics(display_text)).strip()
-    clean_spoken = re.sub(r"\s+", " ", str(spoken_text or "")).strip()
+    """Maintain clean caption displayText synced to finalized narration_text and Arabic punctuation."""
+    raw_disp = normalize_arabic_question_punctuation(display_text)
+    raw_spoken = normalize_arabic_question_punctuation(spoken_text)
+    clean_disp = re.sub(r"\s+", " ", strip_diacritics(raw_disp)).strip()
+    clean_spoken = re.sub(r"\s+", " ", str(raw_spoken or "")).strip()
     if not clean_disp and clean_spoken:
         clean_disp = re.sub(r"\s+", " ", strip_diacritics(clean_spoken)).strip()
     if not clean_spoken and clean_disp:
@@ -842,29 +949,60 @@ def apply_athar_tiktok_metadata_and_repairs(
     for sc in scenes:
         if not isinstance(sc, dict):
             continue
-        d_txt = str(sc.get("narration") or sc.get("displayText") or "")
-        s_txt = str(sc.get("narration_tashkeel") or sc.get("spokenText") or d_txt)
+        had_explicit_narration_text = (
+            isinstance(sc.get("narration_text"), str) and bool(str(sc.get("narration_text") or "").strip())
+        )
+        d_raw = str(sc.get("narration_text") or sc.get("narration") or sc.get("displayText") or "")
+        s_txt = str(sc.get("narration_tashkeel") or sc.get("spokenText") or d_raw)
 
-        d_txt = repair_arabic_orthography(d_txt)
-        s_txt = repair_arabic_orthography(s_txt)
+        d_raw = normalize_arabic_question_punctuation(repair_arabic_orthography(d_raw))
+        s_txt = normalize_arabic_question_punctuation(repair_arabic_orthography(s_txt))
         if author_variants:
-            d_txt = strip_author_from_narration(d_txt, author_variants)
+            d_raw = strip_author_from_narration(d_raw, author_variants)
             s_txt = strip_author_from_narration(s_txt, author_variants)
-        d_clean, s_clean = _reconcile_narration_tracks(d_txt, s_txt)
+        # Ensure final captions (`displayText`) always track the final post-critic narration text
+        s_norm_len = len(strip_diacritics(s_txt).split())
+        d_norm_len = len(strip_diacritics(d_raw).split())
+        if d_norm_len and s_norm_len != d_norm_len:
+            s_txt = d_raw
+        d_clean, s_clean = _reconcile_narration_tracks(d_raw, s_txt)
+        d_normalized = re.sub(r"\s+", " ", d_raw).strip()
+        sc["narration_text"] = d_normalized if had_explicit_narration_text else d_clean
         sc["narration"] = d_clean
         sc["displayText"] = d_clean
         sc["narration_tashkeel"] = s_clean
         sc["spokenText"] = s_clean
+        for card_k in _CARD_TEXT_KEYS:
+            if isinstance(sc.get(card_k), str) and sc[card_k].strip():
+                sc[card_k] = normalize_arabic_question_punctuation(sc[card_k])
+        for lk in ("steps", "dossier_items"):
+            if isinstance(sc.get(lk), list):
+                sc[lk] = [
+                    normalize_arabic_question_punctuation(str(item))
+                    for item in sc[lk]
+                    if str(item).strip()
+                ]
         repair_card_narration_numeric_mismatch(sc)
 
     if outro_question.strip():
-        q_clean = outro_question.strip()
+        q_clean = normalize_arabic_question_punctuation(outro_question.strip())
         if not q_clean.endswith("؟"):
-            q_clean = q_clean.rstrip("?.!") + "؟"
+            q_clean = q_clean.rstrip(".!") + "؟"
         script_json["outro_question"] = q_clean
-    elif not script_json.get("outro_question") and scenes and isinstance(scenes[-1], dict):
+    elif isinstance(script_json.get("outro_question"), str) and script_json["outro_question"].strip():
+        script_json["outro_question"] = normalize_arabic_question_punctuation(
+            script_json["outro_question"].strip()
+        )
+    elif scenes and isinstance(scenes[-1], dict):
         last_d = str(scenes[-1].get("displayText") or "").strip()
         if last_d.endswith("؟"):
             script_json["outro_question"] = last_d
+
+    if isinstance(script_json.get("publish_kit"), dict) and isinstance(
+        script_json["publish_kit"].get("outro_question"), str
+    ):
+        pk_q = script_json["publish_kit"]["outro_question"].strip()
+        if pk_q:
+            script_json["publish_kit"]["outro_question"] = normalize_arabic_question_punctuation(pk_q)
 
     return script_json

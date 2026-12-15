@@ -231,18 +231,61 @@ async function fetchGithubQueueSnapshot(gh, fetchImpl, extraSecrets) {
     const activeRuns = runs.filter((r) =>
       r.status === "in_progress" || r.status === "queued" || r.status === "waiting",
     );
+    const formatRunSummary = (r, jobsPayload = null) => ({
+      id: r.id,
+      name: r.name,
+      status: r.status,
+      conclusion: r.conclusion || null,
+      html_url: r.html_url || null,
+      created_at: r.created_at || null,
+      updated_at: r.updated_at || null,
+      ...(Array.isArray(jobsPayload) ? { jobs: jobsPayload } : {}),
+    });
+
+    let activeRunJobs = null;
+    if (activeRuns[0]?.id) {
+      try {
+        const jobsEndpoint = `https://api.github.com/repos/${encodeURIComponent(gh.owner)}/${encodeURIComponent(gh.repo)}/actions/runs/${encodeURIComponent(String(activeRuns[0].id))}/jobs?per_page=10`;
+        const jobsRes = await fetchImpl(jobsEndpoint, {
+          method: "GET",
+          headers: {
+            Accept: "application/vnd.github+json",
+            Authorization: `Bearer ${gh.token}`,
+            "X-GitHub-Api-Version": "2022-11-28",
+            "User-Agent": "Athar-Editorial-Dashboard/1.0",
+          },
+        });
+        if (jobsRes && jobsRes.ok) {
+          const jobsJson = await jobsRes.json();
+          if (Array.isArray(jobsJson?.jobs)) {
+            activeRunJobs = jobsJson.jobs.slice(0, 6).map((j) => ({
+              name: String(j.name || ""),
+              status: String(j.status || ""),
+              conclusion: j.conclusion || null,
+              steps: Array.isArray(j.steps)
+                ? j.steps.slice(0, 30).map((s) => ({
+                    name: String(s.name || ""),
+                    status: String(s.status || ""),
+                    conclusion: s.conclusion || null,
+                    number: typeof s.number === "number" ? s.number : undefined,
+                  }))
+                : [],
+            }));
+          }
+        }
+      } catch {
+        // Non-blocking enrichment: workflow run summary still succeeds cleanly
+      }
+    }
+
     return {
       configured: true,
       reachable: true,
       active_runs_count: activeRuns.length,
-      runs: activeRuns.slice(0, 5).map((r) => ({
-        id: r.id,
-        name: r.name,
-        status: r.status,
-        conclusion: r.conclusion || null,
-        html_url: r.html_url || null,
-        created_at: r.created_at || null,
-      })),
+      runs: activeRuns.slice(0, 5).map((r, idx) =>
+        formatRunSummary(r, idx === 0 ? activeRunJobs : null),
+      ),
+      latest_runs: runs.slice(0, 5).map((r) => formatRunSummary(r)),
       error: null,
     };
   } catch (err) {
@@ -505,6 +548,7 @@ export async function handleDashboardRequest(request, env, fetchImpl = fetch) {
           github_runs_active: ghQueue.active_runs_count,
           db_jobs_active: activeDbJobs.length,
           runs: ghQueue.runs,
+          latest_runs: ghQueue.latest_runs || ghQueue.runs,
         },
         archive: {
           completed_count: completedEpisodes.length,

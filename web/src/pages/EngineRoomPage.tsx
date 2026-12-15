@@ -285,15 +285,6 @@ export const EngineRoomPage: React.FC<EngineRoomPageProps> = ({
     }
   };
 
-  const toggleFlag = (
-    key: "ENABLE_SCRIPT_CRITIC" | "ENABLE_CODE_GUARD" | "ENABLE_VISUAL_CRITIC",
-  ) => {
-    void onUpdateFlags({
-      ...flags,
-      [key]: !flags[key],
-    });
-  };
-
   const setApprovalMode = (mode: "manual" | "auto") => {
     if (flags.APPROVAL_MODE === mode) return;
     void onUpdateFlags({
@@ -693,13 +684,13 @@ export const EngineRoomPage: React.FC<EngineRoomPageProps> = ({
         ) : null}
       </section>
 
-      {/* Section 1: Critic Council & Approval Mode Hardware Controls */}
+      {/* Section 1: Approval Mode Hardware Controls */}
       <section className="athar-hardware-card athar-hardware-card-gold p-5 sm:p-7 space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-white/[0.08]">
           <div className="flex items-center gap-2.5">
             <Sliders className="w-4 h-4 text-[#C9A86A]" />
             <h2 className="text-base font-bold text-[#F3F0E8]">
-              لوحة مفاتيح مجلس النقّاد وبوابة الموافقة
+              بوابة الموافقة التحريرية
             </h2>
           </div>
           {savingFlags ? (
@@ -708,77 +699,6 @@ export const EngineRoomPage: React.FC<EngineRoomPageProps> = ({
               <span>جاري المزامنة...</span>
             </span>
           ) : null}
-        </div>
-
-        {/* 3 Critic Hardware Toggles */}
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
-          {(
-            [
-              {
-                key: "ENABLE_SCRIPT_CRITIC",
-                code: "TIER 01",
-                title: "الناقد الإخراجي واللغوي",
-                desc: "فحص السرد والخطاف والتشكيل قبل الرندر.",
-              },
-              {
-                key: "ENABLE_CODE_GUARD",
-                code: "TIER 02 • $0",
-                title: "الحارس الهندسي الحتمي",
-                desc: "تحقق حتمي من الكلمات والأصول والأبعاد.",
-              },
-              {
-                key: "ENABLE_VISUAL_CRITIC",
-                code: "TIER 03 • 3×3",
-                title: "الناقد البصري Contact Sheet",
-                desc: "فحص شبكة 3×3 للتباين وسلامة الإطار.",
-              },
-            ] as const
-          ).map((item) => {
-            const enabled = flags[item.key];
-            return (
-              <div
-                key={item.key}
-                className="athar-recessed-well p-4 flex flex-col justify-between gap-3"
-              >
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="athar-mono text-[10px] font-semibold text-[#C9A86A]">
-                      {item.code}
-                    </span>
-                    <MicroLedDot status={enabled ? "active" : "idle"} size="xs" />
-                  </div>
-                  <div className="text-sm font-bold text-[#F3F0E8]">{item.title}</div>
-                  <p className="text-[11px] text-[#8E939C] leading-snug">{item.desc}</p>
-                </div>
-
-                <div className="flex items-center justify-between gap-2 pt-2.5 border-t border-white/[0.06]">
-                  <span className="athar-mono text-[10.5px] text-[#8E939C] truncate">
-                    {item.key}
-                  </span>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={enabled}
-                    aria-label={item.title}
-                    onClick={() => toggleFlag(item.key)}
-                    className={`relative w-11 h-6 rounded-full border transition-colors cursor-pointer shrink-0 ${
-                      enabled
-                        ? "bg-[#C9A86A]/25 border-[#C9A86A]"
-                        : "bg-[#121417] border-white/[0.14]"
-                    }`}
-                  >
-                    <span
-                      className={`block w-4 h-4 rounded-full transition-transform ${
-                        enabled
-                          ? "-translate-x-6 bg-[#C9A86A] shadow-[0_0_8px_rgba(201,168,106,0.9)]"
-                          : "-translate-x-1 bg-[#8E939C]"
-                      }`}
-                    />
-                  </button>
-                </div>
-              </div>
-            );
-          })}
         </div>
 
         {/* Approval Mode Segmented Control */}

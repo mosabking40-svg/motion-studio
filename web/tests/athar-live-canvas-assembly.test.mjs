@@ -554,11 +554,9 @@ test("live_neural_pipeline_canvas_5_sources_bus_8_exec_beziers_and_retrying_puls
   assert.match(html, /الناقد البصري 3x3/);
   assert.match(html, /athar-bezier-pulse-gold/);
   assert.match(html, /athar-bezier-pulse-signal/);
-  assert.match(html, /RUN LOG/);
-  assert.match(html, /DISPATCH/);
-  assert.match(html, /PIPELINE METRICS/);
-  assert.match(html, /RETRIES USED/);
-  assert.match(html, /vision_fallback_used/);
+  // Cluttered bottom telemetry panels & files strip must not be rendered
+  assert.equal(/PIPELINE METRICS|RUN LOG|\bDISPATCH\b|RETRIES USED|vision_fallback_used/.test(html), false);
+  assert.equal(/أحدث الملفات المارة عبر الشبكة/.test(html), false);
 });
 
 test("package_4b_static_hygiene_no_purple_neon_no_todo_and_valid_urls", async () => {

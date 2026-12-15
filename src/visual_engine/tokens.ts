@@ -331,9 +331,9 @@ export const getViewportLayout = (
   const innerW = width - safeZone.left - safeZone.right;
   const innerH = height - safeZone.top - safeZone.bottom;
 
-  // Guarantees >= 32% breathing canvas area outside focal card surfaces
-  const maxCardWidth = Math.round(innerW * (isVertical ? 0.94 : 0.88));
-  const maxCardHeight = Math.round(innerH * (isVertical ? 0.78 : 0.82));
+  // Enlarged vertical card footprint (~12% boost while preserving TikTok safe bounds & breathing space)
+  const maxCardWidth = Math.round(innerW * (isVertical ? 0.98 : 0.88));
+  const maxCardHeight = Math.round(innerH * (isVertical ? 0.85 : 0.82));
 
   const startX = isRtl ? 0.86 : 0.14;
   const endX = isRtl ? 0.14 : 0.86;

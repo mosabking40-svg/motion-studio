@@ -10,10 +10,18 @@ import { usePipelineFlags } from "./hooks/usePipelineFlags";
 import { buildEpisodeSlug, formatNetworkErrorAr } from "./lib/arabic";
 import {
   approveEditorialPitch,
+  deleteEditorialEpisode,
   fetchEditorialDashboard,
   rejectEditorialPitch,
   requestEditorialPitchOrTopic,
+  retryEditorialEpisode,
 } from "./lib/editorialApi";
+import {
+  deriveStudioThoughtTraceState,
+  readStoredStudioGenerationSession,
+  writeStoredStudioGenerationSession,
+  type StoredStudioGenerationSession,
+} from "./lib/studioThoughtTrace";
 import {
   computeNextFileNumber,
   getDefaultStudioSettings,
@@ -128,6 +136,18 @@ export const App: React.FC = () => {
   >(null);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [generationSession, setGenerationSession] =
+    useState<StoredStudioGenerationSession | null>(() =>
+      readStoredStudioGenerationSession(),
+    );
+
+  const updateGenerationSession = useCallback(
+    (next: StoredStudioGenerationSession | null) => {
+      setGenerationSession(next);
+      writeStoredStudioGenerationSession(next);
+    },
+    [],
+  );
 
   // Legacy workspace support states (preserved for full backward compatibility)
   const [episodes, setEpisodes] = useState<Episode[]>([]);
@@ -255,8 +275,44 @@ export const App: React.FC = () => {
     }
   }, [session, loadDashboard, fetchLegacyMetadata]);
 
-  // Live poll while jobs or hunt runs are active
+  const thoughtTrace = useMemo(
+    () =>
+      deriveStudioThoughtTraceState({
+        sessionTrace: generationSession,
+        dashboard,
+        submittingAction,
+      }),
+    [generationSession, dashboard, submittingAction],
+  );
+
+  // Freeze settled session timestamp in sessionStorage so refreshes keep final state cleanly
+  useEffect(() => {
+    if (
+      thoughtTrace.visible &&
+      !thoughtTrace.working &&
+      generationSession &&
+      !generationSession.settled
+    ) {
+      updateGenerationSession({
+        ...generationSession,
+        settled: true,
+        settledAt: Date.now(),
+        outcome: thoughtTrace.statusTone === "error" ? "failure" : "success",
+        errorMessage: thoughtTrace.errorMessage,
+      });
+    }
+  }, [
+    thoughtTrace.visible,
+    thoughtTrace.working,
+    thoughtTrace.statusTone,
+    thoughtTrace.errorMessage,
+    generationSession,
+    updateGenerationSession,
+  ]);
+
+  // Live poll every 6s while generation trace, jobs, or hunt runs are active (stops once settled)
   const isQueueOrBrainActive =
+    thoughtTrace.working ||
     dashboard?.telemetry?.production_queue?.state === "LIVE" ||
     dashboard?.telemetry?.editorial_brain?.status === "THINKING";
 
@@ -264,12 +320,20 @@ export const App: React.FC = () => {
     if (!session || !isQueueOrBrainActive) return;
     const timer = window.setInterval(() => {
       void loadDashboard(true);
-    }, 8000);
+    }, 6000);
     return () => window.clearInterval(timer);
   }, [session, isQueueOrBrainActive, loadDashboard]);
 
   // Decision Room Handlers
   const handleApprovePitch = async (pitch: EditorialPitch) => {
+    const startedAt = Date.now();
+    updateGenerationSession({
+      action: "approve",
+      topicLabel: pitch.title,
+      pitchId: pitch.id,
+      startedAt,
+      settled: false,
+    });
     setSubmittingAction("approve");
     setActionNotice(null);
     setActionError(null);
@@ -278,18 +342,44 @@ export const App: React.FC = () => {
         pitch_id: pitch.id,
         flags,
       });
+      updateGenerationSession({
+        action: "approve",
+        topicLabel: pitch.title,
+        pitchId: pitch.id,
+        episodeId: res.episode?.id || null,
+        startedAt,
+        settled: false,
+      });
       setActionNotice(
         `تم اعتماد «${pitch.title}» وإطلاق الإنتاج السحابي (ملف #${String(res.episode?.file_number || 0).padStart(3, "0")}) ✓`,
       );
       await loadDashboard(true);
     } catch (err) {
-      setActionError(formatNetworkErrorAr(err, "تعذر اعتماد الفكرة وإطلاق الإنتاج."));
+      const errMsg = formatNetworkErrorAr(err, "تعذر اعتماد الفكرة وإطلاق الإنتاج.");
+      updateGenerationSession({
+        action: "approve",
+        topicLabel: pitch.title,
+        pitchId: pitch.id,
+        startedAt,
+        settled: true,
+        settledAt: Date.now(),
+        outcome: "failure",
+        errorMessage: errMsg,
+      });
+      setActionError(errMsg);
     } finally {
       setSubmittingAction(null);
     }
   };
 
   const handleRejectPitch = async (pitch: EditorialPitch, rejectionNote: string) => {
+    const startedAt = Date.now();
+    updateGenerationSession({
+      action: "reject",
+      topicLabel: `طلب بديل لـ: ${pitch.title}`,
+      startedAt,
+      settled: false,
+    });
     setSubmittingAction("reject");
     setActionNotice(null);
     setActionError(null);
@@ -305,26 +395,60 @@ export const App: React.FC = () => {
       );
       await loadDashboard(true);
     } catch (err) {
-      setActionError(formatNetworkErrorAr(err, "تعذر رفض الفكرة وطلب بديل."));
+      const errMsg = formatNetworkErrorAr(err, "تعذر رفض الفكرة وطلب بديل.");
+      updateGenerationSession({
+        action: "reject",
+        topicLabel: pitch.title,
+        startedAt,
+        settled: true,
+        settledAt: Date.now(),
+        outcome: "failure",
+        errorMessage: errMsg,
+      });
+      setActionError(errMsg);
     } finally {
       setSubmittingAction(null);
     }
   };
 
   const handleRequestNewPitch = async (blueprint: AtharBlueprint = "athar_tiktok_ar") => {
+    const startedAt = Date.now();
+    updateGenerationSession({
+      action: "hunt",
+      topicLabel: blueprint === "athar_youtube_ar" ? "يوتيوب 16:9" : "تيك توك 9:16",
+      startedAt,
+      settled: false,
+    });
     setSubmittingAction("hunt");
     setActionNotice(null);
     setActionError(null);
     try {
-      await requestEditorialPitchOrTopic({
+      const res = await requestEditorialPitchOrTopic({
         action: "hunt",
         blueprint,
         flags,
       });
+      updateGenerationSession({
+        action: "hunt",
+        topicLabel: blueprint === "athar_youtube_ar" ? "يوتيوب 16:9" : "تيك توك 9:16",
+        episodeId: res.episode?.id || null,
+        startedAt,
+        settled: false,
+      });
       setActionNotice("تم استدعاء العقل التحريري لتوليد فكرة جديدة ومحاكمتها ✓");
       await loadDashboard(true);
     } catch (err) {
-      setActionError(formatNetworkErrorAr(err, "تعذر إطلاق جولة البحث الجديدة."));
+      const errMsg = formatNetworkErrorAr(err, "تعذر إطلاق جولة البحث الجديدة.");
+      updateGenerationSession({
+        action: "hunt",
+        topicLabel: blueprint,
+        startedAt,
+        settled: true,
+        settledAt: Date.now(),
+        outcome: "failure",
+        errorMessage: errMsg,
+      });
+      setActionError(errMsg);
     } finally {
       setSubmittingAction(null);
     }
@@ -335,25 +459,89 @@ export const App: React.FC = () => {
     blueprint: AtharBlueprint;
     pillar_tag?: AtharPillarTag;
   }) => {
+    const startedAt = Date.now();
+    updateGenerationSession({
+      action: "manual",
+      topicLabel: payload.topic,
+      startedAt,
+      settled: false,
+    });
     setSubmittingAction("manual");
     setActionNotice(null);
     setActionError(null);
     try {
-      await requestEditorialPitchOrTopic({
+      const res = await requestEditorialPitchOrTopic({
         action: "manual_topic",
         blueprint: payload.blueprint,
         pillar_tag: payload.pillar_tag,
         topic: payload.topic,
         flags,
       });
+      updateGenerationSession({
+        action: "manual",
+        topicLabel: payload.topic,
+        episodeId: res.episode?.id || null,
+        startedAt,
+        settled: false,
+      });
       setActionNotice(`تم إرسال الموضوع المخصص للإنتاج السحابي بنجاح ✓`);
       await loadDashboard(true);
     } catch (err) {
       const msg = formatNetworkErrorAr(err, "تعذر إرسال الموضوع المخصص.");
+      updateGenerationSession({
+        action: "manual",
+        topicLabel: payload.topic,
+        startedAt,
+        settled: true,
+        settledAt: Date.now(),
+        outcome: "failure",
+        errorMessage: msg,
+      });
       setActionError(msg);
       throw new Error(msg);
     } finally {
       setSubmittingAction(null);
+    }
+  };
+
+  const handleDeleteArchiveEpisode = async (ep: AtharEpisode) => {
+    setActionError(null);
+    try {
+      await deleteEditorialEpisode(ep.id);
+      setActionNotice(`تم حذف المحاولة غير المكتملة (${ep.slug}) من الأرشيف ✓`);
+      await loadDashboard(true);
+    } catch (err) {
+      setActionError(formatNetworkErrorAr(err, "تعذر حذف المحاولة غير المكتملة."));
+    }
+  };
+
+  const handleRetryArchiveEpisode = async (ep: AtharEpisode) => {
+    setActionError(null);
+    const startedAt = Date.now();
+    updateGenerationSession({
+      action: "manual",
+      topicLabel: ep.title || ep.user_prompt || ep.slug,
+      episodeId: ep.id,
+      startedAt,
+      settled: false,
+    });
+    try {
+      await retryEditorialEpisode({ episode_id: ep.id, flags });
+      setActionNotice(`تمت إعادة إرسال الحلقة (${ep.slug}) للتشغيل السحابي ✓`);
+      await loadDashboard(true);
+    } catch (err) {
+      const errMsg = formatNetworkErrorAr(err, "تعذر إعادة تشغيل إنتاج الحلقة.");
+      updateGenerationSession({
+        action: "manual",
+        topicLabel: ep.title || ep.slug,
+        episodeId: ep.id,
+        startedAt,
+        settled: true,
+        settledAt: Date.now(),
+        outcome: "failure",
+        errorMessage: errMsg,
+      });
+      setActionError(errMsg);
     }
   };
 
@@ -856,6 +1044,8 @@ export const App: React.FC = () => {
               onOpenLegacyWorkspace={(ep) =>
                 navigateRoute({ tab: "archive", assemblyEpisodeId: null, legacyEpisodeId: ep.id })
               }
+              onDeleteEpisode={handleDeleteArchiveEpisode}
+              onRetryEpisode={handleRetryArchiveEpisode}
             />
           ) : route.tab === "engine" ? (
             <EngineRoomPage
@@ -881,6 +1071,14 @@ export const App: React.FC = () => {
               submittingAction={submittingAction}
               actionNotice={actionNotice}
               actionError={actionError}
+              thoughtTrace={thoughtTrace}
+              onDismissThoughtTrace={() => updateGenerationSession(null)}
+              onNavigateArchive={() =>
+                navigateRoute({ tab: "archive", assemblyEpisodeId: null, legacyEpisodeId: null })
+              }
+              onNavigateEngine={() =>
+                navigateRoute({ tab: "engine", assemblyEpisodeId: null, legacyEpisodeId: null })
+              }
               onDismissNotice={() => setActionNotice(null)}
               onDismissError={() => setActionError(null)}
               onRefresh={() => loadDashboard(false)}

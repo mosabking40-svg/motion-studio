@@ -563,11 +563,27 @@ class DeterministicCodeGuard:
                 if raw_local and not raw_local.startswith(("http://", "https://", "data:")):
                     resolved_disk = _resolve_local_image_path(raw_local, base_path)
                     if resolved_disk is not None:
+                        topic_context = " ".join(
+                            str(sc.get(k) or "").strip()
+                            for k in (
+                                "imagePrompt",
+                                "imageAlt",
+                                "visualQuery",
+                                "visual_query",
+                                "hookHeadline",
+                                "secondaryText",
+                                "displayText",
+                                "narration",
+                            )
+                            if sc.get(k)
+                        )
                         guard_res = inspect_image_asset(
                             resolved_disk,
                             is_frame_zero=is_frame_zero,
                             scene_index=idx,
                             alt_or_metadata_text=str(sc.get("imageAlt") or sc.get("imagePrompt") or ""),
+                            scene_topic_text=topic_context,
+                            visual_mode=str(sc.get("visualMode") or sc.get("visual_mode") or ""),
                         )
                         if not guard_res.passed:
                             asset_failed_reason = guard_res.reason

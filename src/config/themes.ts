@@ -10,7 +10,7 @@ export interface ThemeTokens {
   surface: string;
   /** Warm parchment / cream light card surface */
   parchment: string;
-  /** Primary accent (crimson red / steel blue / emerald green) */
+  /** Primary signal accent (warm red `#E04F33` / deep signal `#C83E37` / archival gold `#C9A86A`) */
   crimson: string;
   /** Secondary highlight accent (warm gold / brushed gold / warm cream-gold) */
   gold: string;
@@ -51,35 +51,35 @@ export const THEMES: Record<ThemeId, ThemeTokens> = {
   },
   mind: {
     id: "mind",
-    obsidian: "#080D16",
-    surface: "#111927",
-    parchment: "#EEF2F6",
-    crimson: "#4A89B8",
-    gold: "#D4A843",
-    ink: "#0F172A",
-    muted: "#94A3B8",
-    activeWordDark: "#D4A843",
-    activeWordLight: "#1E4E79",
-    spotlightPrimary: "rgba(74, 137, 184, 0.24)",
-    spotlightSecondary: "rgba(212, 168, 67, 0.19)",
-    photoTintOverlay: "rgba(74, 137, 184, 0.16)",
-    activeWordGlow: "rgba(212, 168, 67, 0.42)",
+    obsidian: "#0A0B0D",
+    surface: "#16191E",
+    parchment: "#F3F0E8",
+    crimson: "#E04F33",
+    gold: "#C9A86A",
+    ink: "#121417",
+    muted: "#8E939C",
+    activeWordDark: "#C9A86A",
+    activeWordLight: "#C83E37",
+    spotlightPrimary: "rgba(201, 168, 106, 0.22)",
+    spotlightSecondary: "rgba(224, 79, 51, 0.16)",
+    photoTintOverlay: "rgba(201, 168, 106, 0.14)",
+    activeWordGlow: "rgba(201, 168, 106, 0.42)",
   },
   habits: {
     id: "habits",
-    obsidian: "#090D0B",
-    surface: "#141916",
-    parchment: "#F5EFE2",
-    crimson: "#109668",
-    gold: "#E2C892",
-    ink: "#121A15",
-    muted: "#9CA8A0",
-    activeWordDark: "#34D399",
-    activeWordLight: "#065F46",
-    spotlightPrimary: "rgba(16, 150, 104, 0.22)",
-    spotlightSecondary: "rgba(226, 200, 146, 0.18)",
-    photoTintOverlay: "rgba(16, 150, 104, 0.14)",
-    activeWordGlow: "rgba(52, 211, 153, 0.38)",
+    obsidian: "#0A0B0D",
+    surface: "#14171C",
+    parchment: "#F3F0E8",
+    crimson: "#E04F33",
+    gold: "#D8B97F",
+    ink: "#121417",
+    muted: "#8E939C",
+    activeWordDark: "#C9A86A",
+    activeWordLight: "#C83E37",
+    spotlightPrimary: "rgba(201, 168, 106, 0.20)",
+    spotlightSecondary: "rgba(224, 79, 51, 0.16)",
+    photoTintOverlay: "rgba(201, 168, 106, 0.12)",
+    activeWordGlow: "rgba(216, 185, 127, 0.40)",
   },
 };
 

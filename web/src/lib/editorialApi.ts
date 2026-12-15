@@ -410,3 +410,38 @@ export async function saveEditorialPipelineFlags(
     github_vars_synced: json.github_vars_synced,
   };
 }
+
+export async function deleteEditorialEpisode(episodeId: string): Promise<void> {
+  await callEditorialJson<{ ok: boolean; error?: string }>({
+    endpoint: `/api/editorial/episode?id=${encodeURIComponent(episodeId)}`,
+    method: "DELETE",
+    headers: { Accept: "application/json" },
+    defaultSource: "Supabase",
+    fallbackMessageAr: (status) => `تعذر حذف المحاولة غير المكتملة (HTTP ${status})`,
+    validateOk: (data, status) =>
+      status >= 400 || !data.ok
+        ? data.error || `تعذر حذف المحاولة غير المكتملة (HTTP ${status})`
+        : null,
+  });
+}
+
+export async function retryEditorialEpisode(payload: {
+  episode_id: string;
+  flags: PipelineControlFlags;
+}): Promise<void> {
+  await callEditorialJson<{ ok: boolean; error?: string }>({
+    endpoint: "/api/editorial/episode",
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      ...buildGithubBridgeHeaders(),
+    },
+    body: payload,
+    defaultSource: "توليد الفيديو",
+    fallbackMessageAr: (status) => `تعذر إعادة تشغيل إنتاج الحلقة (HTTP ${status})`,
+    validateOk: (data, status) =>
+      status >= 400 || !data.ok
+        ? data.error || `تعذر إعادة تشغيل إنتاج الحلقة (HTTP ${status})`
+        : null,
+  });
+}

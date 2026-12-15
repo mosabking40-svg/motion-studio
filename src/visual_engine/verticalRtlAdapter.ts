@@ -183,10 +183,13 @@ export interface TrackAEnrichableScene {
   };
   statData?: {
     value?: number;
+    to?: number;
+    target?: number;
     from?: number;
     prefix?: string;
     suffix?: string;
     unitLabel?: string;
+    isYear?: boolean;
     timelineTicks?: string[];
     subtitle?: string;
   };
@@ -426,10 +429,19 @@ const extractNumericStatValue = (
   if (scene.visual_payload?.statValue) {
     return formatRtlStatText(scene.visual_payload.statValue, direction);
   }
-  if (scene.statData?.value !== undefined) {
-    const prefix = scene.statData.prefix || "";
-    const suffix = scene.statData.suffix || "";
-    return formatRtlStatText(`${prefix}${scene.statData.value}${suffix}`, direction);
+  const statTo = (scene.statData as { to?: number | string; target?: number | string } | undefined)?.to ??
+    (scene.statData as { to?: number | string; target?: number | string } | undefined)?.target;
+  if (scene.statData?.value !== undefined || statTo !== undefined) {
+    const resolvedNum = scene.statData?.value ?? statTo;
+    const prefix = scene.statData?.prefix || "";
+    const suffix = scene.statData?.suffix || "";
+    return formatRtlStatText(`${prefix}${resolvedNum}${suffix}`, direction);
+  }
+  if (Array.isArray(scene.statData?.timelineTicks) && scene.statData.timelineTicks.length > 0) {
+    const tickNums = scene.statData.timelineTicks.join(" ").match(/\b\d{1,5}(?:\.\d+)?\b/g);
+    if (tickNums && tickNums.length > 0) {
+      return formatRtlStatText(tickNums[tickNums.length - 1], direction);
+    }
   }
   if (scene.kineticAccent?.type === "counter" && scene.kineticAccent.to !== undefined) {
     const prefix = scene.kineticAccent.prefix || "";
@@ -450,9 +462,18 @@ const extractNumericStatValue = (
   if (ratioMatch) {
     return `${ratioMatch[1]}/${ratioMatch[2]}`;
   }
-  const numMatch = combinedText.match(/\b(\d{1,4})\b/);
-  if (numMatch && !/^(?:1[5-9]|20)\d{2}$/.test(numMatch[1])) {
-    return numMatch[1];
+  const allNums = combinedText.match(/\b(\d{1,4})\b/g);
+  if (allNums && allNums.length > 0) {
+    const isChronoStat =
+      scene.template === "stat_timeline" ||
+      scene.archetype === "stat_timeline" ||
+      Boolean(scene.statData?.isYear) ||
+      /سنة|عام|تاريخ/.test(combinedText);
+    if (isChronoStat) {
+      return allNums[allNums.length - 1];
+    }
+    const nonYear = allNums.find((n) => !/^(?:1[5-9]|20)\d{2}$/.test(n));
+    if (nonYear) return nonYear;
   }
   return undefined;
 };

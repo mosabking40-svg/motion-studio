@@ -521,17 +521,32 @@ class TestPackage2EditorialBrain(unittest.TestCase):
         for sc in repaired["scenes"]:
             self.assertNotIn("مظفر شريف", sc["narration"])
 
-        # (b) Reject word count < 65 or > 85
+        # (b) Enforce accepted word count range 55-105 (while permitting strong 91-word scripts cleanly)
         short_script = _make_75_word_valid_tiktok_script()
         short_script["scenes"] = short_script["scenes"][:3] + [short_script["scenes"][-1]]
-        self.assertLess(count_script_narration_words(short_script), 65)
+        self.assertLess(count_script_narration_words(short_script), 55)
         with self.assertRaises(ValueError):
             validate_athar_tiktok_script(short_script, strict=True)
 
+        # 91-word script (Run #102 observed length) MUST pass cleanly
+        ninety_one_word_script = _make_75_word_valid_tiktok_script()
+        ninety_one_word_script["scenes"][2]["narration"] += " وتحولت التفاصيل الصغيرة اليومية داخل المخيم المعزول إلى اختبارات حقيقية للانتماء والضغط الجماعي المتصاعد بين الفريقين كل مساء بلا توقف"
+        ninety_one_word_script["scenes"][2]["narration_text"] = ninety_one_word_script["scenes"][2]["narration"]
+        ninety_one_word_script["scenes"][2]["displayText"] = ninety_one_word_script["scenes"][2]["narration"]
+        ninety_one_word_script["scenes"][2]["spokenText"] = ninety_one_word_script["scenes"][2]["narration"]
+        ninety_one_word_script["scenes"][2]["narration_tashkeel"] = ninety_one_word_script["scenes"][2]["narration"]
+        wc_91 = count_script_narration_words(ninety_one_word_script)
+        self.assertTrue(86 <= wc_91 <= 105, f"Expected 86-105 words, got {wc_91}")
+        rep_91 = validate_athar_tiktok_script(ninety_one_word_script, strict=True)
+        self.assertTrue(rep_91.passed)
+
         long_script = _make_75_word_valid_tiktok_script()
-        long_script["scenes"][2]["narration"] += " كلمة إضافية متكررة لشرح التجربة النفسية بتفصيل طويل يتجاوز الحد الأقصى المسموح به في الدقيقة الواحدة بشكل واضح جداً."
+        long_script["scenes"][2]["narration"] += (
+            " كلمة إضافية متكررة لشرح التجربة النفسية بتفصيل طويل جداً يتجاوز الحد الأقصى المسموح به في الدقيقة "
+            "الواحدة بشكل واضح ومفرط مع جمل زائدة متكررة لا تضيف معلومة جديدة داخل السرد القصير أبداً إطلاقاً"
+        )
         long_script["scenes"][2]["displayText"] = long_script["scenes"][2]["narration"]
-        self.assertGreater(count_script_narration_words(long_script), 85)
+        self.assertGreater(count_script_narration_words(long_script), 105)
         with self.assertRaises(ValueError):
             validate_athar_tiktok_script(long_script, strict=True)
 
@@ -557,12 +572,40 @@ class TestPackage2EditorialBrain(unittest.TestCase):
             validate_athar_tiktok_script(num_mismatch, strict=True)
         self.assertIn("contradict", str(ctx_num.exception))
 
-        # (d3) Reject card-vs-narration polarity contradiction
+        # (d3) Reject genuine card-vs-narration polarity contradiction on matching non-question claim
         pol_mismatch = _make_75_word_valid_tiktok_script()
         pol_mismatch["scenes"][5]["secondaryText"] = "الدماغ لا يصنع العدو أبداً"
         with self.assertRaises(ValueError) as ctx_pol:
             validate_athar_tiktok_script(pol_mismatch, strict=True)
         self.assertIn("Polarity contradiction", str(ctx_pol.exception))
+
+        # (d4) Run #102 Scene08 regression: verbatim question card + earlier negation clause ('ليست') must NOT fail
+        scene08_q_script = _make_75_word_valid_tiktok_script()
+        q_text = "متى كانت آخر مرة اكتشفت فيها أنك كنت واثقاً من خطأ فادح؟"
+        full_scene_narr = f"الثقة ليست دليلاً على الصواب. {q_text}"
+        scene08_q_script["scenes"][-1]["id"] = "Scene08"
+        scene08_q_script["scenes"][-1]["narration_text"] = full_scene_narr
+        scene08_q_script["scenes"][-1]["narration"] = full_scene_narr
+        scene08_q_script["scenes"][-1]["displayText"] = full_scene_narr
+        scene08_q_script["scenes"][-1]["spokenText"] = full_scene_narr
+        scene08_q_script["scenes"][-1]["narration_tashkeel"] = full_scene_narr
+        scene08_q_script["scenes"][-1]["hookHeadline"] = q_text
+        scene08_q_script["outro_question"] = q_text
+        rep_q = validate_athar_tiktok_script(scene08_q_script, strict=True)
+        self.assertTrue(rep_q.passed)
+
+        # (d5) Latin '?' -> Arabic '؟' normalization & post-critic narration_text -> displayText caption lock
+        punct_script = _make_75_word_valid_tiktok_script()
+        punct_script["outro_question"] = "هل تثق بحدسك الآن?"
+        punct_script["scenes"][-1]["narration_text"] = "هل تثق بحدسك الآن?"
+        punct_script["scenes"][-1]["narration"] = "نص مسودة قديم"
+        punct_script["scenes"][-1]["displayText"] = "نص مسودة قديم"
+        punct_script["scenes"][-1]["spokenText"] = "هَل تَثِقُ بِحَدسِكَ الآن?"
+        punct_script["scenes"][-1]["hookHeadline"] = "هل تثق بحدسك الآن?"
+        apply_athar_tiktok_metadata_and_repairs(punct_script)
+        self.assertEqual(punct_script["scenes"][-1]["displayText"], "هل تثق بحدسك الآن؟")
+        self.assertEqual(punct_script["scenes"][-1]["hookHeadline"], "هل تثق بحدسك الآن؟")
+        self.assertTrue(punct_script["outro_question"].endswith("؟"))
 
     def test_6_manual_approval_gate_halts_and_rejection_note_learning(self) -> None:
         captured_prompts: list[str] = []

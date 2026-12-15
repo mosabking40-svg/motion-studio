@@ -128,6 +128,20 @@ export interface AtharEpisode extends Episode {
 
 export type CriticTierState = "passed" | "failed" | "skipped" | "unknown";
 
+export interface GitHubWorkflowJobStepSummary {
+  name: string;
+  status: string;
+  conclusion: string | null;
+  number?: number;
+}
+
+export interface GitHubWorkflowJobSummary {
+  name: string;
+  status: string;
+  conclusion: string | null;
+  steps?: GitHubWorkflowJobStepSummary[];
+}
+
 export interface GitHubWorkflowRunSummary {
   id: number;
   name: string;
@@ -135,6 +149,8 @@ export interface GitHubWorkflowRunSummary {
   conclusion: string | null;
   html_url: string | null;
   created_at: string | null;
+  updated_at?: string | null;
+  jobs?: GitHubWorkflowJobSummary[];
 }
 
 export interface DashboardTelemetry {
@@ -160,6 +176,7 @@ export interface DashboardTelemetry {
     github_runs_active: number;
     db_jobs_active: number;
     runs: GitHubWorkflowRunSummary[];
+    latest_runs?: GitHubWorkflowRunSummary[];
   };
   archive: {
     completed_count: number;

@@ -24,6 +24,7 @@ import re
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import wave
 
 import cv2  # type: ignore
@@ -143,7 +144,7 @@ class TestPackage1CoreAndGuards(unittest.TestCase):
         tiktok = get_blueprint("athar_tiktok_ar")
         self.assertEqual((tiktok.width, tiktok.height, tiktok.aspect_ratio), (1080, 1920, "9:16"))
         self.assertEqual((tiktok.target_duration_min_sec, tiktok.target_duration_max_sec), (26, 33))
-        self.assertEqual((tiktok.target_word_count_min, tiktok.target_word_count_max), (65, 85))
+        self.assertEqual((tiktok.target_word_count_min, tiktok.target_word_count_max), (55, 105))
         self.assertEqual(tiktok.direction, "rtl")
         self.assertEqual((tiktok.safe_margins.top, tiktok.safe_margins.bottom, tiktok.safe_margins.inline), (140, 340, 60))
         self.assertTrue(tiktok.frame_zero_hook_enabled)
@@ -475,6 +476,40 @@ class TestPackage1CoreAndGuards(unittest.TestCase):
 
         # Scene02 had 4 items (> 3) -> numbered list forbidden
         self.assertEqual(sj["scenes"][1].get("steps"), [])
+
+    def test_4_asset_guard_rejects_oversized_closeup_face_on_historical_object_topic(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            sample_img = root / "tulip-hook.png"
+            _generate_real_portrait_png(sample_img, width=640, height=480, cx=320, cy=240)
+            with mock.patch(
+                "engine.guards.asset_guard._detect_faces_and_eyes_cv2",
+                return_value=([(120, 60, 400, 340)], [], "opencv_haar"),
+            ):
+                rejected = inspect_image_asset(
+                    sample_img,
+                    is_frame_zero=True,
+                    scene_topic_text="انهيار سوق زهرة التوليب التاريخي 1637",
+                    visual_mode="graphic_only",
+                    alt_or_metadata_text="17th century Dutch tulip market ledger history",
+                )
+            self.assertFalse(rejected.passed)
+            self.assertEqual(rejected.fallback_technique_id, "clean_typography")
+            self.assertIn("non-portrait historical/object topic", rejected.reason)
+
+            # Same geometry passes when explicit portrait intent is requested
+            with mock.patch(
+                "engine.guards.asset_guard._detect_faces_and_eyes_cv2",
+                return_value=([(120, 60, 400, 340)], [(210, 140, 40, 40), (350, 140, 40, 40)], "opencv_haar"),
+            ):
+                portrait_ok = inspect_image_asset(
+                    sample_img,
+                    is_frame_zero=True,
+                    scene_topic_text="صورة الكاتب النفساني",
+                    visual_mode="portrait",
+                    alt_or_metadata_text="archival portrait of psychologist",
+                )
+            self.assertTrue(portrait_ok.passed)
 
 
 if __name__ == "__main__":

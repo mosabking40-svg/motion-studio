@@ -125,17 +125,22 @@ export const resolveAssetSrc = (src: string): string => {
 };
 
 /**
- * Clean Typography Plate (`clean_typography`): sole permitted fallback when no
- * verified photographic/book-cover image is available (zero clipart or silhouette SVGs).
+ * Clean Typography Plate (`clean_typography`): renders an intentional high-contrast
+ * editorial copy card when real scene copy is provided, and returns null instead of
+ * emitting blank or repetitive generic fallback placeholders when copy is absent.
  */
 export const CleanTypographyFallback: React.FC<{
   label?: string;
   accentLabel?: string;
-}> = ({ label, accentLabel }) => {
+  eyebrow?: string;
+}> = ({ label, accentLabel, eyebrow }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const palette = useTheme();
-  const displayLabel = (accentLabel || label || "أثر • ملف تحليلي").trim();
+  const displayLabel = (accentLabel || label || "").trim();
+  if (!displayLabel || displayLabel === "Editorial collage cutout") {
+    return null;
+  }
   const sweep = spring({
     frame,
     fps,
@@ -151,7 +156,7 @@ export const CleanTypographyFallback: React.FC<{
         position: "relative",
         width: "100%",
         height: "100%",
-        minHeight: 240,
+        minHeight: 220,
         borderRadius: 14,
         backgroundColor: ATHAR_PALETTE.charcoalElevated,
         backgroundImage: [
@@ -192,18 +197,20 @@ export const CleanTypographyFallback: React.FC<{
       >
         {displayLabel}
       </div>
-      <div
-        style={{
-          marginTop: 14,
-          fontFamily: ARABIC_FONT_FAMILIES.body,
-          fontSize: 20,
-          fontWeight: 600,
-          color: palette.gold,
-          opacity: 0.85,
-        }}
-      >
-        توثيق معرفي • أثر
-      </div>
+      {eyebrow?.trim() ? (
+        <div
+          style={{
+            marginTop: 14,
+            fontFamily: ARABIC_FONT_FAMILIES.body,
+            fontSize: 20,
+            fontWeight: 600,
+            color: palette.gold,
+            opacity: 0.88,
+          }}
+        >
+          {eyebrow.trim()}
+        </div>
+      ) : null}
     </div>
   );
 };
@@ -776,16 +783,18 @@ export const PaperCutout: React.FC<PaperCutoutProps> = ({
             src={src}
             alt={alt}
             fallback={
-              <div
-                style={{
-                  width: Math.min(slotMaxW, 380),
-                  height: Math.min(slotMaxH, 380),
-                  WebkitMaskImage: maskCss,
-                  maskImage: maskCss,
-                }}
-              >
-                <CleanTypographyFallback label={alt !== "Editorial collage cutout" ? alt : undefined} />
-              </div>
+              alt !== "Editorial collage cutout" && alt.trim() ? (
+                <div
+                  style={{
+                    width: Math.min(slotMaxW, 380),
+                    height: Math.min(slotMaxH, 380),
+                    WebkitMaskImage: maskCss,
+                    maskImage: maskCss,
+                  }}
+                >
+                  <CleanTypographyFallback label={alt} />
+                </div>
+              ) : null
             }
             style={{
               display: "block",
@@ -801,7 +810,7 @@ export const PaperCutout: React.FC<PaperCutoutProps> = ({
               ...imgStyle,
             }}
           />
-        ) : (
+        ) : alt !== "Editorial collage cutout" && alt.trim() ? (
           <div
             style={{
               width: Math.min(slotMaxW, 380),
@@ -810,9 +819,9 @@ export const PaperCutout: React.FC<PaperCutoutProps> = ({
               maskImage: maskCss,
             }}
           >
-            <CleanTypographyFallback label={alt !== "Editorial collage cutout" ? alt : undefined} />
+            <CleanTypographyFallback label={alt} />
           </div>
-        )}
+        ) : null}
 
         {annotation ? (
           <svg

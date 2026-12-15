@@ -62,9 +62,17 @@ const resolveAccent = (
 const extractNumber = (
   raw: string,
 ): { num: number; suffix: string; prefix: string } | null => {
-  const trimmed = raw.trim();
+  const trimmed = raw.replace(/[,٬]/g, "").trim();
   if (!trimmed) {
     return null;
+  }
+  const rangeMatch = trimmed.match(/^([^0-9.-]*)(-?\d+(?:\.\d+)?)\s*[–—-]\s*(-?\d+(?:\.\d+)?)(.*)$/);
+  if (rangeMatch) {
+    return {
+      prefix: `${rangeMatch[1] ?? ""}${rangeMatch[2]} – `,
+      num: Number(rangeMatch[3]) || 0,
+      suffix: rangeMatch[4] ?? "",
+    };
   }
   const match = trimmed.match(/^([^0-9.-]*)(-?\d+(?:\.\d+)?)(.*)$/);
   if (!match) {
@@ -1299,9 +1307,14 @@ export const KeyStatMonolith: DocumentaryArchetypeComponent = (props) => {
     config: SPRING_MOOD_CONFIGS[template.defaultSpring],
   });
   const parsed = extractNumber(resolved.statValue);
+  const currentNum = parsed
+    ? countSpring >= 0.992
+      ? parsed.num
+      : Math.round(parsed.num * countSpring)
+    : 0;
   const formatted = parsed
     ? formatRtlStatText(
-        `${parsed.prefix}${Math.round(parsed.num * countSpring)}${parsed.suffix}`,
+        `${parsed.prefix}${currentNum}${parsed.suffix}`,
         direction,
       )
     : "";

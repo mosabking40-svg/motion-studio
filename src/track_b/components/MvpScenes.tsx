@@ -1299,8 +1299,8 @@ export const BookCitationCard: React.FC<SceneRenderProps> = ({
       style={{
         width: "100%",
         height: "100%",
-        backgroundColor: "#141D2F",
-        backgroundImage: "linear-gradient(135deg, #1E293B 0%, #0F172A 100%)",
+        backgroundColor: "#14171C",
+        backgroundImage: "linear-gradient(135deg, #16191E 0%, #0A0B0D 100%)",
         borderLeft: `16px solid ${EDITORIAL_TOKENS.crimson}`,
         padding: "48px 36px",
         display: "flex",
@@ -1598,7 +1598,7 @@ export const ThumbnailStill: React.FC<{
       dir="ltr"
       style={{
         backgroundColor: EDITORIAL_TOKENS.bg,
-        backgroundImage: "linear-gradient(125deg, #0A0D14 0%, #151E30 58%, #26121A 100%)",
+        backgroundImage: "linear-gradient(125deg, #0A0B0D 0%, #16191E 58%, #241412 100%)",
         fontFamily: fonts.sans,
         padding: 64,
         display: "flex",

@@ -6,7 +6,7 @@ Runs pre-render on the script and `storyboard.json`, building directly on
 Enforces ALL 5 checks + structured JSON repair patch loop (`max_retries = 2`):
 1. Arabic Orthography (`وجبة`/`وجهة` traps, etc.) & Card-to-Voice Alignment
 2. Strict Spoken Author Ban (author/source banned in narration; preserved in `metadata.author`)
-3. Closing Debate Question (`؟`) & Word Budget (`65-85` Arabic words for `athar_tiktok_ar`)
+3. Closing Debate Question (`؟`) & Word Budget (`55-105` accepted, `70-90` recommended Arabic words for `athar_tiktok_ar`)
 4. Anti-Duplicate Lists Across Scenes
 5. Semantic Technique Alignment against `TECHNIQUE_REGISTRY`
 """
@@ -807,7 +807,7 @@ class StoryScriptCritic:
                     )
                 )
 
-        # 3b. Word Budget Check (`65-85` Arabic words for `athar_tiktok_ar`)
+        # 3b. Word Budget Check (`55-105` accepted hard range for `athar_tiktok_ar`; 70-90 recommended)
         if bp.blueprint_id == "athar_tiktok_ar":
             if total_word_count < bp.target_word_count_min or total_word_count > bp.target_word_count_max:
                 issues.append(
@@ -842,7 +842,7 @@ class StoryScriptCritic:
                                     op="replace",
                                     path=f"scenes[{idx_t}].{primary_k}",
                                     value=trimmed,
-                                    reason=f"Trim {cut} excess words to fit 65-85 word Athar TikTok budget.",
+                                    reason=f"Trim {cut} excess words to fit {bp.target_word_count_min}-{bp.target_word_count_max} word Athar TikTok budget.",
                                     scene_index=idx_t,
                                     scene_id=str(sc_t.get("id") or f"Scene{idx_t + 1:02d}"),
                                     before=narr_t,
@@ -882,7 +882,7 @@ class StoryScriptCritic:
             "You are Tier-1 Story & Script Critic for Athar Arabic documentary studio. "
             "Audit Arabic spelling (e.g. وجبة vs وجهة), card-vs-narration alignment, "
             "spoken author ban (author ONLY in metadata.author), closing question ('؟'), "
-            "word budget (65-85 words for athar_tiktok_ar), duplicate lists across scenes, "
+            "word budget (recommended 70-90, accepted 55-105 words for athar_tiktok_ar), duplicate lists across scenes, "
             "and semantic technique_id alignment. Return strictly JSON."
         )
         user_prompt = json.dumps(

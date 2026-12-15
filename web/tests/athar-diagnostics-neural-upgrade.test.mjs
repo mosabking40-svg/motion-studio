@@ -642,6 +642,10 @@ test("neural_pipeline_graph_80_to_110_beziers_3_pins_tiered_and_hover_illuminati
   assert.match(engineHtml, /مسح السجل/);
   assert.match(engineHtml, /مسارات الإنتاج الإضافية/);
   assert.match(engineHtml, /Track B • الإنجليزية 16:9/);
+  assert.match(engineHtml, /بوابة الموافقة التحريرية/);
+  // Verify the 3 Critic Council hardware toggles were removed cleanly from EngineRoomPage
+  assert.equal(/ENABLE_SCRIPT_CRITIC|ENABLE_CODE_GUARD|ENABLE_VISUAL_CRITIC/.test(engineHtml), false);
+  assert.equal(/لوحة مفاتيح مجلس النقّاد/.test(engineHtml), false);
 });
 
 test("diagnostics_dismissal_persistence_and_no_resurrection_of_old_runs", async () => {
