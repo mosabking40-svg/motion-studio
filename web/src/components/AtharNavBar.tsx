@@ -37,11 +37,6 @@ export const AtharNavBar: React.FC<AtharNavBarProps> = ({
       led: pendingCount > 0 ? "thinking" : undefined,
     },
     {
-      id: "neural",
-      label: "الشبكة العصبية",
-      led: liveQueueCount > 0 ? "warning" : undefined,
-    },
-    {
       id: "archive",
       label: "أرشيف أثر",
       badge: archiveCount > 0 ? String(archiveCount) : undefined,
@@ -64,6 +59,8 @@ export const AtharNavBar: React.FC<AtharNavBarProps> = ({
           : undefined,
     },
   ];
+
+  void liveQueueCount;
 
   return (
     <header className="sticky top-0 z-30 athar-nav-glass">
@@ -91,7 +88,7 @@ export const AtharNavBar: React.FC<AtharNavBarProps> = ({
           </span>
         </button>
 
-        {/* 4-Tab Primary Navigation */}
+        {/* 3-Tab Primary Navigation */}
         <nav
           aria-label="التنقل الرئيسي لاستوديو أثر"
           className="flex items-center gap-1 sm:gap-1.5 overflow-x-auto h-full no-scrollbar"

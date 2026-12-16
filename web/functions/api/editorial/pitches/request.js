@@ -176,6 +176,7 @@ export async function handlePitchRequestEndpoint(request, env, fetchImpl = fetch
       action: isManual ? "manual_topic" : "hunt",
       episode,
       flags,
+      dispatched_at: dispatch.dispatched_at || dispatch.dispatch_payload?.dispatched_at || new Date().toISOString(),
       dispatch_payload: dispatch.dispatch_payload,
     },
     200,

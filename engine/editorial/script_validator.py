@@ -98,16 +98,16 @@ _OPPOSITE_POLARITY_PAIRS: tuple[tuple[frozenset[str], frozenset[str]], ...] = (
 
 _AR_NUMBER_WORDS: dict[str, int] = {
     "صفر": 0,
-    "واحد": 1, "واحدة": 1, "احد": 1, "احدى": 1,
+    "واحد": 1, "واحدة": 1, "واحده": 1, "احد": 1, "احدى": 1, "احدي": 1,
     "اثنان": 2, "اثنين": 2, "ثنتين": 2, "اثنا": 2, "اثني": 2,
-    "ثلاث": 3, "ثلاثة": 3,
-    "اربع": 4, "أربع": 4, "اربعة": 4, "أربعة": 4,
-    "خمس": 5, "خمسة": 5,
-    "ست": 6, "ستة": 6,
-    "سبع": 7, "سبعة": 7,
-    "ثمان": 8, "ثماني": 8, "ثمانية": 8,
-    "تسع": 9, "تسعة": 9,
-    "عشر": 10, "عشرة": 10,
+    "ثلاث": 3, "ثلاثة": 3, "ثلاثه": 3,
+    "اربع": 4, "أربع": 4, "اربعة": 4, "أربعة": 4, "اربعه": 4,
+    "خمس": 5, "خمسة": 5, "خمسه": 5,
+    "ست": 6, "ستة": 6, "سته": 6,
+    "سبع": 7, "سبعة": 7, "سبعه": 7,
+    "ثمان": 8, "ثماني": 8, "ثمانية": 8, "ثمانيه": 8,
+    "تسع": 9, "تسعة": 9, "تسعه": 9,
+    "عشر": 10, "عشرة": 10, "عشره": 10,
     "عشرين": 20, "عشرون": 20,
     "ثلاثين": 30, "ثلاثون": 30,
     "اربعين": 40, "أربعين": 40, "اربعون": 40, "أربعون": 40,
@@ -116,7 +116,7 @@ _AR_NUMBER_WORDS: dict[str, int] = {
     "سبعين": 70, "سبعون": 70,
     "ثمانين": 80, "ثمانون": 80,
     "تسعين": 90, "تسعون": 90,
-    "مئة": 100, "مئه": 100, "مائة": 100,
+    "مئة": 100, "مئه": 100, "مائة": 100, "مائه": 100,
     "مئتين": 200, "مئتان": 200,
     "الف": 1000, "ألف": 1000,
 }
@@ -161,6 +161,8 @@ _CARD_TEXT_KEYS: tuple[str, ...] = (
     "secondaryText",
     "headline",
     "cardHeadline",
+    "bookTitle",
+    "bookSubtitle",
     "quoteText",
     "margin_note",
 )
@@ -201,6 +203,18 @@ def count_script_narration_words(script_json: dict[str, Any]) -> int:
         text = str(sc.get("narration") or sc.get("displayText") or sc.get("spokenText") or "").strip()
         total += count_arabic_narration_words(text)
     return total
+
+
+def _is_contextual_year(num: float) -> bool:
+    """Return True when a number is a 4-digit historical/study year (e.g. 1634, 1995, 1999)."""
+    return float(num).is_integer() and 1500 <= int(num) <= 2035
+
+
+def _partition_numbers(nums: set[float]) -> tuple[set[float], set[float]]:
+    """Split numeric values into (contextual_years, non_year_scalars)."""
+    years = {n for n in nums if _is_contextual_year(n)}
+    scalars = {n for n in nums if not _is_contextual_year(n)}
+    return years, scalars
 
 
 def _extract_author_candidates(script_json: dict[str, Any]) -> list[str]:
@@ -268,8 +282,40 @@ def strip_author_from_narration(
     return cleaned
 
 
+_PROPER_NAME_BEFORE_ALA_RE = re.compile(
+    r"(?:^|\s)(?:ابن|بن|أبو|ابو|أبي|ابي|الدكتور|د\.|الأستاذ|استاذ|الشيخ|الإمام|الامام|"
+    r"الملك|الأمير|الامير|السلطان|القاضي|الكاتب|الباحث|السيد|يدعى|يُدعى|اسمه|"
+    r"محمد|أحمد|احمد|حسين|حسن|طارق|عمر|خالد|سعيد|صلاح)\s+$"
+)
+_PROPER_NAME_AFTER_ALA_RE = re.compile(
+    r"^\s+(?:بن|باشا|أفندي|افندي|عزت|كلاي|آل)(?=\s|[،.؟!:؛]|$)"
+)
+
+
+def normalize_arabic_ala_preposition(text: str) -> str:
+    """
+    Normalize common Egyptian/typo spelling `علي` (preposition) -> `على` cleanly,
+    without altering proper names (e.g., `عليّ`, `علي بن`, `الإمام علي`, `محمد علي`).
+    """
+    if not text or "علي" not in text:
+        return text
+
+    def _replace(m: re.Match[str]) -> str:
+        word = m.group(0)
+        if "\u0651" in word:
+            return word
+        before = text[: m.start()]
+        after = text[m.end() :]
+        if _PROPER_NAME_BEFORE_ALA_RE.search(before) or _PROPER_NAME_AFTER_ALA_RE.search(after):
+            return word
+        diac_suffix = word[len("علي") :]
+        return "على" + diac_suffix
+
+    return re.sub(r"(?<![\u0621-\u064A])ع[\u064B-\u065F]*ل[\u064B-\u065F]*ي[\u064B-\u065F]*(?![\u0621-\u064A])", _replace, text)
+
+
 def audit_arabic_orthography(text: str) -> list[dict[str, str]]:
-    """Detect Arabic spelling & contextual word-confusion traps (e.g., `وجبة` vs `وجهة`)."""
+    """Detect Arabic spelling & contextual word-confusion traps (e.g., `وجبة` vs `وجهة`, `علي` vs `على`)."""
     cleaned = strip_diacritics(text)
     if not cleaned:
         return []
@@ -283,6 +329,14 @@ def audit_arabic_orthography(text: str) -> list[dict[str, str]]:
                     "reason": reason,
                 }
             )
+    if normalize_arabic_ala_preposition(cleaned) != cleaned:
+        findings.append(
+            {
+                "matched": "علي",
+                "suggestion": "على",
+                "reason": "Mistyped preposition 'علي' instead of 'على'",
+            }
+        )
     return findings
 
 
@@ -349,6 +403,7 @@ def repair_arabic_orthography(text: str) -> str:
     repaired = re.sub(r"(^|\s)تطبيق\s+العملي(?=\s|[،.؟!]|$)", r"\1التطبيق العملي", repaired)
     repaired = re.sub(r"(^|\s)مسؤلية(?=\s|[،.؟!]|$)", r"\1مسؤولية", repaired)
     repaired = re.sub(r"(^|\s)شئ(?=\s|[،.؟!]|$)", r"\1شيء", repaired)
+    repaired = normalize_arabic_ala_preposition(repaired)
     return repaired
 
 
@@ -565,11 +620,27 @@ def repair_card_narration_numeric_mismatch(scene: dict[str, Any]) -> bool:
     explicit_narr_nums = _extract_numbers_from_text(narration, include_dual=False)
     narr_nums = _extract_numbers_from_text(narration, include_dual=True)
     card_nums = set(explicit_stat_nums) | _extract_numbers_from_text(" ".join(card_texts), include_dual=False)
-    if not (card_nums and narr_nums and not (card_nums & narr_nums)):
+    card_years, card_scalars = _partition_numbers(card_nums)
+    narr_years, narr_scalars = _partition_numbers(narr_nums)
+    _, explicit_narr_scalars = _partition_numbers(explicit_narr_nums)
+
+    has_year_conflict = bool(card_years and narr_years and not (card_years & narr_years))
+    has_scalar_conflict = bool(card_scalars and narr_scalars and not (card_scalars & narr_scalars))
+    if not (has_year_conflict or has_scalar_conflict):
         return False
 
+    allowed_nums: set[float] = set()
+    if has_year_conflict:
+        allowed_nums |= narr_years
+    else:
+        allowed_nums |= card_years
+    if has_scalar_conflict:
+        allowed_nums |= narr_scalars
+    else:
+        allowed_nums |= card_scalars
+
     changed = False
-    primary_num = _resolve_primary_narration_stat(explicit_narr_nums, narr_nums)
+    primary_num = _resolve_primary_narration_stat(explicit_narr_scalars, narr_scalars)
 
     stat = scene.get("statData")
     if isinstance(stat, dict):
@@ -578,8 +649,19 @@ def repair_card_narration_numeric_mismatch(scene: dict[str, Any]) -> bool:
                 cur_val = float(stat["value"])
             except (TypeError, ValueError):
                 cur_val = None
-            if cur_val is not None and cur_val not in narr_nums:
-                if primary_num is not None:
+            val_conflicts = (
+                cur_val is not None
+                and cur_val not in allowed_nums
+                and (
+                    (_is_contextual_year(cur_val) and has_year_conflict)
+                    or (not _is_contextual_year(cur_val) and has_scalar_conflict)
+                )
+            )
+            if val_conflicts:
+                if _is_contextual_year(cur_val) and narr_years:
+                    y_val = sorted(narr_years)[0]
+                    stat["value"] = int(y_val)
+                elif primary_num is not None:
                     stat["value"] = int(primary_num) if primary_num.is_integer() else primary_num
                 else:
                     stat.pop("value", None)
@@ -588,10 +670,10 @@ def repair_card_narration_numeric_mismatch(scene: dict[str, Any]) -> bool:
             s_val = stat.get(sk)
             if isinstance(s_val, str) and s_val.strip():
                 s_nums = _extract_numbers_from_text(_strip_benign_structural_markers(s_val), include_dual=False)
-                if s_nums and not (s_nums & narr_nums):
+                if s_nums and not (s_nums & allowed_nums):
                     repaired_s = _strip_conflicting_numbers_from_card_text(
                         s_val,
-                        narr_nums,
+                        allowed_nums,
                         fallback_narration=narration if sk == "subtitle" else "",
                     )
                     if repaired_s != s_val:
@@ -603,10 +685,10 @@ def repair_card_narration_numeric_mismatch(scene: dict[str, Any]) -> bool:
         if not isinstance(val, str) or not val.strip():
             continue
         f_nums = _extract_numbers_from_text(_strip_benign_structural_markers(val), include_dual=False)
-        if f_nums and not (f_nums & narr_nums):
+        if f_nums and not (f_nums & allowed_nums):
             repaired = _strip_conflicting_numbers_from_card_text(
                 val,
-                narr_nums,
+                allowed_nums,
                 fallback_narration=narration,
             )
             if repaired != val:
@@ -628,13 +710,13 @@ def repair_card_narration_numeric_mismatch(scene: dict[str, Any]) -> bool:
                 _strip_benign_structural_markers(raw_it, is_list_item=True),
                 include_dual=False,
             )
-            if it_nums and not (it_nums & narr_nums):
+            if it_nums and not (it_nums & allowed_nums):
                 prefix_m = _LEADING_LIST_INDEX_RE.match(raw_it)
                 prefix = prefix_m.group(0) if prefix_m else ""
                 body = raw_it[len(prefix):] if prefix else raw_it
                 repaired_body = _strip_conflicting_numbers_from_card_text(
                     body,
-                    narr_nums,
+                    allowed_nums,
                     fallback_narration=narration,
                 )
                 repaired_it = f"{prefix}{repaired_body}".strip()
@@ -654,10 +736,10 @@ def repair_card_narration_numeric_mismatch(scene: dict[str, Any]) -> bool:
             if not isinstance(c_val, str) or not c_val.strip():
                 continue
             c_nums = _extract_numbers_from_text(_strip_benign_structural_markers(c_val), include_dual=False)
-            if c_nums and not (c_nums & narr_nums):
+            if c_nums and not (c_nums & allowed_nums):
                 repaired_c = _strip_conflicting_numbers_from_card_text(
                     c_val,
-                    narr_nums,
+                    allowed_nums,
                     fallback_narration=narration,
                 )
                 if repaired_c != c_val:
@@ -690,11 +772,19 @@ def audit_card_narration_consistency(scene: dict[str, Any]) -> list[str]:
     narr_nums = _extract_numbers_from_text(narration, include_dual=True)
     card_joined = " ".join(card_texts_for_nums)
     card_nums = set(explicit_stat_nums) | _extract_numbers_from_text(card_joined, include_dual=False)
+    card_years, card_scalars = _partition_numbers(card_nums)
+    narr_years, narr_scalars = _partition_numbers(narr_nums)
 
-    # 1. Numeric mismatch: when both card and narration cite numbers in the same scene and do not intersect
-    if card_nums and narr_nums and not (card_nums & narr_nums):
+    # 1. Contextual-year aware numeric audit:
+    # A 4-digit historical/study year on an archival card (e.g. 1995, 1999) does NOT contradict
+    # non-year counts/scalars in narration (e.g. "3 days"); flag only comparable metric or year conflicts.
+    if card_years and narr_years and not (card_years & narr_years):
         errors.append(
-            f"{sid}: Card numeric value(s) {sorted(card_nums)} contradict narration numeric value(s) {sorted(narr_nums)}."
+            f"{sid}: Card year(s) {sorted(card_years)} contradict narration year(s) {sorted(narr_years)}."
+        )
+    if card_scalars and narr_scalars and not (card_scalars & narr_scalars):
+        errors.append(
+            f"{sid}: Card numeric value(s) {sorted(card_scalars)} contradict narration numeric value(s) {sorted(narr_scalars)}."
         )
 
     # 2. Clause-scoped polarity / negation mismatch on matching claims
@@ -920,16 +1010,119 @@ def _reconcile_narration_tracks(display_text: str, spoken_text: str) -> tuple[st
     return clean_disp, clean_spoken
 
 
-def apply_athar_tiktok_metadata_and_repairs(
+_POSITIVE_VS_CUES: tuple[str, ...] = (
+    "الخبير", "خبير", "المتقن", "الصحيح", "الحقيقة", "حقيقة", "الواقع", "الوعي", "وعي",
+    "يعرف عيوب", "يعترف بحدود", "يعرف حدود", "يتحقق", "يتساءل", "يفحص", "يدقق",
+    "الحكيم", "النضج", "نضج", "اتزان", "بصيرة", "موثق", "صائب", "دقيق", "العلم",
+    "المعرفة", "الإدراك", "يدرك نقص", "يتواضع", "المحترف", "الاحتراف", "الحذر",
+)
+_NEGATIVE_VS_CUES: tuple[str, ...] = (
+    "الجاهل", "جاهل", "المبتدئ", "مبتدئ", "الوهم", "وهم", "ثقة عمياء", "ثقه عمياء",
+    "زائفة", "زائفه", "زائف", "الخطأ", "خطأ", "خرافة", "خرافه", "سذاجة", "غرور",
+    "جهل", "اندفاع", "فخ", "تسرع", "مخدوع", "يظن أنه يعرف", "يدعي الكمال", "لا يدرك",
+    "الثقة الكاذبة", "ثقة كاذبة", "تجاهل", "سطحي", "عمى", "خسارة",
+)
+
+
+def _score_vs_side_polarity(text: str) -> int:
+    norm = normalize_arabic_for_match(text)
+    if not norm:
+        return 0
+    score = 0
+    for cue in _POSITIVE_VS_CUES:
+        if normalize_arabic_for_match(cue) in norm:
+            score += 1
+    for cue in _NEGATIVE_VS_CUES:
+        if normalize_arabic_for_match(cue) in norm:
+            score -= 1
+    return score
+
+
+def classify_comparison_polarity(comp: dict[str, Any]) -> dict[str, Any]:
+    """
+    Ensure `comparisonData` carries explicit `sideAVerdict`, `sideBVerdict`, `positiveSide`
+    so the UI always renders gold `✓` on the expert/positive/truth side and red `✕` on the
+    flawed/negative/illusion side dynamically regardless of card placement.
+    """
+    if not isinstance(comp, dict):
+        return comp
+    a_text = f"{comp.get('sideALabel') or ''} {comp.get('sideAText') or ''}".strip()
+    b_text = f"{comp.get('sideBLabel') or ''} {comp.get('sideBText') or ''}".strip()
+    score_a = _score_vs_side_polarity(a_text)
+    score_b = _score_vs_side_polarity(b_text)
+
+    raw_pos = str(comp.get("positiveSide") or comp.get("positive_side") or "").strip().upper()
+    raw_a = str(comp.get("sideAVerdict") or comp.get("top_verdict") or comp.get("left_verdict") or "").strip().lower()
+    raw_b = str(comp.get("sideBVerdict") or comp.get("bottom_verdict") or comp.get("right_verdict") or "").strip().lower()
+
+    positive_side: str | None = None
+    # Deterministic cues win when both sides show clear opposing behavioral polarity
+    if score_a > score_b:
+        positive_side = "A"
+    elif score_b > score_a:
+        positive_side = "B"
+    elif raw_pos in ("A", "TOP", "LEFT"):
+        positive_side = "A"
+    elif raw_pos in ("B", "BOTTOM", "RIGHT"):
+        positive_side = "B"
+    elif raw_a == "positive" and raw_b != "positive":
+        positive_side = "A"
+    elif raw_b == "positive" and raw_a != "positive":
+        positive_side = "B"
+    else:
+        positive_side = "B"
+
+    comp["positiveSide"] = positive_side
+    comp["sideAVerdict"] = "positive" if positive_side == "A" else "negative"
+    comp["sideBVerdict"] = "positive" if positive_side == "B" else "negative"
+    return comp
+
+
+def deduplicate_list_title_from_items(headline: str, items: Sequence[Any]) -> list[str]:
+    """Remove list item #1 if it duplicates the scene heading verbatim/near-verbatim."""
+    h_norm = normalize_arabic_for_match(headline)
+    cleaned: list[str] = []
+    for idx, raw in enumerate(items or []):
+        txt = re.sub(r"\s+", " ", str(raw or "")).strip()
+        if not txt:
+            continue
+        bare = _LEADING_LIST_INDEX_RE.sub("", txt).strip()
+        b_norm = normalize_arabic_for_match(bare)
+        if idx == 0 and h_norm and b_norm and b_norm == h_norm:
+            continue
+        cleaned.append(txt)
+    return cleaned
+
+
+def apply_athar_metadata_and_repairs(
     script_json: dict[str, Any],
     *,
     author_name: str = "",
     outro_question: str = "",
+    platform: str | None = None,
+    blueprint_id: str | None = None,
 ) -> dict[str, Any]:
     """
-    Store author strictly inside `metadata.author`, strip any author mentions from
-    narration tracks, repair known Arabic typo traps, and sync `outro_question`.
+    Unified deterministic editorial repair pass across BOTH `athar_tiktok_ar` and
+    `athar_youtube_ar`:
+    - Stores author cleanly in `metadata.author` (strips spoken audio author ONLY when
+      `blueprint.forbid_author_name_in_audio` is True).
+    - Repairs Arabic typography traps (`وجبة/وجهة`, `علي -> على`, `? -> ؟`).
+    - Reconciles numeric contradictions on cards cleanly (preserving historical years).
+    - Classifies explicit VS comparison polarity (`sideAVerdict`/`sideBVerdict`/`positiveSide`).
+    - Deduplicates repeated card headings from list item #1.
     """
+    resolved_plat = str(platform or script_json.get("platform") or "tiktok").strip().lower()
+    resolved_bp = str(
+        blueprint_id
+        or script_json.get("blueprint_id")
+        or ("athar_youtube_ar" if resolved_plat == "youtube" else "athar_tiktok_ar")
+    ).strip()
+    try:
+        bp = get_blueprint(resolved_bp)
+    except KeyError:
+        bp = get_blueprint("athar_youtube_ar" if resolved_plat == "youtube" else "athar_tiktok_ar")
+
     meta_block = script_json.get("metadata") if isinstance(script_json.get("metadata"), dict) else {}
     resolved_author = (
         author_name.strip()
@@ -957,7 +1150,7 @@ def apply_athar_tiktok_metadata_and_repairs(
 
         d_raw = normalize_arabic_question_punctuation(repair_arabic_orthography(d_raw))
         s_txt = normalize_arabic_question_punctuation(repair_arabic_orthography(s_txt))
-        if author_variants:
+        if bp.forbid_author_name_in_audio and author_variants:
             d_raw = strip_author_from_narration(d_raw, author_variants)
             s_txt = strip_author_from_narration(s_txt, author_variants)
         # Ensure final captions (`displayText`) always track the final post-critic narration text
@@ -974,24 +1167,38 @@ def apply_athar_tiktok_metadata_and_repairs(
         sc["spokenText"] = s_clean
         for card_k in _CARD_TEXT_KEYS:
             if isinstance(sc.get(card_k), str) and sc[card_k].strip():
-                sc[card_k] = normalize_arabic_question_punctuation(sc[card_k])
+                sc[card_k] = normalize_arabic_question_punctuation(repair_arabic_orthography(sc[card_k]))
+        heading_ref = str(
+            sc.get("hookHeadline") or sc.get("secondaryText") or sc.get("headline") or ""
+        ).strip()
         for lk in ("steps", "dossier_items"):
             if isinstance(sc.get(lk), list):
-                sc[lk] = [
-                    normalize_arabic_question_punctuation(str(item))
+                repaired_items = [
+                    normalize_arabic_question_punctuation(repair_arabic_orthography(str(item)))
                     for item in sc[lk]
                     if str(item).strip()
                 ]
+                deduped = deduplicate_list_title_from_items(heading_ref, repaired_items)
+                if len(deduped) >= 2 or len(repaired_items) < 2:
+                    sc[lk] = deduped
+                else:
+                    sc[lk] = repaired_items
+        if isinstance(sc.get("comparisonData"), dict):
+            comp = sc["comparisonData"]
+            for ck in ("sideALabel", "sideAText", "sideBLabel", "sideBText"):
+                if isinstance(comp.get(ck), str) and comp[ck].strip():
+                    comp[ck] = normalize_arabic_question_punctuation(repair_arabic_orthography(comp[ck]))
+            classify_comparison_polarity(comp)
         repair_card_narration_numeric_mismatch(sc)
 
     if outro_question.strip():
-        q_clean = normalize_arabic_question_punctuation(outro_question.strip())
+        q_clean = normalize_arabic_question_punctuation(repair_arabic_orthography(outro_question.strip()))
         if not q_clean.endswith("؟"):
             q_clean = q_clean.rstrip(".!") + "؟"
         script_json["outro_question"] = q_clean
     elif isinstance(script_json.get("outro_question"), str) and script_json["outro_question"].strip():
         script_json["outro_question"] = normalize_arabic_question_punctuation(
-            script_json["outro_question"].strip()
+            repair_arabic_orthography(script_json["outro_question"].strip())
         )
     elif scenes and isinstance(scenes[-1], dict):
         last_d = str(scenes[-1].get("displayText") or "").strip()
@@ -1003,6 +1210,27 @@ def apply_athar_tiktok_metadata_and_repairs(
     ):
         pk_q = script_json["publish_kit"]["outro_question"].strip()
         if pk_q:
-            script_json["publish_kit"]["outro_question"] = normalize_arabic_question_punctuation(pk_q)
+            script_json["publish_kit"]["outro_question"] = normalize_arabic_question_punctuation(
+                repair_arabic_orthography(pk_q)
+            )
 
     return script_json
+
+
+def apply_athar_tiktok_metadata_and_repairs(
+    script_json: dict[str, Any],
+    *,
+    author_name: str = "",
+    outro_question: str = "",
+) -> dict[str, Any]:
+    """
+    Store author strictly inside `metadata.author`, strip any author mentions from
+    narration tracks, repair known Arabic typo traps, and sync `outro_question`.
+    """
+    return apply_athar_metadata_and_repairs(
+        script_json,
+        author_name=author_name,
+        outro_question=outro_question,
+        platform="tiktok",
+        blueprint_id="athar_tiktok_ar",
+    )

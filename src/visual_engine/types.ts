@@ -147,6 +147,8 @@ export interface VisualSceneComparison {
   rightTitle: string;
   rightItems: string[];
   badge?: string;
+  leftVerdict?: "positive" | "negative";
+  rightVerdict?: "positive" | "negative";
 }
 
 export interface VisualTimelineEntry {

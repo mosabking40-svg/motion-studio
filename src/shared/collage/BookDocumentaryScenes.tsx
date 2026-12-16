@@ -13,6 +13,7 @@ import {
   ARABIC_FONT_FAMILIES,
   WordPopCaptionStage,
   findPhraseFrameSpan,
+  normalizeArabicDisplayCopy,
   normalizeArabicToken,
   toConciseCardHeadline,
   useCaptionLayer,
@@ -252,7 +253,7 @@ const PROMPT_NOISE_RE =
 const hasArabicLetters = (text: string): boolean => ARABIC_CHAR_RE.test(text);
 
 const normalizeArabicCardTypos = (text: string): string =>
-  text
+  normalizeArabicDisplayCopy(text)
     .replace(/[\u064B-\u065F\u0670\u06D6-\u06ED\u0640]/g, "")
     .replace(/(^|\s)تطبيق\s+العملي(?=\s|$)/g, "$1التطبيق العملي")
     .replace(/\s+/g, " ")
@@ -760,7 +761,13 @@ export const BookCardScene: React.FC<SceneTemplateProps> = ({
       }
       foreground={
         <SafeZoneBox>
-          <div style={HERO_CARD_STAGE_STYLE}>
+          <div
+            style={{
+              ...HERO_CARD_STAGE_STYLE,
+              top: 64,
+              bottom: 215,
+            }}
+          >
             {/* 3D Tilted Obsidian Book Collector Case (~15% larger, crisp full-color 2:3 cover) */}
             <div
               style={{
@@ -819,92 +826,97 @@ export const BookCardScene: React.FC<SceneTemplateProps> = ({
                 </div>
               ) : null}
 
-              {/* Book Cover Graphic: enlarged 9:16 presence (~13% larger) with zero badge overlap */}
+              {/* Book Cover Graphic: elevated cleanly above bottom caption zone with ZERO duplicated text */}
               <BookCoverFrame
                 bookCoverSrc={resolvedAssets.bookCoverPath}
                 fallbackCutoutSrc={resolvedAssets.heroCutout}
                 bookTitle={arabicBookTitle}
                 bookSubtitle={dossierSubtitle}
-                width={384}
-                height={576}
+                width={resolvedAssets.bookCoverPath ? 336 : 368}
+                height={resolvedAssets.bookCoverPath ? 504 : 552}
                 delayFrames={0}
                 annotation={heroAnnotation}
               />
 
-              {/* Glowing Crimson/Gold Highlighter Strip behind Arabic Book Title */}
-              <div
-                dir="rtl"
-                lang="ar"
-                style={{
-                  position: "relative",
-                  marginTop: 14,
-                  padding: "7px 26px 9px",
-                  display: "inline-flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  textAlign: "center",
-                }}
-              >
-                <span
-                  aria-hidden
-                  style={{
-                    position: "absolute",
-                    inset: 0,
-                    backgroundImage:
-                      "linear-gradient(95deg, rgba(220,38,38,0.34) 0%, rgba(212,175,55,0.42) 52%, rgba(220,38,38,0.28) 100%)",
-                    borderRadius: 6,
-                    borderBottom: `3px solid ${palette.gold}`,
-                    clipPath: `inset(0 0 0 ${((1 - titleHighlightProgress) * 100).toFixed(1)}%)`,
-                    pointerEvents: "none",
-                  }}
-                />
-                <span
-                  style={{
-                    position: "relative",
-                    fontFamily: ARABIC_FONT_FAMILIES.display,
-                    fontSize: arabicBookTitle.length > 22 ? 33 : 38,
-                    fontWeight: 700,
-                    color: "#FFFFFF",
-                    lineHeight: 1.38,
-                    textShadow: "0 4px 16px rgba(0, 0, 0, 0.9)",
-                  }}
-                >
-                  {arabicBookTitle}
-                </span>
-              </div>
+              {/* Show below-cover metadata ONLY when using an image cover (never duplicate the typographic cover's own text) */}
+              {resolvedAssets.bookCoverPath ? (
+                <>
+                  <div
+                    dir="rtl"
+                    lang="ar"
+                    style={{
+                      position: "relative",
+                      marginTop: 14,
+                      padding: "7px 26px 9px",
+                      display: "inline-flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      textAlign: "center",
+                    }}
+                  >
+                    <span
+                      aria-hidden
+                      style={{
+                        position: "absolute",
+                        inset: 0,
+                        backgroundImage:
+                          "linear-gradient(95deg, rgba(220,38,38,0.34) 0%, rgba(212,175,55,0.42) 52%, rgba(220,38,38,0.28) 100%)",
+                        borderRadius: 6,
+                        borderBottom: `3px solid ${palette.gold}`,
+                        clipPath: `inset(0 0 0 ${((1 - titleHighlightProgress) * 100).toFixed(1)}%)`,
+                        pointerEvents: "none",
+                      }}
+                    />
+                    <span
+                      style={{
+                        position: "relative",
+                        fontFamily: ARABIC_FONT_FAMILIES.display,
+                        fontSize: arabicBookTitle.length > 22 ? 32 : 36,
+                        fontWeight: 700,
+                        color: "#FFFFFF",
+                        lineHeight: 1.38,
+                        textShadow: "0 4px 16px rgba(0, 0, 0, 0.9)",
+                      }}
+                    >
+                      {arabicBookTitle}
+                    </span>
+                  </div>
 
-              {/* Author / Subtitle Dossier Ribbon + Animated Red Ink Underline Micro-Beat */}
-              <div
-                dir="rtl"
-                lang="ar"
-                style={{
-                  position: "relative",
-                  marginTop: 6,
-                  padding: "4px 20px 10px",
-                  display: "inline-flex",
-                  flexDirection: "column",
-                  alignItems: "center",
-                }}
-              >
-                <span
-                  style={{
-                    fontFamily: ARABIC_FONT_FAMILIES.body,
-                    fontSize: 28,
-                    fontWeight: 700,
-                    color: "rgba(243, 239, 230, 0.9)",
-                    lineHeight: 1.42,
-                    wordSpacing: "0.06em",
-                  }}
-                >
-                  {dossierSubtitle}
-                </span>
-                <InkUnderline
-                  progress={underlineProgress}
-                  variant="double"
-                  color={palette.crimson}
-                  style={{ width: "100%", height: 14, marginTop: 4 }}
-                />
-              </div>
+                  {dossierSubtitle && dossierSubtitle !== arabicBookTitle ? (
+                    <div
+                      dir="rtl"
+                      lang="ar"
+                      style={{
+                        position: "relative",
+                        marginTop: 4,
+                        padding: "4px 20px 8px",
+                        display: "inline-flex",
+                        flexDirection: "column",
+                        alignItems: "center",
+                      }}
+                    >
+                      <span
+                        style={{
+                          fontFamily: ARABIC_FONT_FAMILIES.body,
+                          fontSize: 27,
+                          fontWeight: 700,
+                          color: "rgba(243, 239, 230, 0.9)",
+                          lineHeight: 1.4,
+                          wordSpacing: "0.06em",
+                        }}
+                      >
+                        {dossierSubtitle}
+                      </span>
+                      <InkUnderline
+                        progress={underlineProgress}
+                        variant="double"
+                        color={palette.crimson}
+                        style={{ width: "100%", height: 14, marginTop: 4 }}
+                      />
+                    </div>
+                  ) : null}
+                </>
+              ) : null}
             </div>
           </div>
 
@@ -1119,7 +1131,13 @@ export const AuthorQuoteScene: React.FC<SceneTemplateProps> = ({
       }
       foreground={
         <SafeZoneBox>
-          <div style={HERO_CARD_STAGE_STYLE}>
+          <div
+            style={{
+              ...HERO_CARD_STAGE_STYLE,
+              top: 64,
+              bottom: 215,
+            }}
+          >
             {/* Grouped Author Portrait -> Ink Connector -> Torn Book-Page Quote Cluster */}
             <div
               style={{
@@ -1517,7 +1535,13 @@ export const RealWorldCardScene: React.FC<SceneTemplateProps> = ({
       }
       foreground={
         <SafeZoneBox>
-          <div style={HERO_CARD_STAGE_STYLE}>
+          <div
+            style={{
+              ...HERO_CARD_STAGE_STYLE,
+              top: 64,
+              bottom: 215,
+            }}
+          >
             {/* Dark Obsidian Field Note Case (centered in sweet spot, zero beige slab) */}
             <div
               style={{
@@ -1827,7 +1851,13 @@ export const HookCardScene: React.FC<SceneTemplateProps> = ({
       }
       foreground={
         <SafeZoneBox>
-          <div style={HERO_CARD_STAGE_STYLE}>
+          <div
+            style={{
+              ...HERO_CARD_STAGE_STYLE,
+              top: 64,
+              bottom: 215,
+            }}
+          >
             {/* Scroll-Stopper Dark Obsidian Impact Card (1.18 -> 1.0 entrance) */}
             <div
               style={{
@@ -2292,7 +2322,13 @@ export const TwistCardScene: React.FC<SceneTemplateProps> = ({
       }
       foreground={
         <SafeZoneBox>
-          <div style={HERO_CARD_STAGE_STYLE}>
+          <div
+            style={{
+              ...HERO_CARD_STAGE_STYLE,
+              top: 64,
+              bottom: 215,
+            }}
+          >
             <div
               style={{
                 position: "relative",

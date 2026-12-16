@@ -53,15 +53,23 @@ from engine.editorial.pitch_court import (
 )
 from engine.editorial.script_validator import (
     ScriptValidationReport,
+    apply_athar_metadata_and_repairs,
     apply_athar_tiktok_metadata_and_repairs,
     audit_arabic_orthography,
     audit_card_narration_consistency,
+    classify_comparison_polarity,
     count_arabic_narration_words,
     count_script_narration_words,
+    deduplicate_list_title_from_items,
+    normalize_arabic_ala_preposition,
     repair_arabic_orthography,
     repair_card_narration_numeric_mismatch,
     strip_author_from_narration,
     validate_athar_tiktok_script,
+)
+from engine.editorial.telemetry import (
+    PIPELINE_STAGE_LABELS,
+    PipelineTelemetryTracker,
 )
 
 __all__ = [
@@ -76,6 +84,8 @@ __all__ = [
     "FactSeed",
     "MANDATORY_NARRATIVE_FORMULA",
     "PILLAR_TAGS",
+    "PIPELINE_STAGE_LABELS",
+    "PipelineTelemetryTracker",
     "PillarDefinition",
     "PillarTag",
     "PitchCandidate",
@@ -87,13 +97,17 @@ __all__ = [
     "SupabaseEditorialClient",
     "WinningPitch",
     "allocate_next_episode_number",
+    "apply_athar_metadata_and_repairs",
     "apply_athar_tiktok_metadata_and_repairs",
     "audit_arabic_orthography",
     "audit_card_narration_consistency",
     "build_constitution_prompt_block",
     "build_feedback_prompt_block",
+    "classify_comparison_polarity",
     "count_arabic_narration_words",
     "count_script_narration_words",
+    "deduplicate_list_title_from_items",
+    "normalize_arabic_ala_preposition",
     "fetch_pitch_feedback",
     "get_pillar_definition",
     "hunt_rare_facts",

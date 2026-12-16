@@ -1,4 +1,4 @@
-import type { Episode, ScriptJson } from "../types";
+import type { Episode } from "../types";
 
 export type AtharBlueprint =
   | "athar_tiktok_ar"
@@ -13,7 +13,7 @@ export type AtharPillarTag =
 
 export type PitchStatus = "pending_approval" | "approved" | "rejected";
 export type ApprovalMode = "manual" | "auto";
-export type AtharTabId = "decision" | "neural" | "archive" | "engine";
+export type AtharTabId = "decision" | "archive" | "engine";
 
 export interface PipelineControlFlags {
   ENABLE_SCRIPT_CRITIC: boolean;
@@ -275,39 +275,3 @@ export const BLUEPRINT_LABELS_AR: Record<AtharBlueprint, string> = {
   athar_youtube_ar: "يوتيوب أثر 16:9",
   documentary_longform_en: "وثائقي إنجليزي 16:9",
 };
-
-/**
- * Package 4B Typed Integration Contract — LiveNeuralPipelineCanvas
- * Drop-in mount inside NeuralNetworkPage (`الشبكة العصبية`).
- */
-export interface LiveNeuralPipelineCanvasProps {
-  telemetry: DashboardTelemetry | null;
-  pendingPitch: EditorialPitch | null;
-  latestCriticReport: CriticCouncilReportRow | null;
-  recentEpisodes: AtharEpisode[];
-  pipelineFlags: PipelineControlFlags;
-  activeRuns: GitHubWorkflowRunSummary[];
-  loading: boolean;
-  error: string | null;
-  onRefresh: () => Promise<void>;
-  onSelectEpisode: (episodeId: string) => void;
-  onTriggerHunt: (blueprint?: AtharBlueprint) => Promise<void>;
-}
-
-/**
- * Package 4B Typed Integration Contract — LiveAssemblyRoom
- * Drop-in mount inside AssemblyRoomPage (`/assembly/:episodeId`).
- */
-export interface LiveAssemblyRoomProps {
-  episodeId: string;
-  episode: AtharEpisode | null;
-  criticReport: CriticCouncilReportRow | null;
-  contactSheetUrl: string | null;
-  scriptJson: ScriptJson | null;
-  pipelineFlags: PipelineControlFlags;
-  loading: boolean;
-  error: string | null;
-  onBackToArchive: () => void;
-  onRefresh: () => Promise<void>;
-  onOpenLegacyWorkspace?: (episode: AtharEpisode) => void;
-}

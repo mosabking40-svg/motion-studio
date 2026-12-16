@@ -42,6 +42,7 @@ from track_b.visual_media_matcher import (  # noqa: E402
 )
 from engine.core.gemini_models import call_gemini_generate_content, discover_gemini_models  # noqa: E402
 from engine.core.technique_router import apply_technique_routing_to_scene  # noqa: E402
+from engine.editorial.telemetry import PipelineTelemetryTracker  # noqa: E402
 from engine.guards.asset_guard import contains_banned_placeholder, validate_scene_asset  # noqa: E402
 
 try:
@@ -102,11 +103,11 @@ HUMAN_SUBJECT_HINT_RE = re.compile(
 )
 
 SCENE1_HOOK_FALLBACK_QUERIES = [
-    "close up portrait dramatic lighting serious face",
     "classical marble philosopher bust dark studio",
-    "intense male portrait dark shadow eyes",
     "person standing office window silhouette",
-    "human eye portrait closeup monochrome",
+    "chess pieces dark wooden board shadow",
+    "man in suit dark library medium portrait",
+    "brass balance scale dark moody studio",
 ]
 
 SCENE_DOCUMENTARY_FALLBACK_QUERIES = [
@@ -585,8 +586,11 @@ def score_candidate_relevance(
     if re.search(r"\b(psychology|mirror|reflection|chess|office|suit|meeting|negotiation|watch|scale|book|library|philosophy|thinking|eyes)\b", text):
         score += 0.14
 
+    if is_hook_scene and re.search(r"\b(macro|extreme closeup|extreme close up|close-up face|eyeball|pupil|iris|nostril|lips closeup|mouth closeup|skin pore|nose closeup)\b", text):
+        score -= 0.45
+
     if is_hook_scene and not HUMAN_SUBJECT_HINT_RE.search(text):
-        score -= 0.18
+        score -= 0.14
 
     return max(0.0, min(1.0, score))
 
@@ -640,7 +644,7 @@ def verify_image_relevance_with_gemini(
     b64 = base64.b64encode(thumb_bytes).decode("ascii")
 
     hook_rule = (
-        "- THIS IS SCENE 1 (HOOK): the image MUST show a clear human face, human silhouette, eye, or classical human statue portrait up close or medium framing. REJECT tiny distant figures in wide mountain/nature landscapes, objects alone, cabins, warships, cannons, or cells."
+        "- THIS IS SCENE 1 (HOOK): the image MUST show a balanced medium editorial portrait, person silhouette, classical statue/bust, or symbolic historical/editorial object. REJECT extreme cropped macro face shots (giant eyes, noses, mouths filling the frame), tiny distant figures in landscapes, warships, cannons, or cells."
         if is_hook_scene
         else "- INNER SCENE: reject unrelated random images such as military cannons, warships, artillery, microscopic biology/cells/petri dishes, empty log cabins, wooden fences, or unrelated nature/buildings unless explicitly requested."
     )
@@ -1449,6 +1453,11 @@ def fetch_media_for_script(
         raise FileNotFoundError(f"Script not found: {script_path}")
 
     script = json.loads(script_path.read_text(encoding="utf-8"))
+    telemetry = PipelineTelemetryTracker(
+        episode_id=episode_id,
+        script_json=script,
+    )
+    telemetry.start_stage("asset_collection")
     slug = str(script.get("slug") or script_path.parent.name).strip()
     platform = str(script.get("platform") or "tiktok").strip().lower()
     folder_id = re.sub(r"[^a-zA-Z0-9._-]+", "-", (episode_id or slug).strip()).strip("-") or slug
@@ -1845,6 +1854,9 @@ def fetch_media_for_script(
     if new_hashes:
         save_history_hashes(history_path, history_list + new_hashes)
 
+    telemetry.bind_script_json(script)
+    telemetry.complete_stage("asset_collection")
+
     script_path.write_text(
         json.dumps(script, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
@@ -1870,6 +1882,11 @@ def verify_and_sanitize_script_assets(
         raise FileNotFoundError(f"Script not found: {script_path}")
 
     script = json.loads(script_path.read_text(encoding="utf-8"))
+    telemetry = PipelineTelemetryTracker(
+        episode_id=episode_id,
+        script_json=script,
+    )
+    telemetry.start_stage("asset_collection")
     slug = str(script.get("slug") or script_path.parent.name).strip()
     platform = str(script.get("platform") or "tiktok").strip().lower()
     folder_id = re.sub(r"[^a-zA-Z0-9._-]+", "-", (episode_id or slug).strip()).strip("-") or slug

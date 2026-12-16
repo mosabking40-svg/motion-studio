@@ -502,7 +502,7 @@ def inspect_image_asset(
         f"{alt_or_metadata_text} {scene_topic_text}".strip(),
         visual_mode=visual_mode,
     )
-    if non_portrait_topic:
+    if non_portrait_topic or frame_zero:
         closeup_rejected, closeup_reason = _is_oversized_closeup_face_or_mouth(
             faces,
             width,
@@ -511,7 +511,9 @@ def inspect_image_asset(
             bgr_np=bgr_np,
             is_frame_zero=frame_zero,
         )
-        if closeup_rejected:
+        # On portrait topics at Frame 0, only reject extreme macro close-ups filling the frame (area>=0.38 or height>=0.60)
+        # while on non-portrait topics enforce stricter historical/object framing limits.
+        if closeup_rejected and non_portrait_topic:
             return AssetGuardResult(
                 passed=False,
                 reason=closeup_reason,
@@ -526,6 +528,31 @@ def inspect_image_asset(
                 detector_backend=backend,
                 face_boxes=tuple(faces),
             )
+        if frame_zero and faces:
+            max_face = max(faces, key=lambda b: b[2] * b[3])
+            f_area = (max_face[2] * max_face[3]) / float(max(1, width * height))
+            f_height = max_face[3] / float(max(1, height))
+            is_explicit_portrait = str(visual_mode or "").strip().lower() == "portrait"
+            if (not is_explicit_portrait and (f_area >= 0.36 or f_height >= 0.58)) or (
+                f_area >= 0.62 or f_height >= 0.84
+            ):
+                return AssetGuardResult(
+                    passed=False,
+                    reason=(
+                        f"Extreme macro nose/eye/face crop at Frame 0 (area={f_area:.2f}, height={f_height:.2f}); "
+                        "prefer balanced medium editorial portrait or symbolic imagery."
+                    ),
+                    fallback_technique_id="clean_typography",
+                    width=width,
+                    height=height,
+                    mean_luminance=round(mean_lum, 3),
+                    contrast_std=round(contrast_std, 3),
+                    has_face=True,
+                    face_count=len(faces),
+                    clipped_face=False,
+                    detector_backend=backend,
+                    face_boxes=tuple(faces),
+                )
     if faces:
         clipped = any(_is_face_clipped_at_edge(box, width, height) for box in faces)
         if clipped:

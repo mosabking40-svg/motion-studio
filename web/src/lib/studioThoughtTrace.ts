@@ -1,26 +1,36 @@
+import { loadGitHubSettings } from "./github";
 import { resolveEpisodeVideoUrl } from "./archiveHelpers";
+import { safeReadJsonResponse } from "./http";
 import type {
   AtharEpisode,
   EditorialDashboardPayload,
   GitHubWorkflowRunSummary,
 } from "../types/atharStudio";
 
-export const ATHAR_PRODUCTION_STEPS: readonly string[] = [
-  "إرسال الطلب إلى محرك أثر السحابي",
-  "صيد الوقائع والتحقق من المصادر",
-  "محكمة الأفكار وبناء السكربت العربي",
-  "تدقيق مجلس النقّاد وتجهيز الأصول البصرية",
-  "تجميع المشاهد والرندر السحابي للفيديو",
-  "رفع الفيديو وحفظه في أرشيف أثر",
-];
-
 export type GenerationTriggerAction = "manual" | "approve" | "hunt" | "reject";
+
+export interface PipelineProgressResponse {
+  ok: boolean;
+  active: boolean;
+  status: "queued" | "in_progress" | "completed" | "failed" | "idle";
+  steps: string[];
+  current_label: string;
+  started_at: string | null;
+  elapsed_seconds: number;
+  run_id?: number | null;
+  episode_id?: string | null;
+  episode?: AtharEpisode | null;
+  error_message?: string | null;
+  error?: string;
+}
 
 export interface StoredStudioGenerationSession {
   action: GenerationTriggerAction;
   topicLabel: string;
   episodeId?: string | null;
   pitchId?: string | null;
+  runId?: number | null;
+  dispatchedAt?: string | null;
   startedAt: number;
   settled?: boolean;
   settledAt?: number;
@@ -28,15 +38,26 @@ export interface StoredStudioGenerationSession {
   errorMessage?: string | null;
 }
 
-const SESSION_KEY = "athar_live_generation_trace_v1";
+const SESSION_KEY = "athar_live_generation_trace_v2";
+export const MAX_SESSION_AGE_MS = 45 * 60 * 1000; // Auto-clear sessions older than 45 minutes
 
-export function readStoredStudioGenerationSession(): StoredStudioGenerationSession | null {
+export function readStoredStudioGenerationSession(
+  nowMs = Date.now(),
+): StoredStudioGenerationSession | null {
   if (typeof window === "undefined") return null;
   try {
     const raw = window.sessionStorage.getItem(SESSION_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as StoredStudioGenerationSession;
-    if (!parsed || typeof parsed.startedAt !== "number") return null;
+    if (!parsed || typeof parsed.startedAt !== "number" || !Number.isFinite(parsed.startedAt)) {
+      window.sessionStorage.removeItem(SESSION_KEY);
+      return null;
+    }
+    const ageMs = nowMs - parsed.startedAt;
+    if (ageMs < -60_000 || ageMs > MAX_SESSION_AGE_MS || parsed.settled) {
+      window.sessionStorage.removeItem(SESSION_KEY);
+      return null;
+    }
     return parsed;
   } catch {
     return null;
@@ -48,7 +69,7 @@ export function writeStoredStudioGenerationSession(
 ): void {
   if (typeof window === "undefined") return;
   try {
-    if (!value) {
+    if (!value || value.settled) {
       window.sessionStorage.removeItem(SESSION_KEY);
     } else {
       window.sessionStorage.setItem(SESSION_KEY, JSON.stringify(value));
@@ -58,113 +79,102 @@ export function writeStoredStudioGenerationSession(
   }
 }
 
+export async function fetchLivePipelineProgress(params: {
+  runId?: number | null;
+  episodeId?: string | null;
+  dispatchedAt?: string | number | null;
+}): Promise<PipelineProgressResponse> {
+  const qs = new URLSearchParams();
+  if (params.runId) qs.set("run_id", String(params.runId));
+  if (params.episodeId) qs.set("episode_id", params.episodeId);
+  if (params.dispatchedAt) {
+    const iso =
+      typeof params.dispatchedAt === "number"
+        ? new Date(params.dispatchedAt).toISOString()
+        : String(params.dispatchedAt);
+    qs.set("dispatched_at", iso);
+  }
+
+  const headers: Record<string, string> = { Accept: "application/json" };
+  try {
+    const gh = loadGitHubSettings();
+    if (gh.pat) headers["X-GitHub-Token"] = gh.pat;
+    if (gh.owner) headers["X-GitHub-Owner"] = gh.owner;
+    if (gh.repo) headers["X-GitHub-Repo"] = gh.repo;
+    if (gh.branch) headers["X-GitHub-Branch"] = gh.branch;
+  } catch {
+    // optional GitHub headers unavailable in server/test context
+  }
+
+  const endpoint = `/api/pipeline-progress${qs.toString() ? `?${qs.toString()}` : ""}`;
+  const res = await fetch(endpoint, { method: "GET", headers });
+  const json = await safeReadJsonResponse<PipelineProgressResponse>(res, endpoint);
+  return json;
+}
+
 export interface StudioThoughtTraceView {
   visible: boolean;
   working: boolean;
-  activeStepIndex: number;
+  status: "queued" | "in_progress" | "completed" | "failed" | "idle";
   steps: string[];
   workingLabel: string;
   doneLabel: string;
   statusTone: "gold" | "error";
-  startedAt: number;
-  elapsedSeconds?: number;
+  startedAt: number | null;
+  elapsedSeconds: number | null;
   subtitle: string | null;
   completedEpisode: AtharEpisode | null;
   errorMessage: string | null;
   actionType: GenerationTriggerAction | "live_queue";
 }
 
-function inferStepFromGithubRuns(
-  activeRun: GitHubWorkflowRunSummary | undefined,
-  actionType: GenerationTriggerAction | "live_queue",
-): number | null {
-  if (!activeRun || !Array.isArray(activeRun.jobs) || activeRun.jobs.length === 0) {
-    return null;
-  }
-  const genJob = activeRun.jobs.find((j) => /generate/i.test(j.name));
-  const renderJob = activeRun.jobs.find((j) => /render/i.test(j.name));
-
-  if (renderJob && (renderJob.status === "in_progress" || renderJob.status === "completed")) {
-    const steps = renderJob.steps || [];
-    const currentStep =
-      steps.find((s) => s.status === "in_progress") ||
-      [...steps].reverse().find((s) => s.status === "completed");
-    const stepName = currentStep?.name || "";
-    if (/Publish MP4|Upload A\/B|Upload video/i.test(stepName)) {
-      return 5;
-    }
-    if (/Render final MP4|Optimize MP4|Verify output/i.test(stepName)) {
-      return 4;
-    }
-    return 3;
-  }
-
-  if (genJob && genJob.status === "in_progress") {
-    const steps = genJob.steps || [];
-    const currentStep =
-      steps.find((s) => s.status === "in_progress") ||
-      [...steps].reverse().find((s) => s.status === "completed");
-    const stepName = currentStep?.name || "";
-    if (/Generate script|Gemini/i.test(stepName)) {
-      return actionType === "approve" ? 3 : 2;
-    }
-    return 1;
-  }
-
-  return 0;
-}
-
-function findTrackedEpisode(
-  episodes: AtharEpisode[],
+function findMatchedActiveRun(
+  runs: GitHubWorkflowRunSummary[] | undefined,
   sessionTrace: StoredStudioGenerationSession | null,
-): AtharEpisode | null {
-  if (sessionTrace?.episodeId) {
-    const exact = episodes.find((e) => e.id === sessionTrace.episodeId);
-    if (exact) return exact;
+): GitHubWorkflowRunSummary | undefined {
+  if (!Array.isArray(runs) || runs.length === 0) return undefined;
+  if (sessionTrace?.runId) {
+    return runs.find((r) => r.id === sessionTrace.runId) || runs[0];
   }
-  if (sessionTrace?.pitchId) {
-    const byPitch = episodes.find((e) => e.script_json?.pitch_id === sessionTrace.pitchId);
-    if (byPitch) return byPitch;
-  }
-  return (
-    episodes.find((ep) => {
-      const st = String(ep.raw_status || ep.status || "").trim().toLowerCase();
-      return st === "rendering" || st === "in_progress" || st === "queued" || st === "drafting";
-    }) || null
-  );
+  return runs[0];
 }
 
 export function deriveStudioThoughtTraceState(params: {
   sessionTrace: StoredStudioGenerationSession | null;
+  liveProgress?: PipelineProgressResponse | null;
   dashboard: EditorialDashboardPayload | null;
   submittingAction: "approve" | "reject" | "hunt" | "manual" | null;
   nowMs?: number;
 }): StudioThoughtTraceView {
-  const { sessionTrace, dashboard, submittingAction, nowMs = Date.now() } = params;
-  const steps = [...ATHAR_PRODUCTION_STEPS];
-  const episodes = dashboard?.episodes || [];
-  const pq = dashboard?.telemetry?.production_queue;
-  const activeRun = pq?.runs?.[0];
-  const latestRun = pq?.latest_runs?.[0] || activeRun;
-  const queueLive = pq?.state === "LIVE" || Boolean(activeRun);
+  const {
+    sessionTrace,
+    liveProgress,
+    dashboard,
+    submittingAction,
+    nowMs = Date.now(),
+  } = params;
+  const actionType: GenerationTriggerAction | "live_queue" =
+    sessionTrace?.action || "live_queue";
 
-  // Immediately show Step 0 when user submits an action before HTTP returns
+  // 1. Immediate dispatch handshake before /api/pipeline-progress first tick arrives
   if (submittingAction) {
     const actionLabelMap: Record<NonNullable<typeof submittingAction>, string> = {
-      manual: "جاري إرسال الموضوع المخصص لمحرك أثر السحابي",
-      approve: "جاري اعتماد الفكرة وإطلاق الإنتاج السحابي",
-      hunt: "جاري تشغيل صائد الوقائع ومحكمة الأفكار",
-      reject: "جاري تسجيل الملاحظة وطلب فكرة بديلة",
+      manual: "إرسال الموضوع المخصص إلى محرك أثر السحابي",
+      approve: "اعتماد الفكرة وإطلاق الإنتاج السحابي",
+      hunt: "إطلاق صائد الوقائع ومحكمة الأفكار",
+      reject: "تسجيل الملاحظة وطلب فكرة بديلة",
     };
+    const label = actionLabelMap[submittingAction];
     return {
       visible: true,
       working: true,
-      activeStepIndex: 0,
-      steps,
-      workingLabel: actionLabelMap[submittingAction],
-      doneLabel: "اكتمل إنتاج الحلقة خلال",
+      status: "queued",
+      steps: [label],
+      workingLabel: label,
+      doneLabel: "اكتمل الإنتاج خلال",
       statusTone: "gold",
       startedAt: sessionTrace?.startedAt || nowMs,
+      elapsedSeconds: 0,
       subtitle: sessionTrace?.topicLabel || null,
       completedEpisode: null,
       errorMessage: null,
@@ -172,48 +182,86 @@ export function deriveStudioThoughtTraceState(params: {
     };
   }
 
-  const trackedEp = findTrackedEpisode(episodes, sessionTrace);
-  const actionType: GenerationTriggerAction | "live_queue" =
-    sessionTrace?.action || "live_queue";
+  // 2. Real backend progress payload from GET /api/pipeline-progress (zero fake timers)
+  if (liveProgress && liveProgress.ok && liveProgress.status !== "idle") {
+    const isWorking = Boolean(liveProgress.active);
+    const isErr = liveProgress.status === "failed";
+    const parsedStarted = liveProgress.started_at ? Date.parse(liveProgress.started_at) : NaN;
+    const safeStarted =
+      Number.isFinite(parsedStarted) && parsedStarted > 0 && nowMs - parsedStarted <= MAX_SESSION_AGE_MS
+        ? parsedStarted
+        : sessionTrace?.startedAt || nowMs;
+    const safeSteps = Array.isArray(liveProgress.steps)
+      ? liveProgress.steps.filter((s) => typeof s === "string" && s.trim().length > 0)
+      : [];
 
-  // Check if a previously tracked run or session already settled
+    const workingLabel =
+      liveProgress.current_label ||
+      safeSteps[safeSteps.length - 1] ||
+      "جاري الإنتاج في محرك أثر السحابي";
+
+    return {
+      visible: true,
+      working: isWorking,
+      status: liveProgress.status,
+      steps: safeSteps,
+      workingLabel,
+      doneLabel: isErr ? "توقّف الإنتاج السحابي بعد" : "اكتمل إنتاج الفيديو خلال",
+      statusTone: isErr ? "error" : "gold",
+      startedAt: safeStarted,
+      elapsedSeconds:
+        typeof liveProgress.elapsed_seconds === "number"
+          ? Math.max(0, liveProgress.elapsed_seconds)
+          : null,
+      subtitle: liveProgress.episode?.title || sessionTrace?.topicLabel || null,
+      completedEpisode: !isErr && liveProgress.episode ? liveProgress.episode : null,
+      errorMessage: isErr ? liveProgress.error_message || "تعذر إكمال تشغيل المحرك السحابي." : null,
+      actionType,
+    };
+  }
+
+  // 3. Previously tracked session already settled locally (e.g. direct HTTP trigger failure)
   if (sessionTrace?.settled) {
     const isErr = sessionTrace.outcome === "failure";
     const elapsedSec =
       typeof sessionTrace.settledAt === "number"
-        ? Math.max(0.1, (sessionTrace.settledAt - sessionTrace.startedAt) / 1000)
-        : undefined;
+        ? Math.max(0.1, Math.min(7200, (sessionTrace.settledAt - sessionTrace.startedAt) / 1000))
+        : 0;
     return {
       visible: true,
       working: false,
-      activeStepIndex: isErr ? 4 : steps.length,
-      steps,
-      workingLabel: "جاري إنتاج الحلقة في استوديو أثر السحابي",
-      doneLabel: isErr ? "توقّف الإنتاج السحابي بعد" : "اكتمل إنتاج الحلقة خلال",
+      status: isErr ? "failed" : "completed",
+      steps: [isErr ? sessionTrace.errorMessage || "توقّف التشغيل السحابي" : "اكتمل الإنتاج"],
+      workingLabel: "جاري الإنتاج في استوديو أثر السحابي",
+      doneLabel: isErr ? "توقّف الإنتاج السحابي بعد" : "اكتمل الإنتاج خلال",
       statusTone: isErr ? "error" : "gold",
       startedAt: sessionTrace.startedAt,
       elapsedSeconds: elapsedSec,
       subtitle: sessionTrace.topicLabel || null,
-      completedEpisode: !isErr ? trackedEp : null,
+      completedEpisode: null,
       errorMessage: isErr ? sessionTrace.errorMessage || "تعذر إكمال تشغيل المحرك السحابي." : null,
       actionType,
     };
   }
 
-  const trackedStatus = String(trackedEp?.raw_status || trackedEp?.status || "").toLowerCase();
-  const hasRealVideo = Boolean(trackedEp && resolveEpisodeVideoUrl(trackedEp));
-
-  // Settled: completed episode with real video_url
-  if (trackedEp && (trackedStatus === "completed" || hasRealVideo)) {
+  // 4. Live dashboard fallback if an active GitHub queue or fresh tracked session is running before pipeline-progress responds
+  const pq = dashboard?.telemetry?.production_queue;
+  const activeRun = findMatchedActiveRun(pq?.runs, sessionTrace);
+  const trackedEp = (dashboard?.episodes || []).find((ep) =>
+    sessionTrace?.episodeId ? ep.id === sessionTrace.episodeId : false,
+  );
+  const trackedVideoReady = Boolean(trackedEp && resolveEpisodeVideoUrl(trackedEp));
+  if (trackedEp && (trackedEp.status === "completed" || trackedVideoReady)) {
     return {
       visible: true,
       working: false,
-      activeStepIndex: steps.length,
-      steps,
-      workingLabel: "جاري إنتاج الحلقة في استوديو أثر السحابي",
-      doneLabel: "اكتمل إنتاج الحلقة خلال",
+      status: "completed",
+      steps: ["حفظ الفيديو وأغلفة العرض في أرشيف أثر"],
+      workingLabel: "جاري الإنتاج السحابي",
+      doneLabel: "اكتمل إنتاج الفيديو خلال",
       statusTone: "gold",
-      startedAt: sessionTrace?.startedAt || Date.parse(trackedEp.created_at) || nowMs,
+      startedAt: sessionTrace?.startedAt || nowMs,
+      elapsedSeconds: sessionTrace ? Math.max(0, (nowMs - sessionTrace.startedAt) / 1000) : null,
       subtitle: trackedEp.title || sessionTrace?.topicLabel || null,
       completedEpisode: trackedEp,
       errorMessage: null,
@@ -221,85 +269,23 @@ export function deriveStudioThoughtTraceState(params: {
     };
   }
 
-  // Settled (Error): tracked episode failed or matching GitHub Actions run concluded failure
-  if (trackedEp && trackedStatus === "failed") {
-    return {
-      visible: true,
-      working: false,
-      activeStepIndex: 3,
-      steps,
-      workingLabel: "جاري إنتاج الحلقة في استوديو أثر السحابي",
-      doneLabel: "توقّف الإنتاج السحابي بعد",
-      statusTone: "error",
-      startedAt: sessionTrace?.startedAt || Date.parse(trackedEp.created_at) || nowMs,
-      subtitle: trackedEp.title || sessionTrace?.topicLabel || null,
-      completedEpisode: null,
-      errorMessage: trackedEp.error_log || "فشل التنفيذ أثناء الإنتاج السحابي.",
-      actionType,
-    };
-  }
-
-  // Hunt-only session completes when pending_pitch arrives and queue goes idle
-  if (
+  const isSessionActive = Boolean(
     sessionTrace &&
-    (sessionTrace.action === "hunt" || sessionTrace.action === "reject") &&
-    !queueLive &&
-    dashboard?.pending_pitch &&
-    Date.parse(dashboard.pending_pitch.created_at || "") >= sessionTrace.startedAt - 15000
-  ) {
-    return {
-      visible: true,
-      working: false,
-      activeStepIndex: 3,
-      steps,
-      workingLabel: "جاري صيد الوقائع ومحاكمة الأفكار",
-      doneLabel: "جاهز للمراجعة في غرفة القرار خلال",
-      statusTone: "gold",
-      startedAt: sessionTrace.startedAt,
-      subtitle: dashboard.pending_pitch.title,
-      completedEpisode: null,
-      errorMessage: null,
-      actionType,
-    };
-  }
-
-  // Hunt or manual session when latest workflow failed while queue stopped
-  if (
-    sessionTrace &&
-    !queueLive &&
-    latestRun?.status === "completed" &&
-    latestRun.conclusion &&
-    latestRun.conclusion !== "success" &&
-    Date.parse(latestRun.created_at || "") >= sessionTrace.startedAt - 15000
-  ) {
-    return {
-      visible: true,
-      working: false,
-      activeStepIndex: 3,
-      steps,
-      workingLabel: "جاري المعالجة في محرك أثر السحابي",
-      doneLabel: "توقّف التشغيل السحابي بعد",
-      statusTone: "error",
-      startedAt: sessionTrace.startedAt,
-      subtitle: sessionTrace.topicLabel || null,
-      completedEpisode: null,
-      errorMessage: `انتهى تشغيل GitHub Actions بالحالة: ${latestRun.conclusion}`,
-      actionType,
-    };
-  }
-
-  // Live active state (either from active queue/episode or freshly dispatched session)
-  const isActiveSession = Boolean(sessionTrace && !sessionTrace.settled);
-  if (!queueLive && !trackedEp && !isActiveSession) {
+      !sessionTrace.settled &&
+      (liveProgress?.status !== "idle" || nowMs - sessionTrace.startedAt < 90_000),
+  );
+  const queueLive = pq?.state === "LIVE" || Boolean(activeRun);
+  if (!isSessionActive && !queueLive) {
     return {
       visible: false,
       working: false,
-      activeStepIndex: 0,
-      steps,
+      status: "idle",
+      steps: [],
       workingLabel: "",
       doneLabel: "",
       statusTone: "gold",
-      startedAt: nowMs,
+      startedAt: null,
+      elapsedSeconds: null,
       subtitle: null,
       completedEpisode: null,
       errorMessage: null,
@@ -307,59 +293,29 @@ export function deriveStudioThoughtTraceState(params: {
     };
   }
 
-  // Derive active step index from real polled signals
-  let inferredIdx = inferStepFromGithubRuns(activeRun, actionType);
-  if (inferredIdx === null) {
-    const scenesLen = Array.isArray(trackedEp?.script_json?.scenes)
-      ? trackedEp.script_json!.scenes!.length
-      : 0;
-    const hasCriticReport = Boolean(
-      trackedEp?.critic_report || trackedEp?.script_json?.critic_council_report,
-    );
-    if (trackedEp?.status === "rendering" && hasRealVideo) {
-      inferredIdx = 5;
-    } else if (trackedEp?.status === "rendering" && hasCriticReport) {
-      inferredIdx = 4;
-    } else if (trackedEp?.status === "rendering" && scenesLen > 0) {
-      inferredIdx = 3;
-    } else if (trackedEp?.status === "rendering" || actionType === "approve") {
-      inferredIdx = 3;
-    } else if (trackedEp?.status === "drafting") {
-      inferredIdx = 2;
-    } else {
-      inferredIdx = 1;
-    }
-  }
-
+  const runStartMs = activeRun?.created_at ? Date.parse(activeRun.created_at) : NaN;
   const startedAt =
     sessionTrace?.startedAt ||
-    (activeRun?.created_at ? Date.parse(activeRun.created_at) : undefined) ||
-    (trackedEp?.created_at ? Date.parse(trackedEp.created_at) : undefined) ||
-    nowMs;
+    (Number.isFinite(runStartMs) && nowMs - runStartMs <= MAX_SESSION_AGE_MS ? runStartMs : nowMs);
 
   return {
     visible: true,
     working: true,
-    activeStepIndex: Math.max(0, Math.min(steps.length - 1, inferredIdx)),
-    steps,
+    status: activeRun?.status === "in_progress" ? "in_progress" : "queued",
+    steps: [
+      activeRun?.status === "in_progress"
+        ? "جاري تنفيذ خط الإنتاج السحابي..."
+        : "في انتظار بدء التنفيذ على خادم الإنتاج...",
+    ],
     workingLabel:
-      inferredIdx >= 4
-        ? "جاري تجميع المشاهد والرندر السحابي للفيديو"
-        : inferredIdx >= 3
-          ? "جاري تدقيق مجلس النقّاد وتجهيز الأصول البصرية"
-          : inferredIdx >= 2
-            ? "جاري بناء السكربت العربي في محكمة الأفكار"
-            : "جاري تشغيل محرك أثر السحابي وصيد الوقائع",
-    doneLabel: "اكتمل إنتاج الحلقة خلال",
+      activeRun?.status === "in_progress"
+        ? "جاري تنفيذ خط الإنتاج السحابي..."
+        : "في انتظار بدء التنفيذ على خادم الإنتاج...",
+    doneLabel: "اكتمل إنتاج الفيديو خلال",
     statusTone: "gold",
-    startedAt: Number.isFinite(startedAt) ? startedAt : nowMs,
-    subtitle:
-      trackedEp?.title ||
-      (trackedEp?.user_prompt && trackedEp.user_prompt !== "autopilot"
-        ? trackedEp.user_prompt
-        : null) ||
-      sessionTrace?.topicLabel ||
-      null,
+    startedAt,
+    elapsedSeconds: Math.max(0, (nowMs - startedAt) / 1000),
+    subtitle: sessionTrace?.topicLabel || trackedEp?.title || null,
     completedEpisode: null,
     errorMessage: null,
     actionType,

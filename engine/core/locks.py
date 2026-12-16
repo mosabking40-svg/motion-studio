@@ -253,6 +253,99 @@ def _normalize_ar_token(token: str) -> str:
     return cleaned.replace("أ", "ا").replace("إ", "ا").replace("آ", "ا")
 
 
+_DANGLING_TAIL_AR: frozenset[str] = frozenset(
+    {
+        "في", "من", "على", "الى", "عن", "مع", "بين", "بـ", "لا", "ما", "لم", "لن",
+        "ليس", "ليست", "ان", "انها", "انه", "فان", "هذا", "هذه", "التي", "الذي",
+        "الذين", "هو", "هي", "كان", "قد", "او", "ثم", "لكن", "و", "يبدو", "تبدو",
+        "حتى", "عند", "بعد", "قبل", "بصدق",
+    }
+)
+_CLAUSE_CONJUNCTION_SPLIT_RE = re.compile(
+    r"\s+(?=(?:فإن|فان|لأن|لان|حيث|لكن|بينما|عندما|ثم|وهنا|لذلك)\s+)"
+)
+
+
+def _condense_arabic_clause_cleanly(
+    text: str,
+    *,
+    min_words: int = 3,
+    max_words: int = 6,
+    avoid_norm: str = "",
+) -> str:
+    """
+    Condense an Arabic phrase to `<= max_words` WITHOUT ever deleting internal function/negation
+    words (`لا`, `ما`, `لم`, `لن`, `في`, `على`, `هذا`, `هذه`) or cutting mid-clause on a dangling
+    preposition/verb/particle. Picks a complete grammatical sub-clause whenever possible.
+    """
+    raw = re.sub(r"\s+", " ", (text or "")).strip()
+    if not raw:
+        return ""
+
+    def _norm(s: str) -> str:
+        return " ".join(_normalize_ar_token(w) for w in s.split() if _normalize_ar_token(w))
+
+    raw_words = raw.split()
+    if len(raw_words) <= max_words and _norm(raw) != avoid_norm:
+        return raw
+
+    # 1. Try splitting at explicit punctuation clause boundaries first (`:`, `—`, `،`, `؛`, `.`, `؟`, `!`)
+    punct_clauses = [
+        re.sub(r"\s+", " ", p).strip(" :-—،؛.")
+        for p in re.split(r"[:—–،؛.!؟\n]+", raw)
+        if p.strip()
+    ]
+    # Also add conjunction-split clauses (`فإن`, `لأن`, `حيث`, ...) preserving intact words
+    expanded_clauses: list[str] = []
+    for cl in punct_clauses or [raw]:
+        parts = [p.strip() for p in _CLAUSE_CONJUNCTION_SPLIT_RE.split(cl) if p.strip()]
+        expanded_clauses.extend(parts)
+
+    # Prefer a complete clause that strictly fits [min_words..max_words] and is not avoid_norm
+    for cl in expanded_clauses:
+        cl_words = cl.split()
+        if min_words <= len(cl_words) <= max_words and _norm(cl) != avoid_norm:
+            tail_norm = _normalize_ar_token(cl_words[-1])
+            if tail_norm not in _DANGLING_TAIL_AR:
+                return cl
+    # Also check stripping leading conjunction word (`فإن`, `لأن`) on clauses like `فإن عقله يبرر مساعدتك تلقائياً`
+    for cl in expanded_clauses:
+        cl_words = cl.split()
+        if cl_words and _normalize_ar_token(cl_words[0]) in {"فان", "لان", "وان", "ان", "ثم", "لكن"} and len(cl_words) > min_words:
+            trimmed = " ".join(cl_words[1:])
+            if min_words <= len(trimmed.split()) <= max_words and _norm(trimmed) != avoid_norm:
+                return trimmed
+
+    # Any complete clause <= max_words even if slightly shorter than min_words (better complete 2 words than mid-clause cut)
+    for cl in expanded_clauses:
+        cl_words = cl.split()
+        if 2 <= len(cl_words) <= max_words and _norm(cl) != avoid_norm:
+            tail_norm = _normalize_ar_token(cl_words[-1])
+            if tail_norm not in _DANGLING_TAIL_AR:
+                return cl
+
+    # 2. If single continuous clause > max_words, prefer a clean contiguous predicate window (end or start)
+    # without stripping interior stopwords or stopping on a dangling particle
+    candidates: list[list[str]] = []
+    if len(raw_words) > max_words:
+        candidates.append(raw_words[:max_words])
+        candidates.append(raw_words[-max_words:])
+    else:
+        candidates.append(raw_words)
+
+    for cand in candidates:
+        trimmed = list(cand)
+        while len(trimmed) > min_words and _normalize_ar_token(trimmed[-1]) in _DANGLING_TAIL_AR:
+            trimmed.pop()
+        if _norm(" ".join(trimmed)) != avoid_norm and _normalize_ar_token(trimmed[-1]) not in _DANGLING_TAIL_AR:
+            return " ".join(trimmed).strip(" :-—،.")
+
+    fallback = raw_words[:max_words]
+    if _norm(" ".join(fallback)) == avoid_norm and len(fallback) > min_words:
+        fallback = fallback[:-1]
+    return " ".join(fallback).strip(" :-—،.")
+
+
 def enforce_card_copy_constraints(
     card_headline: str,
     subtitle_text: str = "",
@@ -263,7 +356,8 @@ def enforce_card_copy_constraints(
 ) -> dict[str, Any]:
     """
     Enforce condensed card copy (`3-6` words max per headline/item), prevent verbatim
-    duplication of the subtitle line inside the card, and reject invalid numbered lists (<2 or >3 items).
+    duplication of the subtitle line inside the card, and reject invalid numbered lists (<2 or >3 items),
+    while NEVER stripping Arabic negation/function words (`لا`, `ما`, `لم`, `في`, `على`, `هذا`, `التي`).
     """
     raw_head = re.sub(r"\s+", " ", (card_headline or "")).strip()
     raw_sub = re.sub(r"\s+", " ", (subtitle_text or "")).strip()
@@ -275,34 +369,27 @@ def enforce_card_copy_constraints(
     words = raw_head.split()
 
     if verbatim_duplicate or len(words) > max_words:
-        # Extract condensed distinct keywords (3..max_words) rather than duplicating full subtitle
-        content_words = [
-            w for w in words
-            if _normalize_ar_token(w) and _normalize_ar_token(w) not in _DEFAULT_STOP_WORDS_AR
-        ]
-        target_cap = min(max_words, max(min_words, len(content_words)))
-        if len(content_words) >= min_words and verbatim_duplicate:
-            selected = content_words[: min(4, max_words)]
-        elif len(content_words) >= min_words and len(words) > max_words:
-            selected = content_words[:target_cap]
-        else:
-            selected = words[:max_words]
-        condensed = " ".join(selected).strip()
+        condensed = _condense_arabic_clause_cleanly(
+            raw_head,
+            min_words=min_words,
+            max_words=max_words,
+            avoid_norm=sub_norm,
+        )
     else:
         condensed = raw_head
-
-    condensed_words = condensed.split()
-    if len(condensed_words) > max_words:
-        condensed = " ".join(condensed_words[:max_words])
 
     clean_items = [re.sub(r"\s+", " ", str(it)).strip() for it in (items or []) if str(it).strip()]
     bounded_items: list[str] = []
     for it in clean_items:
-        iw = it.split()
-        if len(iw) > max_words:
-            kw_iw = [w for w in iw if _normalize_ar_token(w) not in _DEFAULT_STOP_WORDS_AR]
-            picked = kw_iw[:max_words] if len(kw_iw) >= min_words else iw[:max_words]
-            bounded_items.append(" ".join(picked))
+        if len(it.split()) > max_words:
+            bounded_items.append(
+                _condense_arabic_clause_cleanly(
+                    it,
+                    min_words=min_words,
+                    max_words=max_words,
+                    avoid_norm=sub_norm,
+                )
+            )
         else:
             bounded_items.append(it)
 

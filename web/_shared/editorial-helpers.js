@@ -399,6 +399,7 @@ export async function dispatchRenderWorkflow(
     ok: true,
     status: res.status,
     error: null,
+    dispatched_at: new Date().toISOString(),
     dispatch_payload: {
       workflow: "render-video.yml",
       ref,
@@ -406,6 +407,7 @@ export async function dispatchRenderWorkflow(
       flags: normalizedFlags,
       pitch_id: pitchId,
       blueprint,
+      dispatched_at: new Date().toISOString(),
     },
   };
 }

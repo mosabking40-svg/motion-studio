@@ -367,9 +367,20 @@ def cmd_update(args: argparse.Namespace) -> None:
             "contact_sheet_url",
             "blueprint_id",
             "episode_number",
+            "pipeline_stage",
+            "pipeline_telemetry",
+            "github_run_id",
         ):
             if meta.get(key) is not None:
                 optional_fields[key] = meta[key]
+        raw_gh_run = os.environ.get("GITHUB_RUN_ID", "").strip()
+        if raw_gh_run.isdigit():
+            optional_fields.setdefault("github_run_id", int(raw_gh_run))
+        sj_m = meta.get("script_json") if isinstance(meta.get("script_json"), dict) else {}
+        if sj_m.get("pipeline_telemetry") is not None:
+            optional_fields.setdefault("pipeline_telemetry", sj_m["pipeline_telemetry"])
+        if sj_m.get("pipeline_stage"):
+            optional_fields.setdefault("pipeline_stage", sj_m["pipeline_stage"])
 
     if not payload and not optional_fields:
         raise ValueError("No fields supplied to update.")
@@ -646,9 +657,15 @@ def cmd_upload(args: argparse.Namespace) -> None:
             "jury_decision",
             "auto_generated",
             "contact_sheet_url",
+            "pipeline_stage",
+            "pipeline_telemetry",
+            "github_run_id",
         ):
             if script_obj.get(opt_k) is not None:
                 optional_fields[opt_k] = script_obj[opt_k]
+        raw_gh_run = os.environ.get("GITHUB_RUN_ID", "").strip()
+        if raw_gh_run.isdigit():
+            optional_fields.setdefault("github_run_id", int(raw_gh_run))
         if "contact_sheet_url" not in optional_fields:
             cc = script_obj.get("critic_council_report") if isinstance(script_obj.get("critic_council_report"), dict) else {}
             vc = cc.get("visual_critic") if isinstance(cc.get("visual_critic"), dict) else {}
@@ -719,9 +736,15 @@ def cmd_create_from_meta(args: argparse.Namespace) -> None:
         "contact_sheet_url",
         "blueprint_id",
         "episode_number",
+        "pipeline_stage",
+        "pipeline_telemetry",
+        "github_run_id",
     ):
         if meta.get(key) is not None:
             optional_fields[key] = meta[key]
+    raw_gh_run = os.environ.get("GITHUB_RUN_ID", "").strip()
+    if raw_gh_run.isdigit():
+        optional_fields.setdefault("github_run_id", int(raw_gh_run))
 
     row = _insert_episode_with_optional(supabase_url, service_key, core_payload, optional_fields)
     result = {"id": str(row.get("id") or ""), "slug": str(row.get("slug") or slug)}

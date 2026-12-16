@@ -824,53 +824,95 @@ export const CaptionLayerProvider: React.FC<{
   </CaptionLayerContext.Provider>
 );
 
-const STOP_WORDS_AR = new Set([
-  "في", "من", "على", "إلى", "الى", "عن", "أن", "ان", "إن", "ما", "لا", "لم", "لن",
-  "أو", "او", "ثم", "لكن", "و", "هذا", "هذه", "التي", "الذي", "عندما", "لماذا", "كيف",
-].map(normalizeArabicToken));
+const PROPER_NAME_BEFORE_ALA_RE =
+  /(?:^|\s)(?:ابن|بن|أبو|ابو|أبي|ابي|الدكتور|د\.|الأستاذ|استاذ|الشيخ|الإمام|الامام|الملك|الأمير|الامير|السلطان|القاضي|الكاتب|الباحث|السيد|يدعى|يُدعى|اسمه|محمد|أحمد|احمد|حسين|حسن|طارق|عمر|خالد|سعيد|صلاح)\s+$/;
+const PROPER_NAME_AFTER_ALA_RE =
+  /^\s+(?:بن|باشا|أفندي|افندي|عزت|كلاي|آل)(?=\s|[،.؟!:؛]|$)/;
 
 /**
- * Prevents visual cards from repeating the exact verbatim spoken sentence rendered by Word-Pop:
- * keeps concise card headlines to 2–5 punchy keywords when candidate matches `narrationText`.
+ * Normalizes mistyped standalone preposition `علي` -> `على` cleanly while
+ * preserving personal names (e.g., `عليّ`, `علي بن`, `الإمام علي`, `محمد علي`).
+ */
+export const normalizeArabicDisplayCopy = (text: string | undefined): string => {
+  const raw = String(text || "");
+  if (!raw || !raw.includes("علي")) return raw;
+  return raw.replace(
+    /(?<![\u0621-\u064A])ع[\u064B-\u065F]*ل[\u064B-\u065F]*ي[\u064B-\u065F]*(?![\u0621-\u064A])/g,
+    (match, offset: number, full: string) => {
+      if (match.includes("\u0651")) return match;
+      const before = full.slice(0, offset);
+      const after = full.slice(offset + match.length);
+      if (PROPER_NAME_BEFORE_ALA_RE.test(before) || PROPER_NAME_AFTER_ALA_RE.test(after)) {
+        return match;
+      }
+      return `على${match.slice("علي".length)}`;
+    },
+  );
+};
+
+const DANGLING_ARABIC_TAIL = new Set([
+  "في", "من", "على", "الى", "عن", "مع", "بين", "لا", "ما", "لم", "لن",
+  "ليس", "ليست", "ان", "انها", "انه", "فان", "هذا", "هذه", "التي", "الذي",
+  "الذين", "هو", "هي", "كان", "قد", "او", "ثم", "لكن", "و", "يبدو", "تبدو",
+  "حتى", "عند", "بعد", "قبل", "بصدق",
+]);
+
+/**
+ * Condenses card headlines WITHOUT ever stripping Arabic function/negation words
+ * (`لا`, `ما`, `في`, `هذا`) or cutting mid-clause on a dangling particle.
  */
 export const toConciseCardHeadline = (
   candidate: string | undefined,
   narrationText: string | undefined,
-  maxWords = 5,
+  maxWords = 6,
 ): string => {
-  const cleanCand = normalizeArabicQuestionPunctuation(candidate || "")
+  const cleanCand = normalizeArabicDisplayCopy(normalizeArabicQuestionPunctuation(candidate || ""))
     .replace(/[\u064B-\u065F\u0670\u06D6-\u06ED\u0640]/g, "")
     .replace(/\s+/g, " ")
     .trim();
-  const cleanNarr = normalizeArabicQuestionPunctuation(narrationText || "")
+  const cleanNarr = normalizeArabicDisplayCopy(normalizeArabicQuestionPunctuation(narrationText || ""))
     .replace(/[\u064B-\u065F\u0670\u06D6-\u06ED\u0640]/g, "")
     .replace(/\s+/g, " ")
     .trim();
 
   if (!cleanCand) return "";
   const candWords = cleanCand.split(/\s+/).filter(Boolean);
-  if (candWords.length <= maxWords) {
-    if (!cleanNarr) return cleanCand;
-    const candNorm = candWords.map(normalizeArabicToken).join(" ");
-    const narrNorm = cleanNarr.split(/\s+/).map(normalizeArabicToken).join(" ");
-    if (candNorm && candNorm === narrNorm && candWords.length > 3) {
-      return candWords.slice(0, 3).join(" ");
-    }
+  const candNorm = candWords.map(normalizeArabicToken).join(" ");
+  const narrNorm = cleanNarr ? cleanNarr.split(/\s+/).map(normalizeArabicToken).join(" ") : "";
+
+  if (candWords.length <= maxWords && (!narrNorm || candNorm !== narrNorm || candWords.length <= 3)) {
     return cleanCand;
   }
 
-  if (cleanNarr) {
-    const candNorms = candWords.map(normalizeArabicToken).filter(Boolean);
-    const narrSet = new Set(cleanNarr.split(/\s+/).map(normalizeArabicToken).filter(Boolean));
-    const overlap = candNorms.filter((t) => narrSet.has(t)).length / Math.max(1, candNorms.length);
-    if (overlap >= 0.72) {
-      const keywords = candWords.filter((w) => !STOP_WORDS_AR.has(normalizeArabicToken(w)));
-      const source = keywords.length >= 2 ? keywords : candWords;
-      return source.slice(0, Math.min(maxWords, 4)).join(" ");
+  // Prefer an intact grammatical sub-clause separated by punctuation or conjunctions
+  const clauses = cleanCand
+    .split(/[:—–،؛.!؟\n]+|\s+(?=(?:فإن|فان|لأن|لان|حيث|لكن|بينما|عندما|ثم)\s+)/)
+    .map((c) => c.replace(/^[\s:—–،؛.]+|[\s:—–،؛.]+$/g, "").trim())
+    .filter(Boolean);
+
+  for (const cl of clauses) {
+    const clWords = cl.split(/\s+/).filter(Boolean);
+    const tailNorm = normalizeArabicToken(clWords[clWords.length - 1] || "");
+    const clNorm = clWords.map(normalizeArabicToken).join(" ");
+    if (
+      clWords.length >= 2 &&
+      clWords.length <= maxWords &&
+      clNorm !== narrNorm &&
+      !DANGLING_ARABIC_TAIL.has(tailNorm)
+    ) {
+      return cl;
     }
   }
 
-  return candWords.slice(0, maxWords).join(" ");
+  // Contiguous prefix/suffix slice stopping only at a non-dangling word boundary
+  const trimmed = candWords.slice(0, maxWords);
+  while (trimmed.length > 2 && DANGLING_ARABIC_TAIL.has(normalizeArabicToken(trimmed[trimmed.length - 1] || ""))) {
+    trimmed.pop();
+  }
+  if (trimmed.map(normalizeArabicToken).join(" ") === narrNorm && trimmed.length > 2) {
+    trimmed.pop();
+  }
+  return trimmed.join(" ");
 };
 
 /**

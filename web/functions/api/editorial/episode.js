@@ -116,7 +116,16 @@ export async function handleEditorialEpisodeRequest(request, env, fetchImpl = fe
       );
     }
 
-    return jsonResponse({ ok: true, episode_id: id, mode }, 200);
+    return jsonResponse(
+      {
+        ok: true,
+        episode_id: id,
+        mode,
+        dispatched_at: dispatch.dispatched_at || new Date().toISOString(),
+        dispatch_payload: dispatch.dispatch_payload,
+      },
+      200,
+    );
   }
 
   return jsonResponse({ ok: false, error: "Method Not Allowed. Use DELETE or POST." }, 405, {

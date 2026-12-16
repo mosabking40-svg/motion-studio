@@ -231,8 +231,9 @@ const EditorialEyebrow: React.FC<{
           backgroundColor: "rgba(20, 19, 17, 0.72)",
           color: resolvedText,
           fontFamily: ARABIC_FONT_FAMILIES.accent,
-          fontSize: Math.max(30, fontSize),
+          fontSize: Math.max(38, fontSize),
           fontWeight: 700,
+          lineHeight: 1.36,
           letterSpacing: 0,
           opacity: enter,
           translate: `0px ${((1 - enter) * 14).toFixed(1)}px`,
@@ -628,14 +629,15 @@ export const SplitPhilosophyScene: React.FC<SceneTemplateProps> = ({
                 lang="ar"
                 style={{
                   backgroundColor: "rgba(15, 14, 13, 0.94)",
-                  color: palette.gold,
                   border: `1.5px solid rgba(212, 175, 55, 0.45)`,
                   borderBottom: `3px solid ${palette.crimson}`,
                   padding: "12px 30px",
                   borderRadius: 8,
                   fontFamily: ARABIC_FONT_FAMILIES.accent,
-                  fontSize: suppressInSceneCaptions ? 42 : 34,
+                  fontSize: suppressInSceneCaptions ? 46 : 40,
                   fontWeight: 700,
+                  lineHeight: 1.38,
+                  color: "#F5E6C4",
                   textAlign: "center",
                   boxShadow: "0 14px 30px rgba(0,0,0,0.68)",
                   opacity: statEnter,
@@ -1024,8 +1026,9 @@ export const QuestionCardScene: React.FC<SceneTemplateProps> = ({
                 position: "relative",
                 display: "inline-block",
                 fontFamily: ARABIC_FONT_FAMILIES.accent,
-                fontSize: 34,
+                fontSize: 42,
                 fontWeight: 700,
+                lineHeight: 1.36,
                 color: palette.gold,
                 paddingBottom: 12,
               }}
@@ -1099,7 +1102,7 @@ export const PracticalBlueprintScene: React.FC<SceneTemplateProps> = ({
     .split(/[،؛.!؟\n]+/)
     .map((s: string) => s.trim())
     .filter((s: string) => s.split(/\s+/).length >= 2);
-  const stepsList: string[] =
+  const rawStepsSource: string[] =
     scene.steps && scene.steps.length > 0
       ? scene.steps
       : derivedStepClauses.length > 0
@@ -1109,6 +1112,22 @@ export const PracticalBlueprintScene: React.FC<SceneTemplateProps> = ({
               .replace(/[\u064B-\u065F\u0670\u06D6-\u06ED\u0640]/g, "")
               .trim(),
           ].filter(Boolean);
+  const normHeadingKey = stepsHeading
+    .replace(/[أإآ]/g, "ا")
+    .replace(/ة/g, "ه")
+    .replace(/[^\u0600-\u06FF\s]/g, "")
+    .trim();
+  const dedupedSteps = rawStepsSource.filter((it, i) => {
+    if (i !== 0 || !normHeadingKey) return true;
+    const itemKey = it
+      .replace(/^\d+[\.\)\-:]\s*/, "")
+      .replace(/[أإآ]/g, "ا")
+      .replace(/ة/g, "ه")
+      .replace(/[^\u0600-\u06FF\s]/g, "")
+      .trim();
+    return itemKey !== normHeadingKey;
+  });
+  const stepsList: string[] = dedupedSteps.length >= 2 ? dedupedSteps : rawStepsSource;
 
   const heroPush =
     interpolate(
@@ -1207,8 +1226,9 @@ export const PracticalBlueprintScene: React.FC<SceneTemplateProps> = ({
                   padding: "8px 26px",
                   borderRadius: 8,
                   fontFamily: ARABIC_FONT_FAMILIES.accent,
-                  fontSize: 34,
+                  fontSize: 42,
                   fontWeight: 700,
+                  lineHeight: 1.36,
                 }}
               >
                 {stepsHeading}
@@ -1481,7 +1501,6 @@ export const LoopTakeawayScene: React.FC<SceneTemplateProps> = ({
                 lang="ar"
                 style={{
                   backgroundColor: "rgba(15, 14, 13, 0.94)",
-                  color: palette.gold,
                   border: `1.5px solid rgba(212, 175, 55, 0.45)`,
                   borderTop: `3px solid ${palette.crimson}`,
                   padding: "16px 34px",

@@ -180,6 +180,14 @@ export interface TrackAEnrichableScene {
     sideAText?: string;
     sideBLabel: string;
     sideBText?: string;
+    sideAVerdict?: "positive" | "negative";
+    sideBVerdict?: "positive" | "negative";
+    positiveSide?: "A" | "B" | "top" | "bottom" | "left" | "right";
+    top_verdict?: "positive" | "negative";
+    bottom_verdict?: "positive" | "negative";
+    left_verdict?: "positive" | "negative";
+    right_verdict?: "positive" | "negative";
+    positive_side?: "A" | "B" | "top" | "bottom" | "left" | "right";
   };
   statData?: {
     value?: number;
@@ -366,6 +374,27 @@ export const splitDenseArabicText = (
   return clean ? [clean] : [];
 };
 
+const POSITIVE_COMPARISON_CUES = [
+  "الخبير", "خبير", "الصحيح", "الحقيقة", "حقيقة", "الواقع", "الوعي", "يعرف عيوب",
+  "يعترف بحدود", "يعرف حدود", "موثق", "صائب", "دقيق", "النضج", "اتزان", "بصيرة",
+];
+const NEGATIVE_COMPARISON_CUES = [
+  "الجاهل", "جاهل", "المبتدئ", "الوهم", "وهم", "ثقة عمياء", "ثقه عمياء", "زائفة",
+  "الخطأ", "خطأ", "خرافة", "خرافه", "سذاجة", "غرور", "جهل", "اندفاع", "فخ",
+];
+
+const scoreComparisonSideText = (text: string): number => {
+  const norm = stripArabicDiacritics(text).replace(/[أإآ]/g, "ا").replace(/ة/g, "ه").replace(/ى/g, "ي");
+  let s = 0;
+  for (const c of POSITIVE_COMPARISON_CUES) {
+    if (norm.includes(c.replace(/[أإآ]/g, "ا").replace(/ة/g, "ه").replace(/ى/g, "ي"))) s += 1;
+  }
+  for (const c of NEGATIVE_COMPARISON_CUES) {
+    if (norm.includes(c.replace(/[أإآ]/g, "ا").replace(/ة/g, "ه").replace(/ى/g, "ي"))) s -= 1;
+  }
+  return s;
+};
+
 const toConciseArabicHeadline = (
   primary: string | undefined,
   fallback: string | undefined,
@@ -382,13 +411,23 @@ const toConciseArabicHeadline = (
     return firstLine;
   }
 
-  const firstClause = firstLine.split(/[،؛:]/)[0]?.trim() || "";
-  const clauseWords = firstClause.split(/\s+/).filter(Boolean);
-  if (clauseWords.length >= 2 && clauseWords.length <= maxWords) {
-    return firstClause;
+  const clauses = firstLine
+    .split(/[:—–،؛.!؟]+|\s+(?=(?:فإن|فان|لأن|لان|حيث|لكن|بينما|عندما)\s+)/)
+    .map((c) => c.replace(/^[\s:—–،؛.]+|[\s:—–،؛.]+$/g, "").trim())
+    .filter(Boolean);
+  for (const cl of clauses) {
+    const cw = cl.split(/\s+/).filter(Boolean);
+    if (cw.length >= 2 && cw.length <= maxWords) {
+      return cl;
+    }
   }
 
-  return words.slice(0, maxWords).join(" ");
+  const trailingDangling = new Set(["في", "من", "على", "الى", "عن", "لا", "ما", "لم", "لن", "هذا", "هذه", "يبدو"]);
+  const trimmed = words.slice(0, maxWords);
+  while (trimmed.length > 2 && trailingDangling.has((trimmed[trimmed.length - 1] || "").replace(/[.,،؛:!؟]/g, ""))) {
+    trimmed.pop();
+  }
+  return trimmed.join(" ");
 };
 
 const extractArabicEmphasisKeyword = (scene: TrackAEnrichableScene): string => {
@@ -552,12 +591,31 @@ const extractDistinctComparisonParts = (
     ) {
       return null;
     }
+    const scoreA = scoreComparisonSideText(`${cd.sideALabel || ""} ${cd.sideAText || ""}`);
+    const scoreB = scoreComparisonSideText(`${cd.sideBLabel || ""} ${cd.sideBText || ""}`);
+    let leftVerdict: "positive" | "negative" = cd.sideAVerdict || cd.top_verdict || cd.left_verdict || "negative";
+    let rightVerdict: "positive" | "negative" = cd.sideBVerdict || cd.bottom_verdict || cd.right_verdict || "positive";
+    if (scoreA > scoreB) {
+      leftVerdict = "positive";
+      rightVerdict = "negative";
+    } else if (scoreB > scoreA) {
+      leftVerdict = "negative";
+      rightVerdict = "positive";
+    } else if (cd.positiveSide === "A" || cd.positive_side === "A" || cd.positive_side === "top" || cd.positive_side === "left") {
+      leftVerdict = "positive";
+      rightVerdict = "negative";
+    } else if (cd.positiveSide === "B" || cd.positive_side === "B" || cd.positive_side === "bottom" || cd.positive_side === "right") {
+      leftVerdict = "negative";
+      rightVerdict = "positive";
+    }
     return {
       leftTitle,
       leftItems: leftItems.length > 0 ? leftItems : [rawSideA],
       rightTitle,
       rightItems: rightItems.length > 0 ? rightItems : [rawSideB],
       badge,
+      leftVerdict,
+      rightVerdict,
     };
   }
 

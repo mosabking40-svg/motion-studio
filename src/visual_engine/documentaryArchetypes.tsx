@@ -835,6 +835,9 @@ export const SymmetricSplitDuel: DocumentaryArchetypeComponent = (props) => {
   const { layout, resolved, accent, isVertical } = ctx;
   const { comparison } = resolved;
 
+  const leftPositive = comparison.leftVerdict === "positive" && comparison.rightVerdict !== "positive";
+  const rightPositive = !leftPositive;
+
   return (
     <DossierSceneShell props={props} ctx={ctx} cueVariant="red_thread">
       <div style={{ display: "flex", flexDirection: "column", gap: isVertical ? 18 : 26 }}>
@@ -863,7 +866,7 @@ export const SymmetricSplitDuel: DocumentaryArchetypeComponent = (props) => {
             delayFrames={4}
             tiltDeg={-0.7}
             direction={direction}
-            accentColor={DOSSIER_PALETTE.mutedInk}
+            accentColor={leftPositive ? accent : DOSSIER_PALETTE.investigationRed}
             padding={24}
             style={{ flex: 1 }}
           >
@@ -873,15 +876,20 @@ export const SymmetricSplitDuel: DocumentaryArchetypeComponent = (props) => {
                   fontFamily: ctx.fonts.displaySerif,
                   fontSize: layout.typography.subheadlinePx,
                   fontWeight: 700,
-                  color: DOSSIER_PALETTE.mutedInk,
-                  borderBottom: `1px solid ${DOSSIER_PALETTE.subtleBorder}`,
+                  color: leftPositive ? accent : DOSSIER_PALETTE.investigationRed,
+                  borderBottom: `1px solid ${leftPositive ? DOSSIER_PALETTE.editorialGoldHairline : DOSSIER_PALETTE.subtleBorder}`,
                   paddingBottom: 10,
                 }}
               >
-                {comparison.leftTitle}
+                {leftPositive ? `✓ ${comparison.leftTitle}` : `✕ ${comparison.leftTitle}`}
               </div>
               {comparison.leftItems.slice(0, 3).map((item, idx) => (
-                <BodyCopy key={`l-${idx}`} text={`• ${stripListPrefix(item)}`} ctx={ctx} />
+                <BodyCopy
+                  key={`l-${idx}`}
+                  text={`• ${stripListPrefix(item)}`}
+                  ctx={ctx}
+                  color={leftPositive ? DOSSIER_PALETTE.warmIvory : undefined}
+                />
               ))}
             </div>
           </DossierSurface>
@@ -898,7 +906,7 @@ export const SymmetricSplitDuel: DocumentaryArchetypeComponent = (props) => {
             tiltDeg={0.7}
             attachment={template.defaultAttachment}
             direction={direction}
-            accentColor={accent}
+            accentColor={rightPositive ? accent : DOSSIER_PALETTE.investigationRed}
             padding={24}
             style={{ flex: 1 }}
           >
@@ -908,19 +916,19 @@ export const SymmetricSplitDuel: DocumentaryArchetypeComponent = (props) => {
                   fontFamily: ctx.fonts.displaySerif,
                   fontSize: layout.typography.subheadlinePx,
                   fontWeight: 700,
-                  color: accent,
-                  borderBottom: `1px solid ${DOSSIER_PALETTE.editorialGoldHairline}`,
+                  color: rightPositive ? accent : DOSSIER_PALETTE.investigationRed,
+                  borderBottom: `1px solid ${rightPositive ? DOSSIER_PALETTE.editorialGoldHairline : DOSSIER_PALETTE.subtleBorder}`,
                   paddingBottom: 10,
                 }}
               >
-                {comparison.rightTitle}
+                {rightPositive ? `✓ ${comparison.rightTitle}` : `✕ ${comparison.rightTitle}`}
               </div>
               {comparison.rightItems.slice(0, 3).map((item, idx) => (
                 <BodyCopy
                   key={`r-${idx}`}
                   text={`• ${stripListPrefix(item)}`}
                   ctx={ctx}
-                  color={DOSSIER_PALETTE.warmIvory}
+                  color={rightPositive ? DOSSIER_PALETTE.warmIvory : undefined}
                 />
               ))}
             </div>

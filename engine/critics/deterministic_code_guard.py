@@ -174,45 +174,49 @@ def _make_non_verbatim_concise_copy(
     sub_norm = _norm_compare(subtitle_text)
     cand_norm = _norm_compare(candidate)
 
-    words = [w for w in strip_diacritics(candidate or raw_text).split() if w.strip()]
     if cand_norm == sub_norm or not candidate:
-        keywords = [
-            w for w in words
-            if _normalize_ar_token(w) and _normalize_ar_token(w) not in _STOP_WORDS_AR
-        ]
-        pool = keywords if len(keywords) >= min_words else words
-        if len(pool) >= 4:
-            candidate = " ".join(pool[: min(4, max_words)])
-        elif len(pool) >= 2:
-            # Build a distinct 3-4 word conceptual headline that differs from subtitle verbatim
-            core = " ".join(pool[:3])
+        words = [w for w in strip_diacritics(candidate or raw_text).split() if w.strip()]
+        # Never strip negation/function words (`لا`, `ما`, `في`, `هذا`); take a grammatical clause
+        if len(words) >= 4:
+            candidate = " ".join(words[: min(4, max_words)])
+        elif len(words) >= 2:
+            core = " ".join(words[:3])
             candidate = f"جوهر الفكرة: {core}" if len(core.split()) <= 3 else core
         else:
             candidate = f"مبدأ نفسي: {candidate or raw_text}".strip()
 
-    # Enforce strict 3..6 word bounds
+    # Enforce strict 3..6 word bounds without dropping interior function words
     c_words = candidate.split()
     if len(c_words) > max_words:
         c_words = c_words[:max_words]
     elif 0 < len(c_words) < min_words:
-        sub_words = [
-            w.strip("،.؟!:؛")
-            for w in strip_diacritics(subtitle_text).split()
-            if _normalize_ar_token(w) and _normalize_ar_token(w) not in _STOP_WORDS_AR
+        sub_clauses = [
+            p.strip(" :-—،.")
+            for p in re.split(r"[:—–،؛.!؟\n]+", strip_diacritics(subtitle_text))
+            if p.strip()
         ]
-        existing_norm = {_normalize_ar_token(w) for w in c_words}
-        for sw in sub_words:
-            if _normalize_ar_token(sw) not in existing_norm:
-                c_words.append(sw)
-                existing_norm.add(_normalize_ar_token(sw))
-            if len(c_words) >= min_words:
-                break
-        if len(c_words) < min_words:
-            for pad in ("النفسي", "الموثق", "الحاسم"):
+        chosen_clause = next((cl.split() for cl in sub_clauses if min_words <= len(cl.split()) <= max_words), None)
+        if chosen_clause and _norm_compare(" ".join(chosen_clause)) != sub_norm:
+            c_words = chosen_clause
+        else:
+            sub_words = [
+                w.strip("،.؟!:؛")
+                for w in strip_diacritics(subtitle_text).split()
+                if _normalize_ar_token(w) and _normalize_ar_token(w) not in _STOP_WORDS_AR
+            ]
+            existing_norm = {_normalize_ar_token(w) for w in c_words}
+            for sw in sub_words:
+                if _normalize_ar_token(sw) not in existing_norm:
+                    c_words.append(sw)
+                    existing_norm.add(_normalize_ar_token(sw))
                 if len(c_words) >= min_words:
                     break
-                if _normalize_ar_token(pad) not in existing_norm:
-                    c_words.append(pad)
+            if len(c_words) < min_words:
+                for pad in ("النفسي", "الموثق", "الحاسم"):
+                    if len(c_words) >= min_words:
+                        break
+                    if _normalize_ar_token(pad) not in existing_norm:
+                        c_words.append(pad)
 
     final = " ".join(c_words[:max_words]).strip()
     if _norm_compare(final) == sub_norm:

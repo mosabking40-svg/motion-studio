@@ -107,6 +107,7 @@ export const EngineRoomPage: React.FC<EngineRoomPageProps> = ({
   const [showHiddenHistory, setShowHiddenHistory] = useState(false);
 
   // Blacklist state
+  const [blacklistOpen, setBlacklistOpen] = useState(false);
   const [blacklist, setBlacklist] = useState<EditorialBlacklistItem[]>([]);
   const [loadingBlacklist, setLoadingBlacklist] = useState(true);
   const [blacklistError, setBlacklistError] = useState<string | null>(null);
@@ -754,27 +755,47 @@ export const EngineRoomPage: React.FC<EngineRoomPageProps> = ({
         ) : null}
       </section>
 
-      {/* Section 2: Editorial Blacklist Manager */}
-      <section className="athar-hardware-card p-5 sm:p-7 space-y-5">
-        <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-white/[0.08]">
-          <div className="flex items-center gap-2">
-            <ShieldAlert className="w-4 h-4 text-[#E04F33]" />
-            <h2 className="text-base font-bold text-[#F3F0E8]">
-              القائمة السوداء للكليشيهات (Editorial Blacklist)
-            </h2>
-          </div>
-
+      {/* Section 2: Collapsible Editorial Blacklist («القائمة السوداء», collapsed by default) */}
+      <section className="athar-hardware-card overflow-hidden">
+        <div className="px-5 sm:px-7 py-4 flex items-center justify-between gap-3">
           <button
             type="button"
-            disabled={loadingBlacklist}
-            onClick={() => void loadBlacklist()}
-            className="h-8 px-3 rounded-lg athar-btn-hardware text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+            aria-expanded={blacklistOpen}
+            onClick={() => setBlacklistOpen((prev) => !prev)}
+            className="flex-1 flex items-center justify-between gap-3 text-start cursor-pointer"
           >
-            <RefreshCw className={`w-3.5 h-3.5 text-[#C9A86A] ${loadingBlacklist ? "animate-spin" : ""}`} />
-            <span>تحديث</span>
+            <div className="flex items-center gap-2.5">
+              <ShieldAlert className="w-4 h-4 text-[#E04F33] shrink-0" />
+              <h2 className="text-base font-bold text-[#F3F0E8]">
+                القائمة السوداء
+              </h2>
+              <span className="athar-mono text-[11px] px-2 py-0.5 rounded-full bg-white/[0.06] text-[#C9A86A] border border-white/[0.08]">
+                {blacklist.length}
+              </span>
+            </div>
+
+            {blacklistOpen ? (
+              <ChevronUp className="w-4 h-4 text-[#C9A86A] shrink-0" />
+            ) : (
+              <ChevronDown className="w-4 h-4 text-[#8E939C] shrink-0" />
+            )}
           </button>
+
+          {blacklistOpen ? (
+            <button
+              type="button"
+              disabled={loadingBlacklist}
+              onClick={() => void loadBlacklist()}
+              className="h-8 px-3 rounded-lg athar-btn-hardware text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 text-[#C9A86A] ${loadingBlacklist ? "animate-spin" : ""}`} />
+              <span>تحديث</span>
+            </button>
+          ) : null}
         </div>
 
+        {blacklistOpen ? (
+          <div className="px-5 sm:px-7 pb-5 sm:pb-7 pt-4 space-y-5 border-t border-white/[0.08]">
         {/* Add New Term Form */}
         <form
           onSubmit={(e) => void handleAddTerm(e)}
@@ -877,6 +898,8 @@ export const EngineRoomPage: React.FC<EngineRoomPageProps> = ({
             ))}
           </div>
         )}
+          </div>
+        ) : null}
       </section>
 
       {/* Section 3: Secondary Production Tracks (Track B 16:9 English Studio) */}

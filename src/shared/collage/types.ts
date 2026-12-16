@@ -128,17 +128,27 @@ export interface SceneAssetSpec {
   bottomFeather?: boolean;
 }
 
+export type ComparisonSideVerdict = "positive" | "negative";
+
 export interface ComparisonData {
   sideALabel: string;
   sideAText?: string;
   sideAMotif?: string;
   sideAQueryEn?: string;
   sideAMediaPath?: string | null;
+  sideAVerdict?: ComparisonSideVerdict;
+  top_verdict?: ComparisonSideVerdict;
+  left_verdict?: ComparisonSideVerdict;
   sideBLabel: string;
   sideBText?: string;
   sideBMotif?: string;
   sideBQueryEn?: string;
   sideBMediaPath?: string | null;
+  sideBVerdict?: ComparisonSideVerdict;
+  bottom_verdict?: ComparisonSideVerdict;
+  right_verdict?: ComparisonSideVerdict;
+  positiveSide?: "A" | "B";
+  positive_side?: "top" | "bottom" | "left" | "right" | "A" | "B";
 }
 
 export interface StatTimelineData {

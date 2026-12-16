@@ -11,6 +11,7 @@ import {
   ARABIC_FONT_FAMILIES,
   LiveWordHighlighter,
   WordPopCaptionStage,
+  normalizeArabicDisplayCopy,
   normalizeArabicToken,
   resolveSceneWordTimings,
 } from "./ArabicKineticText";
@@ -27,7 +28,7 @@ import {
   formatRtlStatText,
   tokenizeBidiStatSegments,
 } from "../../visual_engine/tokens";
-import type { VideoSceneSpec, WordTiming } from "./types";
+import type { ComparisonData, VideoSceneSpec, WordTiming } from "./types";
 
 export interface BehavioralTemplateProps {
   slug: string;
@@ -87,6 +88,62 @@ const extractFirstNumber = (text: string): number | null => {
 };
 
 /**
+ * Polarity heuristics & resolver for Arabic split/VS comparison scenes.
+ */
+const POSITIVE_VS_CUES_AR = [
+  "الخبير", "خبير", "المتقن", "الصحيح", "الحقيقة", "حقيقة", "الواقع", "الوعي", "وعي",
+  "يعرف عيوب", "يعترف بحدود", "يعرف حدود", "يتحقق", "يتساءل", "يفحص", "يدقق",
+  "الحكيم", "النضج", "اتزان", "بصيرة", "موثق", "صائب", "دقيق", "العلم", "يدرك نقص",
+];
+const NEGATIVE_VS_CUES_AR = [
+  "الجاهل", "جاهل", "المبتدئ", "مبتدئ", "الوهم", "وهم", "ثقة عمياء", "ثقه عمياء",
+  "زائفة", "زائفه", "زائف", "الخطأ", "خطأ", "خرافة", "خرافه", "سذاجة", "غرور",
+  "جهل", "اندفاع", "فخ", "تسرع", "مخدوع", "يظن أنه يعرف", "لا يدرك", "كاذبة",
+];
+
+const scoreVsSidePolarity = (text: string): number => {
+  const norm = stripDiacritics(text).replace(/[أإآ]/g, "ا").replace(/ة/g, "ه").replace(/ى/g, "ي");
+  let score = 0;
+  for (const cue of POSITIVE_VS_CUES_AR) {
+    const cNorm = cue.replace(/[أإآ]/g, "ا").replace(/ة/g, "ه").replace(/ى/g, "ي");
+    if (norm.includes(cNorm)) score += 1;
+  }
+  for (const cue of NEGATIVE_VS_CUES_AR) {
+    const cNorm = cue.replace(/[أإآ]/g, "ا").replace(/ة/g, "ه").replace(/ى/g, "ي");
+    if (norm.includes(cNorm)) score -= 1;
+  }
+  return score;
+};
+
+export const resolveComparisonSidePolarity = (
+  comp: ComparisonData | undefined,
+  sideATextFull: string,
+  sideBTextFull: string,
+): { sideAIsPositive: boolean; sideBIsPositive: boolean } => {
+  const sA = scoreVsSidePolarity(sideATextFull);
+  const sB = scoreVsSidePolarity(sideBTextFull);
+  if (sA > sB) return { sideAIsPositive: true, sideBIsPositive: false };
+  if (sB > sA) return { sideAIsPositive: false, sideBIsPositive: true };
+
+  const rawPos = String(comp?.positiveSide || comp?.positive_side || "").trim().toUpperCase();
+  if (rawPos === "A" || rawPos === "TOP" || rawPos === "LEFT") {
+    return { sideAIsPositive: true, sideBIsPositive: false };
+  }
+  if (rawPos === "B" || rawPos === "BOTTOM" || rawPos === "RIGHT") {
+    return { sideAIsPositive: false, sideBIsPositive: true };
+  }
+  const aV = String(comp?.sideAVerdict || comp?.top_verdict || comp?.left_verdict || "").toLowerCase();
+  const bV = String(comp?.sideBVerdict || comp?.bottom_verdict || comp?.right_verdict || "").toLowerCase();
+  if (aV === "positive" && bV !== "positive") {
+    return { sideAIsPositive: true, sideBIsPositive: false };
+  }
+  if (bV === "positive" && aV !== "positive") {
+    return { sideAIsPositive: false, sideBIsPositive: true };
+  }
+  return { sideAIsPositive: false, sideBIsPositive: true };
+};
+
+/**
  * Template 1: `comparison` (Split-Screen Orienting Response)
  * Cleanly divides the frame into two contrasting halves (Side A vs. Side B)
  * with opposing cutouts/motifs, contrasting theme surfaces, and safe-zone Word-Pop captions.
@@ -127,18 +184,24 @@ export const ComparisonScene: React.FC<BehavioralTemplateProps> = ({
     .split(/[،؛.!؟\n]+/)
     .map((s) => s.trim())
     .filter(Boolean);
+
   const comp = scene.comparisonData;
-  const sideALabel = stripDiacritics(
-    comp?.sideALabel || scene.strikeWord || rawClauses[0] || scene.hookHeadline || "",
+  const sideALabel = normalizeArabicDisplayCopy(
+    stripDiacritics(comp?.sideALabel || scene.strikeWord || rawClauses[0] || scene.hookHeadline || ""),
   );
-  const sideAText = stripDiacritics(
-    comp?.sideAText || scene.steps?.[0] || rawClauses[0] || scene.displayText || "",
+  const sideAText = normalizeArabicDisplayCopy(
+    stripDiacritics(comp?.sideAText || scene.steps?.[0] || rawClauses[0] || scene.displayText || ""),
   );
-  const sideBLabel = stripDiacritics(
-    comp?.sideBLabel || scene.secondaryText || rawClauses[1] || scene.hookHeadline || "",
+  const sideBLabel = normalizeArabicDisplayCopy(
+    stripDiacritics(comp?.sideBLabel || scene.secondaryText || rawClauses[1] || scene.hookHeadline || ""),
   );
-  const sideBText = stripDiacritics(
-    comp?.sideBText || scene.steps?.[1] || rawClauses[1] || scene.secondaryText || "",
+  const sideBText = normalizeArabicDisplayCopy(
+    stripDiacritics(comp?.sideBText || scene.steps?.[1] || rawClauses[1] || scene.secondaryText || ""),
+  );
+  const { sideAIsPositive, sideBIsPositive } = resolveComparisonSidePolarity(
+    comp,
+    `${sideALabel} ${sideAText}`,
+    `${sideBLabel} ${sideBText}`,
   );
 
   const sideASrc = comp?.sideAMediaPath || resolvedAssets.heroCutout;
@@ -213,16 +276,26 @@ export const ComparisonScene: React.FC<BehavioralTemplateProps> = ({
               gap: isLandscape ? 24 : 22,
             }}
           >
-            {/* Side A: Dark Charcoal / Crimson Contrast */}
+            {/* Side A: Dynamic Positive (Gold ✓) vs Negative (Crimson ✕) Contrast */}
             <div
               style={{
                 flex: 1,
                 position: "relative",
-                backgroundColor: "rgba(18, 17, 15, 0.94)",
-                border: `2.5px solid ${theme.crimson}`,
+                backgroundColor: sideAIsPositive ? "rgba(15, 14, 13, 0.94)" : "rgba(18, 17, 15, 0.94)",
+                ...(sideAIsPositive
+                  ? {
+                      backgroundImage: [
+                        "radial-gradient(circle at 20% 20%, rgba(212, 175, 55, 0.14) 0%, rgba(15, 14, 13, 0) 62%)",
+                        "repeating-linear-gradient(0deg, rgba(243,239,230,0.035) 0px, rgba(243,239,230,0.035) 1px, transparent 1px, transparent 36px)",
+                      ].join(", "),
+                    }
+                  : {}),
+                border: `2.5px solid ${sideAIsPositive ? theme.gold : theme.crimson}`,
                 borderRadius: 12,
                 padding: isLandscape ? "28px 30px" : "24px 26px",
-                boxShadow: "0 22px 48px rgba(0,0,0,0.72)",
+                boxShadow: sideAIsPositive
+                  ? "0 22px 48px rgba(0,0,0,0.82), 0 0 28px rgba(212, 175, 55, 0.18)"
+                  : "0 22px 48px rgba(0,0,0,0.72)",
                 display: "flex",
                 flexDirection: isLandscape ? "column" : "row",
                 alignItems: "center",
@@ -249,14 +322,15 @@ export const ComparisonScene: React.FC<BehavioralTemplateProps> = ({
                   style={{
                     padding: "7px 20px",
                     borderRadius: 6,
-                    backgroundColor: theme.crimson,
-                    color: theme.parchment,
+                    backgroundColor: sideAIsPositive ? "rgba(212, 175, 55, 0.18)" : theme.crimson,
+                    ...(sideAIsPositive ? { border: `1.5px solid ${theme.gold}` } : {}),
+                    color: sideAIsPositive ? theme.gold : theme.parchment,
                     fontFamily: ARABIC_FONT_FAMILIES.body,
                     fontSize: compPillFontSize,
                     fontWeight: 700,
                   }}
                 >
-                  ✕ {sideALabel}
+                  {sideAIsPositive ? `✓ ${sideALabel}` : `✕ ${sideALabel}`}
                 </span>
                 {sideAText ? (
                   <div
@@ -267,11 +341,23 @@ export const ComparisonScene: React.FC<BehavioralTemplateProps> = ({
                       fontSize: compBodyFontSize,
                       fontWeight: 700,
                       color: theme.parchment,
-                      lineHeight: 1.38,
+                      lineHeight: 1.42,
+                      whiteSpace: "normal",
+                      overflowWrap: "break-word",
+                      ...(sideAIsPositive ? { paddingBottom: 10 } : {}),
                     }}
                   >
                     {sideAText}
-                    <InkStrike triggerSeconds={0.48} strokeWidth={5.5} />
+                    {sideAIsPositive ? (
+                      <InkUnderline
+                        triggerSeconds={0.58}
+                        color={theme.gold}
+                        variant="single"
+                        style={{ position: "absolute", left: 0, bottom: -4, height: 14 }}
+                      />
+                    ) : (
+                      <InkStrike triggerSeconds={0.48} strokeWidth={5.5} />
+                    )}
                   </div>
                 ) : null}
               </div>
@@ -330,20 +416,26 @@ export const ComparisonScene: React.FC<BehavioralTemplateProps> = ({
               VS
             </div>
 
-            {/* Side B: Athar Dark Obsidian + Gold Rim Contrast */}
+            {/* Side B: Dynamic Positive (Gold ✓) vs Negative (Crimson ✕) Contrast */}
             <div
               style={{
                 flex: 1,
                 position: "relative",
-                backgroundColor: "rgba(15, 14, 13, 0.94)",
-                backgroundImage: [
-                  "radial-gradient(circle at 20% 20%, rgba(212, 175, 55, 0.14) 0%, rgba(15, 14, 13, 0) 62%)",
-                  "repeating-linear-gradient(0deg, rgba(243,239,230,0.035) 0px, rgba(243,239,230,0.035) 1px, transparent 1px, transparent 36px)",
-                ].join(", "),
-                border: `2.5px solid ${theme.gold}`,
+                backgroundColor: sideBIsPositive ? "rgba(15, 14, 13, 0.94)" : "rgba(18, 17, 15, 0.94)",
+                ...(sideBIsPositive
+                  ? {
+                      backgroundImage: [
+                        "radial-gradient(circle at 20% 20%, rgba(212, 175, 55, 0.14) 0%, rgba(15, 14, 13, 0) 62%)",
+                        "repeating-linear-gradient(0deg, rgba(243,239,230,0.035) 0px, rgba(243,239,230,0.035) 1px, transparent 1px, transparent 36px)",
+                      ].join(", "),
+                    }
+                  : {}),
+                border: `2.5px solid ${sideBIsPositive ? theme.gold : theme.crimson}`,
                 borderRadius: 12,
                 padding: isLandscape ? "28px 30px" : "24px 26px",
-                boxShadow: `0 22px 48px rgba(0,0,0,0.82), 0 0 28px rgba(212, 175, 55, 0.18)`,
+                boxShadow: sideBIsPositive
+                  ? `0 22px 48px rgba(0,0,0,0.82), 0 0 28px rgba(212, 175, 55, 0.18)`
+                  : "0 22px 48px rgba(0,0,0,0.72)",
                 display: "flex",
                 flexDirection: isLandscape ? "column" : "row",
                 alignItems: "center",
@@ -376,15 +468,15 @@ export const ComparisonScene: React.FC<BehavioralTemplateProps> = ({
                   style={{
                     padding: "7px 20px",
                     borderRadius: 6,
-                    backgroundColor: "rgba(212, 175, 55, 0.18)",
-                    border: `1.5px solid ${theme.gold}`,
-                    color: theme.gold,
+                    backgroundColor: sideBIsPositive ? "rgba(212, 175, 55, 0.18)" : theme.crimson,
+                    ...(sideBIsPositive ? { border: `1.5px solid ${theme.gold}` } : {}),
+                    color: sideBIsPositive ? theme.gold : theme.parchment,
                     fontFamily: ARABIC_FONT_FAMILIES.body,
                     fontSize: compPillFontSize,
                     fontWeight: 700,
                   }}
                 >
-                  ✓ {sideBLabel}
+                  {sideBIsPositive ? `✓ ${sideBLabel}` : `✕ ${sideBLabel}`}
                 </span>
                 {sideBText ? (
                   <div
@@ -395,17 +487,23 @@ export const ComparisonScene: React.FC<BehavioralTemplateProps> = ({
                       fontSize: compBodyFontSize,
                       fontWeight: 700,
                       color: theme.parchment,
-                      lineHeight: 1.38,
-                      paddingBottom: 10,
+                      lineHeight: 1.42,
+                      whiteSpace: "normal",
+                      overflowWrap: "break-word",
+                      ...(sideBIsPositive ? { paddingBottom: 10 } : {}),
                     }}
                   >
                     {sideBText}
-                    <InkUnderline
-                      triggerSeconds={0.58}
-                      color={theme.gold}
-                      variant="single"
-                      style={{ position: "absolute", left: 0, bottom: -4, height: 14 }}
-                    />
+                    {sideBIsPositive ? (
+                      <InkUnderline
+                        triggerSeconds={0.58}
+                        color={theme.gold}
+                        variant="single"
+                        style={{ position: "absolute", left: 0, bottom: -4, height: 14 }}
+                      />
+                    ) : (
+                      <InkStrike triggerSeconds={0.48} strokeWidth={5.5} />
+                    )}
                   </div>
                 ) : null}
               </div>
@@ -1185,17 +1283,44 @@ export const PauseDossierScene: React.FC<BehavioralTemplateProps> = ({
       : scene.steps && scene.steps.length > 0
         ? scene.steps
         : fallbackDossierClues;
-  const clues = rawItems.slice(0, 4).map((item) => stripDiacritics(item)).filter(Boolean);
-  const rawHookTitle = stripDiacritics(scene.hookHeadline || scene.secondaryText || "")
-    .replace(/(?:—|-)?\s*أوقف\s+الشاشة(?:\s+للقراءة)?/g, "")
+  const rawHookTitle = normalizeArabicDisplayCopy(
+    stripDiacritics(scene.hookHeadline || scene.secondaryText || "")
+      .replace(/(?:—|-)?\s*أوقف\s+الشاشة(?:\s+للقراءة)?/g, "")
+      .trim(),
+  );
+  const normHeadingKey = rawHookTitle
+    .replace(/[أإآ]/g, "ا")
+    .replace(/ة/g, "ه")
+    .replace(/[^\u0600-\u06FF\s]/g, "")
     .trim();
-  const sheetTitle = rawHookTitle || clues[0] || stripDiacritics(scene.bookTitle || scene.displayText || "");
+  const dedupedRawItems = rawItems
+    .map((item) => normalizeArabicDisplayCopy(stripDiacritics(item)))
+    .filter(Boolean)
+    .filter((item, i) => {
+      if (i !== 0 || !normHeadingKey) return true;
+      const itemKey = item
+        .replace(/^\d+[\.\)\-:]\s*/, "")
+        .replace(/[أإآ]/g, "ا")
+        .replace(/ة/g, "ه")
+        .replace(/[^\u0600-\u06FF\s]/g, "")
+        .trim();
+      return itemKey !== normHeadingKey;
+    });
+  const clues = (
+    dedupedRawItems.length >= 2
+      ? dedupedRawItems
+      : rawItems.map((it) => normalizeArabicDisplayCopy(stripDiacritics(it))).filter(Boolean)
+  ).slice(0, 4);
+  const sheetTitle =
+    rawHookTitle ||
+    clues[0] ||
+    normalizeArabicDisplayCopy(stripDiacritics(scene.bookTitle || scene.displayText || ""));
   const rawStamp = stripDiacritics(scene.stampText || scene.dossierTag || "")
     .replace(/(?:—|-)?\s*إيقاف\s+مؤقت/g, "")
     .trim();
   const stampLabel = rawStamp || stripDiacritics(scene.bookTitle || scene.hookHeadline || "");
-  const marginNote = stripDiacritics(
-    scene.margin_note || scene.fieldNoteAction || scene.secondaryText || clues[clues.length - 1] || "",
+  const marginNote = normalizeArabicDisplayCopy(
+    stripDiacritics(scene.margin_note || scene.fieldNoteAction || scene.secondaryText || clues[clues.length - 1] || ""),
   );
 
   return (
@@ -1424,11 +1549,13 @@ export const PauseDossierScene: React.FC<BehavioralTemplateProps> = ({
                   borderRadius: 6,
                   backgroundColor: theme.crimson,
                   color: "#FFFFFF",
-                  fontFamily: ARABIC_FONT_FAMILIES.body,
-                  fontSize: isLandscape ? 21 : 22,
-                  fontWeight: 800,
+                  fontFamily: ARABIC_FONT_FAMILIES.accent,
+                  fontSize: isLandscape ? 28 : 30,
+                  fontWeight: 700,
+                  lineHeight: 1.32,
+                  border: `1px solid rgba(245, 230, 196, 0.35)`,
                   rotate: "-1.5deg",
-                  boxShadow: "0 8px 20px rgba(185,28,28,0.38)",
+                  boxShadow: "0 8px 20px rgba(185,28,28,0.42)",
                 }}
               >
                 ✍️ {marginNote}

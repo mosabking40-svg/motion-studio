@@ -169,6 +169,7 @@ export async function approveEditorialPitch(payload: {
   ok: boolean;
   pitch: EditorialPitch;
   episode: { id: string; slug: string; file_number?: number | null };
+  dispatched_at?: string;
 }> {
   return callEditorialJson({
     endpoint: "/api/editorial/pitches/approve",
@@ -233,7 +234,12 @@ export async function requestEditorialPitchOrTopic(payload: {
   pillar_tag?: AtharPillarTag;
   topic?: string;
   flags: PipelineControlFlags;
-}): Promise<{ ok: boolean; action: string; episode?: { id: string; slug: string } }> {
+}): Promise<{
+  ok: boolean;
+  action: string;
+  dispatched_at?: string;
+  episode?: { id: string; slug: string };
+}> {
   return callEditorialJson({
     endpoint: "/api/editorial/pitches/request",
     method: "POST",
@@ -428,8 +434,8 @@ export async function deleteEditorialEpisode(episodeId: string): Promise<void> {
 export async function retryEditorialEpisode(payload: {
   episode_id: string;
   flags: PipelineControlFlags;
-}): Promise<void> {
-  await callEditorialJson<{ ok: boolean; error?: string }>({
+}): Promise<{ ok?: boolean; episode_id?: string; dispatched_at?: string }> {
+  return callEditorialJson<{ ok: boolean; episode_id?: string; dispatched_at?: string; error?: string }>({
     endpoint: "/api/editorial/episode",
     method: "POST",
     headers: {

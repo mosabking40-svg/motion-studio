@@ -4,8 +4,6 @@ import { AlertTriangle, Film, Loader2 } from "lucide-react";
 import { AtharNavBar } from "./components/AtharNavBar";
 import { EpisodeFolderWorkspace } from "./components/EpisodeFolderWorkspace";
 import { LoginScreen } from "./components/LoginScreen";
-import { useAssemblyRoomData } from "./hooks/useAssemblyRoomData";
-import { useNeuralPipelineData } from "./hooks/useNeuralPipelineData";
 import { usePipelineFlags } from "./hooks/usePipelineFlags";
 import { buildEpisodeSlug, formatNetworkErrorAr } from "./lib/arabic";
 import {
@@ -18,8 +16,10 @@ import {
 } from "./lib/editorialApi";
 import {
   deriveStudioThoughtTraceState,
+  fetchLivePipelineProgress,
   readStoredStudioGenerationSession,
   writeStoredStudioGenerationSession,
+  type PipelineProgressResponse,
   type StoredStudioGenerationSession,
 } from "./lib/studioThoughtTrace";
 import {
@@ -40,10 +40,8 @@ import { safeReadJsonResponse } from "./lib/http";
 import { recordStudioIncident } from "./lib/studioDiagnostics";
 import { isSupabaseConfigured, supabase } from "./lib/supabase";
 import { ArchivePage } from "./pages/ArchivePage";
-import { AssemblyRoomPage } from "./pages/AssemblyRoomPage";
 import { DecisionRoomPage } from "./pages/DecisionRoomPage";
 import { EngineRoomPage } from "./pages/EngineRoomPage";
-import { NeuralNetworkPage } from "./pages/NeuralNetworkPage";
 import { TrackBStudioPage } from "./track_b/TrackBStudioPage";
 import type {
   ChannelPlaybook,
@@ -60,49 +58,31 @@ import type {
 import type {
   AtharBlueprint,
   AtharEpisode,
+  EditorialDashboardPayload,
   AtharPillarTag,
   AtharTabId,
-  EditorialDashboardPayload,
   EditorialPitch,
 } from "./types/atharStudio";
 
 type RouteState =
-  | { tab: "decision"; assemblyEpisodeId: null; legacyEpisodeId: null }
-  | { tab: "neural"; assemblyEpisodeId: null; legacyEpisodeId: null }
-  | { tab: "archive"; assemblyEpisodeId: string | null; legacyEpisodeId: string | null }
-  | { tab: "engine"; assemblyEpisodeId: null; legacyEpisodeId: null };
+  | { tab: "decision"; legacyEpisodeId: null }
+  | { tab: "archive"; legacyEpisodeId: string | null }
+  | { tab: "engine"; legacyEpisodeId: null };
 
 function parseRouteFromPath(pathname: string): RouteState {
   const clean = pathname.replace(/\/+$/, "") || "/";
-  if (clean === "/pipeline" || clean === "/neural") {
-    return { tab: "neural", assemblyEpisodeId: null, legacyEpisodeId: null };
-  }
   if (clean === "/archive") {
-    return { tab: "archive", assemblyEpisodeId: null, legacyEpisodeId: null };
-  }
-  if (clean.startsWith("/assembly/")) {
-    const id = decodeURIComponent(clean.slice("/assembly/".length)).trim();
-    return {
-      tab: "archive",
-      assemblyEpisodeId: id || null,
-      legacyEpisodeId: null,
-    };
+    return { tab: "archive", legacyEpisodeId: null };
   }
   if (clean === "/engine") {
-    return { tab: "engine", assemblyEpisodeId: null, legacyEpisodeId: null };
+    return { tab: "engine", legacyEpisodeId: null };
   }
-  return { tab: "decision", assemblyEpisodeId: null, legacyEpisodeId: null };
+  return { tab: "decision", legacyEpisodeId: null };
 }
 
 function routeToPath(route: RouteState): string {
-  if (route.tab === "neural") return "/pipeline";
   if (route.tab === "engine") return "/engine";
-  if (route.tab === "archive") {
-    if (route.assemblyEpisodeId) {
-      return `/assembly/${encodeURIComponent(route.assemblyEpisodeId)}`;
-    }
-    return "/archive";
-  }
+  if (route.tab === "archive") return "/archive";
   return "/";
 }
 
@@ -118,7 +98,7 @@ export const App: React.FC = () => {
   const [route, setRoute] = useState<RouteState>(() =>
     typeof window !== "undefined"
       ? parseRouteFromPath(window.location.pathname)
-      : { tab: "decision", assemblyEpisodeId: null, legacyEpisodeId: null },
+      : { tab: "decision", legacyEpisodeId: null },
   );
 
   const [githubSettings, setGithubSettings] = useState<GitHubSettings>(() =>
@@ -140,14 +120,27 @@ export const App: React.FC = () => {
     useState<StoredStudioGenerationSession | null>(() =>
       readStoredStudioGenerationSession(),
     );
+  const [liveProgress, setLiveProgress] = useState<PipelineProgressResponse | null>(null);
 
   const updateGenerationSession = useCallback(
     (next: StoredStudioGenerationSession | null) => {
       setGenerationSession(next);
       writeStoredStudioGenerationSession(next);
+      if (!next) {
+        setLiveProgress(null);
+      }
     },
     [],
   );
+
+  // Redirect any legacy /neural, /pipeline, or /assembly/* paths cleanly to /
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const p = window.location.pathname.replace(/\/+$/, "") || "/";
+    if (p === "/neural" || p === "/pipeline" || p.startsWith("/assembly")) {
+      window.history.replaceState(null, "", "/");
+    }
+  }, []);
 
   // Legacy workspace support states (preserved for full backward compatibility)
   const [episodes, setEpisodes] = useState<Episode[]>([]);
@@ -279,58 +272,96 @@ export const App: React.FC = () => {
     () =>
       deriveStudioThoughtTraceState({
         sessionTrace: generationSession,
+        liveProgress,
         dashboard,
         submittingAction,
       }),
-    [generationSession, dashboard, submittingAction],
+    [generationSession, liveProgress, dashboard, submittingAction],
   );
 
-  // Freeze settled session timestamp in sessionStorage so refreshes keep final state cleanly
+  // Real-time 3000ms backend progress polling ONLY while active (stops cleanly upon settle)
+  const shouldPollProgress = Boolean(
+    session &&
+      ((generationSession && !generationSession.settled) ||
+        dashboard?.telemetry?.production_queue?.state === "LIVE"),
+  );
+
   useEffect(() => {
-    if (
-      thoughtTrace.visible &&
-      !thoughtTrace.working &&
-      generationSession &&
-      !generationSession.settled
-    ) {
-      updateGenerationSession({
-        ...generationSession,
-        settled: true,
-        settledAt: Date.now(),
-        outcome: thoughtTrace.statusTone === "error" ? "failure" : "success",
-        errorMessage: thoughtTrace.errorMessage,
-      });
-    }
+    if (!shouldPollProgress) return;
+    let cancelled = false;
+
+    const pollOnce = async () => {
+      try {
+        const res = await fetchLivePipelineProgress({
+          runId: generationSession?.runId,
+          episodeId: generationSession?.episodeId,
+          dispatchedAt:
+            generationSession?.dispatchedAt ||
+            (generationSession?.startedAt ? new Date(generationSession.startedAt).toISOString() : null),
+        });
+        if (cancelled) return;
+        setLiveProgress(res);
+
+        if (res.ok && generationSession && !generationSession.settled) {
+          const nextRunId = res.run_id ?? generationSession.runId ?? null;
+          const nextEpId = res.episode_id ?? generationSession.episodeId ?? null;
+          if (!res.active && (res.status === "completed" || res.status === "failed")) {
+            updateGenerationSession({
+              ...generationSession,
+              runId: nextRunId,
+              episodeId: nextEpId,
+              settled: true,
+              settledAt: Date.now(),
+              outcome: res.status === "failed" ? "failure" : "success",
+              errorMessage: res.error_message || null,
+            });
+            void loadDashboard(true);
+          } else if (
+            nextRunId !== (generationSession.runId ?? null) ||
+            nextEpId !== (generationSession.episodeId ?? null)
+          ) {
+            updateGenerationSession({
+              ...generationSession,
+              runId: nextRunId,
+              episodeId: nextEpId,
+            });
+          }
+        }
+      } catch {
+        // Non-fatal network blip during poll
+      }
+    };
+
+    void pollOnce();
+    const timer = window.setInterval(() => {
+      void pollOnce();
+    }, 3000);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
   }, [
-    thoughtTrace.visible,
-    thoughtTrace.working,
-    thoughtTrace.statusTone,
-    thoughtTrace.errorMessage,
-    generationSession,
+    shouldPollProgress,
+    generationSession?.runId,
+    generationSession?.episodeId,
+    generationSession?.dispatchedAt,
+    generationSession?.startedAt,
+    generationSession?.settled,
+    loadDashboard,
     updateGenerationSession,
   ]);
-
-  // Live poll every 6s while generation trace, jobs, or hunt runs are active (stops once settled)
-  const isQueueOrBrainActive =
-    thoughtTrace.working ||
-    dashboard?.telemetry?.production_queue?.state === "LIVE" ||
-    dashboard?.telemetry?.editorial_brain?.status === "THINKING";
-
-  useEffect(() => {
-    if (!session || !isQueueOrBrainActive) return;
-    const timer = window.setInterval(() => {
-      void loadDashboard(true);
-    }, 6000);
-    return () => window.clearInterval(timer);
-  }, [session, isQueueOrBrainActive, loadDashboard]);
 
   // Decision Room Handlers
   const handleApprovePitch = async (pitch: EditorialPitch) => {
     const startedAt = Date.now();
+    const dispatchedAt = new Date(startedAt).toISOString();
+    setLiveProgress(null);
     updateGenerationSession({
       action: "approve",
       topicLabel: pitch.title,
       pitchId: pitch.id,
+      dispatchedAt,
       startedAt,
       settled: false,
     });
@@ -347,6 +378,7 @@ export const App: React.FC = () => {
         topicLabel: pitch.title,
         pitchId: pitch.id,
         episodeId: res.episode?.id || null,
+        dispatchedAt: res.dispatched_at || dispatchedAt,
         startedAt,
         settled: false,
       });
@@ -360,6 +392,7 @@ export const App: React.FC = () => {
         action: "approve",
         topicLabel: pitch.title,
         pitchId: pitch.id,
+        dispatchedAt,
         startedAt,
         settled: true,
         settledAt: Date.now(),
@@ -374,9 +407,12 @@ export const App: React.FC = () => {
 
   const handleRejectPitch = async (pitch: EditorialPitch, rejectionNote: string) => {
     const startedAt = Date.now();
+    const dispatchedAt = new Date(startedAt).toISOString();
+    setLiveProgress(null);
     updateGenerationSession({
       action: "reject",
       topicLabel: `طلب بديل لـ: ${pitch.title}`,
+      dispatchedAt,
       startedAt,
       settled: false,
     });
@@ -399,6 +435,7 @@ export const App: React.FC = () => {
       updateGenerationSession({
         action: "reject",
         topicLabel: pitch.title,
+        dispatchedAt,
         startedAt,
         settled: true,
         settledAt: Date.now(),
@@ -411,11 +448,21 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleRequestNewPitch = async (blueprint: AtharBlueprint = "athar_tiktok_ar") => {
+  const handleRequestNewPitch = async (
+    blueprint: AtharBlueprint = "athar_tiktok_ar",
+    pillarTag?: AtharPillarTag,
+    optionalTopic?: string,
+  ) => {
     const startedAt = Date.now();
+    const dispatchedAt = new Date(startedAt).toISOString();
+    const label =
+      optionalTopic?.trim() ||
+      (blueprint === "athar_youtube_ar" ? "صيد تلقائي • يوتيوب 16:9" : "صيد تلقائي • تيك توك 9:16");
+    setLiveProgress(null);
     updateGenerationSession({
       action: "hunt",
-      topicLabel: blueprint === "athar_youtube_ar" ? "يوتيوب 16:9" : "تيك توك 9:16",
+      topicLabel: label,
+      dispatchedAt,
       startedAt,
       settled: false,
     });
@@ -426,22 +473,26 @@ export const App: React.FC = () => {
       const res = await requestEditorialPitchOrTopic({
         action: "hunt",
         blueprint,
+        ...(pillarTag ? { pillar_tag: pillarTag } : {}),
+        ...(optionalTopic?.trim() ? { topic: optionalTopic.trim() } : {}),
         flags,
       });
       updateGenerationSession({
         action: "hunt",
-        topicLabel: blueprint === "athar_youtube_ar" ? "يوتيوب 16:9" : "تيك توك 9:16",
+        topicLabel: label,
         episodeId: res.episode?.id || null,
+        dispatchedAt: res.dispatched_at || dispatchedAt,
         startedAt,
         settled: false,
       });
-      setActionNotice("تم استدعاء العقل التحريري لتوليد فكرة جديدة ومحاكمتها ✓");
+      setActionNotice("تم إطلاق عقل أثر لاختيار وتوليد الحلقة تلقائياً ✓");
       await loadDashboard(true);
     } catch (err) {
-      const errMsg = formatNetworkErrorAr(err, "تعذر إطلاق جولة البحث الجديدة.");
+      const errMsg = formatNetworkErrorAr(err, "تعذر إطلاق الصيد التلقائي.");
       updateGenerationSession({
         action: "hunt",
-        topicLabel: blueprint,
+        topicLabel: label,
+        dispatchedAt,
         startedAt,
         settled: true,
         settledAt: Date.now(),
@@ -460,9 +511,12 @@ export const App: React.FC = () => {
     pillar_tag?: AtharPillarTag;
   }) => {
     const startedAt = Date.now();
+    const dispatchedAt = new Date(startedAt).toISOString();
+    setLiveProgress(null);
     updateGenerationSession({
       action: "manual",
       topicLabel: payload.topic,
+      dispatchedAt,
       startedAt,
       settled: false,
     });
@@ -481,6 +535,7 @@ export const App: React.FC = () => {
         action: "manual",
         topicLabel: payload.topic,
         episodeId: res.episode?.id || null,
+        dispatchedAt: res.dispatched_at || dispatchedAt,
         startedAt,
         settled: false,
       });
@@ -491,6 +546,7 @@ export const App: React.FC = () => {
       updateGenerationSession({
         action: "manual",
         topicLabel: payload.topic,
+        dispatchedAt,
         startedAt,
         settled: true,
         settledAt: Date.now(),
@@ -614,7 +670,7 @@ export const App: React.FC = () => {
         messageAr: msg,
         technicalDetails: `operation: approveAndRender\nepisode_id: ${episodeId}\nerror: GITHUB_PAT not configured`,
       });
-      navigateRoute({ tab: "engine", assemblyEpisodeId: null, legacyEpisodeId: null });
+      navigateRoute({ tab: "engine", legacyEpisodeId: null });
       setActionError(msg);
       return;
     }
@@ -645,7 +701,7 @@ export const App: React.FC = () => {
   const handleRetryEpisode = async (ep: Episode) => {
     if (!supabase) return;
     if (!githubReady) {
-      navigateRoute({ tab: "engine", assemblyEpisodeId: null, legacyEpisodeId: null });
+      navigateRoute({ tab: "engine", legacyEpisodeId: null });
       return;
     }
     setWorkspaceBusy(true);
@@ -887,26 +943,6 @@ export const App: React.FC = () => {
     await supabase.auth.signOut();
   };
 
-  // Package 4B Typed Data Hooks
-  const neuralCanvasProps = useNeuralPipelineData({
-    externalDashboard: dashboard,
-    pipelineFlags: flags,
-    onRefreshExternal: () => loadDashboard(false),
-    onSelectEpisode: (epId) =>
-      navigateRoute({ tab: "archive", assemblyEpisodeId: epId, legacyEpisodeId: null }),
-  });
-
-  const assemblyRoomProps = useAssemblyRoomData({
-    episodeId: route.assemblyEpisodeId || "",
-    externalDashboard: dashboard,
-    pipelineFlags: flags,
-    onRefreshExternal: () => loadDashboard(false),
-    onBackToArchive: () =>
-      navigateRoute({ tab: "archive", assemblyEpisodeId: null, legacyEpisodeId: null }),
-    onOpenLegacyWorkspace: (ep: AtharEpisode) =>
-      navigateRoute({ tab: "archive", assemblyEpisodeId: null, legacyEpisodeId: ep.id }),
-  });
-
   if (activeTrack === "track_b") {
     return <TrackBStudioPage onBackToTrackA={() => switchTrack("track_a")} />;
   }
@@ -968,7 +1004,7 @@ export const App: React.FC = () => {
   }
 
   const handleSelectTab = (tab: AtharTabId) => {
-    navigateRoute({ tab, assemblyEpisodeId: null, legacyEpisodeId: null });
+    navigateRoute({ tab, legacyEpisodeId: null });
   };
 
   return (
@@ -985,18 +1021,8 @@ export const App: React.FC = () => {
           archiveCount={dashboard?.telemetry?.archive?.completed_count ?? 0}
         />
 
-        <main
-          className={`${
-            route.tab === "neural" || Boolean(route.assemblyEpisodeId)
-              ? "max-w-[1440px]"
-              : "max-w-6xl"
-          } mx-auto px-4 sm:px-6 pt-7 sm:pt-9 space-y-7`}
-        >
-          {route.tab === "neural" ? (
-            <NeuralNetworkPage {...neuralCanvasProps} />
-          ) : route.tab === "archive" && route.assemblyEpisodeId ? (
-            <AssemblyRoomPage {...assemblyRoomProps} />
-          ) : route.tab === "archive" && legacyEpisode ? (
+        <main className="max-w-6xl mx-auto px-4 sm:px-6 pt-7 sm:pt-9 space-y-7">
+          {route.tab === "archive" && legacyEpisode ? (
             <EpisodeFolderWorkspace
               episode={legacyEpisode}
               allEpisodes={episodes}
@@ -1009,7 +1035,7 @@ export const App: React.FC = () => {
               exploitingMode={exploitingMode}
               childShorts={legacyChildShorts}
               onBackToLibrary={() =>
-                navigateRoute({ tab: "archive", assemblyEpisodeId: null, legacyEpisodeId: null })
+                navigateRoute({ tab: "archive", legacyEpisodeId: null })
               }
               onRefresh={async () => {
                 await Promise.all([loadDashboard(true), fetchLegacyMetadata()]);
@@ -1025,7 +1051,7 @@ export const App: React.FC = () => {
               onRetryRender={() => handleRetryEpisode(legacyEpisode)}
               onExtractShorts={() => handleExtractThreeShorts(legacyEpisode)}
               onSelectEpisode={(id) =>
-                navigateRoute({ tab: "archive", assemblyEpisodeId: null, legacyEpisodeId: id })
+                navigateRoute({ tab: "archive", legacyEpisodeId: id })
               }
               onTriggerForensicWorkflow={handleTriggerForensicWorkflow}
               onCloneWinnerEdge={handleCloneWinnerEdge}
@@ -1038,12 +1064,6 @@ export const App: React.FC = () => {
               criticReports={dashboard?.critic_reports || []}
               loading={dashboardLoading}
               onRefresh={() => loadDashboard(false)}
-              onOpenAssemblyRoom={(epId) =>
-                navigateRoute({ tab: "archive", assemblyEpisodeId: epId, legacyEpisodeId: null })
-              }
-              onOpenLegacyWorkspace={(ep) =>
-                navigateRoute({ tab: "archive", assemblyEpisodeId: null, legacyEpisodeId: ep.id })
-              }
               onDeleteEpisode={handleDeleteArchiveEpisode}
               onRetryEpisode={handleRetryArchiveEpisode}
             />
@@ -1064,7 +1084,6 @@ export const App: React.FC = () => {
             />
           ) : (
             <DecisionRoomPage
-              telemetry={dashboard?.telemetry || null}
               pendingPitch={dashboard?.pending_pitch || null}
               loading={dashboardLoading}
               error={dashboardError}
@@ -1073,12 +1092,6 @@ export const App: React.FC = () => {
               actionError={actionError}
               thoughtTrace={thoughtTrace}
               onDismissThoughtTrace={() => updateGenerationSession(null)}
-              onNavigateArchive={() =>
-                navigateRoute({ tab: "archive", assemblyEpisodeId: null, legacyEpisodeId: null })
-              }
-              onNavigateEngine={() =>
-                navigateRoute({ tab: "engine", assemblyEpisodeId: null, legacyEpisodeId: null })
-              }
               onDismissNotice={() => setActionNotice(null)}
               onDismissError={() => setActionError(null)}
               onRefresh={() => loadDashboard(false)}

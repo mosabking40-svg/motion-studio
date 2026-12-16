@@ -613,16 +613,20 @@ test("blacklist_crud_and_settings_and_real_health_check", async () => {
   assert.equal(unhealthyData.github_actions.status, "error");
 });
 
-test("design_system_ui_states_dotmatrix_and_4b_contracts_integrity", async () => {
+test("design_system_ui_states_luxury_palette_and_clean_architecture", async () => {
   const themeCss = await readFile(path.join(WEB_ROOT, "src/styles/athar-theme.css"), "utf8");
   const dotMatrixSrc = await readFile(path.join(WEB_ROOT, "src/components/icons/DotMatrixIcons.tsx"), "utf8");
-  const telemetrySrc = await readFile(path.join(WEB_ROOT, "src/components/TelemetryStrip.tsx"), "utf8");
   const heroSrc = await readFile(path.join(WEB_ROOT, "src/components/ApprovalHeroCard.tsx"), "utf8");
   const contractsSrc = await readFile(path.join(WEB_ROOT, "src/types/atharStudio.ts"), "utf8");
-  const neuralPageSrc = await readFile(path.join(WEB_ROOT, "src/pages/NeuralNetworkPage.tsx"), "utf8");
-  const assemblyPageSrc = await readFile(path.join(WEB_ROOT, "src/pages/AssemblyRoomPage.tsx"), "utf8");
+  const decisionPageSrc = await readFile(path.join(WEB_ROOT, "src/pages/DecisionRoomPage.tsx"), "utf8");
+  const archivePageSrc = await readFile(path.join(WEB_ROOT, "src/pages/ArchivePage.tsx"), "utf8");
+  const enginePageSrc = await readFile(path.join(WEB_ROOT, "src/pages/EngineRoomPage.tsx"), "utf8");
+  const promptBarSrc = await readFile(path.join(WEB_ROOT, "src/components/ui/PromptBar.tsx"), "utf8");
+  const promptBarCss = await readFile(path.join(WEB_ROOT, "src/components/ui/PromptBar.css"), "utf8");
+  const lightRaysSrc = await readFile(path.join(WEB_ROOT, "src/components/ui/LightRays.tsx"), "utf8");
+  const tiltedCardSrc = await readFile(path.join(WEB_ROOT, "src/components/ui/TiltedCard.tsx"), "utf8");
 
-  // 1. Strict palette & zero forbidden colors or TODO/@ts-ignore
+  // 1. Strict Quiet Luxury palette & zero forbidden colors or TODO/@ts-ignore
   assert.match(themeCss, /#0A0B0D/i);
   assert.match(themeCss, /#C9A86A/i);
   assert.match(themeCss, /#E04F33/i);
@@ -632,32 +636,22 @@ test("design_system_ui_states_dotmatrix_and_4b_contracts_integrity", async () =>
   const filesToAudit = [
     themeCss,
     dotMatrixSrc,
-    telemetrySrc,
     heroSrc,
     contractsSrc,
-    neuralPageSrc,
-    assemblyPageSrc,
+    decisionPageSrc,
+    archivePageSrc,
+    enginePageSrc,
+    promptBarSrc,
+    promptBarCss,
+    lightRaysSrc,
+    tiltedCardSrc,
   ];
   for (const src of filesToAudit) {
-    assert.equal(/violet|purple|#8b5cf6|#a855f7|#00ffff|neon/i.test(src), false, "Forbidden purple/cyan color detected");
+    assert.equal(/violet|purple|#8b5cf6|#a855f7|#221153|#905bff|#00ffff|neon/i.test(src), false, "Forbidden purple/cyan color detected");
     assert.equal(/\/\/\s*TODO|@ts-ignore|@ts-expect-error/.test(src), false, "Forbidden TODO or ts-ignore detected");
   }
 
-  // 2. Zero Lucide icons inside the 4 Telemetry Strip cards
-  assert.equal(/lucide-react/.test(telemetrySrc), false, "TelemetryStrip must use custom DotMatrixIcons only, zero lucide-react");
-  for (const symbol of [
-    "DotMatrixBrainIcon",
-    "DotMatrixCouncilIcon",
-    "DotMatrixQueueIcon",
-    "DotMatrixArchiveIcon",
-    "MicroLedDot",
-    "DotMatrixSparkline",
-    "DotMatrixCounter",
-  ]) {
-    assert.match(dotMatrixSrc, new RegExp(`export\\s+const\\s+${symbol}\\b`));
-  }
-
-  // 3. All 4 UI states in ApprovalHeroCard
+  // 2. All 4 UI states in ApprovalHeroCard
   assert.match(heroSrc, /athar-skeleton/);
   assert.match(heroSrc, /إعادة المحاولة/);
   assert.match(heroSrc, /لا توجد فكرة بانتظار القرار حالياً/);
@@ -666,11 +660,10 @@ test("design_system_ui_states_dotmatrix_and_4b_contracts_integrity", async () =>
   assert.match(heroSrc, /رفض وهات بديلاً/);
   assert.match(heroSrc, /لماذا فازت على 4 أفكار أخرى؟/);
 
-  // 4. Package 4B contracts & mount hosts
-  assert.match(contractsSrc, /export\s+interface\s+LiveNeuralPipelineCanvasProps/);
-  assert.match(contractsSrc, /export\s+interface\s+LiveAssemblyRoomProps/);
-  assert.match(neuralPageSrc, /data-package-4b-host="LiveNeuralPipelineCanvas"/);
-  assert.match(assemblyPageSrc, /data-package-4b-host="LiveAssemblyRoom"/);
+  // 3. Aggressive de-clutter: removed pages/components must be absent from active nav & contracts
+  assert.equal(/NeuralNetworkPage|AssemblyRoomPage|TelemetryStrip|EpisodeDetailDrawer/.test(decisionPageSrc), false);
+  assert.equal(/غرفة المونتاج|فتح التفاصيل/.test(archivePageSrc), false);
+  assert.equal(contractsSrc.includes("export type AtharTabId = \"decision\" | \"archive\" | \"engine\";"), true);
 });
 
 test("workflow_dispatch_contract_aligns_1_to_1_with_render_video_yml", async () => {
@@ -1024,11 +1017,11 @@ test("archive_page_and_drawer_render_thumbnail_title_copyable_description_and_mp
     criticReports: [],
     loading: false,
     onRefresh: async () => {},
-    onOpenAssemblyRoom: () => {},
   });
 
-  // 1. Featured single newest completed hero + grouped older vault folder + isolated incomplete drawer
+  // 1. Featured single newest completed hero inside TiltedCard + grouped older vault folder + isolated incomplete drawer
   assert.match(archiveHtml, /data-archive-role="hero-featured"/);
+  assert.match(archiveHtml, /data-component="TiltedCard"/);
   assert.match(archiveHtml, /أحدث حلقة مكتملة/);
   assert.match(archiveHtml, /data-archive-role="vault-folder"/);
   assert.match(archiveHtml, /مجلد الحلقات السابقة/);
@@ -1037,60 +1030,38 @@ test("archive_page_and_drawer_render_thumbnail_title_copyable_description_and_mp
   assert.match(archiveHtml, /aria-expanded="false"/);
   // Failed slug-only rows are isolated out of main grid (hidden until drawer is expanded)
   assert.equal(archiveHtml.includes("athar-tt-1a276406c95-d5d8"), false);
+  // Clutter removal: NO غرفة المونتاج & NO فتح التفاصيل anywhere on ArchivePage
+  assert.equal(archiveHtml.includes("غرفة المونتاج"), false);
+  assert.equal(archiveHtml.includes("فتح التفاصيل"), false);
 
-  // 2. Thumbnail image + <video preload="metadata"> fallback + rendering indicator + file badges
+  // 2. Thumbnail image inside hero + rendering indicator + file badges
   assert.match(archiveHtml, /<img[^>]+arch1-cover\.png/);
-  assert.match(archiveHtml, /<video[^>]+src="[^"]*arch2\.mp4"[^>]+preload="metadata"/);
-  assert.match(archiveHtml, /جاري الرندر/);
   assert.match(archiveHtml, /ملف أثر #108/);
   assert.match(archiveHtml, /9:16/);
-  assert.match(archiveHtml, /16:9/);
 
-  // 3. Title + copyable title button + description + copyable description button
+  // 3. ONLY 4 allowed actions on completed video showcase
   assert.match(archiveHtml, /فخ التفاوض الصامت/);
   assert.match(archiveHtml, /نسخ العنوان/);
   assert.match(archiveHtml, /لماذا يخسر من يتكلم أولاً في أي صفقة؟/);
   assert.match(archiveHtml, /نسخ الوصف/);
-
-  // 4. Direct MP4 download button routed through /api/download for both hero and older completed video
-  assert.match(archiveHtml, /href="\/api\/download\?url=[^"]*athar-tt-arch1\.mp4[^"]*ext=mp4"/);
-  assert.match(archiveHtml, /href="\/api\/download\?url=[^"]*arch2\.mp4[^"]*ext=mp4"/);
   assert.match(archiveHtml, /تحميل الفيديو/);
+  assert.match(archiveHtml, /تحميل صورة الغلاف/);
 
-  // 5. EpisodeDetailDrawer renders full copyable description, title copy, and MP4 download
-  const drawerHtml = await renderArchiveComponent(
-    "src/components/EpisodeDetailDrawer.tsx",
-    "EpisodeDetailDrawer",
-    {
-      episode: episodes[0],
-      criticReport: null,
-      onClose: () => {},
-      onOpenAssemblyRoom: () => {},
-    },
-  );
-  assert.match(drawerHtml, /فخ التفاوض الصامت/);
-  assert.match(drawerHtml, /نسخ العنوان/);
-  assert.match(drawerHtml, /الوصف الكامل للنشر/);
-  assert.match(drawerHtml, /لماذا يخسر من يتكلم أولاً في أي صفقة؟/);
-  assert.match(drawerHtml, /نسخ الوصف/);
-  assert.match(drawerHtml, /ما أصعب موقف تفاوضي واجهته؟/);
-  assert.match(drawerHtml, /href="\/api\/download\?url=[^"]*athar-tt-arch1\.mp4[^"]*ext=mp4"/);
-  assert.match(drawerHtml, /تحميل الفيديو/);
-
-  // 6. Palette & debt hygiene on modified archive UI files
+  // 4. Palette & debt hygiene on modified archive UI files
   for (const rel of [
     "src/pages/ArchivePage.tsx",
-    "src/components/EpisodeDetailDrawer.tsx",
+    "src/components/ui/EpisodeTiltedResultCard.tsx",
+    "src/components/ui/TiltedCard.tsx",
     "src/lib/archiveHelpers.ts",
   ]) {
     const src = await readFile(path.join(WEB_ROOT, rel), "utf8");
-    assert.equal(/violet|purple|#8b5cf6|#a855f7|#00ffff|neon/i.test(src), false, `Forbidden color in ${rel}`);
+    assert.equal(/violet|purple|#8b5cf6|#a855f7|#221153|#905bff|#00ffff|neon/i.test(src), false, `Forbidden color in ${rel}`);
     assert.equal(/\/\/\s*TODO|@ts-ignore|@ts-expect-error/.test(src), false, `Forbidden TODO/@ts-ignore in ${rel}`);
   }
 });
 
 test("thoughtline_rtl_component_and_live_studio_trace_integration", async () => {
-  const { deriveStudioThoughtTraceState, ATHAR_PRODUCTION_STEPS } = await (async () => {
+  const { deriveStudioThoughtTraceState } = await (async () => {
     const entryAbs = path.join(WEB_ROOT, "src/lib/studioThoughtTrace.ts");
     const bundled = await build({
       entryPoints: [entryAbs],
@@ -1106,93 +1077,41 @@ test("thoughtline_rtl_component_and_live_studio_trace_integration", async () => 
     return mod.exports;
   })();
 
-  assert.equal(ATHAR_PRODUCTION_STEPS.length, 6);
-  assert.equal(ATHAR_PRODUCTION_STEPS[0], "إرسال الطلب إلى محرك أثر السحابي");
-  assert.equal(ATHAR_PRODUCTION_STEPS[5], "رفع الفيديو وحفظه في أرشيف أثر");
-
-  // 1. Live active studio trace via real dashboard payload
+  // 1. Live active studio trace via real /api/pipeline-progress payload (NO fake unstarted future steps)
   const activeTrace = deriveStudioThoughtTraceState({
     sessionTrace: {
       action: "manual",
       topicLabel: "فقاعة التوليب 1637",
       episodeId: "ep-live-1",
+      runId: 991,
       startedAt: Date.now() - 8500,
     },
     submittingAction: null,
-    dashboard: {
+    liveProgress: {
       ok: true,
-      pending_pitch: null,
-      channel_handle: "@.athar953",
-      pipeline_flags: {
-        ENABLE_SCRIPT_CRITIC: true,
-        ENABLE_CODE_GUARD: true,
-        ENABLE_VISUAL_CRITIC: true,
-        APPROVAL_MODE: "manual",
-      },
-      critic_reports: [],
-      episodes: [
-        {
-          id: "ep-live-1",
-          slug: "athar-tt-live-1",
-          platform: "tiktok",
-          status: "rendering",
-          raw_status: "rendering",
-          title: "فقاعة التوليب 1637",
-          script_json: {
-            slug: "athar-tt-live-1",
-            scenes: [{ id: "Scene01", displayText: "تجربة" }],
-            critic_council_report: { passed: true },
-          },
-          created_at: new Date().toISOString(),
-        },
+      active: true,
+      status: "in_progress",
+      steps: [
+        "صيد الوقائع والتحقق من المصادر الحقيقية",
+        "محكمة الأفكار واختيار زاوية الحلقة",
+        "كتابة السكربت العربي وضبط الإيقاع",
       ],
-      telemetry: {
-        editorial_brain: { status: "READY", pending_count: 0, recent_scores: [4] },
-        critic_council: {
-          first_pass_rate_pct: 100,
-          total_reports: 1,
-          first_pass_count: 1,
-          triad: { script_critic: "passed", code_guard: "passed", visual_critic: "passed" },
-          latest_report_at: null,
-        },
-        production_queue: {
-          state: "LIVE",
-          active_count: 1,
-          github_runs_active: 1,
-          db_jobs_active: 1,
-          runs: [
-            {
-              id: 991,
-              name: "Athar Studio Cloud Render",
-              status: "in_progress",
-              conclusion: null,
-              html_url: null,
-              created_at: new Date().toISOString(),
-              jobs: [
-                {
-                  name: "render",
-                  status: "in_progress",
-                  conclusion: null,
-                  steps: [
-                    { name: "Render final MP4 video & dual A/B cover stills", status: "in_progress", conclusion: null },
-                  ],
-                },
-              ],
-            },
-          ],
-        },
-        archive: { completed_count: 1, total_episodes: 2, next_episode_number_preview: 103 },
-      },
+      current_label: "كتابة السكربت العربي وضبط الإيقاع",
+      started_at: new Date(Date.now() - 8500).toISOString(),
+      elapsed_seconds: 8.5,
+      run_id: 991,
+      episode_id: "ep-live-1",
+      episode: null,
     },
+    dashboard: null,
   });
 
   assert.equal(activeTrace.visible, true);
   assert.equal(activeTrace.working, true);
-  assert.equal(activeTrace.activeStepIndex, 4);
+  assert.equal(activeTrace.steps.length, 3);
 
-  // 2. Render ThoughtLine inside DecisionRoomPage cleanly in SSR
+  // 2. Render exact minimal React Bits ThoughtLine inside DecisionRoomPage (NO box/circles/future steps)
   const decisionHtml = await renderArchiveComponent("src/pages/DecisionRoomPage.tsx", "DecisionRoomPage", {
-    telemetry: null,
     pendingPitch: null,
     loading: false,
     error: null,
@@ -1200,8 +1119,6 @@ test("thoughtline_rtl_component_and_live_studio_trace_integration", async () => 
     actionNotice: null,
     actionError: null,
     thoughtTrace: activeTrace,
-    onNavigateArchive: () => {},
-    onNavigateEngine: () => {},
     onDismissNotice: () => {},
     onDismissError: () => {},
     onRefresh: async () => {},
@@ -1213,14 +1130,33 @@ test("thoughtline_rtl_component_and_live_studio_trace_integration", async () => 
 
   assert.match(decisionHtml, /data-component="ThoughtLine"/);
   assert.match(decisionHtml, /data-working="true"/);
-  assert.match(decisionHtml, /إرسال الطلب إلى محرك أثر السحابي/);
-  assert.match(decisionHtml, /تجميع المشاهد والرندر السحابي للفيديو/);
-  assert.match(decisionHtml, /tl-dot-pulse/);
-  assert.match(decisionHtml, /tl-timer/);
+  assert.match(decisionHtml, /data-testid="athar-prompt-bar"/);
+  assert.match(decisionHtml, /data-component="LightRays"/);
+  assert.match(decisionHtml, /thought-line__breath/);
+  assert.match(decisionHtml, /thought-line__pulse/);
+  assert.match(decisionHtml, /thought-line__timer/);
+  assert.match(decisionHtml, /صيد الوقائع والتحقق من المصادر الحقيقية/);
+  assert.match(decisionHtml, /كتابة السكربت العربي وضبط الإيقاع/);
+  // Must NOT show unstarted future steps or stale 2551m duration
+  assert.equal(decisionHtml.includes("رفع الفيديو وحفظه في أرشيف أثر"), false);
+  assert.equal(decisionHtml.includes("2551m"), false);
 
-  // 3. Settled completion CTA + Error state CTA
+  // 3. Settled completion reveals 3D TiltedCard showcase inline + 4 allowed actions only
+  const completedEp = {
+    id: "ep-live-1",
+    slug: "athar-tt-live-1",
+    platform: "tiktok",
+    file_number: 112,
+    title: "فقاعة التوليب 1637",
+    description: "كيف اشترى الناس بصلة بسعر قصر؟\n#أثر",
+    thumbnail_url: "https://example.com/tulip-cover.png",
+    cover_url: "https://example.com/tulip-cover.png",
+    video_url: "https://example.com/tulip.mp4",
+    status: "completed",
+    script_json: { slug: "athar-tt-live-1", blueprint_id: "athar_tiktok_ar", scenes: [] },
+    created_at: new Date().toISOString(),
+  };
   const settledHtml = await renderArchiveComponent("src/pages/DecisionRoomPage.tsx", "DecisionRoomPage", {
-    telemetry: null,
     pendingPitch: null,
     loading: false,
     error: null,
@@ -1230,13 +1166,12 @@ test("thoughtline_rtl_component_and_live_studio_trace_integration", async () => 
     thoughtTrace: {
       ...activeTrace,
       working: false,
-      activeStepIndex: 6,
+      status: "completed",
       statusTone: "gold",
-      doneLabel: "اكتمل إنتاج الحلقة خلال",
+      doneLabel: "اكتمل إنتاج الفيديو خلال",
       elapsedSeconds: 42.3,
+      completedEpisode: completedEp,
     },
-    onNavigateArchive: () => {},
-    onNavigateEngine: () => {},
     onDismissNotice: () => {},
     onDismissError: () => {},
     onRefresh: async () => {},
@@ -1245,13 +1180,19 @@ test("thoughtline_rtl_component_and_live_studio_trace_integration", async () => 
     onRequestNewPitch: async () => {},
     onDispatchManualTopic: async () => {},
   });
-  assert.match(settledHtml, /اكتمل إنتاج الحلقة خلال/);
-  assert.match(settledHtml, /عرض وتحميل في أرشيف أثر/);
+  assert.match(settledHtml, /اكتمل إنتاج الفيديو خلال/);
+  assert.match(settledHtml, /42\.3s/);
+  assert.match(settledHtml, /data-component="TiltedCard"/);
+  assert.match(settledHtml, /تحميل الفيديو/);
+  assert.match(settledHtml, /تحميل صورة الغلاف/);
+  assert.match(settledHtml, /نسخ العنوان/);
+  assert.match(settledHtml, /نسخ الوصف/);
 
-  // 4. Verify ThoughtLine RTL math + Athar palette & zero Node-only imports in web/functions/
+  // 4. Verify ThoughtLine RTL math, timer clamp & zero purple/blue CSS
   const thoughtSrc = await readFile(path.join(WEB_ROOT, "src/components/ui/ThoughtLine.tsx"), "utf8");
   const thoughtCss = await readFile(path.join(WEB_ROOT, "src/components/ui/ThoughtLine.css"), "utf8");
-  assert.match(thoughtSrc, /dirSign\s*=\s*getComputedStyle\(stack\)\.direction\s*===\s*["']rtl["']\s*\?\s*-1\s*:\s*1/);
+  assert.match(thoughtSrc, /dirSign\s*=\s*dir\s*===\s*["']rtl["']\s*\?\s*-1\s*:\s*1/);
+  assert.match(thoughtSrc, /MAX_SAFE_ELAPSED_SEC\s*=\s*7200/);
   assert.equal(/violet|purple|indigo|cyan|#38bdf8|#0ea5e9|#8b5cf6|neon/i.test(thoughtCss), false);
   assert.match(thoughtCss, /#C9A86A/);
   assert.match(thoughtCss, /#E04F33/);

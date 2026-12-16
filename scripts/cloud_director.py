@@ -33,6 +33,7 @@ from engine.core.gemini_models import (  # noqa: E402
     redact_api_key,
 )
 from engine.core.locks import (  # noqa: E402
+    _condense_arabic_clause_cleanly,
     compute_locked_total_frames,
     enforce_card_copy_constraints,
     probe_audio_duration_sec,
@@ -43,11 +44,16 @@ from engine.critics import CriticCouncil  # noqa: E402
 from engine.editorial import (  # noqa: E402
     PILLAR_TAGS,
     AntiClicheMemory,
+    PipelineTelemetryTracker,
     allocate_next_episode_number,
+    apply_athar_metadata_and_repairs,
     apply_athar_tiktok_metadata_and_repairs,
     build_constitution_prompt_block,
+    classify_comparison_polarity,
     count_script_narration_words,
+    deduplicate_list_title_from_items,
     hunt_rare_facts,
+    repair_arabic_orthography,
     resolve_approval_mode,
     run_pitch_court_and_gate,
     validate_athar_tiktok_script,
@@ -191,12 +197,12 @@ def normalize_digits_for_tts(text: str) -> str:
 
 
 SCENE1_HUMAN_HOOK_QUERIES = [
-    "close up portrait dramatic lighting serious face",
     "classical marble philosopher bust dark studio",
-    "intense male portrait dark shadow eyes",
     "person standing office window silhouette",
-    "dramatic closeup human eye dark portrait",
+    "man dark library medium editorial portrait",
+    "chess king spotlight dark wooden board",
     "two people talking dark silhouette",
+    "brass balance scale dark studio",
 ]
 
 VAGUE_BODY_QUERY_RE = re.compile(
@@ -541,8 +547,8 @@ def sanitize_arabic_text(text: str, strip_tashkeel: bool = False) -> str:
         s,
     )
 
-    # Fix common Arabic editorial typo
-    s = re.sub(r"(^|\s)تطبيق\s+العملي(?=\s|$)", r"\1التطبيق العملي", s)
+    # Fix common Arabic editorial & preposition typos (preserve proper names via repair_arabic_orthography)
+    s = repair_arabic_orthography(s)
 
     # Normalize punctuation & spacing
     if strip_tashkeel:
@@ -1268,7 +1274,7 @@ NON-NEGOTIABLE DUAL-TRACK ARABIC & FULL TASHKEEL RULES:
      * `twist-card`: `stampText`, `dossierTag`, `quoteText`, `strikeWord`, `secondaryText`
      * `real-world-card`: `stampText` (`على أرض الواقع`), `fieldNoteLabel` (`التطبيق العملي`), `fieldNoteAction`
      * `PracticalBlueprintScene`: `steps` (3 crisp actionable Arabic bullets)
-     * If `template === "comparison"`: `comparisonData`: `{{"sideALabel": "...", "sideAText": "...", "sideAQueryEn": "concrete 3-word photo query", "sideBLabel": "...", "sideBText": "...", "sideBQueryEn": "concrete 3-word photo query"}}`
+     * If `template === "comparison"`: `comparisonData`: `{{"sideALabel": "الجانب السلبي أو الخطأ (✕)", "sideAText": "...", "sideAVerdict": "negative", "sideAQueryEn": "concrete 3-word photo query", "sideBLabel": "الجانب الصحيح أو الخبير (✓)", "sideBText": "...", "sideBVerdict": "positive", "positiveSide": "B", "sideBQueryEn": "concrete 3-word photo query"}}` (ALWAYS set `positiveSide` explicitly to `"A"` or `"B"` matching whichever side represents wisdom/expertise/reality!)
      * If `template === "stat_timeline"`: `statData`: `{{"value": 1513, "from": 1450, "prefix": "", "suffix": "", "unitLabel": "...", "isYear": true, "timelineTicks": ["...", "..."]}}`
      * If `template === "peak_quote"`: `quoteText` (one unforgettable pivotal sentence), `authorName`, `highlightWords`
      * If `template === "pause_dossier"`: `dossierTag` (`"ملف مصنّف"`), `dossier_items` (4-5 crisp Arabic bullet clues, 3-6 words each), `margin_note` (3-6 word red margin note warning)
@@ -1492,27 +1498,21 @@ def sanitize_asset_id(raw_id: str, fallback: str) -> str:
     return cleaned or fallback
 
 
-def _condense_card_label(raw_val: str, display_text: str, max_words: int = 5) -> str:
-    clean_val = strip_diacritics(raw_val or "").strip()
+def _condense_card_label(raw_val: str, display_text: str, max_words: int = 6) -> str:
+    clean_val = repair_arabic_orthography(strip_diacritics(raw_val or "")).strip()
     if not clean_val:
         return ""
     tokens = clean_val.split()
-    narr_tokens = {normalize_arabic(t) for t in (display_text or "").split() if normalize_arabic(t)}
-    if len(tokens) <= max_words:
-        if narr_tokens:
-            cand_norm = " ".join(normalize_arabic(t) for t in tokens)
-            narr_norm = " ".join(normalize_arabic(t) for t in (display_text or "").split())
-            if cand_norm == narr_norm and len(tokens) > 3:
-                return " ".join(tokens[:3])
+    narr_norm = " ".join(normalize_arabic(t) for t in (display_text or "").split() if normalize_arabic(t))
+    cand_norm = " ".join(normalize_arabic(t) for t in tokens if normalize_arabic(t))
+    if len(tokens) <= max_words and not (narr_norm and cand_norm == narr_norm and len(tokens) > 3):
         return clean_val
-    val_norms = [normalize_arabic(t) for t in tokens if normalize_arabic(t)]
-    overlap = sum(1 for n in val_norms if n in narr_tokens) / max(1, len(val_norms))
-    if overlap >= 0.72:
-        stop = {"في", "من", "على", "الى", "عن", "ان", "ما", "لا", "او", "ثم", "لكن", "و", "هذا", "هذه", "عندما"}
-        kw = [t for t in tokens if normalize_arabic(t) not in stop]
-        src = kw if len(kw) >= 2 else tokens
-        return " ".join(src[:min(max_words, 4)])
-    return " ".join(tokens[:max_words])
+    return _condense_arabic_clause_cleanly(
+        clean_val,
+        min_words=min(3, max_words),
+        max_words=max_words,
+        avoid_norm=narr_norm,
+    )
 
 
 def postprocess_director_output(
@@ -1854,12 +1854,20 @@ def postprocess_director_output(
 
         if isinstance(sc.get("steps"), list) and sc["steps"]:
             cleaned_steps = [clean_label(str(s)) for s in sc["steps"] if clean_label(str(s))]
-            if cleaned_steps:
+            heading_ref = str(scene_obj.get("hookHeadline") or scene_obj.get("secondaryText") or "").strip()
+            deduped_steps = deduplicate_list_title_from_items(heading_ref, cleaned_steps)
+            if len(deduped_steps) >= 2:
+                scene_obj["steps"] = deduped_steps
+            elif cleaned_steps:
                 scene_obj["steps"] = cleaned_steps
 
         if isinstance(sc.get("dossier_items"), list) and sc["dossier_items"]:
             cleaned_items = [clean_label(str(it)) for it in sc["dossier_items"] if clean_label(str(it))]
-            if cleaned_items:
+            heading_ref = str(scene_obj.get("hookHeadline") or scene_obj.get("dossierTag") or scene_obj.get("secondaryText") or "").strip()
+            deduped_items = deduplicate_list_title_from_items(heading_ref, cleaned_items)
+            if len(deduped_items) >= 2:
+                scene_obj["dossier_items"] = deduped_items[:5]
+            elif cleaned_items:
                 scene_obj["dossier_items"] = cleaned_items[:5]
         if isinstance(sc.get("margin_note"), str) and sc["margin_note"].strip():
             cleaned_mn = ensure_arabic_field(sc["margin_note"]) or clean_label(sc["margin_note"])
@@ -1913,13 +1921,16 @@ def postprocess_director_output(
             for ck in ("sideAMotif", "sideBMotif"):
                 if isinstance(comp.get(ck), str) and comp[ck].strip():
                     comp_clean[ck] = comp[ck].strip()
+            for vk in ("sideAVerdict", "sideBVerdict", "positiveSide", "top_verdict", "bottom_verdict", "positive_side", "left_verdict", "right_verdict"):
+                if comp.get(vk) is not None:
+                    comp_clean[vk] = comp[vk]
             for qk, default_m in (("sideAQueryEn", "chess"), ("sideBQueryEn", "handshake")):
                 if comp_clean.get("sideALabel") or comp_clean.get("sideBLabel"):
                     comp_clean[qk] = sanitize_visual_query(
                         comp.get(qk), idx, episode_queries, fallback_motif=default_m
                     )
             if comp_clean.get("sideALabel") or comp_clean.get("sideBLabel"):
-                scene_obj["comparisonData"] = comp_clean
+                scene_obj["comparisonData"] = classify_comparison_polarity(comp_clean)
 
         stat = sc.get("statData")
         if isinstance(stat, dict):
@@ -1984,14 +1995,13 @@ def postprocess_director_output(
             if "dossier_items" not in scene_obj or len(scene_obj["dossier_items"]) < 3:
                 fallback_items = list(scene_obj.get("steps") or [])
                 chunks = [c.strip() for c in re.split(r"[،؛.!؟\n]+", display_text) if len(c.strip().split()) >= 2]
+                heading_ref_n = normalize_arabic(str(scene_obj.get("hookHeadline") or scene_obj.get("secondaryText") or ""))
                 for ch in chunks:
                     if len(fallback_items) >= 4:
                         break
                     cl = clean_label(ch)
-                    if cl and cl not in fallback_items:
-                        fallback_items.append(" ".join(cl.split()[:6]))
-                if not fallback_items and scene_obj.get("hookHeadline"):
-                    fallback_items.append(clean_label(str(scene_obj["hookHeadline"])))
+                    if cl and normalize_arabic(cl) != heading_ref_n and cl not in fallback_items:
+                        fallback_items.append(_condense_arabic_clause_cleanly(cl, min_words=2, max_words=6))
                 if fallback_items:
                     scene_obj["dossier_items"] = fallback_items[:4]
                 else:
@@ -2266,8 +2276,16 @@ def postprocess_director_output(
                 est = min(3.0, max(2.2, est))
         else:
             est = max(2.8, (wc / max(1, raw_words_total)) * target_duration_sec)
+        list_items_count = max(
+            len(sc.get("steps") or []) if isinstance(sc.get("steps"), list) else 0,
+            len(sc.get("dossier_items") or []) if isinstance(sc.get("dossier_items"), list) else 0,
+        )
         if sc.get("template") == "pause_dossier":
-            est = min(3.2, max(2.3, est))
+            est = min(4.6 if list_items_count >= 3 else 3.8, max(3.0 if list_items_count >= 2 else 2.5, est))
+        elif sc.get("template") in ("practical", "list", "numbered_list") and list_items_count >= 2 and raw_mode != "loop_shock_15s":
+            # Ensure comfortable viewer reading time for 2-3 list points
+            min_read_sec = 3.8 if list_items_count == 2 else 4.5
+            est = max(est, min_read_sec)
         sc["estimatedDurationSec"] = round(est, 2)
         apply_technique_routing_to_scene(
             sc,
@@ -2415,12 +2433,14 @@ def postprocess_director_output(
     script_json["episode_dna"] = episode_dna
     script_json["timeline_map"] = timeline_map
 
+    apply_athar_metadata_and_repairs(
+        script_json,
+        author_name=resolved_author_meta,
+        outro_question=resolved_outro_question,
+        platform=platform,
+        blueprint_id=blueprint_id,
+    )
     if blueprint_id == "athar_tiktok_ar":
-        apply_athar_tiktok_metadata_and_repairs(
-            script_json,
-            author_name=resolved_author_meta,
-            outro_question=resolved_outro_question,
-        )
         validation_rep = validate_athar_tiktok_script(script_json, strict=False)
         script_json["editorial_validation"] = {
             "passed": validation_rep.passed,
@@ -2705,7 +2725,7 @@ def run_analyst_jury(
 Evaluate the draft script package below using ALL 3 specialist personas in ONE strict JSON response:
 1. محلل الخوارزمية (Retention & Scroll-Stopper Analyst): evaluates Scene01 hook tension, scroll-stopping power, loop flow, and pacing.
 2. محلل السلوك والهوية (Behavioral & Comment-War Analyst): evaluates psychological tension, Loss Aversion, elite-tribe framing, and polarizing debate power.
-3. المدير البصري (Visual & Thumbnail Director): chooses the single stronger Cover variant ("A" or "B") between Cover A and Cover B, crafts/confirms the best Arabic title and short 3-5 word Scene01 hookHeadline, and upgrades any weak/abstract/vague clothing `visual_search_query_en` (e.g. replace vague "man black shirt office" with clear close-up/medium face framing like "close up portrait dramatic lighting serious face", and ensure Scene01 is a sharp face/portrait/classical bust/silhouette — NEVER empty buildings/walls).
+3. المدير البصري (Visual & Thumbnail Director): chooses the single stronger Cover variant ("A" or "B") between Cover A and Cover B, crafts/confirms the best Arabic title and short 3-5 word Scene01 hookHeadline, and upgrades any weak/abstract/vague clothing `visual_search_query_en` (e.g. replace vague "man black shirt office" with clear balanced editorial framing like "medium editorial portrait dark studio silhouette" or symbolic classical bust/sculpture — NEVER extreme nose/eye macro closeups, empty buildings, or blank walls).
 
 CANDIDATE PACKAGE:
 - Candidate Title: {json.dumps(meta.get("title"), ensure_ascii=False)}
@@ -2724,7 +2744,7 @@ OUTPUT STRICTLY VALID JSON matching this schema (NO markdown fences, NO Arabic d
   "winning_hook_reason": "مبرر موجز لاختيار القرار (جملة أو جملتان)",
   "confidence_score": 92,
   "scene_query_upgrades": [
-    {{"id": "Scene01", "visual_search_query_en": "close up portrait dramatic lighting serious face"}}
+    {{"id": "Scene01", "visual_search_query_en": "medium editorial portrait dark studio silhouette"}}
   ],
   "panel_notes_ar": {{
     "algorithm_analyst": "ملاحظة محلل الخوارزمية (جملة موجزة)",
@@ -3590,12 +3610,19 @@ def main() -> None:
     else:
         requested_pillar = PILLAR_TAGS[int(time.time()) % len(PILLAR_TAGS)]
 
+    ep_id_for_telemetry = str(ep.get("id") or args.episode_id or "").strip()
+    telemetry = PipelineTelemetryTracker(
+        episode_id=ep_id_for_telemetry,
+        script_json=(ep.get("script_json") if isinstance(ep.get("script_json"), dict) else {}),
+    )
+
     if args.editorial_brain or args.autopilot or (ep and ep.get("auto_generated") and (not prompt_text or prompt_text.lower() in ("autopilot", "auto"))):
         blueprint_target = (
             "athar_youtube_ar"
             if (platform == "youtube" or raw_blueprint_from_ep == "athar_youtube_ar")
             else "athar_tiktok_ar"
         )
+        telemetry.start_stage("fact_hunting")
         mem = AntiClicheMemory()
         seeds = hunt_rare_facts(requested_pillar)
         fresh_seeds, _blocked_seeds = mem.filter_fact_seeds(seeds)
@@ -3613,6 +3640,7 @@ def main() -> None:
                     requested_pillar = alt_pillar
                     seeds = alt_seeds
                     break
+        telemetry.start_stage("jury_selection")
         gate_res = run_pitch_court_and_gate(
             seeds,
             blueprint_id=blueprint_target,
@@ -3650,6 +3678,7 @@ def main() -> None:
                 )
             return
         resolved_pitch_id = gate_res.pitch_id or resolved_pitch_id
+        telemetry.complete_stage("jury_selection", flush=False)
         pitch_context = gate_res.pitch.model_dump()
         if resolved_pitch_id:
             pitch_context["pitch_id"] = resolved_pitch_id
@@ -3685,6 +3714,7 @@ def main() -> None:
                     cliffhanger_ref_file = int(mfn)
                     break
 
+    telemetry.start_stage("script_drafting")
     director_prompt = build_prompt(
         prompt_text,
         platform,
@@ -3753,14 +3783,22 @@ def main() -> None:
         pillar_tag=resolved_pillar_for_meta,
         outro_question=outro_question_from_pitch,
     )
+    telemetry.bind_script_json(meta["script_json"])
+    telemetry.start_stage("critic_audit")
     run_analyst_jury(meta, api_key, playbook_context=playbook)
     auto_tashkeel_scenes(meta["script_json"]["scenes"], api_key)
-    if platform != "youtube":
-        apply_athar_tiktok_metadata_and_repairs(
-            meta["script_json"],
-            author_name=str((meta["script_json"].get("metadata") or {}).get("author") or ""),
-            outro_question=outro_question_from_pitch,
-        )
+    resolved_bp_for_repair = str(
+        meta["script_json"].get("blueprint_id")
+        or raw_blueprint_from_ep
+        or ("athar_youtube_ar" if platform == "youtube" else "athar_tiktok_ar")
+    ).strip()
+    apply_athar_metadata_and_repairs(
+        meta["script_json"],
+        author_name=str((meta["script_json"].get("metadata") or {}).get("author") or ""),
+        outro_question=outro_question_from_pitch,
+        platform=platform,
+        blueprint_id=resolved_bp_for_repair,
+    )
 
     # Run Tiers 1 & 2 Critic Council pre-export on generated script & storyboard
     council = CriticCouncil(use_script_llm=bool(api_key.strip()))
@@ -3804,12 +3842,39 @@ def main() -> None:
             outro_question=outro_question_from_pitch,
         )
         _sync_final_captions_and_punctuation(meta["script_json"])
+    elif not council_report.passed:
+        # YouTube fallback repair retry: apply deterministic metadata/card repairs and rerun CriticCouncil once
+        apply_athar_metadata_and_repairs(
+            meta["script_json"],
+            author_name=str((meta["script_json"].get("metadata") or {}).get("author") or ""),
+            outro_question=outro_question_from_pitch,
+            platform=platform,
+            blueprint_id=resolved_bp_for_repair,
+        )
+        _sync_final_captions_and_punctuation(meta["script_json"])
+        council_report, repaired_sj = council.run(
+            meta["script_json"],
+            verify_disk_assets=False,
+            enable_visual_critic=False,
+            episode_id=str(ep.get("id") or slug),
+            episode_number=file_number,
+            pitch_id=resolved_pitch_id,
+            persist_to_supabase=False,
+        )
+        repaired_sj["critic_council_report"] = council_report.to_dict()
+        meta["script_json"] = repaired_sj
+        meta["critic_council_report"] = council_report.to_dict()
     if not council_report.passed:
+        telemetry.fail_stage("critic_audit", error_message="CriticCouncil rejected script")
         raise RuntimeError(
             f"Pre-export CriticCouncil (Tiers 1-2) rejected script '{slug}': "
             f"script_issues={council_report.script_critic.get('issues')}, "
             f"code_violations={council_report.code_guard.get('violations_found')}"
         )
+
+    telemetry.bind_script_json(meta["script_json"])
+    telemetry.complete_stage("critic_audit", flush=False)
+    telemetry.start_stage("script_synced")
 
     ep_id_val = str(ep.get("id") or "").strip()
     resolved_bp_id = str(
@@ -3850,6 +3915,14 @@ def main() -> None:
     meta["user_prompt"] = prompt_text
     meta["platform"] = platform
     meta["target_duration_sec"] = int(duration)
+    telemetry.complete_stage("script_synced", flush=False)
+    telemetry.bind_script_json(meta["script_json"])
+    if meta["script_json"].get("pipeline_telemetry") is not None:
+        meta["pipeline_telemetry"] = meta["script_json"]["pipeline_telemetry"]
+    if meta["script_json"].get("pipeline_stage") is not None:
+        meta["pipeline_stage"] = meta["script_json"]["pipeline_stage"]
+    if meta["script_json"].get("github_run_id") is not None:
+        meta["github_run_id"] = meta["script_json"]["github_run_id"]
     if args.episode_file:
         write_episode_workspace(meta["script_json"], episode_id=ep_id_val or slug)
 

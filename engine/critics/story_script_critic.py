@@ -532,10 +532,10 @@ class StoryScriptCritic:
                 )
                 if isinstance(sc.get("secondaryText"), str) and sc["secondaryText"].strip():
                     condensed = enforce_card_copy_constraints(
-                        "",
+                        sc["secondaryText"],
                         subtitle_text=narr,
                         min_words=3,
-                        max_words=5,
+                        max_words=6,
                     )
                     replacement_sec = condensed["headline"] or " ".join(strip_diacritics(narr).split()[:4])
                     if replacement_sec and replacement_sec != sc["secondaryText"]:

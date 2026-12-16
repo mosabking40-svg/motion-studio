@@ -67,6 +67,7 @@ on:
         type: string
 env:
   PYTHONPATH: ${{ github.workspace }}
+  GITHUB_RUN_ID: ${{ github.run_id }}
 
 jobs:
   generate-script:
@@ -100,7 +101,7 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Install Python editorial & guard dependencies
+      - name: Setup Python environment and editorial stack
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
@@ -220,7 +221,7 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Install Python editorial & guard dependencies
+      - name: Setup Python environment and editorial stack
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
@@ -270,7 +271,7 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Install Python editorial & guard dependencies
+      - name: Setup Python environment and editorial stack
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
@@ -361,7 +362,7 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Install Python editorial & guard dependencies
+      - name: Setup Python environment and editorial stack
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt

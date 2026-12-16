@@ -239,16 +239,67 @@ export function resolveEpisodeStatusLabel(ep: AtharEpisode): {
   return { label: ep.status || "قيد التحضير", ledStatus: "idle" };
 }
 
-export function buildArchiveDownloadHref(rawUrl: string, filenameLabel: string): string {
+export function buildArchiveDownloadHref(rawUrl: string, filenameLabel: string, ext = "mp4"): string {
   const clean = rawUrl.trim();
   const safeName = (filenameLabel || "athar-episode").trim();
   if (
     /^https:\/\/github\.com\/[^/]+\/[^/]+\/releases\/download\//i.test(clean) ||
     /\.supabase\.co\/storage\/v1\/object\/public\//i.test(clean)
   ) {
-    return `/api/download?url=${encodeURIComponent(clean)}&name=${encodeURIComponent(safeName)}&ext=mp4`;
+    return `/api/download?url=${encodeURIComponent(clean)}&name=${encodeURIComponent(safeName)}&ext=${encodeURIComponent(ext)}`;
   }
   return clean;
+}
+
+export function buildArchiveCoverDownloadHref(rawCoverUrl: string, filenameLabel: string): string {
+  const clean = rawCoverUrl.trim();
+  const extMatch = clean.match(/\.(png|jpe?g|webp)(?:[?#]|$)/i);
+  const ext = extMatch ? extMatch[1].toLowerCase() : "png";
+  return buildArchiveDownloadHref(clean, `${filenameLabel || "athar"}-cover`, ext);
+}
+
+export async function triggerAssetDownload(url: string, filename: string): Promise<void> {
+  if (typeof document === "undefined") return;
+  const cleanUrl = url.trim();
+  if (!cleanUrl) return;
+
+  // Same-origin /api/download proxy already forces attachment Content-Disposition cleanly
+  if (cleanUrl.startsWith("/api/download") || cleanUrl.startsWith("data:")) {
+    const a = document.createElement("a");
+    a.href = cleanUrl;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    return;
+  }
+
+  try {
+    const res = await fetch(cleanUrl, { mode: "cors" });
+    if (res.ok) {
+      const blob = await res.blob();
+      const objUrl = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = objUrl;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      window.setTimeout(() => URL.revokeObjectURL(objUrl), 1500);
+      return;
+    }
+  } catch {
+    // CORS fallback below
+  }
+
+  const a = document.createElement("a");
+  a.href = cleanUrl;
+  a.download = filename;
+  a.target = "_blank";
+  a.rel = "noopener noreferrer";
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
 }
 
 export function buildArchiveInlinePlayUrl(rawUrl: string, filenameLabel: string): string {

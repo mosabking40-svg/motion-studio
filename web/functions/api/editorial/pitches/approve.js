@@ -222,6 +222,7 @@ export async function handleApprovePitchRequest(request, env, fetchImpl = fetch)
       pitch: approvedPitch,
       episode,
       flags,
+      dispatched_at: dispatch.dispatched_at || dispatch.dispatch_payload?.dispatched_at || new Date().toISOString(),
       dispatch_payload: dispatch.dispatch_payload,
     },
     200,

@@ -9,11 +9,6 @@ import {
   handleDiagnosticsRequest,
   onRequest as diagnosticsOnRequest,
 } from "../functions/api/editorial/diagnostics.js";
-import {
-  buildNeuralPipelineGraph,
-  getConnectedEdgeIds,
-  getConnectedPeerIds,
-} from "../src/components/neural/neuralPipelineGraph.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WEB_ROOT = path.resolve(__dirname, "..");
@@ -40,6 +35,7 @@ async function loadStudioBundle() {
     platform: "node",
     jsx: "automatic",
     define: { "import.meta.env": "{}" },
+    loader: { ".css": "empty" },
     external: ["react", "react-dom"],
     nodePaths: [path.join(WEB_ROOT, "node_modules")],
   });
@@ -96,6 +92,7 @@ async function renderTsxComponent(relEntryPath, exportName, props) {
     platform: "node",
     jsx: "automatic",
     define: { "import.meta.env": "{}" },
+    loader: { ".css": "empty" },
     external: ["react", "react-dom"],
     nodePaths: [path.join(WEB_ROOT, "node_modules")],
   });
@@ -512,6 +509,10 @@ test("studio_diagnostics_store_30_item_cap_unread_count_and_api_auto_capture", a
     assert.match(navHtml, /data-unread-errors="3"/);
     assert.match(navHtml, /athar-led-pulse/);
     assert.match(navHtml, /#E04F33/);
+    assert.match(navHtml, /غرفة القرار/);
+    assert.match(navHtml, /أرشيف أثر/);
+    assert.match(navHtml, /غرفة المحرك/);
+    assert.equal(navHtml.includes("الشبكة العصبية"), false, "AtharNavBar must not render removed الشبكة العصبية tab");
     assert.equal(navHtml.includes("@.athar953"), false, "AtharNavBar must not render @.athar953 handle");
     assert.equal(/Track B/i.test(navHtml), false, "AtharNavBar must not render Track B button");
   } finally {
@@ -521,105 +522,14 @@ test("studio_diagnostics_store_30_item_cap_unread_count_and_api_auto_capture", a
   }
 });
 
-test("neural_pipeline_graph_80_to_110_beziers_3_pins_tiered_and_hover_illumination", async () => {
-  const standbyGraph = buildNeuralPipelineGraph({
-    telemetry: null,
-    pendingPitch: null,
-    latestCriticReport: null,
-    recentEpisodes: [],
-    pipelineFlags: {
-      ENABLE_SCRIPT_CRITIC: true,
-      ENABLE_CODE_GUARD: true,
-      ENABLE_VISUAL_CRITIC: true,
-      APPROVAL_MODE: "manual",
-    },
-    activeRuns: [],
-    nowMs: Date.parse("2026-12-13T12:00:00.000Z"),
-  });
-
-  // 1. 80-110 genuine Cubic Bezier edges
-  assert.ok(
-    standbyGraph.edges.length >= 80 && standbyGraph.edges.length <= 110,
-    `Expected 80-110 Cubic Bezier edges, got ${standbyGraph.edges.length}`,
-  );
-  for (const edge of standbyGraph.edges) {
-    assert.match(edge.d, /^M\s+[-\d.]+\s+[-\d.]+\s+C\s+[-\d.]+/);
-  }
-
-  // 2. Ambient 60fps gold pulses exist even in STANDBY / IDLE mode
-  assert.equal(standbyGraph.metrics.runId, "STANDBY");
-  assert.ok(standbyGraph.edges.some((e) => e.pulse === "ambient"));
-
-  // 3. Every one of the 5 input + 8 tiered execution nodes has 3 telemetry rows and 3 port pins
-  assert.equal(standbyGraph.sourceNodes.length, 5);
-  assert.equal(standbyGraph.executionNodes.length, 8);
-  for (const node of standbyGraph.allNodes) {
-    assert.equal(node.telemetryRows.length, 3, `${node.id} must have 3 telemetry rows`);
-    assert.equal(node.portsIn.length, 3, `${node.id} must have 3 portsIn`);
-    assert.equal(node.portsOut.length, 3, `${node.id} must have 3 portsOut`);
-  }
-  // Verify tiered execution architecture (tiers 1, 2, 3)
-  const tiers = new Set(standbyGraph.executionNodes.map((n) => n.tier));
-  assert.deepEqual([...tiers].sort(), [1, 2, 3]);
-
-  // 4. Hover Illumination resolves connected edges & peer nodes accurately
-  const directorEdges = getConnectedEdgeIds(standbyGraph.edges, "exec_director_router");
-  assert.ok(directorEdges.size >= 8);
-  const directorPeers = getConnectedPeerIds(standbyGraph.edges, "exec_director_router");
-  assert.ok(directorPeers.has("exec_asset_guard"));
-  assert.ok(directorPeers.has("exec_script_critic"));
-  assert.ok(directorPeers.has("exec_visual_critic"));
-
-  // 5. Hybrid HTML+SVG render: zero SVG <text> in node cards, dark scrollbars in theme CSS
-  const canvasHtml = await renderTsxComponent(
-    "src/components/neural/LiveNeuralPipelineCanvas.tsx",
-    "LiveNeuralPipelineCanvas",
-    {
-      telemetry: null,
-      pendingPitch: null,
-      latestCriticReport: null,
-      recentEpisodes: [],
-      pipelineFlags: {
-        ENABLE_SCRIPT_CRITIC: true,
-        ENABLE_CODE_GUARD: true,
-        ENABLE_VISUAL_CRITIC: true,
-        APPROVAL_MODE: "manual",
-      },
-      activeRuns: [],
-      loading: false,
-      error: null,
-      onRefresh: async () => {},
-      onSelectEpisode: () => {},
-      onTriggerHunt: async () => {},
-    },
-  );
-  assert.match(canvasHtml, /data-hybrid-canvas="html-svg"/);
-  assert.match(canvasHtml, /athar-bezier-pulse-ambient/);
-  assert.match(canvasHtml, /data-port-pin="src_topic_seed-out-0"/);
-  assert.match(canvasHtml, /data-port-pin="exec_director_router-in-2"/);
-  assert.equal(/<svg[\s\S]*?<text[\s\S]*?<\/svg>/.test(canvasHtml), false);
-
-  // 5b. Performance guarantees: memoized static mesh, <= 16 ambient pulses, zero SVG <filter> blur, no NEURAL TOPOLOGY badge
-  const ambientPulseMatches = canvasHtml.match(/class="athar-bezier-pulse-ambient"/g) || [];
-  assert.ok(
-    ambientPulseMatches.length >= 1 && ambientPulseMatches.length <= 16,
-    `Expected 1..16 ambient pulses in STANDBY, got ${ambientPulseMatches.length}`,
-  );
-  assert.equal(/<filter\b|feGaussianBlur/i.test(canvasHtml), false, "LiveNeuralPipelineCanvas must not use SVG blur filters on wire paths");
-  assert.equal(canvasHtml.includes("NEURAL TOPOLOGY"), false, "NEURAL TOPOLOGY fluff badge must be removed");
-  const canvasSrc = await readFile(
-    path.join(WEB_ROOT, "src/components/neural/LiveNeuralPipelineCanvas.tsx"),
-    "utf8",
-  );
-  assert.match(canvasSrc, /React\.memo/);
-  assert.match(canvasSrc, /StaticBezierMeshLayer/);
-
-  // 6. Dark custom scrollbar + EngineRoomPage Live Diagnostics section + zero forbidden colors
+test("engine_room_diagnostics_and_collapsible_blacklist_and_css_palette", async () => {
+  // 1. Dark custom scrollbar + zero forbidden colors in theme CSS
   const themeCss = await readFile(path.join(WEB_ROOT, "src/styles/athar-theme.css"), "utf8");
   assert.match(themeCss, /scrollbar-color:\s*#2A2F38\s+#16191E/i);
   assert.match(themeCss, /::-webkit-scrollbar-track/);
   assert.match(themeCss, /::-webkit-scrollbar-thumb:hover/);
 
+  // 2. EngineRoomPage Live Diagnostics + Collapsible «القائمة السوداء» (collapsed by default)
   const engineHtml = await renderTsxComponent("src/pages/EngineRoomPage.tsx", "EngineRoomPage", {
     flags: {
       ENABLE_SCRIPT_CRITIC: true,
@@ -643,6 +553,11 @@ test("neural_pipeline_graph_80_to_110_beziers_3_pins_tiered_and_hover_illuminati
   assert.match(engineHtml, /مسارات الإنتاج الإضافية/);
   assert.match(engineHtml, /Track B • الإنجليزية 16:9/);
   assert.match(engineHtml, /بوابة الموافقة التحريرية/);
+  // Renamed collapsible Blacklist: «القائمة السوداء» with aria-expanded="false" by default
+  assert.match(engineHtml, /القائمة السوداء/);
+  assert.equal(engineHtml.includes("القائمة السوداء للكليشيهات"), false);
+  assert.match(engineHtml, /aria-expanded="false"/);
+  assert.equal(engineHtml.includes("أضف عبارة أو فكرة ممنوعة"), false, "Blacklist body must stay hidden until expanded");
   // Verify the 3 Critic Council hardware toggles were removed cleanly from EngineRoomPage
   assert.equal(/ENABLE_SCRIPT_CRITIC|ENABLE_CODE_GUARD|ENABLE_VISUAL_CRITIC/.test(engineHtml), false);
   assert.equal(/لوحة مفاتيح مجلس النقّاد/.test(engineHtml), false);

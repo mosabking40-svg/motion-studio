@@ -883,14 +883,21 @@ export const MythVsRealitySplitWipe: PsychArchetypeComponent = (props) => {
     );
   }
 
+  const leftPositive = resolved.comparison.leftVerdict === "positive" && resolved.comparison.rightVerdict !== "positive";
+  const rightPositive = !leftPositive;
+
   return (
     <PsychSceneShell props={props} ctx={ctx} cueVariant="tape_strip">
       <div style={{ display: "flex", flexDirection: isVertical ? "column" : "row", gap: 20 }}>
         <DossierSurface
           direction={direction}
           tiltDeg={-0.6}
+          accentColor={leftPositive ? accent : undefined}
           padding={24}
-          style={{ flex: 1, opacity: 0.72 }}
+          style={{
+            flex: leftPositive ? 1.15 : 1,
+            opacity: leftPositive ? 1 : 0.78,
+          }}
         >
           <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
             <div
@@ -903,24 +910,36 @@ export const MythVsRealitySplitWipe: PsychArchetypeComponent = (props) => {
               }}
             >
               <RubberStampSlam
-                label={ctx.isRtl ? "خرافة" : "MYTH"}
+                label={leftPositive ? (ctx.isRtl ? "✓ موثّق" : "✓ VERIFIED") : (ctx.isRtl ? "✕ خرافة" : "✕ MYTH")}
                 direction={direction}
-                color={DOSSIER_PALETTE.mutedInk}
+                color={leftPositive ? accent : DOSSIER_PALETTE.mutedInk}
                 rotateDeg={-3}
               />
             </div>
-            <PsychBody text={stripPsychListPrefix(resolved.comparison.leftTitle)} ctx={ctx} />
-            <RedInkStrokeAnnotation variant="strikethrough" width={200} height={36} />
+            {leftPositive ? (
+              <MaskedKineticHeadline
+                text={stripPsychListPrefix(resolved.comparison.leftTitle)}
+                direction={direction}
+                fontSize={layout.typography.displayPx * 0.74}
+                emphasisColor={accent}
+              />
+            ) : (
+              <>
+                <PsychBody text={stripPsychListPrefix(resolved.comparison.leftTitle)} ctx={ctx} />
+                <RedInkStrokeAnnotation variant="strikethrough" width={200} height={36} />
+              </>
+            )}
           </div>
         </DossierSurface>
 
         <DossierSurface
           direction={direction}
           tiltDeg={0.6}
-          accentColor={accent}
+          accentColor={rightPositive ? accent : undefined}
           padding={24}
           style={{
-            flex: 1.15,
+            flex: rightPositive ? 1.15 : 1,
+            opacity: rightPositive ? 1 : 0.78,
             clipPath: `inset(0% ${((1 - wipe) * 100).toFixed(1)}% 0% 0%)`,
           }}
         >
@@ -935,18 +954,25 @@ export const MythVsRealitySplitWipe: PsychArchetypeComponent = (props) => {
               }}
             >
               <RubberStampSlam
-                label={ctx.isRtl ? "موثّق" : "VERIFIED"}
+                label={rightPositive ? (ctx.isRtl ? "✓ موثّق" : "✓ VERIFIED") : (ctx.isRtl ? "✕ خرافة" : "✕ MYTH")}
                 direction={direction}
-                color={accent}
+                color={rightPositive ? accent : DOSSIER_PALETTE.mutedInk}
                 rotateDeg={-3}
               />
             </div>
-            <MaskedKineticHeadline
-              text={stripPsychListPrefix(resolved.comparison.rightTitle)}
-              direction={direction}
-              fontSize={layout.typography.displayPx * 0.74}
-              emphasisColor={accent}
-            />
+            {rightPositive ? (
+              <MaskedKineticHeadline
+                text={stripPsychListPrefix(resolved.comparison.rightTitle)}
+                direction={direction}
+                fontSize={layout.typography.displayPx * 0.74}
+                emphasisColor={accent}
+              />
+            ) : (
+              <>
+                <PsychBody text={stripPsychListPrefix(resolved.comparison.rightTitle)} ctx={ctx} />
+                <RedInkStrokeAnnotation variant="strikethrough" width={200} height={36} />
+              </>
+            )}
             {resolved.comparison.rightItems[0] &&
             normalizeComparisonText(resolved.comparison.rightItems[0]) !== rightNorm ? (
               <PsychBody text={stripPsychListPrefix(resolved.comparison.rightItems[0])} ctx={ctx} color={DOSSIER_PALETTE.warmIvory} />
