@@ -103,7 +103,7 @@ export interface PromptBarProps {
   onEffortChange?: (idx: number) => void;
   busy?: boolean;
   disabled?: boolean;
-  onStop?: () => void;
+  onStop?: () => void | Promise<void>;
   onSubmit: (payload: {
     mode: PromptComposerMode;
     topic: string;
@@ -128,7 +128,7 @@ export const PromptBar: React.FC<PromptBarProps> = ({
   effortIndex: controlledEffortIdx,
   onEffortChange,
   busy = false,
-  disabled = false,
+  disabled: _disabled = false,
   onStop,
   onSubmit,
   background = "#121417",
@@ -160,8 +160,7 @@ export const PromptBar: React.FC<PromptBarProps> = ({
   const currentSource =
     ATHAR_PROMPT_SOURCES.find((s) => s.key === pillar) || ATHAR_PROMPT_SOURCES[0];
 
-  const canSend =
-    busy || (!disabled && (mode === "auto" || draft.trim().length >= 4));
+  const canSend = busy || mode === "auto" || draft.trim().length >= 4;
 
   const placeholder =
     mode === "auto"
@@ -316,7 +315,7 @@ export const PromptBar: React.FC<PromptBarProps> = ({
 
   const handleTriggerSubmit = async () => {
     if (busy) {
-      onStop?.();
+      await onStop?.();
       return;
     }
     if (!canSend) return;
@@ -435,7 +434,6 @@ export const PromptBar: React.FC<PromptBarProps> = ({
 
           <textarea
             value={draft}
-            disabled={disabled}
             onFocus={() => setFocused(true)}
             onBlur={() => setFocused(false)}
             onChange={(e) => handleTextChange(e.target.value)}

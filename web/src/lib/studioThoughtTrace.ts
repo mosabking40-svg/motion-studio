@@ -39,7 +39,96 @@ export interface StoredStudioGenerationSession {
 }
 
 const SESSION_KEY = "athar_live_generation_trace_v2";
-export const MAX_SESSION_AGE_MS = 45 * 60 * 1000; // Auto-clear sessions older than 45 minutes
+const DISMISSED_RUN_IDS_KEY = "athar_dismissed_run_ids_v1";
+export const MAX_SESSION_AGE_MS = 30 * 60 * 1000; // Auto-clear sessions older than 30 minutes
+
+export function readDismissedRunIds(): Set<string> {
+  if (typeof window === "undefined") return new Set();
+  try {
+    const raw = window.localStorage.getItem(DISMISSED_RUN_IDS_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return new Set();
+    return new Set(parsed.map((x) => String(x || "").trim()).filter(Boolean));
+  } catch {
+    return new Set();
+  }
+}
+
+export function addDismissedRunIds(
+  ids: Array<string | number | null | undefined>,
+): Set<string> {
+  const next = readDismissedRunIds();
+  for (const raw of ids) {
+    if (raw === null || raw === undefined) continue;
+    const clean = String(raw).trim();
+    if (clean) next.add(clean);
+  }
+  const capped = Array.from(next).slice(-120);
+  if (typeof window !== "undefined") {
+    try {
+      window.localStorage.setItem(DISMISSED_RUN_IDS_KEY, JSON.stringify(capped));
+    } catch {
+      // Ignore storage quota or private-mode restrictions
+    }
+  }
+  return new Set(capped);
+}
+
+export function isRunOrEpisodeDismissed(
+  runId: string | number | null | undefined,
+  episodeId: string | null | undefined,
+  dismissedIds: Set<string>,
+): boolean {
+  if (!dismissedIds || dismissedIds.size === 0) return false;
+  if (runId !== null && runId !== undefined && String(runId).trim()) {
+    const cleanRun = String(runId).trim();
+    if (dismissedIds.has(cleanRun) || dismissedIds.has(`run:${cleanRun}`)) {
+      return true;
+    }
+  }
+  if (episodeId && String(episodeId).trim()) {
+    const cleanEp = String(episodeId).trim();
+    if (dismissedIds.has(cleanEp) || dismissedIds.has(`ep:${cleanEp}`)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export async function clearStuckPipelineRuns(): Promise<{
+  ok: boolean;
+  active?: boolean;
+  cleared?: boolean;
+}> {
+  const headers: Record<string, string> = {
+    Accept: "application/json",
+    "Content-Type": "application/json",
+  };
+  try {
+    const gh = loadGitHubSettings();
+    if (gh.pat) headers["X-GitHub-Token"] = gh.pat;
+    if (gh.owner) headers["X-GitHub-Owner"] = gh.owner;
+    if (gh.repo) headers["X-GitHub-Repo"] = gh.repo;
+    if (gh.branch) headers["X-GitHub-Branch"] = gh.branch;
+  } catch {
+    // optional GitHub headers
+  }
+
+  try {
+    const res = await fetch("/api/pipeline-progress", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ action: "clear_stuck" }),
+    });
+    return await safeReadJsonResponse<{ ok: boolean; active?: boolean; cleared?: boolean }>(
+      res,
+      "/api/pipeline-progress",
+    );
+  } catch {
+    return { ok: false, active: false, cleared: false };
+  }
+}
 
 export function readStoredStudioGenerationSession(
   nowMs = Date.now(),
@@ -156,6 +245,7 @@ export function deriveStudioThoughtTraceState(params: {
   submittingAction: "approve" | "reject" | "hunt" | "manual" | null;
   nowMs?: number;
   forceUnlocked?: boolean;
+  dismissedIds?: Set<string>;
 }): StudioThoughtTraceView {
   const {
     sessionTrace,
@@ -164,6 +254,7 @@ export function deriveStudioThoughtTraceState(params: {
     submittingAction,
     nowMs = Date.now(),
     forceUnlocked = false,
+    dismissedIds = readDismissedRunIds(),
   } = params;
   const actionType: GenerationTriggerAction | "live_queue" =
     sessionTrace?.action || "live_queue";
@@ -219,10 +310,20 @@ export function deriveStudioThoughtTraceState(params: {
     return idleView;
   }
 
-  if (liveProgress && liveProgress.ok && liveProgress.status !== "idle") {
+  if (
+    liveProgress &&
+    liveProgress.ok &&
+    liveProgress.status !== "idle" &&
+    !isRunOrEpisodeDismissed(liveProgress.run_id, liveProgress.episode_id, dismissedIds)
+  ) {
     const isWorking = Boolean(liveProgress.active);
     const isErr = liveProgress.status === "failed";
     const parsedStarted = liveProgress.started_at ? Date.parse(liveProgress.started_at) : NaN;
+    const isStaleLive =
+      isWorking && Number.isFinite(parsedStarted) && nowMs - parsedStarted > MAX_SESSION_AGE_MS;
+    if (isStaleLive) {
+      return idleView;
+    }
     const safeStarted =
       Number.isFinite(parsedStarted) && parsedStarted > 0 && nowMs - parsedStarted <= MAX_SESSION_AGE_MS
         ? parsedStarted
@@ -282,7 +383,13 @@ export function deriveStudioThoughtTraceState(params: {
 
   // 4. Live dashboard fallback if an active GitHub queue or fresh tracked session is running before pipeline-progress responds
   const pq = dashboard?.telemetry?.production_queue;
-  const activeRun = findMatchedActiveRun(pq?.runs, sessionTrace);
+  const freshActiveRuns = (pq?.runs || []).filter((r) => {
+    if (isRunOrEpisodeDismissed(r?.id, null, dismissedIds)) return false;
+    const startMs = r?.created_at ? Date.parse(r.created_at) : NaN;
+    if (Number.isFinite(startMs) && nowMs - startMs > MAX_SESSION_AGE_MS) return false;
+    return true;
+  });
+  const activeRun = findMatchedActiveRun(freshActiveRuns, sessionTrace);
   const trackedEp = (dashboard?.episodes || []).find((ep) =>
     sessionTrace?.episodeId ? ep.id === sessionTrace.episodeId : false,
   );
@@ -308,11 +415,12 @@ export function deriveStudioThoughtTraceState(params: {
   const isSessionActive = Boolean(
     sessionTrace &&
       !sessionTrace.settled &&
+      !isRunOrEpisodeDismissed(sessionTrace.runId, sessionTrace.episodeId, dismissedIds) &&
       liveProgress?.status !== "idle" &&
       nowMs - sessionTrace.startedAt < 90_000,
   );
-  // Only treat queue as LIVE when GitHub Actions actually reports an active run (never lock UI on orphan drafting DB rows alone)
-  const queueLive = Boolean(activeRun) || Boolean(pq?.state === "LIVE" && (pq?.github_runs_active ?? 0) > 0);
+  // Only treat queue as LIVE when GitHub Actions actually reports a non-dismissed, non-stale active run
+  const queueLive = Boolean(activeRun);
   if (!isSessionActive && !queueLive) {
     return idleView;
   }

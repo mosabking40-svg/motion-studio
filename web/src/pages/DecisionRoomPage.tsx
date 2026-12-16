@@ -1,11 +1,15 @@
-import React, { useState } from "react";
-import { RefreshCw, X } from "lucide-react";
+import React, { useEffect, useRef, useState } from "react";
+import { RotateCcw, RefreshCw, X } from "lucide-react";
 import { ApprovalHeroCard } from "../components/ApprovalHeroCard";
 import { EpisodeTiltedResultCard } from "../components/ui/EpisodeTiltedResultCard";
 import { LightRays } from "../components/ui/LightRays";
 import { PromptBar, type PromptComposerMode } from "../components/ui/PromptBar";
 import { ThoughtLine } from "../components/ui/ThoughtLine";
-import type { StudioThoughtTraceView } from "../lib/studioThoughtTrace";
+import {
+  addDismissedRunIds,
+  clearStuckPipelineRuns,
+  type StudioThoughtTraceView,
+} from "../lib/studioThoughtTrace";
 import type {
   AtharBlueprint,
   AtharPillarTag,
@@ -21,7 +25,7 @@ interface DecisionRoomPageProps {
   actionError: string | null;
   thoughtTrace?: StudioThoughtTraceView | null;
   onDismissThoughtTrace?: () => void;
-  onStopProduction?: () => void;
+  onStopProduction?: () => void | Promise<void>;
   onDismissNotice: () => void;
   onDismissError: () => void;
   onRefresh: () => Promise<void>;
@@ -61,6 +65,45 @@ export const DecisionRoomPage: React.FC<DecisionRoomPageProps> = ({
   const [blueprint, setBlueprint] = useState<AtharBlueprint>("athar_tiktok_ar");
   const [pillar, setPillar] = useState<AtharPillarTag | "auto">("auto");
   const [effortIndex, setEffortIndex] = useState<number>(3);
+  const [forceUnlocked, setForceUnlocked] = useState(false);
+  const [clearingStuck, setClearingStuck] = useState(false);
+  const lastWorkingStartedAtRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (submittingAction) {
+      setForceUnlocked(false);
+      return;
+    }
+    if (
+      thoughtTrace?.working &&
+      thoughtTrace.startedAt &&
+      thoughtTrace.startedAt !== lastWorkingStartedAtRef.current
+    ) {
+      lastWorkingStartedAtRef.current = thoughtTrace.startedAt;
+      setForceUnlocked(false);
+    }
+  }, [submittingAction, thoughtTrace?.working, thoughtTrace?.startedAt]);
+
+  const busy = !forceUnlocked && Boolean(submittingAction || thoughtTrace?.working);
+  const visibleThoughtTrace =
+    forceUnlocked && !submittingAction ? null : thoughtTrace;
+
+  const handleStopAndClear = async () => {
+    lastWorkingStartedAtRef.current = thoughtTrace?.startedAt ?? lastWorkingStartedAtRef.current;
+    setForceUnlocked(true);
+    addDismissedRunIds([thoughtTrace?.completedEpisode?.id]);
+    setClearingStuck(true);
+    try {
+      if (onStopProduction) {
+        await onStopProduction();
+      } else {
+        await clearStuckPipelineRuns();
+        await onRefresh();
+      }
+    } finally {
+      setClearingStuck(false);
+    }
+  };
 
   const handlePromptSubmit = async (payload: {
     mode: PromptComposerMode;
@@ -112,18 +155,32 @@ export const DecisionRoomPage: React.FC<DecisionRoomPageProps> = ({
             غرفة القرار
           </h1>
 
-          <button
-            type="button"
-            aria-busy={loading}
-            onClick={() => void onRefresh()}
-            className="h-9 px-3.5 rounded-xl athar-btn-hardware text-xs font-semibold inline-flex items-center gap-2 cursor-pointer"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 text-[#C9A86A] ${loading ? "animate-spin" : ""}`} />
-            <span>تحديث</span>
-          </button>
+          <div className="flex items-center gap-2">
+            {busy ? (
+              <button
+                type="button"
+                onClick={() => void handleStopAndClear()}
+                className="h-9 px-3 rounded-xl athar-btn-hardware text-xs font-semibold inline-flex items-center gap-1.5 text-[#E04F33] cursor-pointer"
+                title="إيقاف وتصفير أي تشغيل عالق في الخلفية"
+              >
+                <RotateCcw className={`w-3.5 h-3.5 ${clearingStuck ? "animate-spin" : ""}`} />
+                <span>تصفير العالق</span>
+              </button>
+            ) : null}
+
+            <button
+              type="button"
+              aria-busy={loading}
+              onClick={() => void onRefresh()}
+              className="h-9 px-3.5 rounded-xl athar-btn-hardware text-xs font-semibold inline-flex items-center gap-2 cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 text-[#C9A86A] ${loading ? "animate-spin" : ""}`} />
+              <span>تحديث</span>
+            </button>
+          </div>
         </div>
 
-        {/* Hero Command Composer with Manual / Auto Mode Switcher */}
+        {/* Hero Command Composer with Manual / Auto Mode Switcher (controls always clickable) */}
         <PromptBar
           mode={composerMode}
           onModeChange={setComposerMode}
@@ -133,34 +190,34 @@ export const DecisionRoomPage: React.FC<DecisionRoomPageProps> = ({
           onPillarChange={setPillar}
           effortIndex={effortIndex}
           onEffortChange={setEffortIndex}
-          busy={Boolean(submittingAction || thoughtTrace?.working)}
-          onStop={onStopProduction}
+          busy={busy}
+          onStop={handleStopAndClear}
           onSubmit={handlePromptSubmit}
         />
 
         {/* Minimal Real-Time Pipeline-Synced React Bits ThoughtLine */}
-        {thoughtTrace?.visible ? (
+        {visibleThoughtTrace?.visible ? (
           <div className="space-y-4">
             <div className="flex items-start justify-between gap-3">
               <div className="flex-1 min-w-0">
                 <ThoughtLine
-                  working={thoughtTrace.working}
-                  workingLabel={thoughtTrace.workingLabel}
-                  doneLabel={thoughtTrace.doneLabel}
-                  steps={thoughtTrace.steps}
-                  status={thoughtTrace.status}
-                  statusTone={thoughtTrace.statusTone}
-                  startedAt={thoughtTrace.startedAt}
-                  elapsedSeconds={thoughtTrace.elapsedSeconds}
-                  subtitle={thoughtTrace.subtitle}
-                  errorMessage={thoughtTrace.errorMessage}
+                  working={visibleThoughtTrace.working}
+                  workingLabel={visibleThoughtTrace.workingLabel}
+                  doneLabel={visibleThoughtTrace.doneLabel}
+                  steps={visibleThoughtTrace.steps}
+                  status={visibleThoughtTrace.status}
+                  statusTone={visibleThoughtTrace.statusTone}
+                  startedAt={visibleThoughtTrace.startedAt}
+                  elapsedSeconds={visibleThoughtTrace.elapsedSeconds}
+                  subtitle={visibleThoughtTrace.subtitle}
+                  errorMessage={visibleThoughtTrace.errorMessage}
                   collapsible
                   defaultOpen
                   collapseOnSettle={false}
                 />
               </div>
 
-              {!thoughtTrace.working && onDismissThoughtTrace ? (
+              {!visibleThoughtTrace.working && onDismissThoughtTrace ? (
                 <button
                   type="button"
                   onClick={onDismissThoughtTrace}
@@ -173,9 +230,9 @@ export const DecisionRoomPage: React.FC<DecisionRoomPageProps> = ({
             </div>
 
             {/* Completed Output Video Revealed Directly Inside 3D TiltedCard */}
-            {!thoughtTrace.working && thoughtTrace.completedEpisode ? (
+            {!visibleThoughtTrace.working && visibleThoughtTrace.completedEpisode ? (
               <EpisodeTiltedResultCard
-                episode={thoughtTrace.completedEpisode}
+                episode={visibleThoughtTrace.completedEpisode}
                 badgeText="النتيجة المكتملة"
               />
             ) : null}

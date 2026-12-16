@@ -11,8 +11,20 @@ import { UUID_RE } from "../../_shared/track-b-auth.js";
 
 const ACTIVE_GH_STATUSES = new Set(["queued", "in_progress", "waiting", "pending", "requested"]);
 const COMPLETED_EP_STATUSES = new Set(["completed", "ready", "done", "rendered", "published"]);
-const ACTIVE_EP_STATUSES = new Set(["drafting", "rendering", "script_ready", "in_progress", "queued", "processing"]);
+const CANCELLED_EP_STATUSES = new Set(["cancelled", "canceled"]);
+const ACTIVE_EP_STATUSES = new Set(["drafting", "rendering", "script_ready", "in_progress", "queued", "processing", "pending", "generating", "running"]);
+const STUCK_EPISODE_STATUSES = [
+  "queued",
+  "pending",
+  "drafting",
+  "generating",
+  "rendering",
+  "running",
+  "in_progress",
+  "processing",
+];
 
+const MAX_STALE_RUN_AGE_MS = 30 * 60 * 1000; // 30 minutes upper bound for live runs
 const MAX_REASONABLE_ELAPSED_SEC = 7200; // 2 hours upper safety bound against stale timestamps
 
 function parseValidIsoMs(raw) {
@@ -303,10 +315,121 @@ async function fetchGithubRunAndJobs({ gh, runIdParam, dispatchedAtMs, fetchImpl
   return { run: targetRun, jobs, error: null };
 }
 
+async function clearStuckStudioRuns(request, env, body, fetchImpl) {
+  const supa = resolveSupabaseServiceEnv(env);
+  const gh = resolveGithubEffective(env, request, body);
+  const secrets = [supa.serviceRoleKey, supa.anonKey, gh.token].filter(Boolean);
+  const writeKey = supa.serviceRoleKey || supa.anonKey || "";
+
+  let clearedEpisodesCount = 0;
+  let episodeStatusUsed = "cancelled";
+  let supabaseCleared = false;
+
+  if (supa.url && writeKey) {
+    const statusFilter = `status=in.(${STUCK_EPISODE_STATUSES.join(",")})`;
+    const clearNote = "تم إيقاف التشغيل العالق وتصفير الحالة من غرفة القرار.";
+    let patchRes = await supabaseRestRequest(supa, `episodes?${statusFilter}`, {
+      method: "PATCH",
+      apiKey: writeKey,
+      headers: { Prefer: "return=representation" },
+      body: { status: "cancelled", error_log: clearNote },
+      fetchImpl,
+      extraSecrets: secrets,
+    });
+
+    if (!patchRes.ok) {
+      episodeStatusUsed = "failed";
+      patchRes = await supabaseRestRequest(supa, `episodes?${statusFilter}`, {
+        method: "PATCH",
+        apiKey: writeKey,
+        headers: { Prefer: "return=representation" },
+        body: { status: "failed", error_log: clearNote },
+        fetchImpl,
+        extraSecrets: secrets,
+      });
+    }
+
+    if (patchRes.ok) {
+      supabaseCleared = true;
+      clearedEpisodesCount = Array.isArray(patchRes.data) ? patchRes.data.length : 0;
+    }
+  }
+
+  let cancelledGithubRuns = 0;
+  if (gh?.configured) {
+    const ghHeaders = {
+      Accept: "application/vnd.github+json",
+      Authorization: `Bearer ${gh.token}`,
+      "X-GitHub-Api-Version": "2022-11-28",
+      "User-Agent": "Athar-Pipeline-Progress/1.0",
+    };
+    const baseRepoUrl = `https://api.github.com/repos/${encodeURIComponent(gh.owner)}/${encodeURIComponent(gh.repo)}/actions`;
+    try {
+      const listRes = await fetchImpl(`${baseRepoUrl}/runs?per_page=20`, {
+        method: "GET",
+        headers: ghHeaders,
+      });
+      if (listRes && listRes.ok) {
+        const listJson = await listRes.json();
+        const runs = Array.isArray(listJson?.workflow_runs) ? listJson.workflow_runs : [];
+        const activeRuns = runs.filter((r) =>
+          ACTIVE_GH_STATUSES.has(String(r?.status || "").toLowerCase()),
+        );
+        await Promise.allSettled(
+          activeRuns.map(async (r) => {
+            if (!r?.id) return;
+            const cancelRes = await fetchImpl(
+              `${baseRepoUrl}/runs/${encodeURIComponent(String(r.id))}/cancel`,
+              { method: "POST", headers: ghHeaders },
+            );
+            if (cancelRes && (cancelRes.ok || cancelRes.status === 202)) {
+              cancelledGithubRuns += 1;
+            }
+          }),
+        );
+      }
+    } catch {
+      // Best-effort non-blocking GitHub cancellation
+    }
+  }
+
+  return jsonResponse(
+    {
+      ok: true,
+      active: false,
+      status: "idle",
+      cleared: true,
+      supabase_cleared: supabaseCleared,
+      episode_status_used: episodeStatusUsed,
+      cleared_episodes_count: clearedEpisodesCount,
+      cancelled_github_runs: cancelledGithubRuns,
+    },
+    200,
+  );
+}
+
 export async function handlePipelineProgressRequest(request, env, fetchImpl = fetch) {
+  if (request.method === "POST") {
+    let body = {};
+    try {
+      const rawText = await request.text();
+      if (rawText && rawText.trim()) {
+        body = JSON.parse(rawText);
+      }
+    } catch {
+      return jsonResponse({ ok: false, error: "Invalid JSON body." }, 400);
+    }
+
+    const action = String(body?.action || "").trim().toLowerCase();
+    if (action !== "clear_stuck") {
+      return jsonResponse({ ok: false, error: "Unsupported action. Use clear_stuck." }, 400);
+    }
+    return await clearStuckStudioRuns(request, env, body, fetchImpl);
+  }
+
   if (request.method !== "GET") {
-    return jsonResponse({ ok: false, error: "Method Not Allowed. Use GET." }, 405, {
-      Allow: "GET",
+    return jsonResponse({ ok: false, error: "Method Not Allowed. Use GET or POST." }, 405, {
+      Allow: "GET, POST",
     });
   }
 
@@ -394,7 +517,9 @@ export async function handlePipelineProgressRequest(request, env, fetchImpl = fe
   const ghConclusion = String(run?.conclusion || "").trim().toLowerCase();
 
   let status = "queued";
-  if (epStatus === "failed" || (ghStatus === "completed" && ghConclusion && ghConclusion !== "success")) {
+  if (CANCELLED_EP_STATUSES.has(epStatus) || ghConclusion === "cancelled") {
+    status = "idle";
+  } else if (epStatus === "failed" || (ghStatus === "completed" && ghConclusion && ghConclusion !== "success")) {
     status = "failed";
   } else if ((COMPLETED_EP_STATUSES.has(epStatus) || hasVideo) && (!run || ghStatus === "completed")) {
     status = "completed";
@@ -409,19 +534,6 @@ export async function handlePipelineProgressRequest(request, env, fetchImpl = fe
     status = "in_progress";
   } else {
     status = "queued";
-  }
-
-  const active = status === "queued" || status === "in_progress";
-  const steps = mergeTelemetryAndGitHubSteps({ run, jobs, episode: normalizedEp });
-
-  // Determine exact current_label
-  let currentLabel = steps[steps.length - 1] || "";
-  if (status === "completed") {
-    currentLabel = "اكتمل إنتاج الفيديو بنجاح";
-  } else if (status === "failed") {
-    currentLabel = "توقّف الإنتاج السحابي";
-  } else if (!currentLabel) {
-    currentLabel = "جاري إطلاق محرك أثر السحابي...";
   }
 
   // Strictly compute non-stale started_at & clamped elapsed_seconds for THIS run ONLY
@@ -444,6 +556,35 @@ export async function handlePipelineProgressRequest(request, env, fetchImpl = fe
   }
   if (startedAtMs > nowMs) {
     startedAtMs = nowMs;
+  }
+
+  const isGhRunLive = Boolean(run && ACTIVE_GH_STATUSES.has(ghStatus));
+  const ghRunStartMs = parseValidIsoMs(run?.run_started_at) ?? parseValidIsoMs(run?.created_at);
+  const epStartMs = parseValidIsoMs(rawEpisode?.created_at);
+  const isOlderThan30Min =
+    (ghRunStartMs !== null && nowMs - ghRunStartMs > MAX_STALE_RUN_AGE_MS) ||
+    (epStartMs !== null && nowMs - epStartMs > MAX_STALE_RUN_AGE_MS) ||
+    nowMs - startedAtMs > MAX_STALE_RUN_AGE_MS;
+
+  let active = status === "queued" || status === "in_progress";
+  if (active && (!isGhRunLive || isOlderThan30Min)) {
+    // Never report active: true for orphan/stale records (>30m or without live GitHub run)
+    active = false;
+    status = "idle";
+  }
+
+  const steps = status === "idle" ? [] : mergeTelemetryAndGitHubSteps({ run, jobs, episode: normalizedEp });
+
+  // Determine exact current_label
+  let currentLabel = steps[steps.length - 1] || "";
+  if (status === "idle") {
+    currentLabel = "";
+  } else if (status === "completed") {
+    currentLabel = "اكتمل إنتاج الفيديو بنجاح";
+  } else if (status === "failed") {
+    currentLabel = "توقّف الإنتاج السحابي";
+  } else if (!currentLabel) {
+    currentLabel = "جاري إطلاق محرك أثر السحابي...";
   }
 
   const runUpdatedMs = parseValidIsoMs(run?.updated_at);

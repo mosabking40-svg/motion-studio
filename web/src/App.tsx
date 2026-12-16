@@ -15,9 +15,14 @@ import {
   retryEditorialEpisode,
 } from "./lib/editorialApi";
 import {
+  addDismissedRunIds,
+  clearStuckPipelineRuns,
   clearStoredStudioGenerationSession,
   deriveStudioThoughtTraceState,
   fetchLivePipelineProgress,
+  isRunOrEpisodeDismissed,
+  MAX_SESSION_AGE_MS,
+  readDismissedRunIds,
   readStoredStudioGenerationSession,
   writeStoredStudioGenerationSession,
   type PipelineProgressResponse,
@@ -123,6 +128,7 @@ export const App: React.FC = () => {
     );
   const [liveProgress, setLiveProgress] = useState<PipelineProgressResponse | null>(null);
   const [progressMonitorStopped, setProgressMonitorStopped] = useState(false);
+  const [dismissedRunIds, setDismissedRunIds] = useState<Set<string>>(() => readDismissedRunIds());
   const freshInTabDispatchRef = useRef(false);
   const pollAbortRef = useRef<AbortController | null>(null);
   const pollTimerRef = useRef<number | null>(null);
@@ -141,22 +147,6 @@ export const App: React.FC = () => {
     },
     [],
   );
-
-  const handleStopProduction = useCallback(() => {
-    pollAbortRef.current?.abort();
-    pollAbortRef.current = null;
-    if (pollTimerRef.current !== null) {
-      window.clearInterval(pollTimerRef.current);
-      pollTimerRef.current = null;
-    }
-    freshInTabDispatchRef.current = false;
-    clearStoredStudioGenerationSession();
-    setGenerationSession(null);
-    setLiveProgress(null);
-    setSubmittingAction(null);
-    setProgressMonitorStopped(true);
-    setActionNotice("تم إيقاف المتابعة وفتح أدوات التحكم في غرفة القرار.");
-  }, []);
 
   // Redirect any legacy /neural, /pipeline, or /assembly/* paths cleanly to /
   useEffect(() => {
@@ -286,6 +276,36 @@ export const App: React.FC = () => {
     [],
   );
 
+  const handleStopProduction = useCallback(async () => {
+    pollAbortRef.current?.abort();
+    pollAbortRef.current = null;
+    if (pollTimerRef.current !== null) {
+      window.clearInterval(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
+    freshInTabDispatchRef.current = false;
+
+    const idsToDismiss: Array<string | number | null | undefined> = [
+      generationSession?.runId,
+      generationSession?.episodeId,
+      liveProgress?.run_id,
+      liveProgress?.episode_id,
+      ...(dashboard?.telemetry?.production_queue?.runs || []).map((r) => r?.id),
+    ];
+    const nextDismissed = addDismissedRunIds(idsToDismiss);
+    setDismissedRunIds(nextDismissed);
+
+    clearStoredStudioGenerationSession();
+    setGenerationSession(null);
+    setLiveProgress(null);
+    setSubmittingAction(null);
+    setProgressMonitorStopped(true);
+    setActionNotice("تم إيقاف المتابعة وتصفير المهام العالقة — أدوات التحكم متاحة الآن.");
+
+    await clearStuckPipelineRuns();
+    await loadDashboard(true);
+  }, [dashboard, generationSession, liveProgress, loadDashboard]);
+
   useEffect(() => {
     if (session) {
       void loadDashboard(false);
@@ -301,16 +321,30 @@ export const App: React.FC = () => {
         dashboard,
         submittingAction,
         forceUnlocked: progressMonitorStopped,
+        dismissedIds: dismissedRunIds,
       }),
-    [generationSession, liveProgress, dashboard, submittingAction, progressMonitorStopped],
+    [generationSession, liveProgress, dashboard, submittingAction, progressMonitorStopped, dismissedRunIds],
   );
 
   // Real-time 3000ms backend progress polling ONLY while active (stops cleanly upon settle / idle / error / onStop)
+  const hasNonDismissedActiveQueueRun = useMemo(() => {
+    const runs = dashboard?.telemetry?.production_queue?.runs || [];
+    const nowMs = Date.now();
+    return runs.some((r) => {
+      if (isRunOrEpisodeDismissed(r?.id, null, dismissedRunIds)) return false;
+      const startMs = r?.created_at ? Date.parse(r.created_at) : NaN;
+      if (Number.isFinite(startMs) && nowMs - startMs > MAX_SESSION_AGE_MS) return false;
+      return true;
+    });
+  }, [dashboard, dismissedRunIds]);
+
   const shouldPollProgress = Boolean(
     session &&
       !progressMonitorStopped &&
-      ((generationSession && !generationSession.settled) ||
-        Boolean(dashboard?.telemetry?.production_queue?.github_runs_active)),
+      ((generationSession &&
+        !generationSession.settled &&
+        !isRunOrEpisodeDismissed(generationSession.runId, generationSession.episodeId, dismissedRunIds)) ||
+        hasNonDismissedActiveQueueRun),
   );
 
   useEffect(() => {

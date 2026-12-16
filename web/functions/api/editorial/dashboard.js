@@ -38,6 +38,14 @@ const COMPLETED_EPISODE_STATUSES = new Set([
   "published",
 ]);
 
+const MAX_STALE_RUN_AGE_MS = 30 * 60 * 1000;
+
+function isTimestampRecent(rawIso, nowMs = Date.now()) {
+  if (!rawIso) return false;
+  const ms = Date.parse(String(rawIso));
+  return Number.isFinite(ms) && nowMs - ms <= MAX_STALE_RUN_AGE_MS;
+}
+
 const RENDERING_EPISODE_STATUSES = new Set([
   "rendering",
   "in_progress",
@@ -228,9 +236,12 @@ async function fetchGithubQueueSnapshot(gh, fetchImpl, extraSecrets) {
     }
     const data = await res.json();
     const runs = Array.isArray(data?.workflow_runs) ? data.workflow_runs : [];
-    const activeRuns = runs.filter((r) =>
-      r.status === "in_progress" || r.status === "queued" || r.status === "waiting",
-    );
+    const nowMs = Date.now();
+    const activeRuns = runs.filter((r) => {
+      const st = String(r?.status || "").toLowerCase();
+      if (st !== "in_progress" && st !== "queued" && st !== "waiting") return false;
+      return isTimestampRecent(r?.run_started_at || r?.created_at, nowMs);
+    });
     const formatRunSummary = (r, jobsPayload = null) => ({
       id: r.id,
       name: r.name,
@@ -511,14 +522,21 @@ export async function handleDashboardRequest(request, env, fetchImpl = fetch) {
     return n > maxVal ? n : maxVal;
   }, 0);
 
-  // Active jobs & Editorial Brain state
-  const activeDbJobs = enrichedEpisodes.filter(
-    (ep) => ep.status === "drafting" || ep.status === "rendering",
-  );
-  const activeJobsCount = Math.max(activeDbJobs.length, ghQueue.active_runs_count);
+  // Active jobs & Editorial Brain state (never report stale >30m or orphan DB rows without live GitHub run)
+  const nowMs = Date.now();
+  const activeDbJobs =
+    ghQueue.active_runs_count > 0
+      ? enrichedEpisodes.filter(
+          (ep) =>
+            (ep.status === "drafting" || ep.status === "rendering") &&
+            isTimestampRecent(ep.created_at, nowMs),
+        )
+      : [];
+  const activeJobsCount = ghQueue.active_runs_count > 0 ? Math.max(activeDbJobs.length, ghQueue.active_runs_count) : 0;
   const isHuntThinking =
-    ghQueue.active_runs_count > 0 ||
-    activeDbJobs.some((ep) => ep.auto_generated === true && ep.status === "drafting");
+    ghQueue.active_runs_count > 0 &&
+    (activeDbJobs.length === 0 ||
+      activeDbJobs.some((ep) => ep.auto_generated === true && ep.status === "drafting"));
 
   const pitchActivitySeries = recentPitches
     .slice(0, 7)
