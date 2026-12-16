@@ -2,7 +2,7 @@
 
 Implements:
 - Primary neural TTS via lazy-imported ``kokoro_onnx`` (``am_michael`` / ``am_adam``)
-- Secondary/comparator TTS via lazy-imported ``edge_tts`` (``en-US-AndrewMultilingualNeural``)
+- Secondary/comparator TTS powered exclusively by Gemini Native Audio TTS.
 - Mandatory v1.2 ``ab_compare`` mode producing side-by-side Kokoro + Edge-Andrew renders
 - Automatic transparent failover from Kokoro to Edge-Andrew on runtime/model error
 - Deterministic per-scene SHA-256 caching via ``ContentAddressedCache``
@@ -68,9 +68,9 @@ logger = logging.getLogger(__name__)
 VOICE_ENGINE_VERSION = "track-b-voice-v1.0"
 DEFAULT_KOKORO_VOICE = "am_michael"
 SECONDARY_KOKORO_VOICE = "am_adam"
-DEFAULT_EDGE_VOICE = "en-US-AndrewMultilingualNeural"
-DEFAULT_EDGE_RATE = "+4%"
-DEFAULT_EDGE_PITCH = "-1Hz"
+DEFAULT_COMPARATOR_GEMINI_VOICE = "Charon"
+DEFAULT_COMPARATOR_RATE = "+0%"
+DEFAULT_COMPARATOR_PITCH = "+0Hz"
 
 DEFAULT_KOKORO_MODEL_URL = (
     "https://github.com/thewh1teagle/kokoro-onnx/releases/download/"
@@ -289,55 +289,73 @@ class KokoroBackend:
 
 
 class EdgeAndrewBackend:
-    """Secondary/comparator voice backend powered by lazy-imported edge-tts."""
+    """Secondary/comparator voice backend powered by Gemini Native Audio TTS."""
 
     def __init__(
         self,
-        voice: str = DEFAULT_EDGE_VOICE,
-        rate: str = DEFAULT_EDGE_RATE,
-        pitch: str = DEFAULT_EDGE_PITCH,
+        voice: str = "Charon",
+        rate: str = "+0%",
+        pitch: str = "+0Hz",
     ) -> None:
-        self.voice = voice
+        self.voice = "Charon" if "hamed" in voice.lower() or "andrew" in voice.lower() or not voice else voice
         self.rate = rate
         self.pitch = pitch
 
-    async def _save_mp3(self, text: str, mp3_path: Path) -> None:
-        import edge_tts  # Lazy TTS import
-
-        communicator = edge_tts.Communicate(
-            text, voice=self.voice, rate=self.rate, pitch=self.pitch
-        )
-        await communicator.save(str(mp3_path))
-
-    def _run_coro(self, coro: Any) -> None:
-        try:
-            asyncio.get_running_loop()
-        except RuntimeError:
-            asyncio.run(coro)
-            return
-
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            pool.submit(asyncio.run, coro).result()
-
     def synthesize(self, text: str, out_wav_path: Path | str) -> Path:
-        """Synthesize text via Edge-Andrew and convert MP3 -> 48kHz 16-bit mono PCM WAV."""
+        """Synthesize text via Gemini TTS and convert audio -> 48kHz 16-bit mono PCM WAV."""
+        import base64
+        import json as _json
+        import urllib.parse
+        import urllib.request
+
         out_path = Path(out_wav_path)
         out_path.parent.mkdir(parents=True, exist_ok=True)
+        api_key = (os.environ.get("GEMINI_API_KEY") or "").strip()
+        if not api_key:
+            raise VoiceSynthesisError("GEMINI_API_KEY is required for comparator TTS synthesis.")
 
-        fd, tmp_name = tempfile.mkstemp(
-            prefix=".edge_", suffix=".mp3", dir=str(out_path.parent)
+        prompt_text = f"Read with authoritative documentary clarity and natural human pacing:\n\n{text}"
+        url = (
+            "https://generativelanguage.googleapis.com/v1beta/models/"
+            f"gemini-2.5-flash-preview-tts:generateContent?key={urllib.parse.quote(api_key)}"
         )
+        body = {
+            "contents": [{"parts": [{"text": prompt_text}]}],
+            "generationConfig": {
+                "responseModalities": ["AUDIO"],
+                "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": self.voice}}},
+            },
+        }
+        req = urllib.request.Request(
+            url,
+            data=_json.dumps(body, ensure_ascii=False).encode("utf-8"),
+            headers={"Content-Type": "application/json; charset=utf-8"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            parsed = _json.loads(resp.read().decode("utf-8"))
+        parts = ((parsed.get("candidates") or [{}])[0].get("content") or {}).get("parts") or []
+        inline = next((p.get("inlineData") for p in parts if isinstance(p, dict) and p.get("inlineData")), None)
+        if not inline or not inline.get("data"):
+            raise VoiceSynthesisError("Gemini TTS produced empty audio output for comparator synthesis")
+        raw_bytes = base64.b64decode(inline["data"])
+        fd, tmp_name = tempfile.mkstemp(prefix=".gem_", suffix=".wav", dir=str(out_path.parent))
         os.close(fd)
-        tmp_mp3 = Path(tmp_name)
+        tmp_wav = Path(tmp_name)
         try:
-            self._run_coro(self._save_mp3(text, tmp_mp3))
-            if not tmp_mp3.is_file() or tmp_mp3.stat().st_size == 0:
-                raise VoiceSynthesisError(
-                    f"edge-tts produced empty output for voice {self.voice!r}"
-                )
-            return convert_audio_to_pcm48k_wav(tmp_mp3, out_path)
+            if raw_bytes[:4] == b"RIFF":
+                tmp_wav.write_bytes(raw_bytes)
+            else:
+                import wave as _wave
+
+                with _wave.open(str(tmp_wav), "wb") as wf:
+                    wf.setnchannels(1)
+                    wf.setsampwidth(2)
+                    wf.setframerate(24000)
+                    wf.writeframes(raw_bytes)
+            return convert_audio_to_pcm48k_wav(tmp_wav, out_path)
         finally:
-            tmp_mp3.unlink(missing_ok=True)
+            tmp_wav.unlink(missing_ok=True)
 
 
 class TrackBVoiceEngine:
@@ -350,7 +368,7 @@ class TrackBVoiceEngine:
         *,
         models_dir: Path | str | None = None,
         kokoro_voice: str = DEFAULT_KOKORO_VOICE,
-        edge_voice: str = DEFAULT_EDGE_VOICE,
+        edge_voice: str = DEFAULT_COMPARATOR_GEMINI_VOICE,
         kokoro_fn: TTSCallable | None = None,
         edge_fn: TTSCallable | None = None,
         align_fn: Callable[..., Any] | None = None,
@@ -1001,9 +1019,9 @@ if __name__ == "__main__":
 
 
 __all__ = [
-    "DEFAULT_EDGE_PITCH",
-    "DEFAULT_EDGE_RATE",
-    "DEFAULT_EDGE_VOICE",
+    "DEFAULT_COMPARATOR_PITCH",
+    "DEFAULT_COMPARATOR_RATE",
+    "DEFAULT_COMPARATOR_GEMINI_VOICE",
     "DEFAULT_KOKORO_MODEL_URL",
     "DEFAULT_KOKORO_VOICE",
     "DEFAULT_KOKORO_VOICES_URL",

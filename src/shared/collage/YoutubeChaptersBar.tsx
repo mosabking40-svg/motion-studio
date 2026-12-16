@@ -155,7 +155,7 @@ export const YoutubeChaptersBar: React.FC<{
           <div
             key={ch.index}
             style={{
-              flex: Math.max(1, ch.durationFrames),
+              flex: chapters.length <= 6 ? "1 1 0" : Math.max(1, ch.durationFrames),
               minWidth: 0,
               display: "flex",
               flexDirection: "column",
@@ -168,13 +168,13 @@ export const YoutubeChaptersBar: React.FC<{
                 display: "flex",
                 alignItems: "center",
                 gap: 6,
-                overflow: "hidden",
-                whiteSpace: "nowrap",
+                minWidth: 0,
               }}
             >
               <span
                 dir="ltr"
                 style={{
+                  unicodeBidi: "isolate",
                   fontFamily: ARABIC_FONT_FAMILIES.body,
                   fontSize: 13,
                   fontWeight: 700,
@@ -193,9 +193,9 @@ export const YoutubeChaptersBar: React.FC<{
                   fontFamily: ARABIC_FONT_FAMILIES.body,
                   fontSize: 15,
                   fontWeight: isActive ? 700 : 600,
+                  lineHeight: 1.25,
                   color: isActive ? theme.parchment : isCompleted ? "rgba(243,239,230,0.82)" : theme.muted,
-                  overflow: "hidden",
-                  textOverflow: "ellipsis",
+                  whiteSpace: "nowrap",
                 }}
               >
                 {ch.title}
@@ -232,9 +232,10 @@ export const YoutubeChaptersBar: React.FC<{
 };
 
 /**
- * Crisp 0.9–1.2 second visual chapter transition bumper between major 16:9 YouTube chapters.
+ * Unified 1.2s isolated chapter transition card (`ChapterTransitionCard`) between 16:9 chapters:
+ * Inner typography cleanly clears BEFORE background dissolves out, eliminating transparent text bleed.
  */
-export const ChapterBumperOverlay: React.FC<{
+export const ChapterTransitionCard: React.FC<{
   scenes: VideoSceneSpec[];
   sceneTimings: SceneTiming[];
   explicitChapters?: VideoChapterSpec[];
@@ -253,38 +254,48 @@ export const ChapterBumperOverlay: React.FC<{
     return null;
   }
 
+  const fixedCardFrames = Math.round(1.2 * fps); // Unified 1.2s card
   const activeBumper = chapters.find((ch) => {
     if (ch.index === 0 || ch.bumperFrames <= 0) return false;
-    const clampedDur = Math.max(Math.round(0.9 * fps), Math.min(Math.round(1.2 * fps), ch.bumperFrames));
+    const clampedDur = Math.max(fixedCardFrames, Math.min(Math.round(1.35 * fps), ch.bumperFrames));
     return frame >= ch.startFrame && frame < ch.startFrame + clampedDur;
   });
 
   if (!activeBumper) return null;
 
   const bumperDur = Math.max(
-    Math.round(0.9 * fps),
-    Math.min(Math.round(1.2 * fps), activeBumper.bumperFrames),
+    fixedCardFrames,
+    Math.min(Math.round(1.35 * fps), activeBumper.bumperFrames),
   );
   const localFrame = frame - activeBumper.startFrame;
-  const fadeEdge = Math.max(2, Math.round(0.13 * fps));
-  const fadeOutEdge = Math.max(fadeEdge, Math.round(0.2 * fps));
+  const fadeEdge = Math.max(3, Math.round(0.16 * fps));
+  const fadeOutEdge = Math.max(fadeEdge, Math.round(0.24 * fps));
 
-  const fadeIn = interpolate(localFrame, [0, fadeEdge], [0, 1], {
+  const bgFadeIn = interpolate(localFrame, [0, fadeEdge], [0, 1], {
     extrapolateLeft: "clamp",
     extrapolateRight: "clamp",
   });
-  const fadeOut = interpolate(localFrame, [Math.max(fadeEdge, bumperDur - fadeOutEdge), bumperDur], [1, 0], {
+  const bgFadeOut = interpolate(localFrame, [Math.max(fadeEdge, bumperDur - fadeOutEdge), bumperDur], [1, 0], {
     extrapolateLeft: "clamp",
     extrapolateRight: "clamp",
   });
-  const opacity = Math.min(fadeIn, fadeOut);
+  const bgOpacity = Math.min(bgFadeIn, bgFadeOut);
+
+  // Content clears slightly earlier so chapter label never bleeds transparently over the next slide
+  const contentFadeOut = interpolate(
+    localFrame,
+    [Math.max(fadeEdge, bumperDur - Math.round(0.32 * fps)), Math.max(fadeEdge + 2, bumperDur - Math.round(0.12 * fps))],
+    [1, 0],
+    { extrapolateLeft: "clamp", extrapolateRight: "clamp" },
+  );
+  const contentOpacity = Math.min(bgFadeIn, contentFadeOut);
 
   const pop = spring({
     frame: localFrame,
     fps,
     config: { damping: 14, stiffness: 210, mass: 0.75 },
   });
-  const ruleWidthPct = interpolate(localFrame, [2, Math.max(10, Math.round(bumperDur * 0.6))], [0, 100], {
+  const ruleWidthPct = interpolate(localFrame, [2, Math.max(10, Math.round(bumperDur * 0.55))], [0, 100], {
     extrapolateLeft: "clamp",
     extrapolateRight: "clamp",
     easing: Easing.out(Easing.cubic),
@@ -292,10 +303,12 @@ export const ChapterBumperOverlay: React.FC<{
 
   return (
     <AbsoluteFill
+      data-component="ChapterTransitionCard"
+      data-transition-sec="1.2"
       style={{
-        backgroundColor: theme.obsidian,
-        backgroundImage: `radial-gradient(circle at 50% 48%, ${theme.spotlightPrimary} 0%, ${theme.obsidian} 72%)`,
-        opacity,
+        backgroundColor: "#0A0B0D",
+        backgroundImage: `radial-gradient(circle at 50% 48%, rgba(201, 168, 106, 0.14) 0%, #0A0B0D 72%)`,
+        opacity: bgOpacity,
         display: "flex",
         flexDirection: "column",
         alignItems: "center",
@@ -306,7 +319,8 @@ export const ChapterBumperOverlay: React.FC<{
       }}
     >
       <div
-        dir="ltr"
+        dir="rtl"
+        lang="ar"
         style={{
           padding: "8px 26px",
           borderRadius: 6,
@@ -316,11 +330,14 @@ export const ChapterBumperOverlay: React.FC<{
           fontFamily: ARABIC_FONT_FAMILIES.body,
           fontSize: 28,
           fontWeight: 700,
-          letterSpacing: "0.10em",
+          opacity: contentOpacity,
           scale: `${(0.88 + pop * 0.12).toFixed(4)}`,
         }}
       >
-        CHAPTER {String(activeBumper.chapterNumber).padStart(2, "0")}
+        <span>الفصل </span>
+        <span dir="ltr" style={{ unicodeBidi: "isolate", fontVariantNumeric: "tabular-nums" }}>
+          {String(activeBumper.chapterNumber).padStart(2, "0")}
+        </span>
       </div>
 
       <div
@@ -328,12 +345,13 @@ export const ChapterBumperOverlay: React.FC<{
         lang="ar"
         style={{
           fontFamily: ARABIC_FONT_FAMILIES.display,
-          fontSize: 72,
+          fontSize: 70,
           fontWeight: 700,
           color: theme.parchment,
           textAlign: "center",
           maxWidth: 1320,
           lineHeight: 1.35,
+          opacity: contentOpacity,
           translate: `0px ${((1 - pop) * 18).toFixed(1)}px`,
           textShadow: "0 8px 32px rgba(0, 0, 0, 0.85)",
         }}
@@ -348,6 +366,7 @@ export const ChapterBumperOverlay: React.FC<{
           backgroundColor: "rgba(255,255,255,0.14)",
           borderRadius: 99,
           overflow: "hidden",
+          opacity: contentOpacity,
         }}
       >
         <div
@@ -362,3 +381,5 @@ export const ChapterBumperOverlay: React.FC<{
     </AbsoluteFill>
   );
 };
+
+export const ChapterBumperOverlay = ChapterTransitionCard;

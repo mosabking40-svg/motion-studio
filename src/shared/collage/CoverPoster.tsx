@@ -4,10 +4,10 @@ import { AbsoluteFill, useVideoConfig } from "remotion";
 import { BRAND_CONFIG } from "../../config/brand";
 import { resolveTheme, type ThemeTokens } from "../../config/themes";
 import { ARABIC_FONT_FAMILIES } from "./ArabicKineticText";
-import { BookCoverFrame, CleanTypographyFallback } from "./PaperCutout";
+import { BookCoverFrame } from "./PaperCutout";
 import { SafeImg, resolvePublicStaticFile } from "./SafeImg";
 import { SafeZoneBox } from "./SafeZoneBox";
-import { ThemeProvider, useChannelHandle } from "./ThemeContext";
+import { ThemeProvider } from "./ThemeContext";
 import type { CoverPosterProps } from "./types";
 
 const stripHeavyDiacritics = (text: string): string =>
@@ -124,112 +124,210 @@ const resolveBookCoverInfo = (
   };
 };
 
-const AtharBrandStamp: React.FC<{
-  palette: ThemeTokens;
-  compact?: boolean;
-}> = ({ palette, compact = false }) => {
-  const { showWatermark, channelName, logoPath } = BRAND_CONFIG;
-  const channelHandle = useChannelHandle();
-  if (!showWatermark) return null;
-  if (!channelName.trim() && !channelHandle.trim()) return null;
-
-  return (
-    <div
-      dir="rtl"
-      lang="ar"
-      style={{
-        display: "inline-flex",
-        alignItems: "center",
-        gap: compact ? 10 : 12,
-        backgroundColor: "rgba(18, 17, 15, 0.94)",
-        border: `2px solid ${palette.gold}`,
-        borderTop: `4px solid ${palette.crimson}`,
-        color: palette.parchment,
-        padding: compact ? "8px 18px" : "9px 22px",
-        borderRadius: 6,
-        boxShadow: "0 10px 28px rgba(0,0,0,0.68)",
-      }}
-    >
-      {logoPath.trim() ? (
-        <SafeImg
-          src={logoPath}
-          style={{ width: 28, height: 28, borderRadius: "50%" }}
-        />
-      ) : null}
-      <span
-        style={{
-          fontFamily: ARABIC_FONT_FAMILIES.accent,
-          fontSize: compact ? 28 : 30,
-          fontWeight: 700,
-          color: palette.parchment,
-          lineHeight: 1.15,
-        }}
-      >
-        {channelName || "أَثَر"}
-      </span>
-      {channelHandle.trim() ? (
-        <span
-          dir="ltr"
-          style={{
-            fontFamily: ARABIC_FONT_FAMILIES.body,
-            fontSize: compact ? 14 : 16,
-            fontWeight: 700,
-            color: palette.gold,
-          }}
-        >
-          {channelHandle}
-        </span>
-      ) : null}
-    </div>
-  );
+const extractHighCtrHookWords = (raw: string, fallback = "السر الذي أخفوه!"): string => {
+  const cleaned = stripHeavyDiacritics(raw)
+    .replace(/[«»"'`()،؛]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const words = cleaned.split(/\s+/).filter(Boolean);
+  if (words.length === 0) return fallback;
+  if (words.length <= 4) return words.join(" ");
+  return words.slice(0, 4).join(" ");
 };
 
-const renderSplitHeadline = (headline: string, palette: ThemeTokens, fontSize: number) => {
-  const words = headline.split(/\s+/).filter(Boolean);
-  if (words.length < 3) {
+const renderPsychologicalHook = (
+  hookText: string,
+  accentWord: string | undefined,
+  contrastCue: string,
+  palette: ThemeTokens,
+  fontSize: number,
+) => {
+  const words = hookText.split(/\s+/).filter(Boolean);
+  if (words.length < 2) {
     return (
       <div
         style={{
           fontFamily: ARABIC_FONT_FAMILIES.display,
           fontSize,
-          fontWeight: 700,
-          color: palette.gold,
-          lineHeight: 1.28,
-          textShadow: "0 4px 16px rgba(0,0,0,0.92)",
+          fontWeight: 900,
+          color: palette.parchment,
+          lineHeight: 1.18,
+          textShadow: "0 8px 28px rgba(0,0,0,0.96), 0 2px 8px rgba(0,0,0,0.9)",
         }}
       >
-        {headline}
+        {hookText}
       </div>
     );
   }
-  const punchCount = words.length >= 5 ? 2 : 1;
-  const lead = words.slice(0, words.length - punchCount).join(" ");
-  const punch = words.slice(words.length - punchCount).join(" ");
+  const targetAccent =
+    (accentWord && words.find((w) => w.includes(accentWord))) || words[words.length - 1];
+  const isDangerAccent = contrastCue === "collapse" || contrastCue === "shock";
+  const accentColor = isDangerAccent ? "#E04F33" : "#C9A86A";
+  const accentBg = isDangerAccent ? "rgba(224, 79, 51, 0.2)" : "rgba(201, 168, 106, 0.16)";
 
   return (
     <div
       style={{
         fontFamily: ARABIC_FONT_FAMILIES.display,
         fontSize,
-        fontWeight: 700,
-        color: palette.parchment,
-        lineHeight: 1.32,
-        textShadow: "0 4px 16px rgba(0,0,0,0.92)",
+        fontWeight: 900,
+        color: "#F3F0E8",
+        lineHeight: 1.18,
+        letterSpacing: "-0.01em",
+        textShadow: "0 10px 30px rgba(0,0,0,0.98), 0 3px 10px rgba(0,0,0,0.92)",
+        display: "flex",
+        flexWrap: "wrap",
+        gap: "12px 16px",
+        alignItems: "center",
       }}
     >
-      <span>{lead} </span>
-      <span
-        style={{
-          display: "inline-block",
-          padding: "2px 14px 4px",
-          borderRadius: 6,
-          backgroundColor: palette.crimson,
-          color: palette.gold,
-          boxShadow: "0 6px 18px rgba(0,0,0,0.55)",
-        }}
+      {words.map((word, idx) => {
+        const isHit = word === targetAccent && idx > 0;
+        if (!isHit) {
+          return <span key={`${word}-${idx}`}>{word}</span>;
+        }
+        return (
+          <span
+            key={`${word}-${idx}`}
+            style={{
+              display: "inline-block",
+              padding: "4px 16px 6px",
+              borderRadius: 10,
+              backgroundColor: accentBg,
+              border: `2.5px solid ${accentColor}`,
+              color: isDangerAccent ? "#F5E6C4" : accentColor,
+              boxShadow: `0 10px 26px rgba(0,0,0,0.72), 0 0 24px ${accentBg}`,
+            }}
+          >
+            {word}
+          </span>
+        );
+      })}
+    </div>
+  );
+};
+
+const DirectionalTriggerVisual: React.FC<{
+  mode: "arrow_red" | "arrow_gold" | "marker_circle" | "value_contrast";
+  badgeText?: string | null;
+  pointTowardLeft?: boolean;
+}> = ({ mode, badgeText, pointTowardLeft = true }) => {
+  const isRed = mode === "arrow_red" || mode === "value_contrast";
+  const stroke = isRed ? "#E04F33" : "#C9A86A";
+  return (
+    <div
+      style={{
+        display: "inline-flex",
+        alignItems: "center",
+        gap: 14,
+      }}
+    >
+      {badgeText ? (
+        <div
+          dir="ltr"
+          style={{
+            unicodeBidi: "isolate",
+            padding: "8px 18px",
+            borderRadius: 999,
+            backgroundColor: isRed ? "rgba(224, 79, 51, 0.22)" : "rgba(201, 168, 106, 0.18)",
+            border: `2px solid ${stroke}`,
+            color: isRed ? "#F5E6C4" : "#C9A86A",
+            fontFamily: ARABIC_FONT_FAMILIES.display,
+            fontSize: 30,
+            fontWeight: 900,
+            letterSpacing: "0.02em",
+            boxShadow: "0 10px 26px rgba(0,0,0,0.75)",
+          }}
+        >
+          {badgeText}
+        </div>
+      ) : null}
+      <svg
+        width={pointTowardLeft ? 84 : 56}
+        height={44}
+        viewBox="0 0 84 44"
+        fill="none"
+        style={{ filter: "drop-shadow(0 6px 14px rgba(0,0,0,0.85))" }}
       >
-        {punch}
-      </span>
+        <path
+          d={pointTowardLeft ? "M78 24 C56 10, 32 10, 12 22" : "M8 10 C30 22, 52 22, 72 10"}
+          stroke={stroke}
+          strokeWidth={4.5}
+          strokeLinecap="round"
+        />
+        <path
+          d={pointTowardLeft ? "M22 10 L10 23 L26 30" : "M58 6 L74 10 L62 24"}
+          stroke={stroke}
+          strokeWidth={4.5}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      </svg>
+    </div>
+  );
+};
+
+const FocalCrashCurveFallback: React.FC<{ badgeText?: string | null; isDanger: boolean }> = ({
+  badgeText,
+  isDanger,
+}) => {
+  const accent = isDanger ? "#E04F33" : "#C9A86A";
+  return (
+    <div
+      style={{
+        width: "100%",
+        height: "100%",
+        borderRadius: 18,
+        background: "radial-gradient(circle at 50% 45%, rgba(224,79,51,0.16) 0%, #121417 65%, #0A0B0D 100%)",
+        border: `2px solid ${accent}`,
+        padding: 28,
+        display: "flex",
+        flexDirection: "column",
+        justifyContent: "space-between",
+        boxShadow: "0 26px 60px rgba(0,0,0,0.88)",
+      }}
+    >
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+        <span
+          style={{
+            width: 14,
+            height: 14,
+            borderRadius: "50%",
+            backgroundColor: accent,
+            boxShadow: `0 0 18px ${accent}`,
+          }}
+        />
+        {badgeText ? (
+          <span
+            dir="ltr"
+            style={{
+              unicodeBidi: "isolate",
+              fontFamily: ARABIC_FONT_FAMILIES.display,
+              fontSize: 32,
+              fontWeight: 900,
+              color: "#F5E6C4",
+            }}
+          >
+            {badgeText}
+          </span>
+        ) : null}
+      </div>
+      <svg viewBox="0 0 360 220" style={{ width: "100%", height: "68%" }}>
+        <line x1="20" y1="185" x2="340" y2="185" stroke="rgba(243,240,232,0.18)" strokeWidth="2" />
+        <path
+          d={
+            isDanger
+              ? "M24 55 L118 68 L184 42 L236 126 L326 178"
+              : "M24 166 L108 134 L182 118 L248 64 L326 32"
+          }
+          fill="none"
+          stroke={accent}
+          strokeWidth="8"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+        <circle cx="326" cy={isDanger ? 178 : 32} r="12" fill={accent} />
+      </svg>
     </div>
   );
 };
@@ -248,6 +346,8 @@ export const CoverPoster: React.FC<CoverPosterProps> = ({
   coverHeadline,
   coverHeadlineA,
   coverHeadlineB,
+  thumbnail_hook,
+  thumbnail_concept,
   bookCoverPath,
   script,
   heroImagePath,
@@ -270,38 +370,28 @@ export const CoverPoster: React.FC<CoverPosterProps> = ({
   );
 
   const bookInfo = resolveBookCoverInfo(slug, script, bookCoverPath);
-
-  const headlineA = stripHeavyDiacritics(
-    coverHeadlineA || coverHeadline || script.cover_a_headline || script.coverHeadline || script.title || "",
-  );
-  const headlineB = stripHeavyDiacritics(
-    coverHeadlineB || script.cover_b_headline || script.subtitle || coverHeadline || script.coverHeadline || script.title || "",
-  );
-  const cleanHeadline = isVariantB ? headlineB : headlineA;
-  const cleanSubtitle = stripHeavyDiacritics(
-    isVariantB
-      ? script.title || script.scenes?.[0]?.displayText || ""
-      : script.subtitle || script.scenes?.[0]?.displayText || "",
-  );
-
+  const concept = thumbnail_concept ?? script.thumbnail_concept ?? script.thumbnail_blueprint;
+  const rawHook =
+    thumbnail_hook ||
+    script.thumbnail_hook ||
+    concept?.thumbnail_hook ||
+    (isVariantB ? coverHeadlineB || script.cover_b_headline : coverHeadlineA || coverHeadline || script.cover_a_headline || script.coverHeadline) ||
+    script.title ||
+    "";
+  const hookText = extractHighCtrHookWords(rawHook);
+  const contrastCue = concept?.emotional_contrast_cue || (isVariantB ? "paradox" : "collapse");
+  const isDangerCue = contrastCue === "collapse" || contrastCue === "shock";
+  const numericBadge = concept?.numeric_badge || null;
+  const triggerMode = concept?.directional_trigger || (numericBadge ? "value_contrast" : isDangerCue ? "arrow_red" : "arrow_gold");
   const resolvedFileNum = file_number ?? script.file_number;
-  const fileTag =
+  const fileNumLabel =
     resolvedFileNum && resolvedFileNum > 0
       ? `ملف #${String(resolvedFileNum).padStart(2, "0")}`
-      : "";
-  const baseLabel = isVariantB
-    ? "السر المخفي في الكتاب"
-    : script.scenes?.some((s) => {
-      const kind = (s.archetype ?? s.type ?? "").toLowerCase();
-      return kind === "book-card" || kind === "bookcardscene";
-    })
-      ? "ملف كتاب"
-      : "ملف فلسفي";
-  const categoryLabel = fileTag ? `${fileTag} • ${baseLabel}` : baseLabel;
+      : "ملف أثر";
 
   const renderVisual = (targetW: number, targetH: number) => {
-    if (isVariantB) {
-      const bookH = Math.round(targetH * 0.96);
+    if (isVariantB && (bookInfo.realCoverPath || bookInfo.fallbackCutoutPath)) {
+      const bookH = Math.round(targetH * 0.94);
       const bookW = Math.round(bookH * (2 / 3));
       return (
         <BookCoverFrame
@@ -312,13 +402,13 @@ export const CoverPoster: React.FC<CoverPosterProps> = ({
           width={Math.min(targetW, bookW)}
           height={bookH}
           delayFrames={0}
-          tiltDeg={-10}
+          tiltDeg={-8}
         />
       );
     }
 
     if (!resolvedHeroSrc) {
-      return <CleanTypographyFallback label={cleanHeadline} />;
+      return <FocalCrashCurveFallback badgeText={numericBadge} isDanger={isDangerCue} />;
     }
 
     if (isRealPhotoHero) {
@@ -326,50 +416,42 @@ export const CoverPoster: React.FC<CoverPosterProps> = ({
         <div
           style={{
             position: "relative",
-            padding: 10,
-            backgroundColor: "rgba(15, 14, 13, 0.96)",
-            border: `1.5px solid rgba(212, 175, 55, 0.42)`,
-            clipPath:
-              "polygon(1% 2%, 22% 0%, 44% 2%, 68% 0%, 98% 2%, 100% 24%, 98% 49%, 100% 74%, 98% 98%, 74% 100%, 52% 98%, 26% 100%, 2% 98%, 0% 72%, 2% 48%, 0% 22%)",
-            boxShadow: `0 24px 52px rgba(0,0,0,0.88), 0 0 28px ${palette.spotlightPrimary}`,
+            width: Math.round(targetW * 0.9),
+            height: Math.round(targetH * 0.9),
+            borderRadius: 18,
+            overflow: "hidden",
+            border: `2.5px solid ${isDangerCue ? "#E04F33" : "#C9A86A"}`,
+            backgroundColor: "#121417",
+            boxShadow: `0 28px 64px rgba(0,0,0,0.9), 0 0 38px ${
+              isDangerCue ? "rgba(224,79,51,0.28)" : "rgba(201,168,106,0.24)"
+            }`,
           }}
         >
+          <SafeImg
+            src={resolvedHeroSrc}
+            fallback={<FocalCrashCurveFallback badgeText={numericBadge} isDanger={isDangerCue} />}
+            style={{
+              width: "100%",
+              height: "100%",
+              objectFit: "cover",
+              objectPosition: (() => {
+                const s0 = script?.scenes?.[0];
+                const fp = s0?.focalPoint || s0?.focal_point;
+                return fp && Number.isFinite(fp.x) && Number.isFinite(fp.y)
+                  ? `${Math.min(95, Math.max(5, fp.x))}% ${Math.min(95, Math.max(5, fp.y))}%`
+                  : "50% 22%";
+              })(),
+              filter: "contrast(1.24) saturate(0.45) brightness(0.92)",
+            }}
+          />
           <div
             style={{
-              width: Math.round(targetW * 0.84),
-              height: Math.round(targetH * 0.86),
-              overflow: "hidden",
-              clipPath:
-                "polygon(2% 4%, 14% 1%, 27% 3%, 41% 0%, 56% 3%, 72% 1%, 87% 3%, 98% 2%, 99% 17%, 97% 34%, 100% 51%, 98% 69%, 99% 86%, 97% 98%, 83% 97%, 67% 100%, 51% 97%, 35% 99%, 18% 97%, 3% 99%, 1% 83%, 3% 64%, 0% 45%, 2% 25%)",
-              position: "relative",
+              position: "absolute",
+              inset: 0,
+              background:
+                "linear-gradient(135deg, rgba(10,11,13,0.18) 0%, rgba(10,11,13,0.58) 100%)",
             }}
-          >
-            <SafeImg
-              src={resolvedHeroSrc}
-              fallback={<CleanTypographyFallback label={cleanHeadline} />}
-              style={{
-                width: "100%",
-                height: "100%",
-                objectFit: "cover",
-                objectPosition: (() => {
-                  const s0 = script?.scenes?.[0];
-                  const fp = s0?.focalPoint || s0?.focal_point;
-                  return fp && Number.isFinite(fp.x) && Number.isFinite(fp.y)
-                    ? `${Math.min(95, Math.max(5, fp.x))}% ${Math.min(95, Math.max(5, fp.y))}%`
-                    : "50% 18%";
-                })(),
-                filter: "contrast(1.22) saturate(0.32) brightness(0.92)",
-              }}
-            />
-            <div
-              style={{
-                position: "absolute",
-                inset: 0,
-                background: `linear-gradient(180deg, ${palette.photoTintOverlay} 0%, rgba(0,0,0,0.42) 100%)`,
-                mixBlendMode: "multiply",
-              }}
-            />
-          </div>
+          />
         </div>
       );
     }
@@ -377,71 +459,45 @@ export const CoverPoster: React.FC<CoverPosterProps> = ({
     return (
       <SafeImg
         src={resolvedHeroSrc}
-        fallback={<CleanTypographyFallback label={cleanHeadline} />}
+        fallback={<FocalCrashCurveFallback badgeText={numericBadge} isDanger={isDangerCue} />}
         style={{
           maxWidth: targetW,
           maxHeight: targetH,
           width: "auto",
           height: "auto",
           objectFit: "contain",
-          WebkitMaskImage: "linear-gradient(to bottom, black 84%, transparent 100%)",
-          maskImage: "linear-gradient(to bottom, black 84%, transparent 100%)",
+          filter: "drop-shadow(0 20px 36px rgba(0,0,0,0.88))",
         }}
       />
     );
   };
 
   if (isLandscape) {
+    // 16:9 YouTube High-CTR Psychological Cover (1280x720)
+    // Strictly max 3 elements: (1) Left focal subject/graphic, (2) Giant 2-4 word hook, (3) Directional trigger/badge.
+    // Bottom-right corner (240x128px YouTube duration stamp safe zone) intentionally kept 100% clear of text/badges.
+    const fontSize = hookText.length > 18 ? 78 : 94;
     return (
       <ThemeProvider themeId={palette.id} channelHandle={resolvedHandle}>
         <AbsoluteFill
+          data-thumbnail-layout="youtube-high-ctr"
+          data-safe-zone-bottom-right="clear"
           style={{
-            backgroundColor: palette.obsidian,
+            backgroundColor: "#0A0B0D",
             overflow: "hidden",
           }}
         >
+          {/* Quiet Luxury atmospheric charcoal vignette + crisp directional glow */}
           <AbsoluteFill
             style={{
               backgroundImage: [
-                isVariantB
-                  ? `radial-gradient(circle at 26% 50%, ${palette.spotlightSecondary} 0%, ${palette.spotlightPrimary} 42%, ${palette.obsidian} 80%)`
-                  : `radial-gradient(circle at 28% 48%, ${palette.spotlightPrimary} 0%, ${palette.spotlightSecondary} 38%, ${palette.obsidian} 78%)`,
-                "linear-gradient(rgba(243,239,230,0.05) 1px, transparent 1px)",
-                "linear-gradient(90deg, rgba(243,239,230,0.05) 1px, transparent 1px)",
+                `radial-gradient(circle at 24% 48%, ${
+                  isDangerCue ? "rgba(224,79,51,0.22)" : "rgba(201,168,106,0.20)"
+                } 0%, rgba(18,20,23,0.85) 48%, #0A0B0D 84%)`,
+                "linear-gradient(rgba(243,240,232,0.03) 1px, transparent 1px)",
+                "linear-gradient(90deg, rgba(243,240,232,0.03) 1px, transparent 1px)",
               ].join(", "),
-              backgroundSize: "100% 100%, 80px 80px, 80px 80px",
-            }}
-          />
-
-          {/* Torn showcase band behind left hero artwork (Dark Obsidian / Smoked Crimson Velvet) */}
-          <div
-            style={{
-              position: "absolute",
-              top: 82,
-              left: isVariantB ? -20 : -40,
-              width: 550,
-              height: 555,
-              backgroundColor: isVariantB ? palette.surface : "rgba(24, 18, 17, 0.94)",
-              border: `2px solid ${isVariantB ? palette.gold : palette.crimson}`,
-              opacity: 0.94,
-              rotate: isVariantB ? "2.4deg" : "-3.5deg",
-              clipPath:
-                "polygon(0% 4%, 24% 0%, 56% 3%, 88% 0%, 100% 5%, 97% 95%, 72% 100%, 42% 96%, 16% 100%, 0% 94%)",
-              boxShadow: "0 28px 66px rgba(0,0,0,0.88)",
-            }}
-          />
-
-          {/* Theme Accent diagonal band */}
-          <div
-            style={{
-              position: "absolute",
-              bottom: 72,
-              left: -60,
-              width: 610,
-              height: 22,
-              backgroundColor: isVariantB ? palette.gold : palette.crimson,
-              rotate: isVariantB ? "2.4deg" : "-3.5deg",
-              boxShadow: "0 10px 24px rgba(0,0,0,0.72)",
+              backgroundSize: "100% 100%, 72px 72px, 72px 72px",
             }}
           />
 
@@ -449,7 +505,10 @@ export const CoverPoster: React.FC<CoverPosterProps> = ({
             dir="rtl"
             style={{
               position: "absolute",
-              inset: "44px 54px",
+              top: 42,
+              right: 54,
+              left: 54,
+              bottom: 128, // Reserve bottom-right YouTube timestamp safe zone completely clear
               display: "flex",
               flexDirection: "row",
               alignItems: "center",
@@ -457,134 +516,70 @@ export const CoverPoster: React.FC<CoverPosterProps> = ({
               gap: 44,
             }}
           >
-            {/* Right: Editorial Headlines + Stamp */}
+            {/* Element 2 & 3 (Right 2/3 Rule-of-Thirds column): Single small top file marker + Giant 2-4 Word Hook + Directional Trigger */}
             <div
+              lang="ar"
               style={{
                 flex: 1,
                 height: "100%",
                 display: "flex",
                 flexDirection: "column",
-                justifyContent: "space-between",
+                justifyContent: "center",
                 alignItems: "flex-start",
-                paddingBlock: 8,
+                gap: 28,
+                paddingBottom: 18,
               }}
             >
               <div
                 style={{
-                  width: "100%",
-                  display: "flex",
+                  display: "inline-flex",
                   alignItems: "center",
-                  justifyContent: "space-between",
-                  gap: 16,
-                }}
-              >
-                <AtharBrandStamp palette={palette} compact />
-
-                <div
-                  style={{
-                    backgroundColor: isVariantB ? palette.crimson : palette.ink,
-                    color: isVariantB ? palette.parchment : palette.gold,
-                    border: `1.5px solid ${palette.gold}`,
-                    padding: "8px 20px",
-                    fontFamily: ARABIC_FONT_FAMILIES.body,
-                    fontSize: 22,
-                    fontWeight: 700,
-                    borderRadius: 4,
-                  }}
-                >
-                  {categoryLabel}
-                </div>
-              </div>
-
-              <div
-                lang="ar"
-                style={{
-                  width: "100%",
-                  backgroundColor: isVariantB ? "rgba(18, 17, 15, 0.96)" : "rgba(10, 10, 10, 0.94)",
-                  border: `2.5px solid ${isVariantB ? palette.gold : palette.crimson}`,
-                  borderRight: `10px solid ${palette.crimson}`,
-                  boxShadow: `0 22px 52px rgba(0,0,0,0.88), 10px 10px 0px ${isVariantB ? palette.gold : palette.crimson}`,
-                  padding: "30px 32px",
-                  borderRadius: 8,
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: 16,
-                }}
-              >
-                {isVariantB ? (
-                  <div
-                    style={{
-                      fontFamily: ARABIC_FONT_FAMILIES.display,
-                      fontSize: cleanHeadline.length > 32 ? 50 : 60,
-                      fontWeight: 700,
-                      color: palette.gold,
-                      lineHeight: 1.3,
-                      textShadow: "0 4px 16px rgba(0,0,0,0.92)",
-                    }}
-                  >
-                    {cleanHeadline}
-                  </div>
-                ) : (
-                  renderSplitHeadline(
-                    cleanHeadline,
-                    palette,
-                    cleanHeadline.length > 32 ? 54 : 64,
-                  )
-                )}
-
-                {cleanSubtitle ? (
-                  <div
-                    style={{
-                      fontFamily: ARABIC_FONT_FAMILIES.body,
-                      fontSize: 25,
-                      fontWeight: 700,
-                      color: palette.parchment,
-                      lineHeight: 1.45,
-                      opacity: 0.94,
-                    }}
-                  >
-                    {cleanSubtitle}
-                  </div>
-                ) : null}
-              </div>
-
-              <div
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 12,
-                  color: palette.muted,
-                  fontFamily: ARABIC_FONT_FAMILIES.body,
-                  fontSize: 20,
-                  fontWeight: 600,
+                  gap: 10,
+                  padding: "6px 16px",
+                  borderRadius: 6,
+                  backgroundColor: "rgba(18, 20, 23, 0.94)",
+                  border: `1.5px solid #C9A86A`,
                 }}
               >
                 <span
                   style={{
-                    width: 36,
-                    height: 3,
-                    backgroundColor: palette.crimson,
-                    display: "inline-block",
+                    fontFamily: ARABIC_FONT_FAMILIES.display,
+                    fontSize: 22,
+                    fontWeight: 800,
+                    color: "#C9A86A",
                   }}
-                />
-                <span>{isVariantB ? bookInfo.bookTitle : "وثائقي فكري • تحليل عميق"}</span>
+                >
+                  {fileNumLabel}
+                </span>
               </div>
+
+              {renderPsychologicalHook(
+                hookText,
+                concept?.highlight_word,
+                contrastCue,
+                palette,
+                fontSize,
+              )}
+
+              <DirectionalTriggerVisual
+                mode={triggerMode}
+                badgeText={numericBadge}
+                pointTowardLeft
+              />
             </div>
 
-            {/* Left: Hero Cutout or Real Book Cover Centerpiece */}
+            {/* Element 1 (Left 1/3 focal centerpiece) */}
             <div
               style={{
-                width: 470,
-                height: 540,
+                width: 500,
+                height: 530,
                 display: "flex",
                 justifyContent: "center",
                 alignItems: "center",
                 flexShrink: 0,
-                filter:
-                  "drop-shadow(0 24px 38px rgba(0,0,0,0.88)) drop-shadow(0 6px 14px rgba(0,0,0,0.65))",
               }}
             >
-              {renderVisual(440, 490)}
+              {renderVisual(480, 510)}
             </div>
           </div>
         </AbsoluteFill>
@@ -592,156 +587,91 @@ export const CoverPoster: React.FC<CoverPosterProps> = ({
     );
   }
 
+  // 9:16 TikTok High-CTR Vertical Cover (1080x1920)
   return (
     <ThemeProvider themeId={palette.id} channelHandle={resolvedHandle}>
       <AbsoluteFill
+        data-thumbnail-layout="tiktok-high-ctr"
         style={{
-          backgroundColor: palette.obsidian,
+          backgroundColor: "#0A0B0D",
           overflow: "hidden",
         }}
       >
         <AbsoluteFill
           style={{
-            background: isVariantB
-              ? `radial-gradient(circle at 50% 34%, ${palette.spotlightSecondary} 0%, ${palette.spotlightPrimary} 40%, ${palette.obsidian} 78%)`
-              : `radial-gradient(circle at 50% 34%, ${palette.spotlightPrimary} 0%, ${palette.spotlightSecondary} 38%, ${palette.obsidian} 78%)`,
-          }}
-        />
-
-        {/* Diagonal torn showcase stripe behind hero visual */}
-        <div
-          style={{
-            position: "absolute",
-            top: 290,
-            left: -120,
-            right: -120,
-            height: 620,
-            backgroundColor: isVariantB ? palette.surface : "rgba(22, 16, 15, 0.94)",
-            borderTop: `3px solid ${isVariantB ? palette.gold : palette.crimson}`,
-            opacity: 0.94,
-            rotate: isVariantB ? "3deg" : "-4deg",
-            clipPath:
-              "polygon(0 5%, 18% 0%, 42% 4%, 68% 1%, 100% 6%, 100% 94%, 76% 99%, 48% 95%, 21% 99%, 0 93%)",
-            boxShadow: "0 30px 70px rgba(0,0,0,0.88)",
-          }}
-        />
-
-        {/* Accent band */}
-        <div
-          style={{
-            position: "absolute",
-            top: 860,
-            left: -80,
-            right: -80,
-            height: 28,
-            backgroundColor: isVariantB ? palette.gold : palette.crimson,
-            rotate: isVariantB ? "3deg" : "-4deg",
-            boxShadow: "0 10px 26px rgba(0,0,0,0.7)",
+            background: `radial-gradient(circle at 50% 36%, ${
+              isDangerCue ? "rgba(224,79,51,0.22)" : "rgba(201,168,106,0.22)"
+            } 0%, rgba(18,20,23,0.88) 46%, #0A0B0D 84%)`,
           }}
         />
 
         <SafeZoneBox
           style={{
             justifyContent: "space-between",
-            paddingTop: 40,
-            paddingBottom: 40,
+            paddingTop: 56,
+            paddingBottom: 140,
           }}
         >
-          <div
-            style={{
-              width: "100%",
-              display: "flex",
-              justifyContent: "space-between",
-              alignItems: "center",
-            }}
-          >
+          {/* Subtle single file identifier — ZERO duplicate "أرشيف أثر" watermark */}
+          <div style={{ width: "100%", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
             <div
-              dir="rtl"
               style={{
-                backgroundColor: isVariantB ? palette.crimson : palette.ink,
-                color: isVariantB ? palette.parchment : palette.gold,
-                border: `1.5px solid ${palette.gold}`,
-                padding: "8px 20px",
-                fontFamily: ARABIC_FONT_FAMILIES.body,
-                fontSize: 26,
-                fontWeight: 700,
-                borderRadius: 4,
+                padding: "7px 18px",
+                borderRadius: 6,
+                backgroundColor: "rgba(18, 20, 23, 0.94)",
+                border: `1.5px solid #C9A86A`,
+                fontFamily: ARABIC_FONT_FAMILIES.display,
+                fontSize: 24,
+                fontWeight: 800,
+                color: "#C9A86A",
               }}
             >
-              {categoryLabel}
+              {fileNumLabel}
             </div>
-
-            <AtharBrandStamp palette={palette} />
+            <DirectionalTriggerVisual
+              mode={triggerMode}
+              badgeText={numericBadge}
+              pointTowardLeft={false}
+            />
           </div>
 
-          {/* Centerpiece */}
+          {/* Element 1: Dramatic Hero Focal Subject */}
           <div
             style={{
-              width: 680,
+              width: 720,
               height: 680,
               display: "flex",
               justifyContent: "center",
               alignItems: "center",
-              filter:
-                "drop-shadow(0 28px 42px rgba(0,0,0,0.88)) drop-shadow(0 6px 14px rgba(0,0,0,0.65))",
             }}
           >
-            {renderVisual(620, 620)}
+            {renderVisual(680, 640)}
           </div>
 
-          {/* Headline Block */}
+          {/* Element 2: Giant 2-4 Word Curiosity-Gap Display Hook */}
           <div
             dir="rtl"
             lang="ar"
             style={{
               width: "100%",
-              backgroundColor: isVariantB ? "rgba(18, 17, 15, 0.96)" : "rgba(10, 10, 10, 0.94)",
-              border: `2.5px solid ${palette.gold}`,
-              boxShadow: `0 24px 56px rgba(0,0,0,0.9), 10px 10px 0px ${isVariantB ? palette.gold : palette.crimson}`,
-              padding: "30px 28px",
-              borderRadius: 6,
+              padding: "28px 30px",
+              borderRadius: 12,
+              backgroundColor: "rgba(18, 20, 23, 0.92)",
+              border: `2px solid ${isDangerCue ? "#E04F33" : "#C9A86A"}`,
+              boxShadow: "0 26px 60px rgba(0,0,0,0.92)",
               display: "flex",
               flexDirection: "column",
               alignItems: "center",
-              gap: 16,
               textAlign: "center",
             }}
           >
-            {isVariantB ? (
-              <div
-                style={{
-                  fontFamily: ARABIC_FONT_FAMILIES.display,
-                  fontSize: cleanHeadline.length > 34 ? 54 : 62,
-                  fontWeight: 700,
-                  color: palette.gold,
-                  lineHeight: 1.32,
-                  textShadow: "0 4px 16px rgba(0,0,0,0.92)",
-                }}
-              >
-                {cleanHeadline}
-              </div>
-            ) : (
-              renderSplitHeadline(
-                cleanHeadline,
-                palette,
-                cleanHeadline.length > 34 ? 56 : 64,
-              )
+            {renderPsychologicalHook(
+              hookText,
+              concept?.highlight_word,
+              contrastCue,
+              palette,
+              hookText.length > 18 ? 72 : 86,
             )}
-
-            {cleanSubtitle ? (
-              <div
-                style={{
-                  fontFamily: ARABIC_FONT_FAMILIES.body,
-                  fontSize: 32,
-                  fontWeight: 600,
-                  color: palette.parchment,
-                  lineHeight: 1.45,
-                  maxWidth: 780,
-                }}
-              >
-                {cleanSubtitle}
-              </div>
-            ) : null}
           </div>
         </SafeZoneBox>
       </AbsoluteFill>

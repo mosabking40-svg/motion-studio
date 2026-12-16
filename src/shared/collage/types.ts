@@ -194,6 +194,81 @@ export interface KineticAccentSpec {
   durationSec?: number;
 }
 
+export type VisualBeatModule =
+  | "archival_photo"
+  | "animated_chart"
+  | "map_route"
+  | "rapid_counter"
+  | "decision_flow"
+  | "vs_comparison"
+  | "newspaper_highlight"
+  | "clean_typography";
+
+export interface VisualBeatChartPoint {
+  label: string;
+  value: number;
+  displayValue?: string;
+  highlight?: boolean;
+  note?: string;
+}
+
+export interface VisualBeatSpec {
+  id?: string;
+  startSec?: number;
+  endSec?: number;
+  startFraction?: number;
+  endFraction?: number;
+  at_progress?: number;
+  triggerPhrase?: string;
+  cue_phrase?: string;
+  triggerKeywords?: string[];
+  keyword?: string;
+  module: VisualBeatModule;
+  headline?: string;
+  title?: string;
+  sublabel?: string;
+  subtitle?: string;
+  accentColor?: "gold" | "crimson" | "red" | "ink";
+  highlight_color?: "gold" | "crimson";
+  chartPoints?: VisualBeatChartPoint[];
+  chart_points?: VisualBeatChartPoint[];
+  counterFrom?: number;
+  from_value?: number;
+  counterTo?: number;
+  to_value?: number;
+  counterPrefix?: string;
+  counterSuffix?: string;
+  value_label?: string;
+  currency_note?: string;
+  routeFrom?: string;
+  from_location?: string;
+  routeTo?: string;
+  to_location?: string;
+  routeDate?: string;
+  date_stamp?: string;
+  flowNodes?: string[];
+  steps?: string[];
+  calloutQuote?: string;
+  badgeText?: string;
+  callout_badge?: string;
+}
+
+export type ThumbnailContrastCue =
+  | "shock"
+  | "paradox"
+  | "collapse"
+  | "secret_file";
+
+export interface ThumbnailConceptBlueprint {
+  thumbnail_hook: string;
+  highlight_word?: string;
+  numeric_badge?: string;
+  dominant_focal_visual: string;
+  emotional_contrast_cue: ThumbnailContrastCue;
+  directional_trigger?: "arrow_red" | "arrow_gold" | "marker_circle" | "value_contrast";
+  safe_zone_reserved?: "bottom_right";
+}
+
 export interface VideoSceneSpec {
   id: string;
   archetype?: SceneArchetypeName;
@@ -202,7 +277,15 @@ export interface VideoSceneSpec {
   narration?: string;
   narration_tashkeel?: string;
   displayText: string;
+  display_text?: string;
   spokenText: string;
+  tts_text?: string;
+  tone_hint?:
+    | "hook_intriguing"
+    | "narrative_steady"
+    | "tension_rising"
+    | "climax_urgent"
+    | "reflection_calm";
   emotion: SceneEmotion;
   sfxCue?: SfxCueName;
   voiceRate?: string;
@@ -266,6 +349,7 @@ export interface VideoSceneSpec {
   visual_payload?: Partial<VisualScenePayload>;
   emotion_tone?: EmotionTone;
   is_story_moment?: boolean;
+  visual_beats?: VisualBeatSpec[];
   is_breather?: boolean;
   show_light_leak?: boolean;
   emphasis_keyword?: string;
@@ -357,15 +441,17 @@ export interface VideoScriptSpec {
   coverHeadline?: string;
   cover_a_headline?: string;
   cover_b_headline?: string;
+  thumbnail_hook?: string;
+  thumbnail_concept?: ThumbnailConceptBlueprint;
+  thumbnail_blueprint?: ThumbnailConceptBlueprint;
   subtitle?: string;
   voice?: string;
   voiceRate?: string;
   voicePitch?: string;
   voice_config?: {
-    voice_engine?: "auto" | "elevenlabs" | "gemini" | "edge";
-    elevenlabs_voice_id?: string;
+    voice_engine?: "auto" | "gemini";
     gemini_tts_voice?: string;
-    edge_tts_voice?: string;
+    voice_locked?: boolean;
   };
   coverPrompt?: string;
   coverAsset?: string | null;
@@ -476,6 +562,8 @@ export type CoverPosterProps = {
   coverHeadline?: string;
   coverHeadlineA?: string;
   coverHeadlineB?: string;
+  thumbnail_hook?: string;
+  thumbnail_concept?: ThumbnailConceptBlueprint;
   bookCoverPath?: string;
   script: VideoScriptSpec;
   heroImagePath?: string;

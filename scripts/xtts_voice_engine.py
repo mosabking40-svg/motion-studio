@@ -1,15 +1,13 @@
 #!/usr/bin/env python3
 """
 Athar Studio Human Documentary Voice Engine:
-- Reads dual-track Arabic script (`narration_tashkeel` / `spokenText` for TTS, `narration` / `displayText` for captions)
-- Enforces modern documentary pausal sukoon (`الوقوف على سكون`) before pauses and scene endings
-- Tiered Human-Grade TTS with automatic best-available fallback:
-    Tier 1: ElevenLabs (`ELEVENLABS_API_KEY`, `eleven_multilingual_v2`, high-tension documentary urgency)
-    Tier 2: Gemini Native Audio TTS (`GEMINI_API_KEY`, `gemini-2.5-flash-preview-tts`, voice `Charon`, high-tension Arabic directive)
-    Tier 3: Tuned Documentary Edge TTS (`ar-SA-HamedNeural`, `rate="+14%"`, `pitch="-2Hz"`, snappy micro-pauses)
-- Automatic WPM Guardrail (`< 138 WPM` -> FFmpeg pitch-preserving `atempo` clamped to `1.08..1.24` targeting ~152 WPM)
-- Broadcast FFmpeg Studio Mastering Chain with `silenceremove` leading cut + `65ms` safety decay tail in 9:16
-- Word-level alignment via faster-whisper (with tempo-adjusted Edge WordBoundary / bare-Arabic proportional fallback)
+- Strictly separates dual-track script (`display_text` for subtitles/cards vs `tts_text` for voice synthesis)
+- Protects Taa Marbuta ('ة') at pauses and applies natural Arabic pausal inflection
+- Locked exclusively to Human-Sounding Gemini Native Audio TTS (`gemini-2.5-flash/pro-preview-tts`)
+  with per-scene documentary performance direction, exponential backoff retries, and key rotation
+- Tempo safety bounds strictly within `0.95..1.05` (ZERO word-swallowing compression)
+- Broadcast FFmpeg Studio Mastering Chain with `silenceremove` leading cut
+- YouTube 16:9 hard duration lock (`Math.ceil((actualAudioSec + 2.5) * fps)`)
 """
 
 import os
@@ -56,9 +54,6 @@ FLAT_FALLBACK_VOICES_BLOCKLIST = {
     "Fenrir",
 }
 DEFAULT_GEMINI_TTS_VOICE = "Charon"
-DEFAULT_EDGE_VOICE = "ar-SA-HamedNeural"
-DEFAULT_EDGE_RATE = "+14%"
-DEFAULT_EDGE_PITCH = "-2Hz"
 
 GEMINI_DOC_PERFORMANCE_PROMPT = (
     "اقرأ بصوت وثائقي رجالي عميق، حاد، سريع الإيقاع، مشوّق وواثق كأنك تكشف سراً نفسياً خطيراً للمشاهد في وقت ضيق. "
@@ -69,10 +64,10 @@ VERTICAL_SAFETY_TAIL_MS = 65  # 65ms safety decay tail & tight 50-70ms inter-sce
 VERTICAL_INTER_CLAUSE_TAIL_MS = 35
 VERTICAL_PAUSE_COMMA_MS = 45
 VERTICAL_PAUSE_ELLIPSIS_MS = 60
-MIN_VERTICAL_WPM = 138.0
-TARGET_VERTICAL_WPM = 152.0
-ATEMPO_MIN = 1.08
-ATEMPO_MAX = 1.24
+MIN_VERTICAL_WPM = 135.0
+TARGET_VERTICAL_WPM = 142.0
+ATEMPO_MIN = 0.95
+ATEMPO_MAX = 1.05
 
 INTERMEDIATE_TAIL_BUFFER_MS = 180  # Natural tail buffer for 16:9 YouTube
 FINAL_TAIL_BUFFER_MS = 200
@@ -558,9 +553,9 @@ def resolve_voice_runtime_config(script: Dict[str, Any], args: argparse.Namespac
         else True
     )
 
-    pref = str(args.engine or merged.get("voice_engine") or "auto").strip().lower()
-    if pref not in ("auto", "elevenlabs", "gemini", "edge"):
-        pref = "auto"
+    pref = str(args.engine or merged.get("voice_engine") or "gemini").strip().lower()
+    if pref not in ("auto", "elevenlabs", "gemini"):
+        pref = "gemini"
 
     raw_el_voice = (
         str(args.elevenlabs_voice_id or "").strip()
@@ -582,26 +577,6 @@ def resolve_voice_runtime_config(script: Dict[str, Any], args: argparse.Namespac
     else:
         gem_voice = raw_gem_voice or DEFAULT_GEMINI_TTS_VOICE
 
-    raw_script_voice = str(script.get("voice") or "").strip()
-    if raw_script_voice in FLAT_FALLBACK_VOICES_BLOCKLIST and not merged.get("edge_tts_voice") and not args.voice:
-        raw_script_voice = ""
-    raw_edge_voice = (
-        str(args.voice or "").strip()
-        or str(merged.get("edge_tts_voice") or "").strip()
-        or raw_script_voice
-        or os.environ.get("EDGE_TTS_VOICE", "").strip()
-    )
-    if voice_locked and not args.voice and (not raw_edge_voice or raw_edge_voice in FLAT_FALLBACK_VOICES_BLOCKLIST):
-        edge_voice = DEFAULT_EDGE_VOICE
-    else:
-        edge_voice = raw_edge_voice or DEFAULT_EDGE_VOICE
-
-    raw_script_rate = str(script.get("voiceRate") or "").strip()
-    if not is_youtube and raw_script_rate in ("-7%", "-5%", "+0%", "0%"):
-        raw_script_rate = ""
-    raw_script_pitch = str(script.get("voicePitch") or "").strip()
-    if not is_youtube and raw_script_pitch == "-4Hz":
-        raw_script_pitch = ""
     return {
         "preferred_engine": pref,
         "voice_locked": voice_locked,
@@ -609,9 +584,6 @@ def resolve_voice_runtime_config(script: Dict[str, Any], args: argparse.Namespac
         "elevenlabs_voice_id": el_voice,
         "gemini_api_key": os.environ.get("GEMINI_API_KEY", "").strip(),
         "gemini_tts_voice": gem_voice,
-        "edge_tts_voice": edge_voice,
-        "edge_rate": str(args.rate or raw_script_rate or DEFAULT_EDGE_RATE).strip(),
-        "edge_pitch": str(args.pitch or raw_script_pitch or DEFAULT_EDGE_PITCH).strip(),
     }
 
 
@@ -819,188 +791,7 @@ def synthesize_gemini_scene(
     raise last_err or RuntimeError("Gemini Native Audio TTS synthesis failed")
 
 
-def _prepare_edge_clauses(
-    tashkeel_text: str,
-    is_seamless_tail_clause: bool = False,
-    is_youtube: bool = False,
-) -> List[Dict[str, Any]]:
-    """
-    Splits `narration_tashkeel` at breathing markers (`—`, `…`, `<break/>`) into Edge-TTS
-    clauses with snappy viral documentary pauses on 9:16 (45-60ms) or measured pauses on 16:9.
-    """
-    raw = sanitize_arabic_for_tts(tashkeel_text, preserve_ssml_breaks=True)
-    raw = re.sub(r"<break\s+[^>]*\/?>", " — ", raw, flags=re.IGNORECASE)
-    parts = [p.strip() for p in re.split(r"\s*[—–]+\s*|(?<=…)\s+", raw) if p.strip()]
-    if not parts:
-        parts = [strip_ssml(raw)]
-
-    clauses: List[Dict[str, Any]] = []
-    for idx, part in enumerate(parts):
-        clean_part = strip_ssml(part).replace("—", "").replace("–", "").strip()
-        if not clean_part:
-            continue
-        is_last_part = idx == len(parts) - 1
-        has_ellipsis = clean_part.endswith("…")
-        clean_part = clean_part.rstrip("…").strip()
-        if not clean_part:
-            continue
-        # Ground declarative pitch downward unless it's a question or seamless-loop bridge
-        if not re.search(r"[.؟!؛:]$", clean_part):
-            if is_last_part and is_seamless_tail_clause:
-                pass
-            else:
-                clean_part = clean_part.rstrip("،,") + "."
-        if is_last_part:
-            pause_after_ms = 0
-        elif is_youtube:
-            pause_after_ms = 140 if has_ellipsis else 115
-        else:
-            pause_after_ms = VERTICAL_PAUSE_ELLIPSIS_MS if has_ellipsis else VERTICAL_PAUSE_COMMA_MS
-        clauses.append({"text": clean_part, "pause_after_ms": pause_after_ms})
-
-    return clauses
-
-
-async def _edge_stream_clause(text: str, voice: str, rate: str, pitch: str) -> Tuple[bytes, List[Dict[str, Any]]]:
-    import edge_tts
-
-    try:
-        comm = edge_tts.Communicate(
-            text=text,
-            voice=voice,
-            rate=rate,
-            pitch=pitch,
-            boundary="WordBoundary",
-        )
-    except TypeError:
-        comm = edge_tts.Communicate(text=text, voice=voice, rate=rate, pitch=pitch)
-
-    audio_chunks = bytearray()
-    words: List[Dict[str, Any]] = []
-    async for chunk in comm.stream():
-        ctype = chunk.get("type")
-        if ctype == "audio" and chunk.get("data"):
-            audio_chunks.extend(chunk["data"])
-        elif ctype == "WordBoundary" and chunk.get("text"):
-            start_ms = int(round(float(chunk.get("offset") or 0) / 10000.0))
-            dur_ms = int(round(float(chunk.get("duration") or 0) / 10000.0))
-            words.append(
-                {
-                    "word": str(chunk["text"]).strip(),
-                    "startMs": start_ms,
-                    "endMs": max(start_ms + 70, start_ms + dur_ms),
-                }
-            )
-    if len(audio_chunks) < 256:
-        raise RuntimeError("edge-tts returned empty audio stream")
-    return bytes(audio_chunks), words
-
-
-def synthesize_edge_scene(
-    text: str,
-    out_wav: str,
-    ffmpeg_bin: str,
-    ffprobe_bin: str,
-    voice: str = DEFAULT_EDGE_VOICE,
-    rate: str = DEFAULT_EDGE_RATE,
-    pitch: str = DEFAULT_EDGE_PITCH,
-    is_seamless_tail: bool = False,
-    is_youtube: bool = False,
-) -> Tuple[str, List[Dict[str, Any]]]:
-    """
-    Tier 3: Tuned Viral Documentary Edge TTS (`ar-SA-HamedNeural`, `rate="+14%"`, `pitch="-2Hz"`)
-    fed with vocalized `narration_tashkeel` (pausal sukoon) and tight inter-clause timing.
-    """
-    clauses = _prepare_edge_clauses(
-        text,
-        is_seamless_tail_clause=is_seamless_tail,
-        is_youtube=is_youtube,
-    )
-    if not clauses:
-        raise ValueError("No speakable Arabic text for Edge TTS")
-
-    seg_wavs: List[str] = []
-    word_events: List[Dict[str, Any]] = []
-    cursor_ms = 0
-
-    for c_idx, clause in enumerate(clauses):
-        audio_bytes: Optional[bytes] = None
-        c_words: List[Dict[str, Any]] = []
-        last_exc: Optional[Exception] = None
-
-        for attempt in range(1, 4):
-            try:
-                audio_bytes, c_words = asyncio.run(
-                    _edge_stream_clause(clause["text"], voice, rate, pitch)
-                )
-                break
-            except Exception as exc:
-                last_exc = exc
-                if attempt < 3:
-                    time.sleep(0.5 * attempt)
-
-        if audio_bytes is None:
-            raise last_exc or RuntimeError(f"Edge TTS failed on clause {c_idx}")
-
-        seg_mp3 = f"{out_wav}.c{c_idx}.mp3"
-        seg_wav = f"{out_wav}.c{c_idx}.wav"
-        Path(seg_mp3).write_bytes(audio_bytes)
-        convert_audio_to_pcm_wav(ffmpeg_bin, seg_mp3, seg_wav, sample_rate=44100)
-
-        seg_audio, seg_sr = read_wav_float32(seg_wav)
-        seg_tail = (
-            (90 if clause["pause_after_ms"] > 0 else 160)
-            if is_youtube
-            else (VERTICAL_INTER_CLAUSE_TAIL_MS if clause["pause_after_ms"] > 0 else VERTICAL_SAFETY_TAIL_MS)
-        )
-        trimmed = trim_and_pad_scene_audio(
-            seg_audio,
-            seg_sr,
-            lead_keep_ms=30 if is_youtube else 20,
-            tail_buffer_ms=seg_tail,
-        )
-        write_wav_float32(seg_wav, trimmed, seg_sr)
-        seg_dur_ms = probe_duration_ms(ffprobe_bin, seg_wav)
-
-        for w in c_words:
-            ws = cursor_ms + max(0, min(seg_dur_ms - 50, w["startMs"]))
-            we = cursor_ms + max(ws - cursor_ms + 50, min(seg_dur_ms, w["endMs"]))
-            word_events.append({"word": w["word"], "startMs": ws, "endMs": we})
-
-        seg_wavs.append(seg_wav)
-        cursor_ms += seg_dur_ms
-
-        if clause["pause_after_ms"] > 0:
-            gap_wav = f"{out_wav}.gap{c_idx}.wav"
-            write_silence_wav(gap_wav, clause["pause_after_ms"], sr=44100)
-            seg_wavs.append(gap_wav)
-            cursor_ms += clause["pause_after_ms"]
-
-    if len(seg_wavs) == 1:
-        shutil.copyfile(seg_wavs[0], out_wav)
-    else:
-        concat_txt = out_wav + ".list.txt"
-        Path(concat_txt).write_text(
-            "\n".join(f"file '{Path(p).as_posix()}'" for p in seg_wavs),
-            encoding="utf-8",
-        )
-        run_cmd(
-            [
-                ffmpeg_bin,
-                "-y",
-                "-f",
-                "concat",
-                "-safe",
-                "0",
-                "-i",
-                concat_txt,
-                "-c",
-                "copy",
-                out_wav,
-            ]
-        )
-
-    return f"edge-tts:{voice}", word_events
+# Exclusive human Gemini Documentary TTS engine active.
 
 
 def synthesize_tiered_scenes(
@@ -1011,8 +802,8 @@ def synthesize_tiered_scenes(
     ffprobe_bin: str,
 ) -> Tuple[str, List[Dict[str, Any]], str, str, List[Dict[str, Any]]]:
     """
-    Runs the highest-realism available TTS tier across the full episode so voice timbre
-    remains 100% consistent across all scenes, with automatic fallback if a tier fails.
+    Runs exclusive Gemini Native Documentary TTS across the full episode so voice timbre
+    remains 100% human and consistent across all scenes.
     Returns `(stitched_wav_path, scene_windows, resolved_engine, resolved_voice_label, raw_word_events)`.
     """
     scenes = script.get("scenes") or []
@@ -1027,29 +818,13 @@ def synthesize_tiered_scenes(
     )
 
     pref = runtime_cfg["preferred_engine"]
-    voice_locked = bool(runtime_cfg.get("voice_locked", True))
-    allow_tier_fallback = os.environ.get("TRACK_A_ALLOW_VOICE_FALLBACK", "").strip() == "1"
     has_el = bool(runtime_cfg["elevenlabs_api_key"])
     has_gem = bool(runtime_cfg["gemini_api_key"])
 
-    tier_order: List[str] = []
-    if pref == "elevenlabs":
-        if not has_el:
-            raise RuntimeError("voice_engine='elevenlabs' locked but ELEVENLABS_API_KEY is missing")
-        tier_order = ["elevenlabs"]
-    elif pref == "gemini":
-        if not has_gem:
-            raise RuntimeError("voice_engine='gemini' locked but GEMINI_API_KEY is missing")
-        tier_order = ["gemini"]
-    elif pref == "edge":
-        tier_order = ["edge"]
-    else:
-        if has_el and voice_locked and not allow_tier_fallback:
-            tier_order = ["elevenlabs"]
-        else:
-            for cand in (["elevenlabs"] if has_el else []) + (["gemini"] if has_gem else []) + ["edge"]:
-                if cand not in tier_order:
-                    tier_order.append(cand)
+    if not has_gem and not (pref == "elevenlabs" and has_el):
+        raise RuntimeError("GEMINI_API_KEY is required — Athar Studio uses exclusive Gemini Documentary TTS.")
+
+    tier_order: List[str] = ["elevenlabs"] if (pref == "elevenlabs" and has_el) else ["gemini"]
 
     # Auto-enrich missing/sparse diacritization via Gemini when available
     if has_gem:
@@ -1122,25 +897,13 @@ def synthesize_tiered_scenes(
                         prev_text=strip_ssml(scene_texts[idx - 1]) if idx > 0 else "",
                         next_text=strip_ssml(scene_texts[idx + 1]) if not is_last else "",
                     )
-                elif tier_name == "gemini":
+                else:
                     resolved_label, seg_words = synthesize_gemini_scene(
                         strip_ssml(tashkeel_txt),
                         raw_wav,
                         ffmpeg_bin,
                         api_key=runtime_cfg["gemini_api_key"],
                         voice_name=runtime_cfg["gemini_tts_voice"],
-                    )
-                else:
-                    resolved_label, seg_words = synthesize_edge_scene(
-                        tashkeel_txt,
-                        raw_wav,
-                        ffmpeg_bin,
-                        ffprobe_bin,
-                        voice=runtime_cfg["edge_tts_voice"],
-                        rate=runtime_cfg["edge_rate"],
-                        pitch=runtime_cfg["edge_pitch"],
-                        is_seamless_tail=(is_seamless_loop and is_last),
-                        is_youtube=is_youtube,
                     )
 
                 mastered_dur_ms, trim_lead_ms, atempo_factor = master_scene_with_ffmpeg(
@@ -1198,9 +961,6 @@ def synthesize_tiered_scenes(
                     }
                 )
                 cursor_ms = slot_end_ms
-
-                if tier_name == "edge" and not is_last:
-                    time.sleep(0.20)
 
             stitched_wav = str(tmp_dir / "stitched_mastered.wav")
             if len(slot_wavs) == 1:
@@ -1674,10 +1434,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--out-timings", required=True, help="Output timings.json path")
     parser.add_argument("--fps", type=int, default=0, help="Composition FPS (0 = auto: 60 for 9:16 vertical, 30 for 16:9 youtube)")
     parser.add_argument("--align-only", default="", help="Existing audio file to master & align without TTS synthesis")
-    parser.add_argument("--engine", default="", help="Optional engine override: auto|elevenlabs|gemini|edge")
-    parser.add_argument("--voice", default="", help="Optional Edge TTS voice override")
-    parser.add_argument("--rate", default="", help="Optional Edge TTS rate override")
-    parser.add_argument("--pitch", default="", help="Optional Edge TTS pitch override")
+    parser.add_argument("--engine", default="gemini", help="Locked TTS engine: gemini (or elevenlabs)")
+    parser.add_argument("--voice", default="", help="Optional legacy voice hint")
+    parser.add_argument("--rate", default="", help="Optional rate hint")
+    parser.add_argument("--pitch", default="", help="Optional pitch hint")
     parser.add_argument("--elevenlabs-voice-id", default="", help="Optional ElevenLabs Voice ID override")
     parser.add_argument("--gemini-voice", default="", help="Optional Gemini TTS Voice name override")
     return parser.parse_args()

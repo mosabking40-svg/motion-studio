@@ -1,11 +1,17 @@
 .prompt-bar-wrapper {
+  position: relative;
+  z-index: 10;
   width: 100%;
   display: flex;
   flex-direction: column;
   gap: 0.75rem;
+  overflow: visible;
+  pointer-events: auto;
 }
 
 .prompt-bar-mode-tabs {
+  position: relative;
+  z-index: 2;
   display: inline-flex;
   align-items: center;
   gap: 0.45rem;
@@ -57,7 +63,9 @@
   --pb-champagne: #F5E6C4;
   --pb-fill: #5A441F;
   position: relative;
+  z-index: 2;
   width: 100%;
+  overflow: visible;
   border-radius: 24px;
   background: var(--pb-bg);
   border: 1px solid rgba(201, 168, 106, 0.24);
@@ -79,7 +87,8 @@
     0 0 32px -12px rgba(201, 168, 106, 0.22);
 }
 
-.prompt-bar-shader {
+.prompt-bar-shader,
+.prompt-bar__light {
   position: absolute;
   inset: 0;
   border-radius: inherit;
@@ -91,20 +100,25 @@
   z-index: 0;
 }
 
-.prompt-bar-shell[data-max-effort="true"] .prompt-bar-shader {
+.prompt-bar-shell[data-max-effort="true"] .prompt-bar-shader,
+.prompt-bar-shell[data-max-effort="true"] .prompt-bar__light {
   opacity: 0.78;
 }
 
 .prompt-bar-inner {
   position: relative;
   z-index: 2;
+  overflow: visible;
   padding: 0.85rem 1rem 0.72rem;
   display: flex;
   flex-direction: column;
   gap: 0.65rem;
 }
 
-.prompt-bar-chips {
+.prompt-bar-chips,
+.prompt-bar__chips {
+  position: relative;
+  z-index: 2;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -133,7 +147,10 @@
   cursor: pointer;
 }
 
-.prompt-bar-textarea {
+.prompt-bar-textarea,
+.prompt-bar__input {
+  position: relative;
+  z-index: 2;
   width: 100%;
   min-height: 44px;
   max-height: 170px;
@@ -149,11 +166,15 @@
   text-align: start;
 }
 
-.prompt-bar-textarea::placeholder {
+.prompt-bar-textarea::placeholder,
+.prompt-bar__input::placeholder {
   color: rgba(142, 147, 156, 0.84);
 }
 
-.prompt-bar-footer {
+.prompt-bar-footer,
+.prompt-bar__bar {
+  position: relative;
+  z-index: 2;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -296,7 +317,8 @@
   position: relative;
 }
 
-.prompt-bar-menu {
+.prompt-bar-menu,
+.prompt-bar__menu {
   position: absolute;
   bottom: calc(100% + 8px);
   inset-inline-start: 0;
@@ -307,7 +329,7 @@
   background: var(--pb-menu-bg);
   border: 1px solid rgba(201, 168, 106, 0.34);
   box-shadow: 0 22px 48px -12px rgba(0, 0, 0, 0.92);
-  z-index: 40;
+  z-index: 60;
   display: flex;
   flex-direction: column;
   gap: 0.2rem;

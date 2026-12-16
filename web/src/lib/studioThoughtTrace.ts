@@ -79,10 +79,20 @@ export function writeStoredStudioGenerationSession(
   }
 }
 
+export function clearStoredStudioGenerationSession(): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.sessionStorage.removeItem(SESSION_KEY);
+  } catch {
+    // Ignore storage access errors
+  }
+}
+
 export async function fetchLivePipelineProgress(params: {
   runId?: number | null;
   episodeId?: string | null;
   dispatchedAt?: string | number | null;
+  signal?: AbortSignal;
 }): Promise<PipelineProgressResponse> {
   const qs = new URLSearchParams();
   if (params.runId) qs.set("run_id", String(params.runId));
@@ -107,7 +117,7 @@ export async function fetchLivePipelineProgress(params: {
   }
 
   const endpoint = `/api/pipeline-progress${qs.toString() ? `?${qs.toString()}` : ""}`;
-  const res = await fetch(endpoint, { method: "GET", headers });
+  const res = await fetch(endpoint, { method: "GET", headers, signal: params.signal });
   const json = await safeReadJsonResponse<PipelineProgressResponse>(res, endpoint);
   return json;
 }
@@ -145,6 +155,7 @@ export function deriveStudioThoughtTraceState(params: {
   dashboard: EditorialDashboardPayload | null;
   submittingAction: "approve" | "reject" | "hunt" | "manual" | null;
   nowMs?: number;
+  forceUnlocked?: boolean;
 }): StudioThoughtTraceView {
   const {
     sessionTrace,
@@ -152,9 +163,30 @@ export function deriveStudioThoughtTraceState(params: {
     dashboard,
     submittingAction,
     nowMs = Date.now(),
+    forceUnlocked = false,
   } = params;
   const actionType: GenerationTriggerAction | "live_queue" =
     sessionTrace?.action || "live_queue";
+
+  const idleView: StudioThoughtTraceView = {
+    visible: false,
+    working: false,
+    status: "idle",
+    steps: [],
+    workingLabel: "",
+    doneLabel: "",
+    statusTone: "gold",
+    startedAt: null,
+    elapsedSeconds: null,
+    subtitle: null,
+    completedEpisode: null,
+    errorMessage: null,
+    actionType,
+  };
+
+  if (forceUnlocked && !submittingAction) {
+    return idleView;
+  }
 
   // 1. Immediate dispatch handshake before /api/pipeline-progress first tick arrives
   if (submittingAction) {
@@ -183,6 +215,10 @@ export function deriveStudioThoughtTraceState(params: {
   }
 
   // 2. Real backend progress payload from GET /api/pipeline-progress (zero fake timers)
+  if (liveProgress && !liveProgress.ok && !sessionTrace) {
+    return idleView;
+  }
+
   if (liveProgress && liveProgress.ok && liveProgress.status !== "idle") {
     const isWorking = Boolean(liveProgress.active);
     const isErr = liveProgress.status === "failed";
@@ -190,7 +226,7 @@ export function deriveStudioThoughtTraceState(params: {
     const safeStarted =
       Number.isFinite(parsedStarted) && parsedStarted > 0 && nowMs - parsedStarted <= MAX_SESSION_AGE_MS
         ? parsedStarted
-        : sessionTrace?.startedAt || nowMs;
+        : sessionTrace?.startedAt ?? null;
     const safeSteps = Array.isArray(liveProgress.steps)
       ? liveProgress.steps.filter((s) => typeof s === "string" && s.trim().length > 0)
       : [];
@@ -272,31 +308,19 @@ export function deriveStudioThoughtTraceState(params: {
   const isSessionActive = Boolean(
     sessionTrace &&
       !sessionTrace.settled &&
-      (liveProgress?.status !== "idle" || nowMs - sessionTrace.startedAt < 90_000),
+      liveProgress?.status !== "idle" &&
+      nowMs - sessionTrace.startedAt < 90_000,
   );
-  const queueLive = pq?.state === "LIVE" || Boolean(activeRun);
+  // Only treat queue as LIVE when GitHub Actions actually reports an active run (never lock UI on orphan drafting DB rows alone)
+  const queueLive = Boolean(activeRun) || Boolean(pq?.state === "LIVE" && (pq?.github_runs_active ?? 0) > 0);
   if (!isSessionActive && !queueLive) {
-    return {
-      visible: false,
-      working: false,
-      status: "idle",
-      steps: [],
-      workingLabel: "",
-      doneLabel: "",
-      statusTone: "gold",
-      startedAt: null,
-      elapsedSeconds: null,
-      subtitle: null,
-      completedEpisode: null,
-      errorMessage: null,
-      actionType,
-    };
+    return idleView;
   }
 
   const runStartMs = activeRun?.created_at ? Date.parse(activeRun.created_at) : NaN;
   const startedAt =
-    sessionTrace?.startedAt ||
-    (Number.isFinite(runStartMs) && nowMs - runStartMs <= MAX_SESSION_AGE_MS ? runStartMs : nowMs);
+    sessionTrace?.startedAt ??
+    (Number.isFinite(runStartMs) && nowMs - runStartMs <= MAX_SESSION_AGE_MS ? runStartMs : null);
 
   return {
     visible: true,
@@ -314,7 +338,7 @@ export function deriveStudioThoughtTraceState(params: {
     doneLabel: "اكتمل إنتاج الفيديو خلال",
     statusTone: "gold",
     startedAt,
-    elapsedSeconds: Math.max(0, (nowMs - startedAt) / 1000),
+    elapsedSeconds: startedAt ? Math.max(0, (nowMs - startedAt) / 1000) : 0,
     subtitle: sessionTrace?.topicLabel || trackedEp?.title || null,
     completedEpisode: null,
     errorMessage: null,

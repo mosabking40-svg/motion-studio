@@ -414,13 +414,13 @@ export const BookCoverFrame: React.FC<{
               <span
                 style={{
                   fontFamily: ARABIC_FONT_FAMILIES.body,
-                  fontSize: 18,
+                  fontSize: 17,
                   fontWeight: 700,
-                  color: theme.crimson,
+                  color: theme.gold,
                   letterSpacing: "0.04em",
                 }}
               >
-                أرشيف أثر
+                وثيقة مصوّرة
               </span>
               <span
                 style={{
@@ -783,18 +783,18 @@ export const PaperCutout: React.FC<PaperCutoutProps> = ({
             src={src}
             alt={alt}
             fallback={
-              alt !== "Editorial collage cutout" && alt.trim() ? (
-                <div
-                  style={{
-                    width: Math.min(slotMaxW, 380),
-                    height: Math.min(slotMaxH, 380),
-                    WebkitMaskImage: maskCss,
-                    maskImage: maskCss,
-                  }}
-                >
-                  <CleanTypographyFallback label={alt} />
-                </div>
-              ) : null
+              <div
+                style={{
+                  width: Math.min(slotMaxW, 380),
+                  height: Math.min(slotMaxH, 380),
+                  WebkitMaskImage: maskCss,
+                  maskImage: maskCss,
+                }}
+              >
+                <CleanTypographyFallback
+                  label={alt && alt !== "Editorial collage cutout" ? alt : "سجل التحليل الوثائقي"}
+                />
+              </div>
             }
             style={{
               display: "block",
@@ -810,7 +810,7 @@ export const PaperCutout: React.FC<PaperCutoutProps> = ({
               ...imgStyle,
             }}
           />
-        ) : alt !== "Editorial collage cutout" && alt.trim() ? (
+        ) : (
           <div
             style={{
               width: Math.min(slotMaxW, 380),
@@ -819,9 +819,11 @@ export const PaperCutout: React.FC<PaperCutoutProps> = ({
               maskImage: maskCss,
             }}
           >
-            <CleanTypographyFallback label={alt} />
+            <CleanTypographyFallback
+              label={alt && alt !== "Editorial collage cutout" ? alt : "سجل التحليل الوثائقي"}
+            />
           </div>
-        ) : null}
+        )}
 
         {annotation ? (
           <svg

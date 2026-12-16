@@ -50,6 +50,22 @@ except Exception:
 DEFAULT_FRAME_ZERO_MIN_LUMINANCE: float = 45.0
 DEFAULT_FRAME_ZERO_MIN_CONTRAST: float = 22.0
 DEFAULT_MIN_IMAGE_WIDTH_PX: int = 480
+DEFAULT_MIN_IMAGE_HEIGHT_PX: int = 200
+
+BANNED_OFF_TOPIC_LIFESTYLE_RE = re.compile(
+    r"\b(coffee|cafe|cappuccino|espresso|latte|barista|cafe[-_ ]?chair|coffee[-_ ]?shop|"
+    r"sleeping[-_ ]?office|napping|beach|bikini|vacation|resort|selfie|yoga|"
+    r"smoothie|salad|cupcake|cocktail|nightclub)\b",
+    re.IGNORECASE,
+)
+
+_DOCUMENTARY_SERIOUS_TOPIC_RE = re.compile(
+    r"\b(bank|banking|finance|financial|crisis|crash|market|trading|trader|stock|economy|"
+    r"economic|history|historical|earthquake|collapse|empire|ledger|archive|newspaper|law|"
+    r"psychology|decision|risk|loss)\b|"
+    r"(?:بنك|مصرف|مال|أزمة|انهيار|سوق|بورصة|تداول|اقتصاد|تاريخ|زلزال|خسارة|إفلاس|وثيقة|أرشيف)",
+    re.IGNORECASE,
+)
 
 BANNED_PLACEHOLDER_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile("👤"),
@@ -371,6 +387,7 @@ def inspect_image_asset(
     is_frame_zero: bool = False,
     scene_index: int | None = None,
     min_width: int = DEFAULT_MIN_IMAGE_WIDTH_PX,
+    min_height: int = DEFAULT_MIN_IMAGE_HEIGHT_PX,
     min_luminance_frame_zero: float = DEFAULT_FRAME_ZERO_MIN_LUMINANCE,
     min_contrast_frame_zero: float = DEFAULT_FRAME_ZERO_MIN_CONTRAST,
     check_faces: bool = True,
@@ -392,6 +409,16 @@ def inspect_image_asset(
             reason=f"Banned placeholder/clipart token detected: {banned!r}",
             fallback_technique_id="clean_typography",
         )
+
+    if scene_topic_text and _DOCUMENTARY_SERIOUS_TOPIC_RE.search(scene_topic_text):
+        cleaned_meta = re.sub(r"[_/\-]+", " ", f"{raw_ref} {alt_or_metadata_text}")
+        off_topic = BANNED_OFF_TOPIC_LIFESTYLE_RE.search(cleaned_meta)
+        if off_topic and not BANNED_OFF_TOPIC_LIFESTYLE_RE.search(scene_topic_text):
+            return AssetGuardResult(
+                passed=False,
+                reason=f"Off-topic stock imagery ({off_topic.group(0)!r}) rejected for documentary subject.",
+                fallback_technique_id="clean_typography",
+            )
 
     target = Path(raw_ref)
     if not target.is_file():
@@ -444,6 +471,14 @@ def inspect_image_asset(
         return AssetGuardResult(
             passed=False,
             reason=f"Image width {width}px < minimum required {int(min_width)}px.",
+            fallback_technique_id="clean_typography",
+            width=width,
+            height=height,
+        )
+    if height < int(min_height):
+        return AssetGuardResult(
+            passed=False,
+            reason=f"Image height {height}px < minimum required {int(min_height)}px.",
             fallback_technique_id="clean_typography",
             width=width,
             height=height,
@@ -603,12 +638,172 @@ def inspect_image_asset(
     )
 
 
+def validate_remote_image_url(
+    url: str,
+    *,
+    min_width: int = 300,
+    min_height: int = 200,
+    timeout: float = 8.0,
+) -> AssetGuardResult:
+    """
+    Verify an HTTP/HTTPS scene asset returns HTTP 200, decodes as non-corrupt bitmap
+    pixels via Pillow, and satisfies decoded width >= 300px & height >= 200px.
+    """
+    import urllib.request
+    import io
+
+    clean = str(url or "").strip()
+    if not (clean.startswith("https://") or clean.startswith("http://")):
+        return AssetGuardResult(
+            passed=False,
+            reason=f"Invalid remote URL scheme: {clean!r}",
+            fallback_technique_id="clean_typography",
+        )
+    try:
+        req = urllib.request.Request(
+            clean,
+            headers={"User-Agent": "AtharDocumentaryStudio/2.0", "Accept": "image/*,*/*;q=0.8"},
+            method="GET",
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            status = int(getattr(resp, "status", 200) or 200)
+            if status != 200:
+                return AssetGuardResult(
+                    passed=False,
+                    reason=f"Remote image HTTP status {status} != 200 for {clean}",
+                    fallback_technique_id="clean_typography",
+                )
+            ctype = str(resp.headers.get("Content-Type") or "").lower()
+            if ctype and not ("image/" in ctype or "octet-stream" in ctype):
+                return AssetGuardResult(
+                    passed=False,
+                    reason=f"Remote image invalid Content-Type {ctype!r}",
+                    fallback_technique_id="clean_typography",
+                )
+            raw = resp.read(16 * 1024 * 1024)
+    except Exception as exc:
+        return AssetGuardResult(
+            passed=False,
+            reason=f"Remote image fetch failed ({exc}) for {clean}",
+            fallback_technique_id="clean_typography",
+        )
+
+    if not HAS_PIL or Image is None:
+        if len(raw) < 1024:
+            return AssetGuardResult(
+                passed=False,
+                reason="Remote image payload too small or empty.",
+                fallback_technique_id="clean_typography",
+            )
+        return AssetGuardResult(
+            passed=True,
+            reason="Remote image HTTP 200 (Pillow unavailable for pixel check).",
+            fallback_technique_id=None,
+        )
+
+    try:
+        with Image.open(io.BytesIO(raw)) as pil_img:
+            pil_img.load()
+            w, h = pil_img.size
+    except Exception as exc:
+        return AssetGuardResult(
+            passed=False,
+            reason=f"Corrupt remote image payload ({exc})",
+            fallback_technique_id="clean_typography",
+        )
+
+    if w < int(min_width) or h < int(min_height):
+        return AssetGuardResult(
+            passed=False,
+            reason=f"Remote image {w}x{h} below minimum {min_width}x{min_height}.",
+            fallback_technique_id="clean_typography",
+            width=w,
+            height=h,
+        )
+    return AssetGuardResult(
+        passed=True,
+        reason=f"Remote image HTTP 200 verified ({w}x{h}).",
+        fallback_technique_id=None,
+        width=w,
+        height=h,
+    )
+
+
+def build_programmatic_visual_beat_fallback(scene: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """
+    Guarantee ZERO black frames when a scene lacks a verified photo/asset:
+    synthesize a crisp programmatic motion-graphic beat matching scene context.
+    """
+    stat = scene.get("statData")
+    comp = scene.get("comparisonData")
+    headline = str(
+        scene.get("hookHeadline")
+        or scene.get("chapterTitle")
+        or scene.get("secondaryText")
+        or scene.get("displayText")
+        or ""
+    ).strip()
+    short_title = " ".join(headline.split()[:7]) or "ملف تحليلي"
+    if isinstance(stat, dict) and (stat.get("value") is not None or stat.get("timelineTicks")):
+        val = stat.get("value")
+        start_v = stat.get("from", 0)
+        try:
+            num_val = float(val) if val is not None else 100.0
+            num_start = float(start_v) if start_v is not None else 0.0
+        except Exception:
+            num_val, num_start = 100.0, 0.0
+        return [
+            {
+                "id": "fallback-chart",
+                "startFraction": 0.0,
+                "endFraction": 1.0,
+                "module": "animated_chart",
+                "headline": short_title,
+                "sublabel": str(stat.get("unitLabel") or ""),
+                "accentColor": "red" if num_val > num_start * 2 else "gold",
+                "chartPoints": [
+                    {"label": "البداية", "value": max(1.0, num_start or num_val * 0.15)},
+                    {"label": "التصاعد", "value": max(2.0, (num_start + num_val) * 0.5)},
+                    {"label": "الذروة", "value": max(3.0, num_val), "highlight": True},
+                ],
+            }
+        ]
+    if isinstance(comp, dict) and (comp.get("sideAText") or comp.get("sideBText")):
+        return [
+            {
+                "id": "fallback-flow",
+                "startFraction": 0.0,
+                "endFraction": 1.0,
+                "module": "decision_flow",
+                "headline": short_title,
+                "flowNodes": [
+                    str(comp.get("sideAText") or "الخيار المندفع")[:48],
+                    "نقطة التحول",
+                    str(comp.get("sideBText") or "القرار المنضبط")[:48],
+                ],
+            }
+        ]
+    return [
+        {
+            "id": "fallback-flow",
+            "startFraction": 0.0,
+            "endFraction": 1.0,
+            "module": "decision_flow",
+            "headline": short_title,
+            "accentColor": "gold",
+            "flowNodes": ["المعطى", "التحليل", "الأثر"],
+        }
+    ]
+
+
 def validate_scene_asset(
     scene: dict[str, Any],
     *,
     scene_index: int = 0,
     base_dir: str | Path | None = None,
     min_width: int = DEFAULT_MIN_IMAGE_WIDTH_PX,
+    min_height: int = DEFAULT_MIN_IMAGE_HEIGHT_PX,
+    check_remote_urls: bool = False,
 ) -> AssetGuardResult:
     """
     Inspect a scene's image candidate(s), persist verified `focalPoint` into scene JSON,
@@ -660,6 +855,33 @@ def validate_scene_asset(
             fallback_technique_id=None,
         )
 
+    if str(raw_ref).startswith(("http://", "https://")):
+        if check_remote_urls:
+            remote_res = validate_remote_image_url(
+                str(raw_ref),
+                min_width=min(300, int(min_width)),
+                min_height=int(min_height),
+            )
+            if not remote_res.passed:
+                for k in _IMAGE_REF_KEYS:
+                    if scene.get(k) is not None:
+                        scene[k] = None
+                scene["technique_id"] = "clean_typography"
+                scene["asset_guard_passed"] = False
+                scene["asset_guard_reason"] = remote_res.reason
+                if not scene.get("visual_beats"):
+                    scene["visual_beats"] = build_programmatic_visual_beat_fallback(scene)
+                return remote_res
+            scene["asset_guard_passed"] = True
+            scene["asset_guard_reason"] = remote_res.reason
+            return remote_res
+        scene["asset_guard_passed"] = True
+        return AssetGuardResult(
+            passed=True,
+            reason="Remote image reference permitted (offline check skipped).",
+            fallback_technique_id=None,
+        )
+
     resolved = _resolve_candidate_path(raw_ref, base_dir=base_dir)
     if resolved is None:
         for k in _IMAGE_REF_KEYS:
@@ -668,6 +890,8 @@ def validate_scene_asset(
         scene["technique_id"] = "clean_typography"
         scene["asset_guard_passed"] = False
         scene["asset_guard_reason"] = f"Missing/unresolvable candidate image: {raw_ref}"
+        if not scene.get("visual_beats"):
+            scene["visual_beats"] = build_programmatic_visual_beat_fallback(scene)
         return AssetGuardResult(
             passed=False,
             reason=scene["asset_guard_reason"],
@@ -677,14 +901,11 @@ def validate_scene_asset(
     topic_context = " ".join(
         str(scene.get(k) or "").strip()
         for k in (
-            "imagePrompt",
-            "imageAlt",
-            "visualQuery",
-            "visual_query",
             "hookHeadline",
             "secondaryText",
             "displayText",
             "narration",
+            "chapterTitle",
         )
         if scene.get(k)
     )
@@ -693,6 +914,7 @@ def validate_scene_asset(
         is_frame_zero=is_frame_zero,
         scene_index=scene_index,
         min_width=min_width,
+        min_height=min_height,
         alt_or_metadata_text=str(scene.get("imageAlt") or scene.get("imagePrompt") or ""),
         scene_topic_text=topic_context,
         visual_mode=str(scene.get("visualMode") or scene.get("visual_mode") or ""),
@@ -712,6 +934,8 @@ def validate_scene_asset(
         scene["technique_id"] = "clean_typography"
         scene["asset_guard_passed"] = False
         scene["asset_guard_reason"] = result.reason
+        if not scene.get("visual_beats"):
+            scene["visual_beats"] = build_programmatic_visual_beat_fallback(scene)
     else:
         scene["asset_guard_passed"] = True
         scene["asset_guard_reason"] = result.reason

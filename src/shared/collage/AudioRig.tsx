@@ -113,14 +113,17 @@ export interface AudioRigProps {
   seamlessLoop?: boolean;
 }
 
-const SFX_VOLUME_CAP = 0.30;
-const ATHAR_STAMP_VOLUME = 0.28; // -11dB Pavlovian signature stamp at frame 0
+const SFX_VOLUME_CAP = 0.28;
+const ATHAR_STAMP_VOLUME = 0.26; // Pavlovian signature stamp at frame 0
 const BASS_BOOM_VOLUME = 0.16;
-const MICRO_SFX_LOW_VOL = 0.095; // ~-20.4dB
-const MICRO_SFX_MID_VOL = 0.115; // ~-18.8dB
+const MICRO_SFX_LOW_VOL = 0.085; // ~-21.4dB
+const MICRO_SFX_MID_VOL = 0.105; // ~-19.5dB
 const MICRO_SFX_MAX_VOL = 0.125; // ~-18.0dB
-const MUSIC_BED_IDLE_MAX = 0.063; // ~-24dB subtle ambient room bed in pauses
-const MUSIC_BED_DUCKED_MIN = 0.050; // ~-26dB non-intrusive level under speech
+// Documentary Underscore Ducking Curve:
+// - Active narration speech: ducked to -21dB .. -19dB (0.088 .. 0.112)
+// - Natural 0.3s-0.8s pauses & 2.5s outro sting: swell up to ~-15dB (0.175)
+const MUSIC_BED_DUCKED_MIN = 0.088; // ~-21.1dB under active narration
+const MUSIC_BED_PAUSE_SWELL = 0.168; // ~-15.5dB gentle swell in pauses & outro
 
 const SAFE_SFX_FALLBACK: Partial<Record<SfxCueName, SfxCueName>> = {
   "paper-slide": "dossier_flip",
@@ -133,6 +136,7 @@ const SAFE_SFX_FALLBACK: Partial<Record<SfxCueName, SfxCueName>> = {
   "chime-gold": "chime_revelation",
   "bass-boom": "bass_impact",
   "riser": "riser_tension",
+  "camera-click": "dossier_flip",
 };
 
 const TRANSITION_SFX_MAP: Record<TransitionKind, SfxCueName> = {
@@ -182,17 +186,18 @@ const resolveMusicBedSrc = (): string => {
   if (typeof document !== "undefined") {
     const files = getStaticFiles();
     if (files.length > 0) {
-      const hasDarkAmbientBed = files.some(
-        (f) => f.name.replace(/^\/+/, "") === "sfx/dark_ambient_bed.wav" && f.sizeInBytes > 1024,
-      );
-      if (hasDarkAmbientBed) {
-        return staticFile("sfx/dark_ambient_bed.wav");
-      }
+      // Prefer warm documentary felt-piano + cello score (`sfx/music-bed.mp3`) over dark synth drone
       const hasMusicBed = files.some(
         (f) => f.name.replace(/^\/+/, "") === "sfx/music-bed.mp3" && f.sizeInBytes > 1024,
       );
       if (hasMusicBed) {
         return staticFile("sfx/music-bed.mp3");
+      }
+      const hasDarkAmbientBed = files.some(
+        (f) => f.name.replace(/^\/+/, "") === "sfx/dark_ambient_bed.wav" && f.sizeInBytes > 1024,
+      );
+      if (hasDarkAmbientBed) {
+        return staticFile("sfx/dark_ambient_bed.wav");
       }
       const hasAmbient = files.some(
         (f) => f.name.replace(/^\/+/, "") === "sfx/ambient-drone.mp3" && f.sizeInBytes > 0,
@@ -202,7 +207,7 @@ const resolveMusicBedSrc = (): string => {
       }
     }
   }
-  return staticFile("sfx/dark_ambient_bed.wav");
+  return staticFile("sfx/music-bed.mp3");
 };
 
 const SfxTrigger: React.FC<{
@@ -276,10 +281,22 @@ export const AudioRig: React.FC<AudioRigProps> = ({
     return peak;
   }, [timings.scenes, frame, transitionHalfWindow]);
 
-  // Smooth documentary ambient bed ducking: ~-26dB (0.050) under speech, rising to ~-24dB (0.063) in pauses
+  // Dynamic Documentary Underscore Progression & Automatic Audio Ducking:
+  // Scales subtle underscore tension (intro calm -> investigative pulse -> climax rise -> outro swell)
+  // while automatically ducking to -21dB..-19dB under speech and swelling during 0.3s-0.8s pauses & 2.5s outro.
+  const timelineRatio = durationInFrames > 0 ? frame / durationInFrames : 0;
+  const actIntensityScale =
+    timelineRatio < 0.14
+      ? interpolate(timelineRatio, [0, 0.14], [0.85, 0.96], { extrapolateLeft: "clamp", extrapolateRight: "clamp" })
+      : timelineRatio < 0.62
+        ? 1.0
+        : timelineRatio < 0.88
+          ? interpolate(timelineRatio, [0.62, 0.85], [1.0, 1.18], { extrapolateLeft: "clamp", extrapolateRight: "clamp" })
+          : 0.96;
+
   const isSeamlessLoop = Boolean(seamlessLoop || timings.seamlessLoop);
-  const isSpeakingFactor = Math.min(1, Math.max(0, (speechActivity - 0.025) / 0.18)) * (1 - 0.55 * transitionLift);
-  const outroFadeFrames = isSeamlessLoop ? 0 : (timings.outroFadeFrames ?? Math.max(3, Math.round(0.12 * fps)));
+  const isSpeakingFactor = Math.min(1, Math.max(0, (speechActivity - 0.02) / 0.16)) * (1 - 0.55 * transitionLift);
+  const outroFadeFrames = isSeamlessLoop ? 0 : Math.max(Math.round(0.45 * fps), timings.outroFadeFrames ?? Math.round(0.35 * fps));
   const outroAudioFade =
     outroFadeFrames > 0
       ? interpolate(
@@ -289,9 +306,10 @@ export const AudioRig: React.FC<AudioRigProps> = ({
         { extrapolateLeft: "clamp", extrapolateRight: "clamp" },
       )
       : 1;
-  const musicBedVolume =
-    (MUSIC_BED_IDLE_MAX - isSpeakingFactor * (MUSIC_BED_IDLE_MAX - MUSIC_BED_DUCKED_MIN)) *
-    outroAudioFade;
+  const baseDuckedBed =
+    (MUSIC_BED_PAUSE_SWELL - isSpeakingFactor * (MUSIC_BED_PAUSE_SWELL - MUSIC_BED_DUCKED_MIN)) *
+    actIntensityScale;
+  const musicBedVolume = Math.min(0.22, baseDuckedBed) * outroAudioFade;
 
   const sceneTimingMap = useMemo(() => {
     const map = new Map<string, (typeof timings.scenes)[number]>();
@@ -415,9 +433,9 @@ export const AudioRig: React.FC<AudioRigProps> = ({
             { key: "book-slide", cue: "dossier_flip", from: startFrame + Math.max(1, Math.round(0.07 * fps)), vol: MICRO_SFX_MID_VOL, dur: Math.max(10, Math.round(0.5 * fps)) },
             {
               key: "book-stamp",
-              cue: "camera-click",
+              cue: "ink_scratch",
               from: startFrame + Math.min(Math.round(0.32 * fps), Math.round(sceneDuration * 0.16)),
-              vol: MICRO_SFX_MAX_VOL,
+              vol: MICRO_SFX_LOW_VOL,
               dur: Math.max(8, Math.round(0.35 * fps)),
             },
           );
@@ -488,9 +506,9 @@ export const AudioRig: React.FC<AudioRigProps> = ({
             { key: "field-flip", cue: "dossier_flip", from: startFrame + 1, vol: MICRO_SFX_MID_VOL, dur: Math.max(8, Math.round(0.45 * fps)) },
             {
               key: "field-stamp",
-              cue: "camera-click",
+              cue: "paper_rip",
               from: startFrame + Math.max(2, Math.min(Math.round(0.34 * fps), stampSpan.startFrame - startFrame)),
-              vol: MICRO_SFX_MAX_VOL,
+              vol: MICRO_SFX_MID_VOL,
               dur: Math.max(8, Math.round(0.36 * fps)),
             },
             {
@@ -531,14 +549,15 @@ export const AudioRig: React.FC<AudioRigProps> = ({
           );
         }
 
-        // Crisp soft ticks during animated stat_timeline / kineticAccent counter roll
+        // Kinetic visual-beat mapped subtle SFX (charts/counters -> data tick, maps -> silky light_flare, collapses -> muted low-end sub-boom)
         if (
           tpl === "stat_timeline" ||
           archetype === "stat_timeline" ||
-          scene.kineticAccent?.type === "counter"
+          scene.kineticAccent?.type === "counter" ||
+          (scene.visual_beats || []).some((vb) => vb.module === "animated_chart" || vb.module === "rapid_counter")
         ) {
           const rollStart = startFrame + Math.round(sceneDuration * 0.14);
-          [0, 0.2, 0.43].forEach((tickSec, tIdx) => {
+          [0, 0.22, 0.45].forEach((tickSec, tIdx) => {
             microBeatCues.push({
               key: `stat-tick-${tIdx}`,
               cue: "stat_tick",
@@ -546,6 +565,26 @@ export const AudioRig: React.FC<AudioRigProps> = ({
               vol: tIdx === 2 ? MICRO_SFX_MID_VOL : MICRO_SFX_LOW_VOL,
               dur: Math.max(6, Math.round(0.25 * fps)),
             });
+          });
+        } else if ((scene.visual_beats || []).some((vb) => vb.module === "map_route")) {
+          microBeatCues.push({
+            key: "map-route-flare",
+            cue: "light_flare",
+            from: startFrame + Math.round(sceneDuration * 0.22),
+            vol: MICRO_SFX_LOW_VOL,
+            dur: Math.max(10, Math.round(0.45 * fps)),
+          });
+        } else if (
+          String(scene.emotion) === "shock" ||
+          String(scene.emotion) === "twist" ||
+          (scene.visual_beats || []).some((vb) => vb.module === "decision_flow")
+        ) {
+          microBeatCues.push({
+            key: "tension-riser",
+            cue: String(scene.emotion) === "shock" ? "bass_impact" : "riser_tension",
+            from: startFrame + Math.max(2, Math.round(sceneDuration * 0.18)),
+            vol: String(scene.emotion) === "shock" ? BASS_BOOM_VOLUME : MICRO_SFX_LOW_VOL,
+            dur: Math.max(12, Math.round(0.65 * fps)),
           });
         }
 
@@ -573,20 +612,21 @@ export const AudioRig: React.FC<AudioRigProps> = ({
           });
         }
 
-        // 1.8s visual micro-pulse audio accent on longer scenes (> 2.2s)
-        const pulseFrameOffset = Math.round(1.8 * fps);
-        if (sceneDuration > Math.round(2.2 * fps)) {
+        // Varied documentary micro-pulse beat on longer scenes (soft paper/dossier rustle or ink sweep — zero repetitive click/thud)
+        const pulseFrameOffset = Math.round(2.4 * fps);
+        if (sceneDuration > Math.round(3.2 * fps)) {
           const pulseAbs = startFrame + pulseFrameOffset;
           const nearbyExists = microBeatCues.some(
-            (mb) => Math.abs(mb.from - pulseAbs) < Math.round(0.45 * fps),
+            (mb) => Math.abs(mb.from - pulseAbs) < Math.round(0.6 * fps),
           );
           if (!nearbyExists) {
+            const VARIED_PULSE_CUES: SfxCueName[] = ["dossier_flip", "highlighter_sweep", "paper_rip", "ink_scratch"];
             microBeatCues.push({
               key: "micro-pulse-beat",
-              cue: idx % 2 === 0 ? "ink_scratch" : "punch_thud",
+              cue: VARIED_PULSE_CUES[idx % VARIED_PULSE_CUES.length],
               from: pulseAbs,
-              vol: 0.068,
-              dur: Math.max(8, Math.round(0.32 * fps)),
+              vol: MICRO_SFX_LOW_VOL,
+              dur: Math.max(8, Math.round(0.36 * fps)),
             });
           }
         }

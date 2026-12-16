@@ -405,7 +405,7 @@ export const ArchivePage: React.FC<ArchivePageProps> = ({
         />
       </div>
 
-      <div className="relative z-10 space-y-6">
+      <div className="relative z-10 pointer-events-auto space-y-6">
         {/* Header & Filter Bar */}
         <div className="athar-hardware-card p-5 sm:p-6 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">

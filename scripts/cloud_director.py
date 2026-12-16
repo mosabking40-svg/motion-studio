@@ -49,10 +49,13 @@ from engine.editorial import (  # noqa: E402
     apply_athar_metadata_and_repairs,
     apply_athar_tiktok_metadata_and_repairs,
     build_constitution_prompt_block,
+    build_curiosity_gap_thumbnail_hook,
+    build_thumbnail_concept_blueprint,
     classify_comparison_polarity,
     count_script_narration_words,
     deduplicate_list_title_from_items,
     hunt_rare_facts,
+    preprocess_script_dual_track,
     repair_arabic_orthography,
     resolve_approval_mode,
     run_pitch_court_and_gate,
@@ -63,24 +66,19 @@ from engine.editorial import (  # noqa: E402
 DEFAULT_CHANNEL_HANDLE = "@.athar953"
 DEFAULT_ELEVENLABS_VOICE_ID = "pNInz6obpgDQGcFmaJgB"  # Adam — locked primary documentary voice
 DEFAULT_GEMINI_VOICE = "Charon"
-DEFAULT_EDGE_VOICE = "ar-SA-HamedNeural"
+VALID_GEMINI_VOICES = {
+    "Charon",
+    "Kore",
+    "Aoede",
+    "Puck",
+    "Sulafat",
+    "Gacrux",
+    "Zubenelgenubi",
+}
 FLAT_FALLBACK_VOICES_BLOCKLIST = {
     "onwK4e9ZLuTAKqWW03F9",
-    "ar-JO-TaimNeural",
-    "ar-EG-ShakirNeural",
-    "ar-AE-HamdanNeural",
-    "ar-KW-FahedNeural",
-    "ar-QA-MoazNeural",
     "Orus",
     "Fenrir",
-}
-VALID_EDGE_VOICES = {
-    "ar-SA-HamedNeural",
-    "ar-EG-ShakirNeural",
-    "ar-JO-TaimNeural",
-    "ar-AE-HamdanNeural",
-    "ar-KW-FahedNeural",
-    "ar-QA-MoazNeural",
 }
 
 
@@ -880,21 +878,19 @@ def resolve_voice_config_from_settings(studio_settings: Optional[Dict[str, Any]]
     cfg = (studio_settings or {}).get("analytics_config")
     if not isinstance(cfg, dict):
         cfg = {}
-    engine_pref = str(cfg.get("voice_engine") or "auto").strip().lower()
-    if engine_pref not in ("auto", "elevenlabs", "gemini", "edge"):
-        engine_pref = "auto"
-    raw_edge = str(cfg.get("edge_tts_voice") or DEFAULT_EDGE_VOICE).strip()
-    edge_voice = DEFAULT_EDGE_VOICE if (not raw_edge or raw_edge in FLAT_FALLBACK_VOICES_BLOCKLIST or raw_edge not in VALID_EDGE_VOICES) else raw_edge
     raw_gem = str(cfg.get("gemini_tts_voice") or DEFAULT_GEMINI_VOICE).strip()
-    gemini_voice = DEFAULT_GEMINI_VOICE if (not raw_gem or raw_gem in FLAT_FALLBACK_VOICES_BLOCKLIST) else raw_gem
+    gemini_voice = (
+        DEFAULT_GEMINI_VOICE
+        if (not raw_gem or raw_gem in FLAT_FALLBACK_VOICES_BLOCKLIST or raw_gem not in VALID_GEMINI_VOICES)
+        else raw_gem
+    )
     raw_el = str(cfg.get("elevenlabs_voice_id") or "").strip()
     elevenlabs_voice_id = DEFAULT_ELEVENLABS_VOICE_ID if (not raw_el or raw_el in FLAT_FALLBACK_VOICES_BLOCKLIST) else raw_el
     return {
-        "voice_engine": engine_pref,
+        "voice_engine": "gemini",
         "voice_locked": True,
         "elevenlabs_voice_id": elevenlabs_voice_id,
         "gemini_tts_voice": gemini_voice,
-        "edge_tts_voice": edge_voice,
     }
 
 
@@ -1195,8 +1191,13 @@ INTENTIONAL VISUAL FRICTION (`pause_dossier` PAUSE-BAIT CARD):
 
     chapter_instruction = (
         f"""
-- Because platform='youtube', structure the {scene_count} scenes into {chapter_count} cohesive documentary chapters!
-- Every scene MUST include `"chapterNumber"` (1..{chapter_count}) and `"chapterTitle"` (clean bold Arabic chapter name, 2-5 words, ZERO diacritics), and mark the first scene of each chapter with `"isChapterStart": true` (others `false`).
+- Because platform='youtube', build a Giant High-Retention Documentary (`2:30 – 4:00` arc at Vox / Johnny Harris / MagnatesMedia level) across {scene_count} scenes and {chapter_count} cohesive documentary chapters!
+- FIRST 5-SECOND HOOK LAW: Scene01 MUST open immediately with a paradoxical high-stakes question or concrete numerical shock (ZERO slow greetings, ZERO generic wind-ups).
+- INVESTIGATIVE MECHANICS & SPECIFICS: Expose the hidden mechanism (*why* and *how* the event or psychological trap actually worked — cultural meanings of codes, structural loopholes, human cognitive pressure). Whenever quoting foreign currency/units, immediately clarify USD equivalence in clean Arabic (`827 مليون جنيه إسترليني، أي ما يعادل 1.3 مليار دولار`).
+- KINETIC VISUAL BEAT-SYNC (EVERY 2.5–5.0 SECONDS): Every YouTube scene MUST include `"visual_beats": [...]` listing 2-4 sub-beats (`startFraction`, `endFraction`, `triggerPhrase`, `module`, `headline`, `accentColor`) switching visual modules across `"archival_photo"`, `"animated_chart"` (`chartPoints`), `"map_route"` (`routeFrom`, `routeTo`, `routeDate`), `"rapid_counter"` (`counterFrom`, `counterTo`, `counterPrefix`, `counterSuffix`), `"decision_flow"` (`flowNodes`), `"vs_comparison"`, and `"newspaper_highlight"` (`calloutQuote`) so screen visuals evolve every 2.5–5 seconds in sync with the narrator!
+- CONTEXT-LOCKED IMAGERY: Financial/historical crises require archival portraits, ledgers, trading floors, newspapers, cityscapes, or maps — STRICTLY FORBID cliché off-topic stock (café coffee cups, beach/yoga photos, sleeping office workers).
+- ACTIONABLE CLOSING MENTAL MODEL: Final chapter MUST equip the viewer with a sharp psychological decision test they can apply today, concluding cleanly with the narrator right before the 2.5s Athar logo outro.
+- Every scene MUST include `"chapterNumber"` (1..{chapter_count}) and `"chapterTitle"` (complete crisp Arabic chapter title, 2-5 words, ZERO truncated trailing prepositions like `في`/`عام`/`منذ`, ZERO diacritics), and mark the first scene of each chapter with `"isChapterStart": true` (others `false`).
 - Open every chapter with a mini Zeigarnik curiosity re-hook every 60-90 seconds so long-form retention stays locked.
 - Include at least 3 `"kineticAccent"` moments across the video (`counter`, `timeline`, or `badge`).{dossier_block}
 """
@@ -1282,10 +1283,12 @@ NON-NEGOTIABLE DUAL-TRACK ARABIC & FULL TASHKEEL RULES:
    - `annotations`: `[]` on most scenes; at most 2 intentional `circle` or `cross-out` annotations across the entire script.
    - `highlightWords`: 2-4 exact words copied verbatim from `displayText`.
 {chapter_instruction}
-5. READY-TO-PUBLISH KIT (`publish_kit`) & DUAL A/B COVERS:
+5. READY-TO-PUBLISH KIT (`publish_kit`), CURIOSITY-GAP THUMBNAIL & DUAL COVERS:
    - Output BOTH top-level fields AND `"publish_kit"` object containing:
      * `title`: High-CTR Arabic title framed with Loss Aversion / Curiosity Gap (4-8 words, ZERO diacritics)
-     * `cover_text_a`: Punchy 3-5 word Loss-Aversion headline for Cover A (mirrored cleanly to `cover_a_headline` / `cover_headline`)
+     * `thumbnail_hook`: Strictly **2 to 4 punchy Arabic words** creating an open curiosity gap complementary to — NEVER verbatim repeating — `title` (e.g., `"بجنيه واحد فقط!"`, `"فخ الـ 88888"`, `"خدعهم 3 سنوات"`). ZERO duplicate watermarks.
+     * `thumbnail_concept`: `{{"thumbnail_hook": "...", "highlight_word": "...", "numeric_badge": "...", "dominant_focal_visual": "...", "emotional_contrast_cue": "shock|paradox|collapse|secret_file", "directional_trigger": "arrow_red|arrow_gold|marker_circle|value_contrast", "safe_zone_reserved": "bottom_right"}}`
+     * `cover_text_a`: Punchy 2-4 word Loss-Aversion headline for Cover A (mirrored cleanly to `cover_a_headline` / `cover_headline`)
      * `cover_text_b`: Crisp 3-5 word Curiosity headline for Cover B alongside the real book cover (mirrored cleanly to `cover_b_headline`)
      * `caption`: Concise engaging Arabic post description + exactly 5 relevant Arabic hashtags (`#أثر ...`)
      * `pinned_comment`: Hyper-specific real-world confession or Cunningham's Law debate trigger tied directly to this scenario (e.g., asking viewers to admit a real situation or challenge a bold claim — NEVER a generic cliché like "أيهما أقرب للواقع؟")
@@ -1294,6 +1297,16 @@ OUTPUT STRICTLY VALID JSON MATCHING THIS SCHEMA (NO markdown fences, NO commenta
 {{
   "theme": "power",
   "title": "...",
+  "thumbnail_hook": "2-4 punchy words",
+  "thumbnail_concept": {{
+    "thumbnail_hook": "2-4 punchy words",
+    "highlight_word": "...",
+    "numeric_badge": "...",
+    "dominant_focal_visual": "...",
+    "emotional_contrast_cue": "collapse",
+    "directional_trigger": "arrow_red",
+    "safe_zone_reserved": "bottom_right"
+  }},
   "cover_headline": "...",
   "cover_a_headline": "...",
   "cover_b_headline": "...",
@@ -1561,13 +1574,38 @@ def postprocess_director_output(
     raw_pk = raw.get("publish_kit") if isinstance(raw.get("publish_kit"), dict) else {}
 
     title = clean_label(raw_pk.get("title") or raw.get("title")) or clean_label(user_prompt)[:60] or "حلقة أثر"
-    cover_headline = clean_label(raw.get("cover_headline") or raw_pk.get("cover_text_a")) or title
+    thumbnail_hook = build_curiosity_gap_thumbnail_hook(
+        title,
+        subtitle=clean_label(raw.get("subtitle")),
+        narration_hook=clean_label((raw.get("scenes") or [{}])[0].get("narration") or (raw.get("scenes") or [{}])[0].get("displayText") or "") if isinstance(raw.get("scenes"), list) and raw.get("scenes") else "",
+        raw_hook=clean_label(raw.get("thumbnail_hook") or raw_pk.get("thumbnail_hook") or (raw.get("thumbnail_concept") or {}).get("thumbnail_hook") if isinstance(raw.get("thumbnail_concept"), dict) else raw.get("thumbnail_concept") or ""),
+        book_title_ar=clean_label(raw.get("book_title_ar")),
+    )
+    raw_tc = raw.get("thumbnail_concept") if isinstance(raw.get("thumbnail_concept"), dict) else {}
+    thumbnail_concept = build_thumbnail_concept_blueprint(
+        thumbnail_hook,
+        title=title,
+        topic=user_prompt,
+        accent_word=clean_label(raw_tc.get("highlight_word") or ""),
+        numeric_badge=clean_label(raw_tc.get("numeric_badge") or ""),
+        contrast_cue=str(raw_tc.get("emotional_contrast_cue") or "paradox"),
+        dominant_focal_visual=str(raw_tc.get("dominant_focal_visual") or raw.get("coverPrompt") or ""),
+    )
+    cover_headline = (
+        thumbnail_hook
+        if platform == "youtube"
+        else (clean_label(raw.get("cover_headline") or raw_pk.get("cover_text_a")) or thumbnail_hook)
+    )
     cover_headline_words = cover_headline.split()
     if len(cover_headline_words) > 7:
         cover_headline = " ".join(cover_headline_words[:6])
-    cover_a_headline = clean_label(raw.get("cover_a_headline") or raw_pk.get("cover_text_a")) or cover_headline
-    cover_b_headline = clean_label(raw.get("cover_b_headline") or raw_pk.get("cover_text_b")) or clean_label(raw.get("subtitle")) or cover_headline
-    cover_text_a = " ".join(cover_a_headline.split()[:5]) or title
+    cover_a_headline = (
+        thumbnail_hook
+        if platform == "youtube"
+        else (clean_label(raw.get("cover_a_headline") or raw_pk.get("cover_text_a")) or cover_headline)
+    )
+    cover_b_headline = clean_label(raw.get("cover_b_headline") or raw_pk.get("cover_text_b")) or clean_label(raw.get("subtitle")) or thumbnail_hook
+    cover_text_a = " ".join(cover_a_headline.split()[:4]) if platform == "youtube" else (" ".join(cover_a_headline.split()[:5]) or title)
     cover_text_b = " ".join(cover_b_headline.split()[:5]) or title
 
     book_title_ar = clean_label(raw.get("book_title_ar"))
@@ -1604,6 +1642,8 @@ def postprocess_director_output(
 
     publish_kit: Dict[str, Any] = {
         "title": title,
+        "thumbnail_hook": thumbnail_hook,
+        "thumbnail_concept": thumbnail_concept,
         "cover_text_a": cover_text_a,
         "cover_text_b": cover_text_b,
         "caption": caption,
@@ -1893,7 +1933,9 @@ def postprocess_director_output(
             scene_obj["kineticAccent"] = ka_clean
 
         if platform == "youtube":
-            ch_title = clean_label(sc.get("chapterTitle")) or prev_chapter or "مدخل الفكرة"
+            raw_ch = clean_label(sc.get("chapterTitle"))
+            raw_ch = re.sub(r"\s+(?:عام|في|منذ|حتى|إلى|من|عن|عند|بين)$", "", raw_ch).strip(" ،:-")
+            ch_title = raw_ch if len(raw_ch.split()) >= 2 else (prev_chapter or "مدخل التحقيق")
             ch_num = sc.get("chapterNumber")
             is_ch_start = bool(sc.get("isChapterStart")) or (ch_title != prev_chapter) or is_first
             if ch_title != prev_chapter or is_first:
@@ -1902,6 +1944,8 @@ def postprocess_director_output(
             if isinstance(ch_num, int) and ch_num > 0:
                 scene_obj["chapterNumber"] = ch_num
             scene_obj["isChapterStart"] = is_ch_start
+            if isinstance(sc.get("visual_beats"), list) and sc["visual_beats"]:
+                scene_obj["visual_beats"] = sc["visual_beats"]
 
         if isinstance(sc.get("book_title_en"), str) and sc["book_title_en"].strip():
             scene_obj["book_title_en"] = sc["book_title_en"].strip()
@@ -2275,7 +2319,7 @@ def postprocess_director_output(
             if idx_e == len(prelim_scenes) - 1 and sc.get("template") == "peak_quote":
                 est = min(3.0, max(2.2, est))
         else:
-            est = max(2.8, (wc / max(1, raw_words_total)) * target_duration_sec)
+            est = max(2.8, wc / 2.25 + 0.35)
         list_items_count = max(
             len(sc.get("steps") or []) if isinstance(sc.get("steps"), list) else 0,
             len(sc.get("dossier_items") or []) if isinstance(sc.get("dossier_items"), list) else 0,
@@ -2287,6 +2331,88 @@ def postprocess_director_output(
             min_read_sec = 3.8 if list_items_count == 2 else 4.5
             est = max(est, min_read_sec)
         sc["estimatedDurationSec"] = round(est, 2)
+        if platform == "youtube" and str(sc.get("archetype") or "") not in ("signature-outro", "SignatureOutroScene"):
+            raw_beats = sc.get("visual_beats") if isinstance(sc.get("visual_beats"), list) else []
+            valid_modules = {
+                "archival_photo",
+                "animated_chart",
+                "map_route",
+                "rapid_counter",
+                "decision_flow",
+                "vs_comparison",
+                "newspaper_highlight",
+                "clean_typography",
+            }
+            norm_beats: List[Dict[str, Any]] = []
+            for b_idx, b in enumerate(raw_beats[:5]):
+                if not isinstance(b, dict):
+                    continue
+                mod = str(b.get("module") or "archival_photo").strip()
+                if mod not in valid_modules:
+                    mod = "archival_photo"
+                norm_beats.append({
+                    **b,
+                    "id": str(b.get("id") or f"beat-{b_idx + 1}"),
+                    "module": mod,
+                    "headline": clean_label(b.get("headline") or ""),
+                    "sublabel": clean_label(b.get("sublabel") or ""),
+                    "startFraction": float(b.get("startFraction") if b.get("startFraction") is not None else (b_idx / max(1, len(raw_beats)))),
+                    "endFraction": float(b.get("endFraction") if b.get("endFraction") is not None else ((b_idx + 1) / max(1, len(raw_beats)))),
+                })
+            # Enforce kinetic visual beat cadence every ~2.5-5.0s across longer scenes
+            desired_beats = max(2, min(4, int(round(est / 3.5))))
+            if len(norm_beats) < 2:
+                d_txt = str(sc.get("displayText") or "")
+                clauses = [c.strip() for c in re.split(r"[،؛.!؟\n]+", d_txt) if len(c.strip().split()) >= 2]
+                nums = re.findall(r"\d+(?:[.,]\d+)?", d_txt)
+                has_map = bool(re.search(r"لندن|سنغافورة|طوكيو|نيويورك|باريس|أمريكا|بريطانيا|سوق|بورصة|London|Singapore|Tokyo|New York", d_txt, re.I))
+                stat_d = sc.get("statData") if isinstance(sc.get("statData"), dict) else {}
+                synth_beats: List[Dict[str, Any]] = []
+                for bi in range(desired_beats):
+                    s_frac = round(bi / desired_beats, 3)
+                    e_frac = round((bi + 1) / desired_beats, 3)
+                    clause_head = clean_label(clauses[bi] if bi < len(clauses) else (sc.get("hookHeadline") or sc.get("chapterTitle") or d_txt))
+                    clause_head = " ".join(clause_head.split()[:6])
+                    if bi == 0 and str(sc.get("visual_mode") or "") != "graphic_only":
+                        mod = "archival_photo"
+                        beat_item: Dict[str, Any] = {"id": f"beat-{bi+1}", "module": mod, "headline": clause_head, "startFraction": s_frac, "endFraction": e_frac}
+                    elif (stat_d or len(nums) >= 1) and bi == 1:
+                        target_n = float(stat_d.get("value") or (nums[-1] if nums else 100))
+                        beat_item = {
+                            "id": f"beat-{bi+1}",
+                            "module": "animated_chart",
+                            "headline": clause_head,
+                            "accentColor": "red" if re.search(r"خسارة|انهيار|سقوط|أزمة|فخ|خطر", d_txt) else "gold",
+                            "chartPoints": [
+                                {"label": "البداية", "value": max(1.0, round(target_n * 0.12, 1))},
+                                {"label": "التصاعد", "value": max(2.0, round(target_n * 0.48, 1))},
+                                {"label": "الذروة", "value": max(3.0, target_n), "highlight": True},
+                            ],
+                            "startFraction": s_frac,
+                            "endFraction": e_frac,
+                        }
+                    elif has_map and bi == desired_beats - 1:
+                        beat_item = {
+                            "id": f"beat-{bi+1}",
+                            "module": "map_route",
+                            "headline": clause_head,
+                            "routeFrom": "لندن",
+                            "routeTo": "سنغافورة",
+                            "startFraction": s_frac,
+                            "endFraction": e_frac,
+                        }
+                    else:
+                        beat_item = {
+                            "id": f"beat-{bi+1}",
+                            "module": "decision_flow",
+                            "headline": clause_head,
+                            "flowNodes": ["السبب الخفي", "تصاعد الرهان", "نقطة اللاعودة"],
+                            "startFraction": s_frac,
+                            "endFraction": e_frac,
+                        }
+                    synth_beats.append(beat_item)
+                norm_beats = synth_beats
+            sc["visual_beats"] = norm_beats
         apply_technique_routing_to_scene(
             sc,
             blueprint_id=blueprint_id,
@@ -2315,11 +2441,13 @@ def postprocess_director_output(
         1,
         int(round(sum(float(sc.get("estimatedDurationSec") or 3.5) for sc in scenes) * resolved_fps)),
     )
+    tail_frames_lock = round(2.5 * resolved_fps) if platform == "youtube" else 15
     locked_total_frames = compute_locked_total_frames(
         calculated_frames=calc_frames,
         audio_duration_sec=probed_audio_sec,
         fps=resolved_fps,
-        tail_frames=15,
+        tail_frames=tail_frames_lock,
+        hard_lock_to_audio=(platform == "youtube"),
     )
 
     resolved_handle = normalize_channel_handle(channel_handle or raw.get("channel_handle"))
@@ -2388,18 +2516,20 @@ def postprocess_director_output(
         **({"outro_question": resolved_outro_question} if resolved_outro_question else {}),
         "title": title,
         "description": caption,
+        "thumbnail_hook": thumbnail_hook,
+        "thumbnail_concept": thumbnail_concept,
+        "thumbnail_blueprint": thumbnail_concept,
         "coverHeadline": cover_headline,
         "cover_a_headline": cover_a_headline,
         "cover_b_headline": cover_b_headline,
         "subtitle": subtitle or clean_label(scenes[0]["displayText"]),
-        "voice": DEFAULT_EDGE_VOICE,
+        "voice": DEFAULT_GEMINI_VOICE,
         "voice_locked": True,
         "voice_config": {
-            "voice_engine": "auto",
+            "voice_engine": "gemini",
             "voice_locked": True,
             "elevenlabs_voice_id": DEFAULT_ELEVENLABS_VOICE_ID,
             "gemini_tts_voice": DEFAULT_GEMINI_VOICE,
-            "edge_tts_voice": DEFAULT_EDGE_VOICE,
         },
         "coverPrompt": cover_prompt,
         "coverAsset": cover_asset,
@@ -2433,6 +2563,8 @@ def postprocess_director_output(
     script_json["episode_dna"] = episode_dna
     script_json["timeline_map"] = timeline_map
 
+    preprocess_script_dual_track(script_json)
+
     apply_athar_metadata_and_repairs(
         script_json,
         author_name=resolved_author_meta,
@@ -2463,6 +2595,9 @@ def postprocess_director_output(
         "cover_headline": cover_headline,
         "cover_a_headline": cover_a_headline,
         "cover_b_headline": cover_b_headline,
+        "thumbnail_hook": thumbnail_hook,
+        "thumbnail_concept": thumbnail_concept,
+        "thumbnail_blueprint": thumbnail_concept,
         "caption": caption,
         "description": caption,
         "pinned_comment": pinned_comment,
@@ -2987,7 +3122,7 @@ def extract_shorts_from_episode(parent_ep: Dict[str, Any], api_key: str) -> Dict
             channel_handle=channel_handle,
         )
         auto_tashkeel_scenes(meta["script_json"]["scenes"], api_key)
-        meta["script_json"]["voice"] = voice_cfg["edge_tts_voice"]
+        meta["script_json"]["voice"] = voice_cfg["gemini_tts_voice"]
         meta["script_json"]["voice_config"] = voice_cfg
         meta["script_json"]["seamless_loop"] = True
         if book_cover_path:
@@ -3179,8 +3314,8 @@ def sync_existing_episode(ep: Dict[str, Any], out_script_path: Path, out_meta_pa
     studio_settings = fetch_studio_settings_from_supabase()
     voice_cfg = resolve_voice_config_from_settings(studio_settings)
     script_json["voice_config"] = voice_cfg
-    if not script_json.get("voice") or script_json.get("voice") == "ar-JO-TaimNeural":
-        script_json["voice"] = voice_cfg["edge_tts_voice"]
+    if not script_json.get("voice") or str(script_json.get("voice")).endswith("Neural"):
+        script_json["voice"] = voice_cfg["gemini_tts_voice"]
 
     for sc in script_json["scenes"]:
         d_txt = str(sc.get("narration") or sc.get("displayText") or sc.get("spokenText") or sc.get("narration_tashkeel") or "")
@@ -3369,11 +3504,13 @@ def write_remotion_props(
             * resolved_fps
         )
     )
+    tail_frames_sync = round(2.5 * resolved_fps) if platform_val == "youtube" else 15
     locked_total_frames = compute_locked_total_frames(
         calculated_frames=max(1, calc_frames),
         audio_duration_sec=probed_audio_sec,
         fps=resolved_fps,
-        tail_frames=15,
+        tail_frames=tail_frames_sync,
+        hard_lock_to_audio=(platform_val == "youtube"),
     )
     script["lockedTotalFrames"] = locked_total_frames
     if probed_audio_sec is not None:
@@ -3419,9 +3556,11 @@ def write_remotion_props(
         "theme": theme,
         "channel_handle": normalize_channel_handle(script.get("channel_handle") or fetch_studio_settings_from_supabase().get("channel_handle")),
         "targetDurationSec": script.get("targetDurationSec", 30),
-        "coverHeadline": script.get("coverHeadline") or script.get("title") or "",
-        "coverHeadlineA": script.get("cover_a_headline") or script.get("coverHeadline") or script.get("title") or "",
+        "coverHeadline": script.get("coverHeadline") or script.get("thumbnail_hook") or script.get("title") or "",
+        "coverHeadlineA": script.get("thumbnail_hook") or script.get("cover_a_headline") or script.get("coverHeadline") or script.get("title") or "",
         "coverHeadlineB": script.get("cover_b_headline") or script.get("subtitle") or script.get("coverHeadline") or script.get("title") or "",
+        **({"thumbnail_hook": script["thumbnail_hook"]} if script.get("thumbnail_hook") else {}),
+        **({"thumbnail_concept": script["thumbnail_concept"]} if script.get("thumbnail_concept") else {}),
         "bookCoverPath": script.get("bookCoverPath") or "",
         "production_mode": script.get("production_mode") or ("youtube_long" if script.get("platform") == "youtube" else "standard_30s"),
         "seamless_loop": False if script.get("platform") == "youtube" else (True if script.get("seamless_loop") is None else bool(script.get("seamless_loop"))),
@@ -3910,7 +4049,7 @@ def main() -> None:
     if resolved_pitch_id:
         meta["script_json"]["pitch_id"] = resolved_pitch_id
 
-    meta["script_json"]["voice"] = voice_cfg["edge_tts_voice"]
+    meta["script_json"]["voice"] = voice_cfg["gemini_tts_voice"]
     meta["script_json"]["voice_config"] = voice_cfg
     meta["user_prompt"] = prompt_text
     meta["platform"] = platform

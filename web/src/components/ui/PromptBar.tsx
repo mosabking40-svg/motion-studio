@@ -161,7 +161,7 @@ export const PromptBar: React.FC<PromptBarProps> = ({
     ATHAR_PROMPT_SOURCES.find((s) => s.key === pillar) || ATHAR_PROMPT_SOURCES[0];
 
   const canSend =
-    !disabled && (busy || mode === "auto" || draft.trim().length >= 4);
+    busy || (!disabled && (mode === "auto" || draft.trim().length >= 4));
 
   const placeholder =
     mode === "auto"
@@ -369,7 +369,6 @@ export const PromptBar: React.FC<PromptBarProps> = ({
           aria-selected={mode === "manual"}
           data-active={mode === "manual" ? "true" : "false"}
           data-prompt-mode="manual"
-          disabled={busy}
           onClick={() => onModeChange("manual")}
           className="prompt-bar-mode-tab"
         >
@@ -383,7 +382,6 @@ export const PromptBar: React.FC<PromptBarProps> = ({
           aria-selected={mode === "auto"}
           data-active={mode === "auto" ? "true" : "false"}
           data-prompt-mode="auto"
-          disabled={busy}
           onClick={() => onModeChange("auto")}
           className="prompt-bar-mode-tab"
         >
@@ -407,12 +405,12 @@ export const PromptBar: React.FC<PromptBarProps> = ({
           } as React.CSSProperties
         }
       >
-        <canvas ref={canvasRef} className="prompt-bar-shader" aria-hidden="true" />
+        <canvas ref={canvasRef} className="prompt-bar-shader prompt-bar__light" aria-hidden="true" />
 
         <div className="prompt-bar-inner">
           {/* Active Pillar / Effort Chips */}
           {pillar !== "auto" || mode === "auto" ? (
-            <div className="prompt-bar-chips">
+            <div className="prompt-bar-chips prompt-bar__chips">
               {mode === "auto" ? (
                 <span className="prompt-bar-chip">
                   <HugeiconsIcon icon={SparklesIcon} size={13} strokeWidth={2} />
@@ -437,23 +435,25 @@ export const PromptBar: React.FC<PromptBarProps> = ({
 
           <textarea
             value={draft}
-            disabled={disabled || busy}
+            disabled={disabled}
             onFocus={() => setFocused(true)}
             onBlur={() => setFocused(false)}
             onChange={(e) => handleTextChange(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
-                void handleTriggerSubmit();
+                if (!busy) {
+                  void handleTriggerSubmit();
+                }
               }
             }}
             placeholder={placeholder}
             rows={2}
-            className="prompt-bar-textarea"
+            className="prompt-bar-textarea prompt-bar__input"
             aria-label={mode === "auto" ? "توجيه الصيد التلقائي" : "اكتب فكرة الحلقة"}
           />
 
-          <div className="prompt-bar-footer">
+          <div className="prompt-bar-footer prompt-bar__bar">
             {/* Left/Start Controls: Pillar Picker (+/@), Slash Commands (/), Format Picker, Effort Slider */}
             <div className="prompt-bar-controls">
               {/* + Source / Pillar Menu */}
@@ -462,7 +462,6 @@ export const PromptBar: React.FC<PromptBarProps> = ({
                   type="button"
                   title="اختيار الركيزة التحريرية (@)"
                   aria-label="اختيار الركيزة التحريرية"
-                  disabled={busy}
                   onClick={() => setOpenMenu((m) => (m === "source" ? null : "source"))}
                   className="prompt-bar-btn prompt-bar-btn-icon"
                 >
@@ -504,7 +503,6 @@ export const PromptBar: React.FC<PromptBarProps> = ({
                   type="button"
                   title="أوامر أثر السريعة (/)"
                   aria-label="أوامر أثر السريعة"
-                  disabled={busy}
                   onClick={() => setOpenMenu((m) => (m === "command" ? null : "command"))}
                   className="prompt-bar-btn prompt-bar-btn-icon"
                 >
@@ -537,7 +535,6 @@ export const PromptBar: React.FC<PromptBarProps> = ({
               <div className="prompt-bar-menu-anchor">
                 <button
                   type="button"
-                  disabled={busy}
                   onClick={() => setOpenMenu((m) => (m === "model" ? null : "model"))}
                   className="prompt-bar-btn"
                   aria-label="اختيار صيغة الفيديو"
@@ -582,6 +579,10 @@ export const PromptBar: React.FC<PromptBarProps> = ({
                 tabIndex={0}
                 className="prompt-bar-effort"
                 onPointerDown={(e) => {
+                  const targetEl = e.target as HTMLElement | null;
+                  if (targetEl?.closest?.(".prompt-bar-effort-step")) {
+                    return;
+                  }
                   draggingEffortRef.current = true;
                   updateEffortFromPointer(e.clientX);
                 }}
@@ -622,13 +623,14 @@ export const PromptBar: React.FC<PromptBarProps> = ({
               </div>
             </div>
 
-            {/* Morphing Send / Busy Tile */}
+            {/* Morphing Send / Busy Stop Tile (clickable while busy to call onStop immediately) */}
             <button
               type="button"
               disabled={!canSend}
               data-busy={busy ? "true" : "false"}
               data-testid="prompt-bar-submit"
-              aria-label={busy ? "جاري التشغيل" : mode === "auto" ? "بدء الصيد التلقائي" : "بدء الإنتاج"}
+              aria-label={busy ? "إيقاف المتابعة وفتح التحكم (قيد التنفيذ)" : mode === "auto" ? "بدء الصيد التلقائي" : "بدء الإنتاج"}
+              title={busy ? "اضغط لإيقاف المتابعة وفتح أدوات التحكم" : undefined}
               onClick={() => void handleTriggerSubmit()}
               className="prompt-bar-send"
             >

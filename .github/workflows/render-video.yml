@@ -436,7 +436,7 @@ jobs:
           npm_config_onnxruntime_node_install_cuda: skip
         run: npm ci --onnxruntime-node-install-cuda=skip 2>&1 | tee -a /tmp/pipeline-error.log
 
-      - name: Cache Whisper, Edge-TTS, and pip packages
+      - name: Cache Whisper and Python pip packages
         uses: actions/cache@v4
         with:
           path: |
@@ -454,14 +454,14 @@ jobs:
           restore-keys: |
             athar-media-history-
 
-      - name: Install Python Voice (Edge-TTS), faster-whisper & Editorial/Guard stack
+      - name: Install Python faster-whisper & Editorial/Guard stack (Gemini TTS Engine)
         run: |
           set -o pipefail
           {
             python -m pip install --upgrade pip
             pip install -r requirements.txt
-            pip install edge-tts faster-whisper
-            python -c "import numpy, edge_tts, faster_whisper, PIL, cv2, httpx, pydantic; print('Python stack OK')"
+            pip install faster-whisper
+            python -c "import numpy, faster_whisper, PIL, cv2, httpx, pydantic; print('Python stack OK')"
           } 2>&1 | tee -a /tmp/pipeline-error.log
 
       - name: Ensure Remotion headless browser
@@ -478,7 +478,7 @@ jobs:
             fi
           } 2>&1 | tee -a /tmp/pipeline-error.log
 
-      - name: Generate voiceover and timings (Tiered Human Voice Engine + faster-whisper)
+      - name: Generate voiceover and timings (Gemini Native Documentary TTS + faster-whisper)
         run: |
           set -o pipefail
           {

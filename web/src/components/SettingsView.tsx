@@ -249,27 +249,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </p>
               </div>
               <span className="px-3 py-1 rounded-full text-[11px] font-bold bg-[#C99A2E]/15 border border-[#C99A2E]/45 text-[#C99A2E]">
-                {(studioDraft.analytics_config?.voice_engine || "auto") === "auto"
-                  ? capabilities?.elevenlabs
-                    ? "النشط: Tier 1 • ElevenLabs (تلقائي)"
-                    : capabilities?.gemini
-                      ? "تلقائي: ElevenLabs (Secrets) ← Gemini TTS ← Edge الحامد"
-                      : "تلقائي: ElevenLabs ← Gemini TTS ← Edge الحامد"
-                  : studioDraft.analytics_config?.voice_engine === "elevenlabs"
-                    ? "المحدد: Tier 1 • ElevenLabs Multilingual v2"
-                    : studioDraft.analytics_config?.voice_engine === "gemini"
-                      ? "المحدد: Tier 2 • Gemini Native Audio TTS"
-                      : "المحدد: Tier 3 • Tuned Edge TTS (ar-SA-HamedNeural)"}
+                النشط: Gemini Native Documentary TTS ({studioDraft.analytics_config?.gemini_tts_voice || "Charon"})
               </span>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div className="space-y-1.5">
                 <label className="block text-xs font-bold text-[#F3EFE6]">
-                  أولوية محرك الصوت (Voice Engine Tier)
+                  محرك الصوت المعتمد (Locked Human Engine)
                 </label>
                 <select
-                  value={studioDraft.analytics_config?.voice_engine || "auto"}
+                  value={studioDraft.analytics_config?.voice_engine === "auto" ? "auto" : "gemini"}
                   onChange={(e) =>
                     setStudioDraft((p) => ({
                       ...p,
@@ -281,65 +271,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   }
                   className="w-full h-11 px-3.5 rounded-xl bg-[#141311] border border-white/15 focus:border-[#C99A2E] text-sm text-[#F3EFE6] outline-none"
                 >
-                  <option value="auto">تلقائي — الأعلى جودة (ElevenLabs ← Gemini TTS ← Edge الحامد)</option>
-                  <option value="elevenlabs">Tier 1: ElevenLabs (eleven_multilingual_v2)</option>
-                  <option value="gemini">Tier 2: Gemini Native Audio TTS (gemini-2.5-flash-preview-tts)</option>
-                  <option value="edge">Tier 3: Edge الوثائقي الموزون (مجاني 100%)</option>
+                  <option value="gemini">Gemini Native Documentary TTS (معتمد 100%)</option>
+                  <option value="auto">تلقائي — Gemini Native Documentary TTS</option>
                 </select>
               </div>
 
               <div className="space-y-1.5">
                 <label className="block text-xs font-bold text-[#F3EFE6]">
-                  صوت ElevenLabs (ELEVENLABS_VOICE_ID)
-                </label>
-                <div className="flex gap-2">
-                  <select
-                    value={
-                      ["", "pNInz6obpgDQGcFmaJgB", "onwK4e9ZLuTAKqWW03F9", "JBFqnCBsd6RMkjVDRZzb"].includes(
-                        studioDraft.analytics_config?.elevenlabs_voice_id || "",
-                      )
-                        ? studioDraft.analytics_config?.elevenlabs_voice_id || ""
-                        : "__custom__"
-                    }
-                    onChange={(e) => {
-                      const v = e.target.value;
-                      if (v !== "__custom__") {
-                        setStudioDraft((p) => ({
-                          ...p,
-                          analytics_config: { ...p.analytics_config, elevenlabs_voice_id: v },
-                        }));
-                      }
-                    }}
-                    className="w-1/2 h-11 px-3 rounded-xl bg-[#141311] border border-white/15 focus:border-[#C99A2E] text-xs text-[#F3EFE6] outline-none"
-                  >
-                    <option value="">من GitHub Secret / Adam افتراضي</option>
-                    <option value="pNInz6obpgDQGcFmaJgB">Adam — عميق وثائقي</option>
-                    <option value="onwK4e9ZLuTAKqWW03F9">Daniel — هادئ رخيم</option>
-                    <option value="JBFqnCBsd6RMkjVDRZzb">George — سردي فخم</option>
-                    <option value="__custom__">معرّف مخصص...</option>
-                  </select>
-                  <input
-                    type="text"
-                    dir="ltr"
-                    value={studioDraft.analytics_config?.elevenlabs_voice_id || ""}
-                    onChange={(e) =>
-                      setStudioDraft((p) => ({
-                        ...p,
-                        analytics_config: {
-                          ...p.analytics_config,
-                          elevenlabs_voice_id: e.target.value,
-                        },
-                      }))
-                    }
-                    placeholder="pNInz6obpgDQGcFmaJgB"
-                    className="w-1/2 h-11 px-3 rounded-xl bg-[#141311] border border-white/15 focus:border-[#C99A2E] text-xs text-[#F3EFE6] outline-none font-mono"
-                  />
-                </div>
-              </div>
-
-              <div className="space-y-1.5">
-                <label className="block text-xs font-bold text-[#F3EFE6]">
-                  صوت Gemini Native TTS (الاحتياطي الثاني)
+                  صوت Gemini Native Documentary TTS
                 </label>
                 <select
                   value={studioDraft.analytics_config?.gemini_tts_voice || "Charon"}
@@ -354,33 +293,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   }
                   className="w-full h-11 px-3.5 rounded-xl bg-[#141311] border border-white/15 focus:border-[#C99A2E] text-sm text-[#F3EFE6] outline-none"
                 >
-                  <option value="Charon">Charon — وثائقي عميق وهادئ (موصى به)</option>
+                  <option value="Charon">Charon — وثائقي عميق ورصين (موصى به)</option>
                   <option value="Fenrir">Fenrir — جهوري حازم</option>
-                  <option value="Orus">Orus — متزن رصين</option>
-                </select>
-              </div>
-
-              <div className="space-y-1.5">
-                <label className="block text-xs font-bold text-[#F3EFE6]">
-                  صوت Edge TTS الوثائقي (rate -7% • pitch -4Hz)
-                </label>
-                <select
-                  value={studioDraft.analytics_config?.edge_tts_voice || "ar-SA-HamedNeural"}
-                  onChange={(e) =>
-                    setStudioDraft((p) => ({
-                      ...p,
-                      analytics_config: {
-                        ...p.analytics_config,
-                        edge_tts_voice: e.target.value,
-                      },
-                    }))
-                  }
-                  className="w-full h-11 px-3.5 rounded-xl bg-[#141311] border border-white/15 focus:border-[#C99A2E] text-sm text-[#F3EFE6] outline-none"
-                >
-                  <option value="ar-SA-HamedNeural">ar-SA-HamedNeural — حامد (وثائقي عميق، افتراضي)</option>
-                  <option value="ar-EG-ShakirNeural">ar-EG-ShakirNeural — شاكر (رصين)</option>
-                  <option value="ar-AE-HamdanNeural">ar-AE-HamdanNeural — حمدان (هادئ)</option>
-                  <option value="ar-JO-TaimNeural">ar-JO-TaimNeural — تيم (كلاسيكي)</option>
+                  <option value="Orus">Orus — متزن استقصائي</option>
+                  <option value="Puck">Puck — سردي ديناميكي</option>
                 </select>
               </div>
             </div>

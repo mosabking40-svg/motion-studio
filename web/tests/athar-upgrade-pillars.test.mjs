@@ -301,3 +301,59 @@ test("pillar3_aggressive_ui_declutter_deleted_files_absent", async () => {
     );
   }
 });
+
+test("pillar1_unfreeze_decision_room_overlays_and_immediate_stop", async () => {
+  const { PromptBar } = await loadUiBundle();
+
+  // 1. CSS overlay & pointer-events & dropdown clipping regression guards
+  const [lightCss, promptCss, decPageSrc, archPageSrc, thoughtSrc, appSrc] = await Promise.all([
+    readFile(path.join(WEB_ROOT, "src/components/ui/LightRays.css"), "utf8"),
+    readFile(path.join(WEB_ROOT, "src/components/ui/PromptBar.css"), "utf8"),
+    readFile(path.join(WEB_ROOT, "src/pages/DecisionRoomPage.tsx"), "utf8"),
+    readFile(path.join(WEB_ROOT, "src/pages/ArchivePage.tsx"), "utf8"),
+    readFile(path.join(WEB_ROOT, "src/lib/studioThoughtTrace.ts"), "utf8"),
+    readFile(path.join(WEB_ROOT, "src/App.tsx"), "utf8"),
+  ]);
+
+  assert.match(lightCss, /\.light-rays-container[\s\S]*pointer-events:\s*none;/);
+  assert.match(lightCss, /\.light-rays-canvas[\s\S]*pointer-events:\s*none;/);
+  assert.match(promptCss, /\.prompt-bar__light[\s\S]*pointer-events:\s*none;/);
+  assert.match(promptCss, /\.prompt-bar__menu[\s\S]*z-index:\s*60;/);
+  assert.match(promptCss, /\.prompt-bar-wrapper[\s\S]*overflow:\s*visible;/);
+
+  // Foreground containers sit above LightRays (z-index: 10) with explicit pointer-events-auto
+  assert.match(decPageSrc, /z-10[\s\S]*pointer-events-auto|pointer-events-auto[\s\S]*z-10/);
+  assert.match(archPageSrc, /z-10[\s\S]*pointer-events-auto|pointer-events-auto[\s\S]*z-10/);
+  assert.match(decPageSrc, /onStop=\{onStopProduction\}/);
+  assert.equal(/<button[\s\S]*disabled=\{loading\}[\s\S]*تحديث/.test(decPageSrc), false);
+
+  // 2. While busy=true, NONE of mode/format/menu/depth/stop controls are locked disabled
+  const busyHtml = renderToStaticMarkup(
+    React.createElement(PromptBar, {
+      value: "اختبار القفل",
+      onChange: () => {},
+      onSend: () => {},
+      onStop: () => {},
+      topicMode: "custom",
+      onTopicModeChange: () => {},
+      platform: "tiktok",
+      onPlatformChange: () => {},
+      depth: "balanced",
+      onDepthChange: () => {},
+      busy: true,
+    }),
+  );
+
+  assert.match(busyHtml, /قيد التنفيذ/);
+  assert.equal(/<button[^>]*data-testid="prompt-bar-submit"[^>]*\sdisabled/.test(busyHtml), false);
+  assert.equal(/<button[^>]*\sdisabled[^>]*>[\s\S]*?موضوع من عندي/.test(busyHtml), false);
+  assert.equal(/<button[^>]*\sdisabled[^>]*>[\s\S]*?موضوع تلقائي/.test(busyHtml), false);
+  assert.equal(/<button[^>]*\sdisabled[^>]*>[\s\S]*?تيك توك 9:16/.test(busyHtml), false);
+  assert.equal(/<button[^>]*aria-label="إدراج سياق أو موضع إنتاج"[^>]*\sdisabled/.test(busyHtml), false);
+
+  // 3. ThoughtTrace & App unlock immediately on onStop or failed/idle progress poll (no frozen 0.3s state)
+  assert.match(appSrc, /clearStoredStudioGenerationSession/);
+  assert.match(appSrc, /handleStopProduction/);
+  assert.match(appSrc, /AbortController/);
+  assert.match(thoughtSrc, /forceUnlocked/);
+});

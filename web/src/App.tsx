@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Session } from "@supabase/supabase-js";
 import { AlertTriangle, Film, Loader2 } from "lucide-react";
 import { AtharNavBar } from "./components/AtharNavBar";
@@ -15,6 +15,7 @@ import {
   retryEditorialEpisode,
 } from "./lib/editorialApi";
 import {
+  clearStoredStudioGenerationSession,
   deriveStudioThoughtTraceState,
   fetchLivePipelineProgress,
   readStoredStudioGenerationSession,
@@ -121,17 +122,41 @@ export const App: React.FC = () => {
       readStoredStudioGenerationSession(),
     );
   const [liveProgress, setLiveProgress] = useState<PipelineProgressResponse | null>(null);
+  const [progressMonitorStopped, setProgressMonitorStopped] = useState(false);
+  const freshInTabDispatchRef = useRef(false);
+  const pollAbortRef = useRef<AbortController | null>(null);
+  const pollTimerRef = useRef<number | null>(null);
 
   const updateGenerationSession = useCallback(
     (next: StoredStudioGenerationSession | null) => {
       setGenerationSession(next);
       writeStoredStudioGenerationSession(next);
+      if (next && !next.settled) {
+        setProgressMonitorStopped(false);
+      }
       if (!next) {
         setLiveProgress(null);
+        freshInTabDispatchRef.current = false;
       }
     },
     [],
   );
+
+  const handleStopProduction = useCallback(() => {
+    pollAbortRef.current?.abort();
+    pollAbortRef.current = null;
+    if (pollTimerRef.current !== null) {
+      window.clearInterval(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
+    freshInTabDispatchRef.current = false;
+    clearStoredStudioGenerationSession();
+    setGenerationSession(null);
+    setLiveProgress(null);
+    setSubmittingAction(null);
+    setProgressMonitorStopped(true);
+    setActionNotice("تم إيقاف المتابعة وفتح أدوات التحكم في غرفة القرار.");
+  }, []);
 
   // Redirect any legacy /neural, /pipeline, or /assembly/* paths cleanly to /
   useEffect(() => {
@@ -275,22 +300,38 @@ export const App: React.FC = () => {
         liveProgress,
         dashboard,
         submittingAction,
+        forceUnlocked: progressMonitorStopped,
       }),
-    [generationSession, liveProgress, dashboard, submittingAction],
+    [generationSession, liveProgress, dashboard, submittingAction, progressMonitorStopped],
   );
 
-  // Real-time 3000ms backend progress polling ONLY while active (stops cleanly upon settle)
+  // Real-time 3000ms backend progress polling ONLY while active (stops cleanly upon settle / idle / error / onStop)
   const shouldPollProgress = Boolean(
     session &&
+      !progressMonitorStopped &&
       ((generationSession && !generationSession.settled) ||
-        dashboard?.telemetry?.production_queue?.state === "LIVE"),
+        Boolean(dashboard?.telemetry?.production_queue?.github_runs_active)),
   );
 
   useEffect(() => {
     if (!shouldPollProgress) return;
     let cancelled = false;
 
+    const unlockStaleProgress = (noticeMsg: string | null, errMsg: string | null) => {
+      freshInTabDispatchRef.current = false;
+      clearStoredStudioGenerationSession();
+      setGenerationSession(null);
+      setLiveProgress(null);
+      setSubmittingAction(null);
+      setProgressMonitorStopped(true);
+      if (errMsg) setActionError(errMsg);
+      else if (noticeMsg) setActionNotice(noticeMsg);
+    };
+
     const pollOnce = async () => {
+      pollAbortRef.current?.abort();
+      const ctrl = new AbortController();
+      pollAbortRef.current = ctrl;
       try {
         const res = await fetchLivePipelineProgress({
           runId: generationSession?.runId,
@@ -298,11 +339,39 @@ export const App: React.FC = () => {
           dispatchedAt:
             generationSession?.dispatchedAt ||
             (generationSession?.startedAt ? new Date(generationSession.startedAt).toISOString() : null),
+          signal: ctrl.signal,
         });
         if (cancelled) return;
+
+        if (!res.ok) {
+          unlockStaleProgress(
+            null,
+            res.error_message ||
+              res.error ||
+              "تعذر قراءة تقدم التنفيذ من الخادم — تم فتح أدوات التحكم تلقائياً.",
+          );
+          return;
+        }
+
         setLiveProgress(res);
 
-        if (res.ok && generationSession && !generationSession.settled) {
+        if (!res.active && res.status === "idle") {
+          const isFreshInThisTab =
+            freshInTabDispatchRef.current &&
+            Boolean(generationSession) &&
+            Date.now() - (generationSession?.startedAt || 0) < 20_000;
+          if (!isFreshInThisTab) {
+            unlockStaleProgress(
+              generationSession
+                ? "لا توجد عملية إنتاج نشطة حالياً على الخادم — واجهة التحكم متاحة الآن."
+                : null,
+              null,
+            );
+            return;
+          }
+        }
+
+        if (generationSession && !generationSession.settled) {
           const nextRunId = res.run_id ?? generationSession.runId ?? null;
           const nextEpId = res.episode_id ?? generationSession.episodeId ?? null;
           if (!res.active && (res.status === "completed" || res.status === "failed")) {
@@ -327,8 +396,15 @@ export const App: React.FC = () => {
             });
           }
         }
-      } catch {
-        // Non-fatal network blip during poll
+      } catch (err) {
+        if (cancelled || (err instanceof DOMException && err.name === "AbortError")) return;
+        unlockStaleProgress(
+          null,
+          formatNetworkErrorAr(
+            err,
+            "تعذر الاتصال بمسار متابعة الإنتاج (/api/pipeline-progress) — تم فتح أدوات التحكم.",
+          ),
+        );
       }
     };
 
@@ -336,13 +412,20 @@ export const App: React.FC = () => {
     const timer = window.setInterval(() => {
       void pollOnce();
     }, 3000);
+    pollTimerRef.current = timer;
 
     return () => {
       cancelled = true;
+      pollAbortRef.current?.abort();
       window.clearInterval(timer);
+      if (pollTimerRef.current === timer) {
+        pollTimerRef.current = null;
+      }
     };
   }, [
     shouldPollProgress,
+    session,
+    progressMonitorStopped,
     generationSession?.runId,
     generationSession?.episodeId,
     generationSession?.dispatchedAt,
@@ -356,6 +439,8 @@ export const App: React.FC = () => {
   const handleApprovePitch = async (pitch: EditorialPitch) => {
     const startedAt = Date.now();
     const dispatchedAt = new Date(startedAt).toISOString();
+    freshInTabDispatchRef.current = true;
+    setProgressMonitorStopped(false);
     setLiveProgress(null);
     updateGenerationSession({
       action: "approve",
@@ -408,6 +493,8 @@ export const App: React.FC = () => {
   const handleRejectPitch = async (pitch: EditorialPitch, rejectionNote: string) => {
     const startedAt = Date.now();
     const dispatchedAt = new Date(startedAt).toISOString();
+    freshInTabDispatchRef.current = true;
+    setProgressMonitorStopped(false);
     setLiveProgress(null);
     updateGenerationSession({
       action: "reject",
@@ -458,6 +545,8 @@ export const App: React.FC = () => {
     const label =
       optionalTopic?.trim() ||
       (blueprint === "athar_youtube_ar" ? "صيد تلقائي • يوتيوب 16:9" : "صيد تلقائي • تيك توك 9:16");
+    freshInTabDispatchRef.current = true;
+    setProgressMonitorStopped(false);
     setLiveProgress(null);
     updateGenerationSession({
       action: "hunt",
@@ -512,6 +601,8 @@ export const App: React.FC = () => {
   }) => {
     const startedAt = Date.now();
     const dispatchedAt = new Date(startedAt).toISOString();
+    freshInTabDispatchRef.current = true;
+    setProgressMonitorStopped(false);
     setLiveProgress(null);
     updateGenerationSession({
       action: "manual",
@@ -1092,6 +1183,7 @@ export const App: React.FC = () => {
               actionError={actionError}
               thoughtTrace={thoughtTrace}
               onDismissThoughtTrace={() => updateGenerationSession(null)}
+              onStopProduction={handleStopProduction}
               onDismissNotice={() => setActionNotice(null)}
               onDismissError={() => setActionError(null)}
               onRefresh={() => loadDashboard(false)}

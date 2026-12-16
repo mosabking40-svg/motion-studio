@@ -16,7 +16,7 @@ import { InfiniteDeskCamera } from "./InfiniteDeskCamera";
 import { ProgressWhisperBar } from "./ProgressWhisperBar";
 import { YOUTUBE_SAFE_ZONE } from "./SafeZoneBox";
 import { ThemeProvider } from "./ThemeContext";
-import { YoutubeChaptersBar, ChapterBumperOverlay } from "./YoutubeChaptersBar";
+import { YoutubeChaptersBar, ChapterTransitionCard } from "./YoutubeChaptersBar";
 import { ATHAR_LOCKS, ATHAR_PALETTE, ATHAR_SAFE_ZONES, ATHAR_Z_INDEX } from "../../visual_engine/theme";
 import { enrichTrackAVisualScenes } from "../../visual_engine/verticalRtlAdapter";
 import { normalizeTimingsToFps } from "./timingUtils";
@@ -85,18 +85,38 @@ export const calculateUniversalMetadata: CalculateMetadataFunction<
 
   let durationInFrames = timingsScaledTotal;
   let hasRealAudio = false;
+  let realAudioSec: number | undefined =
+    props.probedAudioDurationSec ??
+    props.script?.probedAudioDurationSec ??
+    (props.timings?.audioDurationMs && props.timings.audioDurationMs > 0
+      ? props.timings.audioDurationMs / 1000
+      : undefined);
 
   try {
     const audioUrl = staticFile(`assets/${props.slug}/voice.mp3`);
     const audioSeconds = await getAudioDurationInSeconds(audioUrl);
     if (Number.isFinite(audioSeconds) && audioSeconds > 0) {
+      realAudioSec = audioSeconds;
       const actualMasteredAudioMs = audioSeconds * 1000;
-      const audioDerivedFrames = Math.ceil(((actualMasteredAudioMs + (isSeamlessVertical ? 0 : tailBufferMs)) / 1000) * fps);
-      durationInFrames = Math.max(durationInFrames, audioDerivedFrames);
+      const audioDerivedFrames = isYoutube
+        ? Math.ceil((audioSeconds + 2.5) * fps)
+        : Math.ceil(((actualMasteredAudioMs + (isSeamlessVertical ? 0 : tailBufferMs)) / 1000) * fps);
+      // YouTube hard duration lock: NEVER stretch longer than audioDurationSec + 2.5s
+      durationInFrames = isYoutube ? audioDerivedFrames : Math.max(durationInFrames, audioDerivedFrames);
       hasRealAudio = true;
     }
   } catch {
     // Fallback gracefully to timings.json or targetDurationSec when voice.mp3 is not yet generated
+  }
+
+  if (isYoutube && typeof realAudioSec === "number" && Number.isFinite(realAudioSec) && realAudioSec > 0) {
+    return {
+      durationInFrames: Math.ceil((realAudioSec + 2.5) * fps),
+      fps,
+      width,
+      height,
+      defaultOutName: props.slug,
+    };
   }
 
   if (!hasRealAudio && (!durationInFrames || durationInFrames < Math.round(2 * fps))) {
@@ -108,18 +128,22 @@ export const calculateUniversalMetadata: CalculateMetadataFunction<
     durationInFrames = Math.max(Math.round(8 * fps), Math.ceil(desiredSec * fps) + outroTailFrames);
   }
 
-  let finalFrames = computeTrackADurationWithVisualTail(durationInFrames);
+  let finalFrames = isYoutube
+    ? Math.max(Math.round(5 * fps), durationInFrames)
+    : computeTrackADurationWithVisualTail(durationInFrames);
   const probedAudioSec =
     props.probedAudioDurationSec ?? props.script?.probedAudioDurationSec;
   if (typeof probedAudioSec === "number" && Number.isFinite(probedAudioSec) && probedAudioSec > 0) {
-    finalFrames = Math.max(
-      finalFrames,
-      Math.ceil(probedAudioSec * fps) + TRACK_A_VISUAL_TAIL_HOLD_FRAMES,
-    );
+    finalFrames = isYoutube
+      ? Math.ceil((probedAudioSec + 2.5) * fps)
+      : Math.max(
+          finalFrames,
+          Math.ceil(probedAudioSec * fps) + TRACK_A_VISUAL_TAIL_HOLD_FRAMES,
+        );
   }
   const lockedExplicit = props.lockedTotalFrames ?? props.script?.lockedTotalFrames;
   if (typeof lockedExplicit === "number" && Number.isFinite(lockedExplicit) && lockedExplicit > 0) {
-    finalFrames = Math.max(finalFrames, Math.ceil(lockedExplicit));
+    finalFrames = isYoutube ? Math.ceil(lockedExplicit) : Math.max(finalFrames, Math.ceil(lockedExplicit));
   }
 
   return {
@@ -300,10 +324,6 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
     [ATHAR_LOCKS.frameZeroStampScaleStart, ATHAR_LOCKS.frameZeroStampScaleEnd],
     { extrapolateLeft: "clamp", extrapolateRight: "clamp" },
   );
-  const fileBadgeLabel =
-    resolvedFileNum && resolvedFileNum > 0
-      ? `ملف أَثَر #${String(resolvedFileNum).padStart(2, "0")}`
-      : "ملف أَثَر";
 
   // Seamless 18-Frame Loop Bridge (strictly post-audio visual transition back to Frame 0 atmosphere)
   const loopBridgeFrames = ATHAR_LOCKS.loopBridgeFrames;
@@ -324,6 +344,15 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
         })
       : 0;
   const loopZoomScale = 1 + loopBridgeT * 0.032;
+
+  const resolvedAudioEndFrame =
+    typeof rawAudioDurationSec === "number" && Number.isFinite(rawAudioDurationSec) && rawAudioDurationSec > 0
+      ? Math.min(durationInFrames, Math.ceil(rawAudioDurationSec * fps))
+      : Math.max(1, durationInFrames - Math.round(2.5 * fps));
+  const outroStingFrames = isLandscape
+    ? Math.max(Math.round(1.5 * fps), durationInFrames - resolvedAudioEndFrame)
+    : 0;
+  const outroStingStart = Math.max(0, durationInFrames - outroStingFrames);
 
   return (
     <ThemeProvider themeId={resolvedThemeId} channelHandle={resolvedHandle}>
@@ -350,7 +379,7 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
             transformOrigin: "50% 42%",
           }}
         >
-          <CaptionLayerProvider suppressInSceneCaptions={!isLandscape} reserveCaptionZone={!isLandscape}>
+          <CaptionLayerProvider suppressInSceneCaptions reserveCaptionZone>
             <InfiniteDeskCamera
               slug={slug}
               scenes={effectiveScenes}
@@ -360,17 +389,19 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
           </CaptionLayerProvider>
         </AbsoluteFill>
 
-        {/* Single Unified Subtitle Layer (zIndex: 40) inside 9:16 safe bounds (top 140, bottom 340, inline 60) */}
-        {!isLandscape ? (
-          <AbsoluteFill style={{ pointerEvents: "none", zIndex: ATHAR_Z_INDEX.unifiedSubtitles }}>
-            {script.scenes.map((sc, idx) => {
-              const st = effectiveTimings.scenes[idx];
-              if (!st) return null;
-              const tpl = (sc.template || "").trim().toLowerCase();
-              const arch = (sc.archetype || sc.type || "").trim();
-              const captionDisplayText = cleanSceneCaption(sc);
-              const quoteTextNorm = normalizeArabicToken(sc.quoteText || captionDisplayText);
-              const displayNorm = normalizeArabicToken(captionDisplayText);
+        {/* Single Unified Subtitle Layer (zIndex: 40):
+            - YouTube 16:9: Fixed bottom-center documentary captions cleanly above chapter bar (no orange underline jump)
+            - TikTok 9:16: Safe-zone Word-Pop captions */}
+        <AbsoluteFill style={{ pointerEvents: "none", zIndex: ATHAR_Z_INDEX.unifiedSubtitles }}>
+          {script.scenes.map((sc, idx) => {
+            const st = effectiveTimings.scenes[idx];
+            if (!st) return null;
+            const tpl = (sc.template || "").trim().toLowerCase();
+            const arch = (sc.archetype || sc.type || "").trim();
+            const captionDisplayText = cleanSceneCaption(sc);
+            const quoteTextNorm = normalizeArabicToken(sc.quoteText || captionDisplayText);
+            const displayNorm = normalizeArabicToken(captionDisplayText);
+            if (!isLandscape) {
               const isCenteredPeakQuote =
                 (tpl === "peak_quote" || arch === "peak_quote") &&
                 (!sc.quoteText || quoteTextNorm === displayNorm);
@@ -381,52 +412,58 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
                 tpl !== "pause_dossier" &&
                 (!sc.quoteText || quoteTextNorm === displayNorm);
               if (isCenteredPeakQuote || isCenteredSignatureOutro) return null;
+            }
 
-              const isLast = idx === script.scenes.length - 1;
-              const nextSt = effectiveTimings.scenes[idx + 1];
-              const seqDur = isLast
-                ? Math.max(1, durationInFrames - st.startFrame)
+            const isLast = idx === script.scenes.length - 1;
+            const nextSt = effectiveTimings.scenes[idx + 1];
+            const naturalEnd = isLandscape
+              ? (isLast ? resolvedAudioEndFrame : Math.min(resolvedAudioEndFrame, nextSt?.startFrame ?? st.endFrame))
+              : isLast
+                ? durationInFrames
                 : nextSt
-                  ? Math.max(1, nextSt.startFrame - st.startFrame)
-                  : Math.max(1, st.durationFrames);
-              const sceneWords = (effectiveTimings.words || []).filter((w) => w.sceneId === sc.id);
-              const isBookCard =
-                tpl === "book_reveal" || arch === "book-card" || arch === "BookCardScene";
-              const sceneHighlightPhrase = [
-                sc.highlightPhrase,
-                sc.strikeWord,
-                sc.hookKeyword,
-                script.timeline_map?.[idx]?.highlighted_phrase,
-              ]
-                .filter(Boolean)
-                .join(" ");
+                  ? nextSt.startFrame
+                  : st.startFrame + st.durationFrames;
+            const seqDur = Math.max(1, naturalEnd - st.startFrame);
+            if (seqDur <= 1) return null;
 
-              return (
-                <Sequence
-                  key={`fixed-cap-${sc.id}`}
-                  from={st.startFrame}
-                  durationInFrames={seqDur}
-                  layout="none"
-                  name={`FixedCaption-${sc.id}`}
-                >
-                  <WordPopCaptionStage
-                    isFixedOverlay
-                    displayText={captionDisplayText}
-                    sceneWords={sceneWords}
-                    wordTimings={sc.word_timings ?? st.word_timings}
-                    sceneId={sc.id}
-                    sceneStartFrame={st.startFrame}
-                    sceneDurationFrames={seqDur}
-                    highlightWords={sc.highlightWords}
-                    highlightedPhrase={sceneHighlightPhrase || undefined}
-                    fontRole={isBookCard ? "display" : "body"}
-                    fontSize={captionDisplayText.split(/\s+/).filter(Boolean).length > 6 ? 64 : 68}
-                  />
-                </Sequence>
-              );
-            })}
-          </AbsoluteFill>
-        ) : null}
+            const sceneWords = (effectiveTimings.words || []).filter((w) => w.sceneId === sc.id);
+            const isBookCard =
+              tpl === "book_reveal" || arch === "book-card" || arch === "BookCardScene";
+            const sceneHighlightPhrase = [
+              sc.highlightPhrase,
+              sc.strikeWord,
+              sc.hookKeyword,
+              script.timeline_map?.[idx]?.highlighted_phrase,
+            ]
+              .filter(Boolean)
+              .join(" ");
+
+            return (
+              <Sequence
+                key={`fixed-cap-${sc.id}`}
+                from={st.startFrame}
+                durationInFrames={seqDur}
+                layout="none"
+                name={`FixedCaption-${sc.id}`}
+              >
+                <WordPopCaptionStage
+                  isFixedOverlay
+                  subtitleVariant={isLandscape ? "documentary" : "kinetic"}
+                  displayText={captionDisplayText}
+                  sceneWords={sceneWords}
+                  wordTimings={sc.word_timings ?? st.word_timings}
+                  sceneId={sc.id}
+                  sceneStartFrame={st.startFrame}
+                  sceneDurationFrames={seqDur}
+                  highlightWords={sc.highlightWords}
+                  highlightedPhrase={sceneHighlightPhrase || undefined}
+                  fontRole={isLandscape ? "body" : isBookCard ? "display" : "body"}
+                  fontSize={isLandscape ? 38 : captionDisplayText.split(/\s+/).filter(Boolean).length > 6 ? 64 : 68}
+                />
+              </Sequence>
+            );
+          })}
+        </AbsoluteFill>
 
         {loopBridgeT > 0.001 ? (
           <AbsoluteFill
@@ -447,33 +484,43 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
           totalScenes={script.scenes.length}
           outroTailFrames={visualOutroTailFrames}
           scenes={script.scenes}
+          explicitChapters={script.chapters}
         />
 
-        {/* Brand Identity & ملف أثر Dossier Badge Layer (zIndex: 50) inside safe margins */}
+        {/* Brand Identity & ملف أثر Dossier Badge Layer (zIndex: 50) positioned cleanly without header collisions */}
         <div
           dir="rtl"
           lang="ar"
           style={{
             position: "absolute",
-            top: isLandscape ? 88 : ATHAR_SAFE_ZONES.trackA9x16.top,
+            top: isLandscape ? 26 : ATHAR_SAFE_ZONES.trackA9x16.top,
             right: isLandscape ? YOUTUBE_SAFE_ZONE.right : ATHAR_SAFE_ZONES.trackA9x16.right,
-            padding: isLandscape ? "5px 14px" : "6px 14px",
+            padding: isLandscape ? "6px 14px" : "6px 14px",
             borderRadius: 6,
             backgroundColor: "rgba(17, 17, 20, 0.90)",
             border: `2px solid ${ATHAR_PALETTE.redInk}`,
             borderRight: `4px solid ${ATHAR_PALETTE.gold}`,
             color: ATHAR_PALETTE.editorialInk,
             fontFamily: ARABIC_FONT_FAMILIES.body,
-            fontSize: isLandscape ? 19 : 22,
+            fontSize: isLandscape ? 18 : 22,
             fontWeight: 700,
             boxShadow: "0 8px 20px rgba(0,0,0,0.65)",
             transform: `scale(${stampScale.toFixed(4)})`,
             opacity: Math.min(0.98, 0.4 + stampEntrance * 0.6),
             pointerEvents: "none",
             zIndex: ATHAR_Z_INDEX.brandBadge,
+            display: "inline-flex",
+            alignItems: "center",
+            gap: 6,
+            whiteSpace: "nowrap",
           }}
         >
-          {fileBadgeLabel}
+          <span>ملف أَثَر</span>
+          {resolvedFileNum && resolvedFileNum > 0 ? (
+            <span dir="ltr" style={{ unicodeBidi: "isolate", display: "inline-block", color: "#F5E6C4" }}>
+              #{String(resolvedFileNum).padStart(2, "0")}
+            </span>
+          ) : null}
         </div>
 
         <YoutubeChaptersBar
@@ -482,11 +529,67 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
           explicitChapters={script.chapters}
         />
 
-        <ChapterBumperOverlay
+        <ChapterTransitionCard
           scenes={script.scenes}
           sceneTimings={effectiveTimings.scenes}
           explicitChapters={script.chapters}
         />
+
+        {/* Hard-locked 2.5s YouTube Athar Brand Outro Sting right after narration completes */}
+        {isLandscape && outroStingFrames > 0 ? (
+          <Sequence
+            from={outroStingStart}
+            durationInFrames={outroStingFrames}
+            name="Youtube-End-Sting-Outro"
+          >
+            <AbsoluteFill
+              style={{
+                backgroundColor: "#0A0B0D",
+                backgroundImage:
+                  "radial-gradient(circle at 50% 46%, rgba(201, 168, 106, 0.16) 0%, #0A0B0D 72%)",
+                display: "flex",
+                flexDirection: "column",
+                alignItems: "center",
+                justifyContent: "center",
+                gap: 18,
+                zIndex: ATHAR_Z_INDEX.brandBadge + 8,
+              }}
+            >
+              <div
+                style={{
+                  fontFamily: ARABIC_FONT_FAMILIES.accent,
+                  fontSize: 92,
+                  fontWeight: 700,
+                  color: ATHAR_PALETTE.editorialInk,
+                  textShadow: "0 12px 36px rgba(0,0,0,0.85)",
+                }}
+              >
+                أَثَر
+              </div>
+              <div
+                style={{
+                  width: 140,
+                  height: 3,
+                  borderRadius: 99,
+                  background: `linear-gradient(90deg, ${ATHAR_PALETTE.redInk}, ${ATHAR_PALETTE.gold})`,
+                }}
+              />
+              <div
+                dir="ltr"
+                style={{
+                  unicodeBidi: "isolate",
+                  fontFamily: ARABIC_FONT_FAMILIES.body,
+                  fontSize: 22,
+                  fontWeight: 700,
+                  letterSpacing: "0.1em",
+                  color: ATHAR_PALETTE.gold,
+                }}
+              >
+                {resolvedHandle}
+              </div>
+            </AbsoluteFill>
+          </Sequence>
+        ) : null}
 
         <FilmAtmosphere voiceEnergy={voiceEnergy} />
 

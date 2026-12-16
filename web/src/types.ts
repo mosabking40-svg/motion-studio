@@ -4,7 +4,7 @@ export type ThemeSelection = ThemeId | "auto";
 export type ProductionMode = "standard_30s" | "loop_shock_15s" | "youtube_long";
 export type ToneIntensity = "sharp" | "balanced";
 export type ExploitMode = "remix" | "part2" | "promote_youtube";
-export type VoiceEnginePreference = "auto" | "elevenlabs" | "gemini" | "edge";
+export type VoiceEnginePreference = "auto" | "gemini";
 
 export interface PublishKit {
   title: string;
@@ -304,9 +304,7 @@ export interface StudioSettings {
     preferred_tone?: ToneIntensity;
     custom_tone_notes?: string;
     voice_engine?: VoiceEnginePreference;
-    elevenlabs_voice_id?: string;
     gemini_tts_voice?: string;
-    edge_tts_voice?: string;
   };
   updated_at?: string;
 }
@@ -364,9 +362,8 @@ export interface ScriptJson {
   voice?: string;
   voice_config?: {
     voice_engine?: VoiceEnginePreference;
-    elevenlabs_voice_id?: string;
     gemini_tts_voice?: string;
-    edge_tts_voice?: string;
+    voice_locked?: boolean;
   };
   coverPrompt?: string;
   coverAsset?: string;

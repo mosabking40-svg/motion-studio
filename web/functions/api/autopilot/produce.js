@@ -794,22 +794,15 @@ Output STRICT JSON:
     cover_a_headline: coverA,
     cover_b_headline: coverB,
     subtitle: cleanLabel(rawScript.subtitle) || scenes[0]?.displayText || finalTitle,
-    voice: "ar-SA-HamedNeural",
+    voice: "Charon",
     voice_locked: true,
     voice_config: {
-      voice_engine: studioSettings?.analytics_config?.voice_engine || "auto",
+      voice_engine: "gemini",
       voice_locked: true,
-      elevenlabs_voice_id:
-        !studioSettings?.analytics_config?.elevenlabs_voice_id ||
-        studioSettings?.analytics_config?.elevenlabs_voice_id === "onwK4e9ZLuTAKqWW03F9"
-          ? "pNInz6obpgDQGcFmaJgB"
-          : studioSettings.analytics_config.elevenlabs_voice_id,
       gemini_tts_voice:
-        !studioSettings?.analytics_config?.gemini_tts_voice ||
-        ["Orus", "Fenrir"].includes(studioSettings?.analytics_config?.gemini_tts_voice)
+        !studioSettings?.analytics_config?.gemini_tts_voice
           ? "Charon"
           : studioSettings.analytics_config.gemini_tts_voice,
-      edge_tts_voice: "ar-SA-HamedNeural",
     },
     book_title_ar: cleanLabel(rawScript.book_title_ar || plan.book_title_ar || ""),
     book_title_en: String(rawScript.book_title_en || plan.book_title_en || "").trim(),

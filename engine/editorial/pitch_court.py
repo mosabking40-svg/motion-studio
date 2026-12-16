@@ -60,6 +60,121 @@ def validate_thumbnail_concept(concept: str | None, *, required: bool = False) -
     return cleaned
 
 
+_TH_AR_DIACRITICS_RE = re.compile(r"[\u064B-\u065F\u0670\u06D6-\u06ED]")
+_TH_NUMERIC_BADGE_RE = re.compile(r"([£$€]?\s*\d+(?:[.,]\d+)?\s*(?:%|مليون|مليار|ألف|سنة|عام|سنوات|جنيه|دولار|[BMK])?)", re.IGNORECASE)
+
+
+def build_curiosity_gap_thumbnail_hook(
+    title: str,
+    *,
+    subtitle: str = "",
+    narration_hook: str = "",
+    raw_hook: str = "",
+    book_title_ar: str = "",
+) -> str:
+    """
+    Produce a punchy 2..4 word Arabic curiosity-gap `thumbnail_hook` that creates an open loop
+    complementary to (NEVER verbatim identical to) the video title.
+    """
+    clean_title = _TH_AR_DIACRITICS_RE.sub("", str(title or "")).strip()
+    clean_title_norm = re.sub(r"[^\w\u0600-\u06FF]+", " ", clean_title).strip()
+
+    def _tokenize(text: str) -> list[str]:
+        cleaned = _TH_AR_DIACRITICS_RE.sub("", str(text or ""))
+        cleaned = re.sub(r"[«»\"'`()،؛]", " ", cleaned)
+        cleaned = re.sub(r"\s+", " ", cleaned).strip()
+        return [w for w in cleaned.split() if w]
+
+    # Prefer explicit raw_hook or subtitle contrast if 2..4 words and distinct from full title
+    candidates = [
+        _tokenize(raw_hook),
+        _tokenize(subtitle),
+        _tokenize(narration_hook),
+    ]
+    for words in candidates:
+        if 2 <= len(words) <= 4:
+            cand = " ".join(words)
+            cand_norm = re.sub(r"[^\w\u0600-\u06FF]+", " ", cand).strip()
+            if cand_norm and cand_norm != clean_title_norm:
+                return cand
+        elif len(words) > 4:
+            # Prefer phrase with dramatic number/question or concise first 3-4 words
+            trimmed = " ".join(words[:4]).rstrip("،:")
+            cand_norm = re.sub(r"[^\w\u0600-\u06FF]+", " ", trimmed).strip()
+            if len(words[:4]) >= 2 and cand_norm != clean_title_norm:
+                return trimmed
+
+    # Synthesize from striking numeric/stakes token or contrasting curiosity frame
+    combined = f"{subtitle} {narration_hook} {title}".strip()
+    num_m = _TH_NUMERIC_BADGE_RE.search(combined)
+    if num_m:
+        token = re.sub(r"\s+", " ", num_m.group(1)).strip()
+        cand = f"فخ الـ {token}"
+        words = cand.split()
+        if 2 <= len(words) <= 4 and cand != clean_title:
+            return cand
+
+    title_words = _tokenize(clean_title)
+    if len(title_words) >= 5:
+        pivot = " ".join(title_words[-3:])
+        if pivot != clean_title:
+            return f"سر {pivot}" if len(pivot.split()) <= 3 else pivot
+    if len(title_words) >= 2:
+        # Contrasting angle different from verbatim title
+        core = title_words[0] if len(title_words[0]) >= 3 else "الحقيقة"
+        return f"لماذا سقط {core}؟"[:48]
+    _ = book_title_ar
+    return "السر الذي أخفوه!"
+
+
+def build_thumbnail_concept_blueprint(
+    hook_text: str,
+    *,
+    title: str = "",
+    topic: str = "",
+    accent_word: str = "",
+    numeric_badge: str = "",
+    contrast_cue: str = "paradox",
+    dominant_focal_visual: str = "",
+) -> dict[str, Any]:
+    """
+    Build structured psychological thumbnail composition metadata obeying Rule of Thirds
+    (max 3 elements, bottom-right YouTube timestamp safe zone clear, zero duplicate watermark).
+    """
+    hook = build_curiosity_gap_thumbnail_hook(title or hook_text, raw_hook=hook_text)
+    words = hook.split()
+    chosen_accent = (accent_word or "").strip()
+    if not chosen_accent or chosen_accent not in words:
+        chosen_accent = words[-1] if words else ""
+    inferred_badge = (numeric_badge or "").strip()
+    if not inferred_badge:
+        m = _TH_NUMERIC_BADGE_RE.search(f"{hook} {topic} {title}")
+        if m:
+            inferred_badge = re.sub(r"\s+", " ", m.group(1)).strip()
+    cue = str(contrast_cue or "paradox").strip().lower()
+    if cue not in ("shock", "paradox", "collapse", "secret_file"):
+        cue = "collapse" if re.search(r"سقوط|انهيار|خسارة|إفلاس|collapse|crash", f"{title} {topic}", re.I) else "paradox"
+    focal = (dominant_focal_visual or "").strip() or (
+        "Archival high-contrast focal silhouette with signal-red trajectory fracture"
+        if cue == "collapse"
+        else "Moody editorial silhouette on deep charcoal dossier backdrop with archival gold rim light"
+    )
+    trigger = (
+        "arrow_red"
+        if cue in ("collapse", "shock")
+        else ("value_contrast" if inferred_badge else "marker_circle")
+    )
+    return {
+        "thumbnail_hook": hook,
+        "highlight_word": chosen_accent,
+        "numeric_badge": inferred_badge or None,
+        "dominant_focal_visual": focal,
+        "emotional_contrast_cue": cue,
+        "directional_trigger": trigger,
+        "safe_zone_reserved": "bottom_right",
+    }
+
+
 class PitchScoreBreakdown(BaseModel):
     """Three-criterion /10 scoring from the ruthless Arabic TikTok viewer critic."""
 

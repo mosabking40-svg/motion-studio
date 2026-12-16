@@ -13,6 +13,7 @@ import {
   LiveWordHighlighter,
   findPhraseFrameSpan,
   normalizeArabicToken,
+  useCaptionLayer,
 } from "./ArabicKineticText";
 import {
   ComparisonScene,
@@ -21,6 +22,14 @@ import {
   StatTimelineScene,
 } from "./BehavioralSceneTemplates";
 import { InkStampBadge, KraftPaperTape } from "./BookDocumentaryScenes";
+import {
+  AnimatedChartBeat,
+  DecisionFlowBeat,
+  KeywordCalloutOverlay,
+  MapRouteBeat,
+  RapidCounterBeat,
+  useActiveVisualBeat,
+} from "./DocumentaryVisualKit";
 import { KineticAccent } from "./KineticAccent";
 import { BookCoverFrame, PaperCutout } from "./PaperCutout";
 import { ParallaxStage } from "./ParallaxStage";
@@ -47,6 +56,7 @@ const stripDiacritics = (text: string): string =>
   text
     .replace(/[\u064B-\u065F\u0670\u06D6-\u06ED\u0640]/g, "")
     .replace(/(^|\s)تطبيق\s+العملي(?=\s|$)/g, "$1التطبيق العملي")
+    .replace(/\s+(?:عام|في|منذ|حتى)\s*$/g, "")
     .trim();
 
 const ensureArabicDisplayText = (raw?: string, fallback = ""): string => {
@@ -166,6 +176,13 @@ const YoutubeStandardWidescreenScene: React.FC<YoutubeWidescreenSceneProps> = ({
   const { fps } = useVideoConfig();
   const palette = useTheme();
   const dynamicChannelHandle = useChannelHandle();
+  const { suppressInSceneCaptions } = useCaptionLayer();
+  const { activeBeat, beatLocalFrame, beatDurationFrames } = useActiveVisualBeat(
+    scene,
+    sceneWords,
+    sceneStartFrame,
+    sceneDurationFrames,
+  );
   const microPulse = useMicroPulse(sceneDurationFrames, sceneIndex + 1);
   const { channelName } = BRAND_CONFIG;
   const archetype = scene.archetype ?? scene.type ?? "HookImpactScene";
@@ -204,11 +221,17 @@ const YoutubeStandardWidescreenScene: React.FC<YoutubeWidescreenSceneProps> = ({
     interpolate(
       frame,
       [0, Math.max(Math.round(fps), sceneDurationFrames)],
-      [1.0, 1.055],
+      [1.0, 1.08],
       { extrapolateLeft: "clamp", extrapolateRight: "clamp" },
     ) *
     impactScale *
     microPulse.scale;
+  const heroKenBurnsPanX = interpolate(
+    frame,
+    [0, Math.max(Math.round(fps), sceneDurationFrames)],
+    [-10, 10],
+    { extrapolateLeft: "clamp", extrapolateRight: "clamp" },
+  );
 
   const heroAnnotation = resolveHeroCutoutAnnotation(
     scene,
@@ -480,7 +503,8 @@ const YoutubeStandardWidescreenScene: React.FC<YoutubeWidescreenSceneProps> = ({
             <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
               {chapterNumber ? (
                 <span
-                  dir="ltr"
+                  dir="rtl"
+                  lang="ar"
                   style={{
                     padding: "4px 14px",
                     backgroundColor: isChapterStart ? palette.crimson : "rgba(185, 28, 28, 0.85)",
@@ -491,9 +515,13 @@ const YoutubeStandardWidescreenScene: React.FC<YoutubeWidescreenSceneProps> = ({
                     borderRadius: 4,
                     border: `1px solid ${palette.gold}`,
                     fontVariantNumeric: "tabular-nums",
+                    whiteSpace: "nowrap",
                   }}
                 >
-                  CH {String(chapterNumber).padStart(2, "0")}
+                  <span>الفصل </span>
+                  <span dir="ltr" style={{ unicodeBidi: "isolate", display: "inline-block" }}>
+                    {String(chapterNumber).padStart(2, "0")}
+                  </span>
                 </span>
               ) : null}
 
@@ -772,30 +800,62 @@ const YoutubeStandardWidescreenScene: React.FC<YoutubeWidescreenSceneProps> = ({
                 </div>
               ) : null}
 
-              {/* Live Synced Arabic Narration Text */}
-              <div
-                style={{
-                  padding: "18px 24px",
-                  backgroundColor: "rgba(12, 11, 10, 0.72)",
-                  borderRight: `4px solid ${palette.gold}`,
-                  borderRadius: 6,
-                }}
-              >
-                <LiveWordHighlighter
-                  displayText={scene.displayText}
-                  sceneWords={sceneWords}
-                  wordTimings={scene.word_timings}
-                  sceneId={scene.id}
-                  sceneStartFrame={sceneStartFrame}
-                  sceneDurationFrames={sceneDurationFrames}
-                  highlightWords={scene.highlightWords}
-                  fontRole={scene.emotion === "hook" || scene.emotion === "philosophy" ? "display" : "body"}
-                  fontSize={captionFontSize}
-                  align="right"
-                  maxWidth={840}
-                  surface="dark"
-                />
-              </div>
+              {/* Beat-Synced Keyword Callout Pill triggered when spoken cue matches */}
+              {activeBeat && (activeBeat.callout_badge || activeBeat.badgeText) ? (
+                <div style={{ alignSelf: "flex-start" }}>
+                  <KeywordCalloutOverlay
+                    badge={activeBeat.callout_badge || activeBeat.badgeText || ""}
+                    keyword={activeBeat.keyword || activeBeat.triggerKeywords?.[0]}
+                    color={activeBeat.highlight_color || (activeBeat.accentColor === "gold" ? "gold" : "crimson")}
+                    localFrame={beatLocalFrame}
+                  />
+                </div>
+              ) : null}
+
+              {/* Matching Editorial Focus Line when fixed bottom-center documentary subtitles are active (zero duplicate karaoke text) */}
+              {!suppressInSceneCaptions ? (
+                <div
+                  style={{
+                    padding: "18px 24px",
+                    backgroundColor: "rgba(12, 11, 10, 0.72)",
+                    borderRight: `4px solid ${palette.gold}`,
+                    borderRadius: 6,
+                  }}
+                >
+                  <LiveWordHighlighter
+                    displayText={scene.displayText}
+                    sceneWords={sceneWords}
+                    wordTimings={scene.word_timings}
+                    sceneId={scene.id}
+                    sceneStartFrame={sceneStartFrame}
+                    sceneDurationFrames={sceneDurationFrames}
+                    highlightWords={scene.highlightWords}
+                    fontRole={scene.emotion === "hook" || scene.emotion === "philosophy" ? "display" : "body"}
+                    fontSize={captionFontSize}
+                    subtitleVariant="documentary"
+                    align="right"
+                    maxWidth={840}
+                    surface="dark"
+                  />
+                </div>
+              ) : !scene.quoteText && !scene.bookTitle && !(scene.steps && scene.steps.length > 0) ? (
+                <div
+                  style={{
+                    padding: "20px 26px",
+                    backgroundColor: "rgba(18, 20, 23, 0.88)",
+                    border: `1.5px solid rgba(201, 168, 106, 0.34)`,
+                    borderRight: `5px solid ${palette.gold}`,
+                    borderRadius: 10,
+                    fontFamily: ARABIC_FONT_FAMILIES.display,
+                    fontSize: 34,
+                    fontWeight: 700,
+                    lineHeight: 1.56,
+                    color: palette.parchment,
+                  }}
+                >
+                  {stripDiacritics(scene.displayText)}
+                </div>
+              ) : null}
             </div>
 
             {/* CENTER ARCHIVAL CHAPTER DIVIDER SPINE */}
@@ -894,30 +954,89 @@ const YoutubeStandardWidescreenScene: React.FC<YoutubeWidescreenSceneProps> = ({
                   />
                 ) : null}
 
-                <div style={{ transform: `scale(${heroPush.toFixed(4)})`, position: "relative" }}>
-                  {archetype === "book-card" || archetype === "BookCardScene" ? (
-                    <BookCoverFrame
-                      bookCoverSrc={resolvedAssets.bookCoverPath}
-                      fallbackCutoutSrc={resolvedAssets.heroCutout}
-                      bookTitle={ensureArabicDisplayText(scene.bookTitle, "ملف الكتاب")}
-                      bookSubtitle={ensureArabicDisplayText(scene.bookSubtitle, "")}
-                      width={340}
-                      height={510}
-                      delayFrames={0}
+                <div
+                  style={{
+                    width: "100%",
+                    position: "relative",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    overflow: "hidden",
+                    borderRadius: 10,
+                  }}
+                >
+                  {activeBeat && activeBeat.module === "animated_chart" ? (
+                    <AnimatedChartBeat
+                      title={activeBeat.title || activeBeat.headline}
+                      subtitle={activeBeat.subtitle || activeBeat.sublabel}
+                      points={activeBeat.chart_points || activeBeat.chartPoints}
+                      accentColor={activeBeat.highlight_color || (activeBeat.accentColor === "gold" ? "gold" : "crimson")}
+                      localFrame={beatLocalFrame}
+                      durationFrames={beatDurationFrames}
+                    />
+                  ) : activeBeat && activeBeat.module === "rapid_counter" ? (
+                    <RapidCounterBeat
+                      title={activeBeat.title || activeBeat.headline}
+                      fromValue={activeBeat.from_value ?? activeBeat.counterFrom}
+                      toValue={activeBeat.to_value ?? activeBeat.counterTo}
+                      valueLabel={activeBeat.value_label || activeBeat.sublabel}
+                      currencyNote={activeBeat.currency_note}
+                      localFrame={beatLocalFrame}
+                      durationFrames={beatDurationFrames}
+                    />
+                  ) : activeBeat && activeBeat.module === "map_route" ? (
+                    <MapRouteBeat
+                      title={activeBeat.title || activeBeat.headline}
+                      fromLocation={activeBeat.from_location || activeBeat.routeFrom}
+                      toLocation={activeBeat.to_location || activeBeat.routeTo}
+                      dateStamp={activeBeat.date_stamp || activeBeat.routeDate}
+                      localFrame={beatLocalFrame}
+                      durationFrames={beatDurationFrames}
+                    />
+                  ) : activeBeat && activeBeat.module === "decision_flow" ? (
+                    <DecisionFlowBeat
+                      title={activeBeat.title || activeBeat.headline}
+                      steps={activeBeat.steps || activeBeat.flowNodes}
+                      localFrame={beatLocalFrame}
+                      durationFrames={beatDurationFrames}
                     />
                   ) : (
-                    <PaperCutout
-                      src={resolvedAssets.heroCutout}
-                      motif={resolvedAssets.heroMotif || "bust"}
-                      sceneDurationFrames={sceneDurationFrames}
-                      delayFrames={0}
-                      rotation={-1.5}
-                      maxWidth={460}
-                      maxHeight={460}
-                      bottomFeather={resolvedAssets.heroBottomFeather}
-                      annotation={heroAnnotation}
-                      shadowDepth="high"
-                    />
+                    <div
+                      style={{
+                        transform: `translate3d(${heroKenBurnsPanX.toFixed(1)}px, 0px, 0px) scale(${heroPush.toFixed(4)})`,
+                        position: "relative",
+                      }}
+                    >
+                      {archetype === "book-card" || archetype === "BookCardScene" ? (
+                        <BookCoverFrame
+                          bookCoverSrc={resolvedAssets.bookCoverPath}
+                          fallbackCutoutSrc={resolvedAssets.heroCutout}
+                          bookTitle={ensureArabicDisplayText(scene.bookTitle, "ملف الكتاب")}
+                          bookSubtitle={ensureArabicDisplayText(scene.bookSubtitle, "")}
+                          width={340}
+                          height={510}
+                          delayFrames={0}
+                        />
+                      ) : (
+                        <PaperCutout
+                          src={resolvedAssets.heroCutout}
+                          alt={
+                            stripDiacritics(
+                              scene.hookHeadline || scene.secondaryText || scene.displayText.split(/\s+/).slice(0, 5).join(" "),
+                            )
+                          }
+                          motif={resolvedAssets.heroMotif || "bust"}
+                          sceneDurationFrames={sceneDurationFrames}
+                          delayFrames={0}
+                          rotation={-1.5}
+                          maxWidth={480}
+                          maxHeight={480}
+                          bottomFeather={resolvedAssets.heroBottomFeather}
+                          annotation={heroAnnotation}
+                          shadowDepth="high"
+                        />
+                      )}
+                    </div>
                   )}
                 </div>
 

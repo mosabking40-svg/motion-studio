@@ -538,6 +538,8 @@ export interface LiveWordHighlighterProps {
   fontSize?: number;
   /** "dark" (warm charcoal) or "light" (obsidian card) for figure-ground contrast */
   surface?: "dark" | "light";
+  /** "documentary" uses dignified clean illumination (zero bouncing orange underline); "kinetic" keeps underline highlights */
+  subtitleVariant?: "documentary" | "kinetic";
   textColor?: string;
   keywordColor?: string;
   align?: "center" | "right" | "left";
@@ -547,9 +549,8 @@ export interface LiveWordHighlighterProps {
 
 /**
  * Word-Pop RTL Arabic Kinetic Caption Renderer (Dual Coding & Cognitive Load):
- * - Displays 3-5 words per chunk in RTL Arabic, dynamically highlighting and popping the active spoken word
- *   in the active mood theme's accent gold/crimson/emerald.
- * - Uses `word_timings` (`WordBoundary`) or `sceneWords` with automatic word-length proportional fallback.
+ * - Displays crisp Arabic documentary phrasing with active spoken illumination (no bouncing orange underline in documentary mode)
+ * - Uses unbroken word spans + generous ligature padding so Arabic words like `فخ` never clip into `خ`.
  */
 export const LiveWordHighlighter: React.FC<LiveWordHighlighterProps> = ({
   displayText,
@@ -563,6 +564,7 @@ export const LiveWordHighlighter: React.FC<LiveWordHighlighterProps> = ({
   fontRole = "body",
   fontSize = 60,
   surface = "dark",
+  subtitleVariant = "kinetic",
   textColor,
   keywordColor,
   align = "center",
@@ -661,7 +663,8 @@ export const LiveWordHighlighter: React.FC<LiveWordHighlighterProps> = ({
   const underlineGoldColor = isLight ? theme.crimson : theme.gold;
   const underlineCrimsonAccent = theme.crimson;
 
-  const fontFamily = ARABIC_FONT_FAMILIES[fontRole];
+  const isDocumentaryMode = subtitleVariant === "documentary";
+  const fontFamily = isDocumentaryMode ? ARABIC_FONT_FAMILIES.body : ARABIC_FONT_FAMILIES[fontRole];
 
   return (
     <div
@@ -677,13 +680,15 @@ export const LiveWordHighlighter: React.FC<LiveWordHighlighterProps> = ({
               ? "flex-start"
               : "flex-end",
         alignItems: "baseline",
-        gap: "12px 18px",
+        gap: isDocumentaryMode ? "8px 12px" : "12px 18px",
         maxWidth,
         width: "100%",
+        paddingInline: 8,
+        overflow: "visible",
         fontFamily,
         fontSize,
-        fontWeight: 700,
-        lineHeight: 1.5,
+        fontWeight: isDocumentaryMode ? 600 : 700,
+        lineHeight: 1.52,
         textAlign: align,
         opacity: beatOpacity,
         translate: `0px ${beatLiftY.toFixed(1)}px`,
@@ -715,25 +720,27 @@ export const LiveWordHighlighter: React.FC<LiveWordHighlighterProps> = ({
             phraseTokens.some((pt) => normWord === pt || (pt.length >= 3 && normWord.includes(pt))));
         const isBoosted = isHeroKeyword || isPowerBoost;
 
-        const popSpring = isSpokenNow
+        const popSpring = isSpokenNow && !isDocumentaryMode
           ? spring({
               frame: Math.max(0, globalFrame - item.startFrame),
               fps,
               config: { damping: 11, stiffness: 320, mass: 0.5 },
             })
           : 0;
-        const boostExtra = isPowerBoost ? 0.18 : 0.12;
-        const scaleLift = isSpokenNow
-          ? 1.0 + popSpring * boostExtra
-          : hasBeenSpoken
-            ? isBoosted
-              ? 1.05
-              : 1.0
-            : 0.98;
-        const popY = isSpokenNow ? (isPowerBoost ? -4 : -3) * popSpring : 0;
+        const boostExtra = isPowerBoost ? 0.14 : 0.08;
+        const scaleLift = isDocumentaryMode
+          ? 1.0
+          : isSpokenNow
+            ? 1.0 + popSpring * boostExtra
+            : hasBeenSpoken
+              ? isBoosted
+                ? 1.03
+                : 1.0
+              : 0.99;
+        const popY = isDocumentaryMode ? 0 : (isSpokenNow ? (isPowerBoost ? -4 : -3) * popSpring : 0);
 
         const underlineSpan = Math.min(Math.round(0.28 * fps), Math.max(3, wordSpan));
-        const showUnderline = isSpokenNow || (isBoosted && hasBeenSpoken);
+        const showUnderline = !isDocumentaryMode && (isSpokenNow || (isBoosted && hasBeenSpoken));
         const underlineProgress = showUnderline
           ? interpolate(
               globalFrame,
@@ -745,30 +752,47 @@ export const LiveWordHighlighter: React.FC<LiveWordHighlighterProps> = ({
 
         const dangerBoostAccent =
           theme.crimson === "#DC2626" ? "#F87171" : theme.crimson;
-        const resolvedWordAccent = isPowerBoost && isSpokenNow
-          ? dangerBoostAccent
-          : activeWordAccent;
+        const resolvedWordAccent = isDocumentaryMode
+          ? "#F5E6C4"
+          : isPowerBoost && isSpokenNow
+            ? dangerBoostAccent
+            : activeWordAccent;
 
-        let wordColor = mutedColor;
+        let wordColor = isDocumentaryMode ? "#F3F0E8" : mutedColor;
         if (isSpokenNow) {
-          wordColor = resolvedWordAccent;
+          wordColor = isDocumentaryMode ? "#F5E6C4" : resolvedWordAccent;
         } else if (hasBeenSpoken) {
-          wordColor = isBoosted ? activeWordAccent : spokenSettledColor;
+          wordColor = isDocumentaryMode
+            ? isBoosted
+              ? "#C9A86A"
+              : "#F3F0E8"
+            : isBoosted
+              ? activeWordAccent
+              : spokenSettledColor;
         }
 
-        const glowShadow = isPowerBoost
-          ? `0 4px 18px rgba(0, 0, 0, 0.96), 0 0 26px rgba(220, 38, 38, 0.62), 0 0 14px ${theme.activeWordGlow}`
-          : `0 4px 16px rgba(0, 0, 0, 0.96), 0 0 22px ${theme.activeWordGlow}`;
+        const glowShadow = isDocumentaryMode
+          ? isSpokenNow
+            ? "0 2px 10px rgba(0, 0, 0, 0.95), 0 0 12px rgba(201, 168, 106, 0.45)"
+            : "0 2px 8px rgba(0, 0, 0, 0.92)"
+          : isPowerBoost
+            ? `0 4px 18px rgba(0, 0, 0, 0.96), 0 0 26px rgba(220, 38, 38, 0.62), 0 0 14px ${theme.activeWordGlow}`
+            : `0 4px 16px rgba(0, 0, 0, 0.96), 0 0 22px ${theme.activeWordGlow}`;
 
+        const containsLatinDigits = /\d/.test(item.word);
         return (
           <span
             key={`${activeBeatIndex}-${idx}-${item.word}`}
             style={{
               position: "relative",
               display: "inline-block",
-              padding: isBoosted ? "0 6px" : "0 4px",
+              padding: "0 4px",
+              overflow: "visible",
               color: wordColor,
-              transform: `translate3d(0px, ${popY.toFixed(1)}px, 0px) scale(${scaleLift.toFixed(3)})`,
+              transform:
+                popY !== 0 || scaleLift !== 1
+                  ? `translate3d(0px, ${popY.toFixed(1)}px, 0px) scale(${scaleLift.toFixed(3)})`
+                  : undefined,
               textShadow: !isLight
                 ? isSpokenNow
                   ? glowShadow
@@ -776,19 +800,21 @@ export const LiveWordHighlighter: React.FC<LiveWordHighlighterProps> = ({
                 : undefined,
             }}
           >
-            {tokenizeBidiStatSegments(item.word).map((seg, segIdx) =>
-              seg.isNumericLtr ? (
-                <span
-                  key={`b-${segIdx}`}
-                  dir="ltr"
-                  style={{ unicodeBidi: "isolate", display: "inline-block" }}
-                >
-                  {seg.text}
-                </span>
-              ) : (
-                <React.Fragment key={`t-${segIdx}`}>{seg.text}</React.Fragment>
-              ),
-            )}
+            {containsLatinDigits
+              ? tokenizeBidiStatSegments(item.word).map((seg, segIdx) =>
+                  seg.isNumericLtr ? (
+                    <span
+                      key={`b-${segIdx}`}
+                      dir="ltr"
+                      style={{ unicodeBidi: "isolate", display: "inline-block" }}
+                    >
+                      {seg.text}
+                    </span>
+                  ) : (
+                    <React.Fragment key={`t-${segIdx}`}>{seg.text}</React.Fragment>
+                  ),
+                )
+              : item.word}
             {showUnderline && underlineProgress > 0.02 ? (
               <ThinGoldHeroUnderline
                 color={underlineGoldColor}
@@ -931,6 +957,7 @@ export const WordPopCaptionStage: React.FC<{
   fontRole?: "display" | "accent" | "body";
   fontSize?: number;
   isFixedOverlay?: boolean;
+  subtitleVariant?: "documentary" | "kinetic";
   containerStyle?: React.CSSProperties;
 }> = ({
   displayText,
@@ -944,10 +971,12 @@ export const WordPopCaptionStage: React.FC<{
   fontRole = "body",
   fontSize = 56,
   isFixedOverlay = false,
+  subtitleVariant,
   containerStyle,
 }) => {
   const { width, height } = useVideoConfig();
   const isVertical = height > width;
+  const isLandscape = width > height;
   const theme = useTheme();
   const { suppressInSceneCaptions } = useContext(CaptionLayerContext);
 
@@ -955,26 +984,44 @@ export const WordPopCaptionStage: React.FC<{
     return null;
   }
 
+  const resolvedVariant = subtitleVariant ?? (isLandscape ? "documentary" : "kinetic");
   const effectiveFontSize =
-    isVertical || isFixedOverlay ? Math.max(64, fontSize) : fontSize;
+    isLandscape ? Math.min(44, Math.max(34, fontSize)) : isVertical || isFixedOverlay ? Math.max(64, fontSize) : fontSize;
 
   return (
     <div
+      data-component="WordPopCaptionStage"
+      data-subtitle-variant={resolvedVariant}
       style={{
         position: "absolute",
-        bottom: isFixedOverlay ? ATHAR_SAFE_ZONES.trackA9x16.bottom : 68,
-        left: isFixedOverlay ? ATHAR_SAFE_ZONES.trackA9x16.left : 6,
-        right: isFixedOverlay ? ATHAR_SAFE_ZONES.trackA9x16.right : 14,
-        minHeight: 138,
+        ...(isLandscape && isFixedOverlay
+          ? {
+              bottom: 76,
+              left: "50%",
+              transform: "translateX(-50%)",
+              width: "min(84%, 1280px)",
+              minHeight: 74,
+              padding: "12px 28px",
+              borderRadius: 999,
+              backgroundColor: "rgba(10, 11, 13, 0.88)",
+              border: "1px solid rgba(201, 168, 106, 0.34)",
+              boxShadow: "0 12px 32px rgba(0, 0, 0, 0.78)",
+            }
+          : {
+              bottom: isFixedOverlay ? ATHAR_SAFE_ZONES.trackA9x16.bottom : 68,
+              left: isFixedOverlay ? ATHAR_SAFE_ZONES.trackA9x16.left : 6,
+              right: isFixedOverlay ? ATHAR_SAFE_ZONES.trackA9x16.right : 14,
+              minHeight: 138,
+              padding: "12px 20px",
+              borderRadius: 12,
+              backgroundColor: "rgba(9, 9, 11, 0.88)",
+              border: "1px solid rgba(212, 164, 76, 0.28)",
+              borderBottom: `3px solid ${theme.gold}`,
+              boxShadow: "0 16px 36px rgba(0, 0, 0, 0.72), 0 0 24px rgba(0, 0, 0, 0.55)",
+            }),
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
-        padding: "12px 20px",
-        borderRadius: 12,
-        backgroundColor: "rgba(9, 9, 11, 0.88)",
-        border: "1px solid rgba(212, 164, 76, 0.28)",
-        borderBottom: `3px solid ${theme.gold}`,
-        boxShadow: "0 16px 36px rgba(0, 0, 0, 0.72), 0 0 24px rgba(0, 0, 0, 0.55)",
         zIndex: isFixedOverlay ? ATHAR_Z_INDEX.unifiedSubtitles : 35,
         pointerEvents: "none",
         ...containerStyle,
@@ -991,6 +1038,8 @@ export const WordPopCaptionStage: React.FC<{
         highlightedPhrase={highlightedPhrase}
         fontRole={fontRole}
         fontSize={effectiveFontSize}
+        subtitleVariant={resolvedVariant}
+        maxWidth={isLandscape ? 1200 : 860}
         surface="dark"
       />
     </div>

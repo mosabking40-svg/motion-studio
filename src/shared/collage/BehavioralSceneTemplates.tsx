@@ -14,6 +14,7 @@ import {
   normalizeArabicDisplayCopy,
   normalizeArabicToken,
   resolveSceneWordTimings,
+  useCaptionLayer,
 } from "./ArabicKineticText";
 import { EditorialBackdrop, TornParchmentLayer } from "./EditorialBackdrop";
 import { BookCoverFrame, KraftPaperTape, PaperCutout } from "./PaperCutout";
@@ -94,11 +95,17 @@ const POSITIVE_VS_CUES_AR = [
   "الخبير", "خبير", "المتقن", "الصحيح", "الحقيقة", "حقيقة", "الواقع", "الوعي", "وعي",
   "يعرف عيوب", "يعترف بحدود", "يعرف حدود", "يتحقق", "يتساءل", "يفحص", "يدقق",
   "الحكيم", "النضج", "اتزان", "بصيرة", "موثق", "صائب", "دقيق", "العلم", "يدرك نقص",
+  "الاعتراف بالخسارة", "الاعتراف", "التوقف فوراً", "التوقف فورا", "توقف فوراً", "توقف فورا",
+  "إغلاق الخسارة", "الانضباط", "منضبط", "البدء من الصفر", "نقطة الصفر", "قبول الواقع",
+  "الشفافية", "المساءلة", "رقابة", "حماية", "نجاة",
 ];
 const NEGATIVE_VS_CUES_AR = [
   "الجاهل", "جاهل", "المبتدئ", "مبتدئ", "الوهم", "وهم", "ثقة عمياء", "ثقه عمياء",
   "زائفة", "زائفه", "زائف", "الخطأ", "خطأ", "خرافة", "خرافه", "سذاجة", "غرور",
   "جهل", "اندفاع", "فخ", "تسرع", "مخدوع", "يظن أنه يعرف", "لا يدرك", "كاذبة",
+  "مضاعفة الخسارة", "مضاعفة الرهان", "الإنكار", "انكار", "الإخفاء", "اخفاء", "التستر",
+  "المقامرة", "مقامرة", "الاستمرار بالخسارة", "خسارة أكبر", "الهروب", "خداع النفس",
+  "غرق التكلفة", "تكلفة غارقة", "تهور", "انهيار", "إفلاس",
 ];
 
 const scoreVsSidePolarity = (text: string): number => {
@@ -161,6 +168,7 @@ export const ComparisonScene: React.FC<BehavioralTemplateProps> = ({
   const { fps, width, height } = useVideoConfig();
   const isLandscape = width > height;
   const theme = useTheme();
+  const { suppressInSceneCaptions } = useCaptionLayer();
   const microPulse = useMicroPulse(sceneDurationFrames, 1);
   const stdDelayB = Math.round(0.2 * fps);
 
@@ -388,16 +396,16 @@ export const ComparisonScene: React.FC<BehavioralTemplateProps> = ({
               ) : null}
             </div>
 
-            {/* Central Contrasting VS Badge */}
+            {/* Central Contrasting Badge */}
             <div
-              dir="ltr"
+              dir={isLandscape || containsArabicScript(`${sideAText} ${sideBText}`) ? "rtl" : "ltr"}
               style={{
                 position: "absolute",
                 left: "50%",
                 top: "50%",
                 transform: `translate(-50%, -50%) scale(${vsPop.toFixed(3)})`,
-                width: 68,
-                height: 68,
+                width: isLandscape || containsArabicScript(`${sideAText} ${sideBText}`) ? 78 : 68,
+                height: isLandscape || containsArabicScript(`${sideAText} ${sideBText}`) ? 78 : 68,
                 borderRadius: "50%",
                 backgroundColor: theme.obsidian,
                 border: `3px solid ${theme.gold}`,
@@ -405,15 +413,15 @@ export const ComparisonScene: React.FC<BehavioralTemplateProps> = ({
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "center",
-                fontFamily: ARABIC_FONT_FAMILIES.body,
-                fontSize: 23,
-                fontWeight: 700,
+                fontFamily: ARABIC_FONT_FAMILIES.display,
+                fontSize: isLandscape || containsArabicScript(`${sideAText} ${sideBText}`) ? 19 : 23,
+                fontWeight: 800,
                 color: theme.gold,
                 zIndex: 35,
                 opacity: vsPop,
               }}
             >
-              VS
+              {isLandscape || containsArabicScript(`${sideAText} ${sideBText}`) ? "مقابل" : "VS"}
             </div>
 
             {/* Side B: Dynamic Positive (Gold ✓) vs Negative (Crimson ✕) Contrast */}
@@ -536,17 +544,33 @@ export const ComparisonScene: React.FC<BehavioralTemplateProps> = ({
           </div>
 
           {/* Captions */}
-          {isLandscape ? (
-            <div
-              style={{
-                width: "100%",
-                padding: "12px 24px",
-                borderRadius: 8,
-                backgroundColor: "rgba(10, 10, 10, 0.78)",
-                borderRight: `4px solid ${theme.gold}`,
-              }}
-            >
-              <LiveWordHighlighter
+          {!suppressInSceneCaptions ? (
+            isLandscape ? (
+              <div
+                style={{
+                  width: "100%",
+                  padding: "12px 24px",
+                  borderRadius: 8,
+                  backgroundColor: "rgba(10, 10, 10, 0.78)",
+                  borderRight: `4px solid ${theme.gold}`,
+                }}
+              >
+                <LiveWordHighlighter
+                  displayText={scene.displayText}
+                  sceneWords={sceneWords}
+                  wordTimings={scene.word_timings}
+                  sceneId={scene.id}
+                  sceneStartFrame={sceneStartFrame}
+                  sceneDurationFrames={sceneDurationFrames}
+                  highlightWords={scene.highlightWords}
+                  fontRole="body"
+                  fontSize={44}
+                  maxWidth={1640}
+                  surface="dark"
+                />
+              </div>
+            ) : (
+              <WordPopCaptionStage
                 displayText={scene.displayText}
                 sceneWords={sceneWords}
                 wordTimings={scene.word_timings}
@@ -555,24 +579,10 @@ export const ComparisonScene: React.FC<BehavioralTemplateProps> = ({
                 sceneDurationFrames={sceneDurationFrames}
                 highlightWords={scene.highlightWords}
                 fontRole="body"
-                fontSize={44}
-                maxWidth={1640}
-                surface="dark"
+                fontSize={54}
               />
-            </div>
-          ) : (
-            <WordPopCaptionStage
-              displayText={scene.displayText}
-              sceneWords={sceneWords}
-              wordTimings={scene.word_timings}
-              sceneId={scene.id}
-              sceneStartFrame={sceneStartFrame}
-              sceneDurationFrames={sceneDurationFrames}
-              highlightWords={scene.highlightWords}
-              fontRole="body"
-              fontSize={54}
-            />
-          )}
+            )
+          ) : null}
         </SafeZoneBox>
       }
     />
@@ -597,6 +607,7 @@ export const StatTimelineScene: React.FC<BehavioralTemplateProps> = ({
   const { fps, width, height } = useVideoConfig();
   const isLandscape = width > height;
   const theme = useTheme();
+  const { suppressInSceneCaptions } = useCaptionLayer();
   const microPulse = useMicroPulse(sceneDurationFrames, 2);
 
   const stat = scene.statData;
@@ -891,17 +902,33 @@ export const StatTimelineScene: React.FC<BehavioralTemplateProps> = ({
             </div>
           </div>
 
-          {isLandscape ? (
-            <div
-              style={{
-                width: "100%",
-                padding: "14px 24px",
-                borderRadius: 8,
-                backgroundColor: "rgba(10, 10, 10, 0.78)",
-                borderRight: `4px solid ${theme.gold}`,
-              }}
-            >
-              <LiveWordHighlighter
+          {!suppressInSceneCaptions ? (
+            isLandscape ? (
+              <div
+                style={{
+                  width: "100%",
+                  padding: "14px 24px",
+                  borderRadius: 8,
+                  backgroundColor: "rgba(10, 10, 10, 0.78)",
+                  borderRight: `4px solid ${theme.gold}`,
+                }}
+              >
+                <LiveWordHighlighter
+                  displayText={scene.displayText}
+                  sceneWords={sceneWords}
+                  wordTimings={scene.word_timings}
+                  sceneId={scene.id}
+                  sceneStartFrame={sceneStartFrame}
+                  sceneDurationFrames={sceneDurationFrames}
+                  highlightWords={scene.highlightWords}
+                  fontRole="body"
+                  fontSize={44}
+                  maxWidth={1640}
+                  surface="dark"
+                />
+              </div>
+            ) : (
+              <WordPopCaptionStage
                 displayText={scene.displayText}
                 sceneWords={sceneWords}
                 wordTimings={scene.word_timings}
@@ -910,24 +937,10 @@ export const StatTimelineScene: React.FC<BehavioralTemplateProps> = ({
                 sceneDurationFrames={sceneDurationFrames}
                 highlightWords={scene.highlightWords}
                 fontRole="body"
-                fontSize={44}
-                maxWidth={1640}
-                surface="dark"
+                fontSize={54}
               />
-            </div>
-          ) : (
-            <WordPopCaptionStage
-              displayText={scene.displayText}
-              sceneWords={sceneWords}
-              wordTimings={scene.word_timings}
-              sceneId={scene.id}
-              sceneStartFrame={sceneStartFrame}
-              sceneDurationFrames={sceneDurationFrames}
-              highlightWords={scene.highlightWords}
-              fontRole="body"
-              fontSize={54}
-            />
-          )}
+            )
+          ) : null}
         </SafeZoneBox>
       }
     />
@@ -952,6 +965,7 @@ export const PeakQuoteScene: React.FC<BehavioralTemplateProps> = ({
   const { fps, width, height } = useVideoConfig();
   const isLandscape = width > height;
   const theme = useTheme();
+  const { suppressInSceneCaptions } = useCaptionLayer();
   const microPulse = useMicroPulse(sceneDurationFrames, 3);
 
   const enter = spring({
@@ -1184,7 +1198,7 @@ export const PeakQuoteScene: React.FC<BehavioralTemplateProps> = ({
             ) : null}
           </div>
 
-          {!quoteMatchesDisplay ? (
+          {!suppressInSceneCaptions && !quoteMatchesDisplay ? (
             isLandscape ? (
               <div
                 style={{
@@ -1250,6 +1264,7 @@ export const PauseDossierScene: React.FC<BehavioralTemplateProps> = ({
   const { fps, width, height } = useVideoConfig();
   const isLandscape = width > height;
   const theme = useTheme();
+  const { suppressInSceneCaptions } = useCaptionLayer();
   const microPulse = useMicroPulse(sceneDurationFrames, 4);
   const timeSec = frame / Math.max(1, fps);
   const tiltX = 2.4 + Math.sin(timeSec * 0.65) * 1.3;
@@ -1589,17 +1604,33 @@ export const PauseDossierScene: React.FC<BehavioralTemplateProps> = ({
             </div>
           ) : null}
 
-          {isLandscape ? (
-            <div
-              style={{
-                width: "100%",
-                padding: "10px 24px",
-                borderRadius: 8,
-                backgroundColor: "rgba(10, 10, 10, 0.84)",
-                borderRight: `4px solid ${theme.gold}`,
-              }}
-            >
-              <LiveWordHighlighter
+          {!suppressInSceneCaptions ? (
+            isLandscape ? (
+              <div
+                style={{
+                  width: "100%",
+                  padding: "10px 24px",
+                  borderRadius: 8,
+                  backgroundColor: "rgba(10, 10, 10, 0.84)",
+                  borderRight: `4px solid ${theme.gold}`,
+                }}
+              >
+                <LiveWordHighlighter
+                  displayText={scene.displayText}
+                  sceneWords={sceneWords}
+                  wordTimings={scene.word_timings}
+                  sceneId={scene.id}
+                  sceneStartFrame={sceneStartFrame}
+                  sceneDurationFrames={sceneDurationFrames}
+                  highlightWords={scene.highlightWords}
+                  fontRole="body"
+                  fontSize={40}
+                  maxWidth={1500}
+                  surface="dark"
+                />
+              </div>
+            ) : (
+              <WordPopCaptionStage
                 displayText={scene.displayText}
                 sceneWords={sceneWords}
                 wordTimings={scene.word_timings}
@@ -1608,24 +1639,10 @@ export const PauseDossierScene: React.FC<BehavioralTemplateProps> = ({
                 sceneDurationFrames={sceneDurationFrames}
                 highlightWords={scene.highlightWords}
                 fontRole="body"
-                fontSize={40}
-                maxWidth={1500}
-                surface="dark"
+                fontSize={52}
               />
-            </div>
-          ) : (
-            <WordPopCaptionStage
-              displayText={scene.displayText}
-              sceneWords={sceneWords}
-              wordTimings={scene.word_timings}
-              sceneId={scene.id}
-              sceneStartFrame={sceneStartFrame}
-              sceneDurationFrames={sceneDurationFrames}
-              highlightWords={scene.highlightWords}
-              fontRole="body"
-              fontSize={52}
-            />
-          )}
+            )
+          ) : null}
         </SafeZoneBox>
       }
     />

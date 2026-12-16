@@ -5,25 +5,29 @@ import { ATHAR_Z_INDEX } from "../../visual_engine/theme";
 import { ARABIC_FONT_FAMILIES } from "./ArabicKineticText";
 import { YOUTUBE_SAFE_ZONE } from "./SafeZoneBox";
 import { useTheme } from "./ThemeContext";
-import type { SceneTiming, VideoSceneSpec } from "./types";
+import { deriveYoutubeChapters } from "./YoutubeChaptersBar";
+import type { SceneTiming, VideoChapterSpec, VideoSceneSpec } from "./types";
 
 export interface ProgressWhisperBarProps {
   sceneTimings: SceneTiming[];
   totalScenes: number;
   outroTailFrames?: number;
   scenes?: VideoSceneSpec[];
+  explicitChapters?: VideoChapterSpec[];
 }
 
 /**
  * Subtle Sunk-Cost Progress Whisper Bar:
- * Ultra-thin 3px matte-gold progress bar + minimalist chapter indicator (e.g. 01 / 06)
- * anchored cleanly inside TikTok (top: 155px) or YouTube widescreen (top: 34px) safe bounds.
+ * Ultra-thin 3px matte-gold progress bar + minimalist Arabic chapter/scene indicator
+ * anchored cleanly inside TikTok (top: 155px) or YouTube widescreen (top: 28px) safe bounds
+ * with dedicated right-hand clearance for the `ملف أَثَر #XX` badge.
  */
 export const ProgressWhisperBar: React.FC<ProgressWhisperBarProps> = ({
   sceneTimings,
   totalScenes,
   outroTailFrames,
   scenes,
+  explicitChapters,
 }) => {
   const frame = useCurrentFrame();
   const { fps, durationInFrames, width, height } = useVideoConfig();
@@ -72,45 +76,65 @@ export const ProgressWhisperBar: React.FC<ProgressWhisperBarProps> = ({
     );
   }
 
-  const sceneNumber = Math.max(1, Math.min(safeTotal, activeIdx + 1));
-  const currentLabel = String(sceneNumber).padStart(2, "0");
-  const totalLabel = String(safeTotal).padStart(2, "0");
-  const activeChapterNum = isLandscape ? scenes?.[activeIdx]?.chapterNumber : undefined;
+  const chapters =
+    isLandscape && scenes && scenes.length > 0
+      ? deriveYoutubeChapters(scenes, sceneTimings, durationInFrames, fps, explicitChapters)
+      : [];
+  const activeChapter =
+    chapters.find((ch) => frame >= ch.startFrame && frame < ch.endFrame) ??
+    chapters[chapters.length - 1];
+  const activeChapterNum = isLandscape
+    ? (activeChapter?.chapterNumber ?? scenes?.[activeIdx]?.chapterNumber)
+    : undefined;
+  const counterCurrent =
+    isLandscape && chapters.length >= 2 && activeChapterNum
+      ? activeChapterNum
+      : activeIdx + 1;
+  const counterTotal =
+    isLandscape && chapters.length >= 2
+      ? chapters.length
+      : safeTotal;
+  const currentLabel = String(counterCurrent).padStart(2, "0");
+  const totalLabel = String(counterTotal).padStart(2, "0");
 
   return (
     <div
       style={{
         position: "absolute",
-        top: isLandscape ? 32 : Math.max(142, tiktokSafeZone.top),
+        top: isLandscape ? 28 : Math.max(142, tiktokSafeZone.top),
         left: isLandscape ? YOUTUBE_SAFE_ZONE.left : tiktokSafeZone.left,
-        right: isLandscape ? YOUTUBE_SAFE_ZONE.right : Math.max(255, tiktokSafeZone.right + 195),
+        right: isLandscape ? YOUTUBE_SAFE_ZONE.right + 205 : Math.max(255, tiktokSafeZone.right + 195),
         display: "flex",
         alignItems: "center",
         gap: 16,
         padding: isLandscape ? "8px 18px" : "7px 14px",
         borderRadius: 999,
-        backgroundColor: "rgba(14, 13, 12, 0.58)",
-        border: "1px solid rgba(201, 154, 46, 0.28)",
+        backgroundColor: "rgba(14, 13, 12, 0.68)",
+        border: "1px solid rgba(201, 168, 106, 0.32)",
         pointerEvents: "none",
         zIndex: ATHAR_Z_INDEX.brandBadge,
       }}
     >
       {activeChapterNum ? (
         <div
-          dir="ltr"
+          dir="rtl"
+          lang="ar"
           style={{
             fontFamily: ARABIC_FONT_FAMILIES.body,
             fontSize: 18,
             fontWeight: 700,
             color: theme.gold,
-            paddingRight: 12,
-            borderRight: "1px solid rgba(201, 154, 46, 0.35)",
+            paddingLeft: 12,
+            borderLeft: "1px solid rgba(201, 168, 106, 0.35)",
             whiteSpace: "nowrap",
             flexShrink: 0,
             fontVariantNumeric: "tabular-nums",
           }}
         >
-          CH {String(activeChapterNum).padStart(2, "0")}
+          <span>ف </span>
+          <span dir="ltr" style={{ unicodeBidi: "isolate", display: "inline-block" }}>
+            {String(activeChapterNum).padStart(2, "0")}
+          </span>
         </div>
       ) : null}
 

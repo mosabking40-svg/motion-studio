@@ -21,6 +21,7 @@ interface DecisionRoomPageProps {
   actionError: string | null;
   thoughtTrace?: StudioThoughtTraceView | null;
   onDismissThoughtTrace?: () => void;
+  onStopProduction?: () => void;
   onDismissNotice: () => void;
   onDismissError: () => void;
   onRefresh: () => Promise<void>;
@@ -47,6 +48,7 @@ export const DecisionRoomPage: React.FC<DecisionRoomPageProps> = ({
   actionError,
   thoughtTrace,
   onDismissThoughtTrace,
+  onStopProduction,
   onDismissNotice,
   onDismissError,
   onRefresh,
@@ -103,7 +105,7 @@ export const DecisionRoomPage: React.FC<DecisionRoomPageProps> = ({
         />
       </div>
 
-      <div className="relative z-10 space-y-6">
+      <div className="relative z-10 pointer-events-auto space-y-6">
         {/* Compact Header */}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h1 className="text-xl sm:text-2xl font-bold text-[#F3F0E8] tracking-tight">
@@ -112,9 +114,9 @@ export const DecisionRoomPage: React.FC<DecisionRoomPageProps> = ({
 
           <button
             type="button"
-            disabled={loading}
+            aria-busy={loading}
             onClick={() => void onRefresh()}
-            className="h-9 px-3.5 rounded-xl athar-btn-hardware text-xs font-semibold inline-flex items-center gap-2 cursor-pointer disabled:opacity-50"
+            className="h-9 px-3.5 rounded-xl athar-btn-hardware text-xs font-semibold inline-flex items-center gap-2 cursor-pointer"
           >
             <RefreshCw className={`w-3.5 h-3.5 text-[#C9A86A] ${loading ? "animate-spin" : ""}`} />
             <span>تحديث</span>
@@ -132,6 +134,7 @@ export const DecisionRoomPage: React.FC<DecisionRoomPageProps> = ({
           effortIndex={effortIndex}
           onEffortChange={setEffortIndex}
           busy={Boolean(submittingAction || thoughtTrace?.working)}
+          onStop={onStopProduction}
           onSubmit={handlePromptSubmit}
         />
 

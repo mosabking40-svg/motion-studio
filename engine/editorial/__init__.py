@@ -43,7 +43,9 @@ from engine.editorial.pitch_court import (
     PitchScoreBreakdown,
     RejectedAlternative,
     WinningPitch,
+    build_curiosity_gap_thumbnail_hook,
     build_feedback_prompt_block,
+    build_thumbnail_concept_blueprint,
     fetch_pitch_feedback,
     persist_pitch_to_supabase,
     resolve_approval_mode,
@@ -70,6 +72,18 @@ from engine.editorial.script_validator import (
 from engine.editorial.telemetry import (
     PIPELINE_STAGE_LABELS,
     PipelineTelemetryTracker,
+)
+from engine.editorial.tts_preprocessor import (
+    GEMINI_TONE_DIRECTIVES,
+    TONE_HINTS,
+    build_display_text,
+    build_tts_text,
+    get_gemini_tone_directive,
+    infer_scene_tone_hint,
+    int_to_arabic_words,
+    prepare_dual_track_scene_texts,
+    preprocess_script_dual_track,
+    protect_taa_marbuta_before_pauses,
 )
 
 __all__ = [
@@ -102,7 +116,9 @@ __all__ = [
     "audit_arabic_orthography",
     "audit_card_narration_consistency",
     "build_constitution_prompt_block",
+    "build_curiosity_gap_thumbnail_hook",
     "build_feedback_prompt_block",
+    "build_thumbnail_concept_blueprint",
     "classify_comparison_polarity",
     "count_arabic_narration_words",
     "count_script_narration_words",
@@ -132,4 +148,14 @@ __all__ = [
     "validate_editorial_angle",
     "validate_pillar_tag",
     "validate_thumbnail_concept",
+    "GEMINI_TONE_DIRECTIVES",
+    "TONE_HINTS",
+    "build_display_text",
+    "build_tts_text",
+    "get_gemini_tone_directive",
+    "infer_scene_tone_hint",
+    "int_to_arabic_words",
+    "prepare_dual_track_scene_texts",
+    "preprocess_script_dual_track",
+    "protect_taa_marbuta_before_pauses",
 ]

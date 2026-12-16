@@ -997,9 +997,9 @@ class TestTrackBT7PipelineCI(unittest.TestCase):
         ):
             self.assertIn(flag, master_runs)
 
-        # requirements.txt pins edge-tts>=7.0.0,<8 and excludes PyYAML
+        # requirements.txt excludes Edge-TTS and PyYAML
         req_text = (REPO_ROOT / "track_b" / "requirements.txt").read_text(encoding="utf-8")
-        self.assertIn("edge-tts>=7.0.0,<8", req_text)
+        self.assertNotIn("edge-tts", req_text.lower())
         self.assertNotIn("pyyaml", req_text.lower())
 
     def test_t8c2_status_patch_full_metadata_without_pydantic(self) -> None:

@@ -96,17 +96,24 @@ def compute_locked_total_frames(
     audio_duration_sec: float | None,
     fps: int = 60,
     tail_frames: int = 15,
+    *,
+    hard_lock_to_audio: bool = False,
 ) -> int:
     """
-    Enforce the Zero-Cutoff Duration Lock:
-        totalFrames = max(calculatedFrames, ceil(audioDurationSec * fps) + 15)
+    Enforce the Zero-Cutoff / Hard Audio Duration Lock:
+        - Default (TikTok / general): totalFrames = max(calculatedFrames, ceil(audioDurationSec * fps) + tail_frames)
+        - hard_lock_to_audio=True (YouTube 16:9): totalFrames = ceil(audioDurationSec * fps) + tail_frames
+          so inflated script timing estimates NEVER leave dead trailing minutes after narration ends.
     """
     safe_fps = max(1, int(fps))
     safe_calc = max(1, int(calculated_frames))
     if audio_duration_sec is None or not math.isfinite(audio_duration_sec) or audio_duration_sec <= 0:
         return safe_calc
     audio_frames = math.ceil(float(audio_duration_sec) * safe_fps)
-    return max(safe_calc, audio_frames + max(0, int(tail_frames)))
+    locked = audio_frames + max(0, int(tail_frames))
+    if hard_lock_to_audio:
+        return max(1, locked)
+    return max(safe_calc, locked)
 
 
 def _ends_with_boundary_punct(text: str) -> bool:

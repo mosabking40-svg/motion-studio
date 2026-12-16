@@ -43,7 +43,12 @@ from track_b.visual_media_matcher import (  # noqa: E402
 from engine.core.gemini_models import call_gemini_generate_content, discover_gemini_models  # noqa: E402
 from engine.core.technique_router import apply_technique_routing_to_scene  # noqa: E402
 from engine.editorial.telemetry import PipelineTelemetryTracker  # noqa: E402
-from engine.guards.asset_guard import contains_banned_placeholder, validate_scene_asset  # noqa: E402
+from engine.guards.asset_guard import (  # noqa: E402
+    BANNED_OFF_TOPIC_LIFESTYLE_RE,
+    build_programmatic_visual_beat_fallback,
+    contains_banned_placeholder,
+    validate_scene_asset,
+)
 
 try:
     from PIL import Image, ImageEnhance, ImageFilter, ImageOps  # type: ignore
@@ -559,6 +564,8 @@ def score_candidate_relevance(
         return 0.0
     if WIKIMEDIA_BLOCKLIST_RE.search(text) or GENERIC_ARCHITECTURE_NOISE_RE.search(text):
         return 0.0
+    if BANNED_OFF_TOPIC_LIFESTYLE_RE.search(text) and not BANNED_OFF_TOPIC_LIFESTYLE_RE.search(query or ""):
+        return 0.0
     if is_hook_scene and DISTANT_LANDSCAPE_NOISE_RE.search(text):
         return 0.0
 
@@ -583,7 +590,12 @@ def score_candidate_relevance(
     if HUMAN_SUBJECT_HINT_RE.search(text):
         score += 0.30 if is_hook_scene else 0.16
 
-    if re.search(r"\b(psychology|mirror|reflection|chess|office|suit|meeting|negotiation|watch|scale|book|library|philosophy|thinking|eyes)\b", text):
+    if re.search(
+        r"\b(psychology|mirror|reflection|chess|office|suit|meeting|negotiation|watch|scale|book|library|philosophy|thinking|eyes|"
+        r"bank|banking|finance|financial|stock|exchange|ledger|archive|newspaper|document|crisis|earthquake|architecture|building|"
+        r"singapore|london|gold|coin|market|trader|trading)\b",
+        text,
+    ):
         score += 0.14
 
     if is_hook_scene and re.search(r"\b(macro|extreme closeup|extreme close up|close-up face|eyeball|pupil|iris|nostril|lips closeup|mouth closeup|skin pore|nose closeup)\b", text):
@@ -1311,13 +1323,21 @@ def is_valid_public_file(rel_path: Any, expected_kind: str = "image") -> Optiona
     except Exception:
         return None
 
-    if expected_kind == "image" and HAS_PIL and Image is not None and disk_path.suffix.lower() != ".svg":
-        try:
-            with Image.open(io.BytesIO(raw)) as probe:
-                probe.verify()
-            return cleaned
-        except Exception:
+    if expected_kind == "image" and disk_path.suffix.lower() != ".svg":
+        if HAS_PIL and Image is not None:
+            try:
+                with Image.open(io.BytesIO(raw)) as probe:
+                    probe.load()
+                    pw, ph = probe.size
+                if pw < 300 or ph < 200:
+                    return None
+                return cleaned
+            except Exception:
+                return None
+        _kind, pw, ph = _parse_image_dimensions_stdlib(raw)
+        if not _kind or pw < 300 or ph < 200:
             return None
+        return cleaned
 
     return cleaned if _has_valid_magic_bytes(raw, expected_kind=expected_kind) else None
 
@@ -2049,7 +2069,11 @@ def verify_and_sanitize_script_assets(
             base_dir=Path("public"),
         )
         if not guard_res.passed:
-            warnings.append(f"{scene_id}: AssetGuard rejected image ({guard_res.reason}) -> clean_typography")
+            warnings.append(f"{scene_id}: AssetGuard rejected image ({guard_res.reason}) -> programmatic visual beat")
+            if not sc.get("visual_beats"):
+                sc["visual_beats"] = build_programmatic_visual_beat_fallback(sc)
+        elif not sc.get("mediaPath") and arch not in ("signature-outro", "signatureoutroscene") and not sc.get("visual_beats"):
+            sc["visual_beats"] = build_programmatic_visual_beat_fallback(sc)
         apply_technique_routing_to_scene(
             sc,
             blueprint_id="athar_youtube_ar" if platform == "youtube" else "athar_tiktok_ar",

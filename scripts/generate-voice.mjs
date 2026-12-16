@@ -4,40 +4,37 @@ import os from "node:os";
 import { execFileSync, spawnSync } from "node:child_process";
 import ffmpegPath from "ffmpeg-static";
 import ffprobeStatic from "ffprobe-static";
-import { MsEdgeTTS, OUTPUT_FORMAT } from "msedge-tts";
-import { Communicate } from "edge-tts-universal";
 
 const DEFAULT_SHORT_FPS = 60;
 const DEFAULT_YOUTUBE_FPS = 30;
 const COMPOSITION_TAIL_BUFFER_MS = 180;
+const YOUTUBE_OUTRO_STING_SEC = 2.5;
 const VERTICAL_SAFETY_TAIL_MS = 65;
 const VERTICAL_INTER_CLAUSE_TAIL_MS = 35;
 const VERTICAL_PAUSE_COMMA_MS = 45;
 const VERTICAL_PAUSE_ELLIPSIS_MS = 60;
 const MIN_VERTICAL_WPM = 138;
 const TARGET_VERTICAL_WPM = 152;
-const ATEMPO_MIN = 1.08;
-const ATEMPO_MAX = 1.24;
+const ATEMPO_MIN = 0.95;
+const ATEMPO_MAX = 1.05;
 const INTERMEDIATE_TAIL_PAD_MS = 180;
 const FINAL_TAIL_PAD_MS = 200;
 const FINAL_FADE_OUT_MS = 120;
-const DEFAULT_VOICE = "ar-SA-HamedNeural";
-const DEFAULT_RATE = "+14%";
-const DEFAULT_PITCH = "-2Hz";
-const DEFAULT_ELEVENLABS_VOICE_ID = "pNInz6obpgDQGcFmaJgB";
-const FLAT_FALLBACK_VOICES_BLOCKLIST = new Set([
-  "onwK4e9ZLuTAKqWW03F9",
-  "ar-JO-TaimNeural",
-  "ar-EG-ShakirNeural",
-  "ar-AE-HamdanNeural",
-  "ar-KW-FahedNeural",
-  "ar-QA-MoazNeural",
-  "Orus",
-  "Fenrir",
-]);
 const DEFAULT_GEMINI_TTS_VOICE = "Charon";
-const GEMINI_DOC_PERFORMANCE_PROMPT =
-  "اقرأ بصوت وثائقي رجالي عميق، حاد، سريع الإيقاع، مشوّق وواثق كأنك تكشف سراً نفسياً خطيراً للمشاهد في وقت ضيق. لا تبطئ أبداً، لا تتصنّع نبرة نشرة أخبار قديمة، وركّز الضغط الصوتي على الكلمات الصادمة.";
+const GEMINI_VOICE_FALLBACK_POOL = ["Charon", "Fenrir", "Orus", "Puck"];
+const GEMINI_TONE_DIRECTIVES = {
+  hook_intriguing:
+    "اقرأ بصوت وثائقي رجالي عميق، دافئ ومشوّق، بنبرة فضول ذكية تكشف لغزاً حقيقياً من أول ثانية، بإيقاع متماسك وطبيعي بدون تصنّع مع وقفات طبيعية قصيرة عند الفواصل.",
+  narrative_steady:
+    "اقرأ بصوت راوٍ وثائقي عربي رصين ومتمكّن (بأسلوب التحقيقات السينمائية الحديثة)، بطبقات صوتية طبيعية وحية، مع مخارج حروف واضحة، ووقفات تنفّس قصيرة عند الفواصل والنقاط دون قراءة آلية.",
+  tension_rising:
+    "اقرأ بنبرة استقصائية متصاعدة التوتر تدريجياً، كأنك تكشف تفاصيل خفيّة تتسارع نحو أزمة وشيكة، مع إبراز الأرقام والتحوّلات المفصلية بوضوح وحسم إنساني طبيعي.",
+  climax_urgent:
+    "اقرأ بنبرة حاسمة عالية التركيز والشدّة الدرامية المتزنة في لحظة الذروة والانهيار، بصوت عميق واضح الحروف دون صراخ ودون إسراع يبتلع الكلمات.",
+  reflection_calm:
+    "اقرأ بصوت هادئ عميق وحكيم، بنبرة تأمّل واستخلاص درس عملي عميق يبقى في ذهن المشاهد، مع تباطؤ طفيف وواضح في الجملة الختامية.",
+};
+const GEMINI_DOC_PERFORMANCE_PROMPT = GEMINI_TONE_DIRECTIVES.narrative_steady;
 
 function resolveTargetFps(script, explicitFpsFlag) {
   const explicit = Number(explicitFpsFlag || script?.fps || 0);
@@ -175,8 +172,9 @@ function sanitizeArabicForTts(text, preserveTashkeelAndBreaks = true) {
 
 function applyPausalSukoonToWord(wordCore) {
   if (!wordCore) return wordCore;
-  if (/\u0629\u064B$/.test(wordCore)) {
-    return wordCore.replace(/\u064B$/, "\u0652");
+  // Critical: Leave Taa Marbuta ('ة') unvoweled before pause so Gemini TTS never clips it as harsh 'ت'
+  if (/\u0629[\u064B-\u065F\u0670]*$/.test(wordCore)) {
+    return wordCore.replace(/(\u0629)[\u064B-\u065F\u0670]+$/, "$1");
   }
   if (/(?:\u0651[\u064E\u064F\u0650\u064C\u064D]+|[\u064E\u064F\u0650\u064C\u064D]+\u0651)$/.test(wordCore)) {
     return wordCore.replace(/(?:\u0651[\u064E\u064F\u0650\u064C\u064D]+|[\u064E\u064F\u0650\u064C\u064D]+\u0651)$/, "\u0651");
@@ -184,7 +182,7 @@ function applyPausalSukoonToWord(wordCore) {
   if (/([\u0648\u064A])[\u064E\u064F\u0650\u064C\u064D]+$/.test(wordCore)) {
     return wordCore.replace(/([\u0648\u064A])[\u064E\u064F\u0650\u064C\u064D]+$/, "$1");
   }
-  return wordCore.replace(/([^\u0627\u0649\u0648\u064A\s])[\u064E\u064F\u0650\u064C\u064D]+$/, "$1\u0652");
+  return wordCore.replace(/([^\u0627\u0649\u0648\u064A\u0629\s])[\u064E\u064F\u0650\u064C\u064D]+$/, "$1\u0652");
 }
 
 function enforcePausalSukoon(text) {
@@ -240,7 +238,7 @@ function resolveSceneProsody(scene, baseRate, basePitch, explicitRate, explicitP
   };
 }
 
-function detectEdgeSilenceBoundsMs(ffmpeg, audioPath, totalDurationMs) {
+function detectBoundSilenceBoundsMs(ffmpeg, audioPath, totalDurationMs) {
   const res = spawnSync(
     ffmpeg,
     ["-i", audioPath, "-af", "silencedetect=noise=-42dB:d=0.02", "-f", "null", "-"],
@@ -275,151 +273,7 @@ function detectEdgeSilenceBoundsMs(ffmpeg, audioPath, totalDurationMs) {
   return { leadEndMs, trailStartMs };
 }
 
-async function synthesizePlainSegmentWithMsEdgeTts(cleanText, voice, rate, pitch) {
-  const tts = new MsEdgeTTS({ connectionTimeoutMs: 15000, synthesisTimeoutMs: 45000 });
-  const localeMatch = /\b[a-z]{2,}-[A-Z]{2}\b/.exec(voice);
-  const voiceLocale = localeMatch ? localeMatch[0] : "ar-EG";
-
-  await tts.setMetadata(voice, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3, {
-    voiceLocale,
-    wordBoundaryEnabled: true,
-    sentenceBoundaryEnabled: false,
-  });
-
-  try {
-    const escapedText = cleanText
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;");
-
-    const prosody = { rate };
-    if (pitch) prosody.pitch = pitch;
-
-    const { audioStream, metadataStream } = tts.toStream(escapedText, prosody);
-
-    const audioChunks = [];
-    const wordEvents = [];
-
-    if (metadataStream) {
-      metadataStream.on("data", (chunk) => {
-        try {
-          const parsed = JSON.parse(chunk.toString("utf8"));
-          const items = Array.isArray(parsed?.Metadata) ? parsed.Metadata : [];
-          for (const item of items) {
-            if (item?.Type === "WordBoundary" && item?.Data) {
-              const startMs = Math.round((item.Data.Offset || 0) / 10000);
-              const durationMs = Math.round((item.Data.Duration || 0) / 10000);
-              const word = String(item.Data?.text?.Text || "").trim();
-              if (word) {
-                wordEvents.push({
-                  word,
-                  startMs,
-                  endMs: Math.max(startMs + 80, startMs + durationMs),
-                });
-              }
-            }
-          }
-        } catch {
-          // Ignore malformed metadata chunk; proportional fallback handles missing words
-        }
-      });
-      metadataStream.on("error", () => {});
-    }
-
-    await new Promise((resolve, reject) => {
-      audioStream.on("data", (chunk) => audioChunks.push(Buffer.from(chunk)));
-      audioStream.on("error", reject);
-      audioStream.on("end", resolve);
-    });
-
-    const audioBuffer = Buffer.concat(audioChunks);
-    if (audioBuffer.length < 512) {
-      throw new Error("msedge-tts returned empty audio buffer");
-    }
-
-    return { audioBuffer, wordEvents };
-  } finally {
-    tts.close();
-  }
-}
-
-async function synthesizePlainSegmentWithUniversal(cleanText, voice, rate, pitch) {
-  const communicate = new Communicate(cleanText, {
-    voice,
-    rate,
-    pitch: pitch || "+0Hz",
-    connectionTimeout: 15000,
-  });
-
-  const run = (async () => {
-    const audioChunks = [];
-    const wordEvents = [];
-    for await (const chunk of communicate.stream()) {
-      if (chunk.type === "audio" && chunk.data) {
-        audioChunks.push(Buffer.from(chunk.data));
-      } else if (chunk.type === "WordBoundary" && chunk.text) {
-        const startMs = Math.round((chunk.offset || 0) / 10000);
-        const durMs = Math.round((chunk.duration || 0) / 10000);
-        wordEvents.push({
-          word: String(chunk.text).trim(),
-          startMs,
-          endMs: Math.max(startMs + 80, startMs + durMs),
-        });
-      }
-    }
-    const audioBuffer = Buffer.concat(audioChunks);
-    if (audioBuffer.length < 256) {
-      throw new Error("edge-tts-universal returned empty audio buffer");
-    }
-    return { audioBuffer, wordEvents };
-  })();
-
-  let timer;
-  const timeout = new Promise((_, reject) => {
-    timer = setTimeout(() => reject(new Error("edge-tts-universal timed out after 18s")), 18000);
-  });
-  try {
-    return await Promise.race([run, timeout]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-function prepareEdgeSubClauses(tashkeelText, isSeamlessTailClause = false, isYoutube = false) {
-  const raw = sanitizeArabicForTts(tashkeelText, true)
-    .replace(/<break\s+[^>]*\/?>/gi, " — ");
-  const parts = raw
-    .split(/\s*[—–]+\s*|(?<=…)\s+/)
-    .map((p) => p.trim())
-    .filter(Boolean);
-  const srcParts = parts.length > 0 ? parts : [stripSsmlTags(raw)];
-  const out = [];
-  for (let i = 0; i < srcParts.length; i++) {
-    let part = stripSsmlTags(srcParts[i]).replace(/[—–]/g, "").trim();
-    if (!part) continue;
-    const isLast = i === srcParts.length - 1;
-    const hasEllipsis = part.endsWith("…");
-    part = part.replace(/…+$/g, "").trim();
-    if (!part) continue;
-    if (!/[.؟!؛:]$/.test(part) && !(isLast && isSeamlessTailClause)) {
-      part = part.replace(/[،,]+$/g, "") + ".";
-    }
-    const pauseAfterMs = isLast
-      ? 0
-      : isYoutube
-        ? hasEllipsis
-          ? 140
-          : 115
-        : hasEllipsis
-          ? VERTICAL_PAUSE_ELLIPSIS_MS
-          : VERTICAL_PAUSE_COMMA_MS;
-    out.push({
-      text: part,
-      pauseAfterMs,
-    });
-  }
-  return out;
-}
+// Athar Studio uses Gemini Native Documentary TTS exclusively (zero robotic fallback).
 
 function trimAndPadSceneWavWithFfmpeg(
   ffmpeg,
@@ -432,7 +286,7 @@ function trimAndPadSceneWavWithFfmpeg(
   isYoutube = false,
 ) {
   const rawDurMs = probeDurationMs(ffprobe, rawPath);
-  const { leadEndMs, trailStartMs } = detectEdgeSilenceBoundsMs(ffmpeg, rawPath, rawDurMs);
+  const { leadEndMs, trailStartMs } = detectBoundSilenceBoundsMs(ffmpeg, rawPath, rawDurMs);
   const speechEndMs = Math.max(leadEndMs + 120, trailStartMs);
   const speechSec = Math.max(0.2, (speechEndMs - leadEndMs) / 1000);
   const rawWpm = wordCount > 0 ? (wordCount / speechSec) * 60 : TARGET_VERTICAL_WPM;
@@ -442,6 +296,7 @@ function trimAndPadSceneWavWithFfmpeg(
       Math.max(ATEMPO_MIN, Math.min(ATEMPO_MAX, TARGET_VERTICAL_WPM / Math.max(1, rawWpm))).toFixed(3),
     );
   }
+  atempoFactor = Math.max(ATEMPO_MIN, Math.min(ATEMPO_MAX, atempoFactor));
 
   const trimStartMs = Math.max(0, leadEndMs - Math.max(6, leadKeepMs));
   const preAtempoTailMs = Math.round(Math.max(20, tailPadMs) * atempoFactor);
@@ -488,8 +343,9 @@ function masterSceneWavWithFallback(
   const prepDurSec = Math.max(0.15, prepDurMs / 1000);
   const expectedPostSec = Math.max(0.15, prepDurSec / Math.max(1.0, atempoFactor));
   const chainParts = ["silenceremove=start_periods=1:start_threshold=-42dB:start_silence=0.02"];
-  if (atempoFactor > 1.0) {
-    chainParts.push(`atempo=${atempoFactor.toFixed(3)}`);
+  const safeTempo = Math.max(ATEMPO_MIN, Math.min(ATEMPO_MAX, atempoFactor));
+  if (Math.abs(safeTempo - 1.0) > 0.005) {
+    chainParts.push(`atempo=${safeTempo.toFixed(3)}`);
   }
   chainParts.push(buildMasteringChain());
   if (isLast && !isSeamlessLoop) {
@@ -590,179 +446,141 @@ function wrapPcm16BufferToWav(pcmBuf, sampleRate = 24000) {
   return Buffer.concat([hdr, pcmBuf]);
 }
 
-async function synthesizeGeminiTtsNode(text, rawAudioOut, apiKey, voiceName = DEFAULT_GEMINI_TTS_VOICE) {
-  const models = ["gemini-2.5-flash-preview-tts", "gemini-2.5-pro-preview-tts"];
-  const retryDelaysMs = [2000, 5000, 10000];
+async function discoverGeminiTtsModelsNode(apiKey) {
+  const defaults = ["gemini-2.5-flash-preview-tts", "gemini-2.5-pro-preview-tts"];
+  try {
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}&pageSize=100`,
+    );
+    if (res.ok) {
+      const data = await res.json();
+      const discovered = (data?.models || [])
+        .filter(
+          (m) =>
+            Array.isArray(m?.supportedGenerationMethods) &&
+            m.supportedGenerationMethods.includes("generateContent") &&
+            String(m?.name || "").toLowerCase().includes("tts"),
+        )
+        .map((m) => String(m.name).replace(/^models\//, "").trim())
+        .filter(Boolean);
+      const ordered = [...defaults.filter((d) => discovered.includes(d)), ...discovered.filter((d) => !defaults.includes(d))];
+      if (ordered.length > 0) return ordered;
+    }
+  } catch {
+    // fallback gracefully to defaults
+  }
+  return defaults;
+}
+
+function resolveGeminiTtsApiKeys() {
+  const pool = [];
+  const multi = String(process.env.GEMINI_API_KEYS || "").trim();
+  const single = String(process.env.GEMINI_API_KEY || "").trim();
+  for (const raw of [...multi.split(/[\s,;]+/), single]) {
+    const clean = String(raw || "").trim();
+    if (clean && !pool.includes(clean)) pool.push(clean);
+  }
+  return pool;
+}
+
+async function synthesizeGeminiTtsNode(
+  text,
+  rawAudioOut,
+  apiKeysInput,
+  voiceName = DEFAULT_GEMINI_TTS_VOICE,
+  toneHint = "narrative_steady",
+) {
+  const keys = Array.isArray(apiKeysInput) ? apiKeysInput : [apiKeysInput].filter(Boolean);
+  if (keys.length === 0) {
+    throw new Error("GEMINI_API_KEY is required for human-sounding Gemini Documentary TTS.");
+  }
+  const performancePrompt = GEMINI_TONE_DIRECTIVES[toneHint] || GEMINI_DOC_PERFORMANCE_PROMPT;
+  const models = await discoverGeminiTtsModelsNode(keys[0]);
+  const voiceCandidates = [voiceName, ...GEMINI_VOICE_FALLBACK_POOL.filter((v) => v !== voiceName)];
+  const retryDelaysMs = [2000, 4500, 9000];
   const maxAttempts = 4;
   const retryableStatuses = new Set([429, 500, 502, 503, 504]);
   let lastErr = null;
 
-  for (const modelName of models) {
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${encodeURIComponent(apiKey)}`;
-    const body = JSON.stringify({
-      contents: [{ parts: [{ text: `${GEMINI_DOC_PERFORMANCE_PROMPT}:\n\n${stripSsmlTags(text)}` }] }],
-      generationConfig: {
-        responseModalities: ["AUDIO"],
-        speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName } } },
-      },
-    });
-
-    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 60000);
-      try {
-        const res = await fetch(url, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body,
-          signal: controller.signal,
+  for (const apiKey of keys) {
+    for (const modelName of models) {
+      for (const candidateVoice of voiceCandidates.slice(0, 2)) {
+        const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${encodeURIComponent(apiKey)}`;
+        const body = JSON.stringify({
+          contents: [{ parts: [{ text: `${performancePrompt}:\n\n${stripSsmlTags(text)}` }] }],
+          generationConfig: {
+            responseModalities: ["AUDIO"],
+            speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: candidateVoice } } },
+          },
         });
-        clearTimeout(timeoutId);
 
-        if (!res.ok) {
-          const errTxt = (await res.text().catch(() => "")).slice(0, 300);
-          const err = new Error(`Gemini TTS (${modelName}) HTTP ${res.status}${errTxt ? `: ${errTxt}` : ""}`);
-          if (retryableStatuses.has(res.status) && attempt < maxAttempts) {
-            const waitMs = retryDelaysMs[Math.min(attempt - 1, retryDelaysMs.length - 1)];
-            console.log(
-              `[TTS] Retry ${attempt}/${maxAttempts} provider=gemini-tts voice=${voiceName} model=${modelName} status=${res.status} wait=${waitMs / 1000}s`,
-            );
+        for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+          const controller = new AbortController();
+          const timeoutId = setTimeout(() => controller.abort(), 60000);
+          try {
+            const res = await fetch(url, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body,
+              signal: controller.signal,
+            });
+            clearTimeout(timeoutId);
+
+            if (!res.ok) {
+              const errTxt = (await res.text().catch(() => "")).slice(0, 300);
+              const err = new Error(`Gemini TTS (${modelName}) HTTP ${res.status}${errTxt ? `: ${errTxt}` : ""}`);
+              if (retryableStatuses.has(res.status) && attempt < maxAttempts) {
+                const waitMs = retryDelaysMs[Math.min(attempt - 1, retryDelaysMs.length - 1)];
+                console.log(
+                  `[TTS] Retry ${attempt}/${maxAttempts} provider=gemini-tts voice=${candidateVoice} model=${modelName} status=${res.status} wait=${waitMs / 1000}s`,
+                );
+                lastErr = err;
+                await new Promise((r) => setTimeout(r, waitMs));
+                continue;
+              }
+              throw err;
+            }
+
+            const data = await res.json();
+            const parts = data?.candidates?.[0]?.content?.parts || [];
+            const inline = parts.find((p) => p?.inlineData?.data)?.inlineData;
+            if (!inline) throw new Error(`Gemini TTS (${modelName}) returned no inlineData`);
+            const raw = Buffer.from(inline.data, "base64");
+            if (raw.length < 512) {
+              throw new Error(`Gemini TTS (${modelName}) returned tiny audio (${raw.length}B)`);
+            }
+            const mime = String(inline.mimeType || "audio/L16;rate=24000").toLowerCase();
+            if (raw.subarray(0, 4).toString("ascii") === "RIFF" || mime.includes("wav") || mime.includes("mp3") || mime.includes("mpeg") || mime.includes("ogg")) {
+              fs.writeFileSync(rawAudioOut, raw);
+            } else {
+              const rateM = /rate=(\d+)/.exec(mime);
+              const sr = rateM ? Number(rateM[1]) : 24000;
+              fs.writeFileSync(rawAudioOut, wrapPcm16BufferToWav(raw, sr));
+            }
+            return `gemini-tts:${modelName}:${candidateVoice}`;
+          } catch (err) {
+            clearTimeout(timeoutId);
             lastErr = err;
-            await new Promise((r) => setTimeout(r, waitMs));
-            continue;
+            const isRetryableHttp = /^Gemini TTS .* HTTP (429|500|502|503|504)\b/.test(err?.message || "");
+            const isNetworkOrTimeout =
+              err?.name === "AbortError" ||
+              err?.name === "TypeError" ||
+              /fetch|network|timeout|ECONNRESET|ETIMEDOUT|ENOTFOUND|UND_ERR/i.test(err?.message || "");
+            if ((isRetryableHttp || isNetworkOrTimeout) && attempt < maxAttempts) {
+              const waitMs = retryDelaysMs[Math.min(attempt - 1, retryDelaysMs.length - 1)];
+              console.log(
+                `[TTS] Retry ${attempt}/${maxAttempts} provider=gemini-tts voice=${candidateVoice} model=${modelName} err=${err?.name || "Error"} wait=${waitMs / 1000}s`,
+              );
+              await new Promise((r) => setTimeout(r, waitMs));
+              continue;
+            }
+            break;
           }
-          throw err;
         }
-
-        const data = await res.json();
-        const parts = data?.candidates?.[0]?.content?.parts || [];
-        const inline = parts.find((p) => p?.inlineData?.data)?.inlineData;
-        if (!inline) throw new Error(`Gemini TTS (${modelName}) returned no inlineData`);
-        const raw = Buffer.from(inline.data, "base64");
-        if (raw.length < 512) {
-          throw new Error(`Gemini TTS (${modelName}) returned tiny audio (${raw.length}B)`);
-        }
-        const mime = String(inline.mimeType || "audio/L16;rate=24000").toLowerCase();
-        if (raw.subarray(0, 4).toString("ascii") === "RIFF" || mime.includes("wav") || mime.includes("mp3") || mime.includes("mpeg") || mime.includes("ogg")) {
-          fs.writeFileSync(rawAudioOut, raw);
-        } else {
-          const rateM = /rate=(\d+)/.exec(mime);
-          const sr = rateM ? Number(rateM[1]) : 24000;
-          fs.writeFileSync(rawAudioOut, wrapPcm16BufferToWav(raw, sr));
-        }
-        return `gemini-tts:${modelName}:${voiceName}`;
-      } catch (err) {
-        clearTimeout(timeoutId);
-        lastErr = err;
-        const isRetryableHttp = /^Gemini TTS .* HTTP (429|500|502|503|504)\b/.test(err?.message || "");
-        const isNetworkOrTimeout =
-          err?.name === "AbortError" ||
-          err?.name === "TypeError" ||
-          /fetch|network|timeout|ECONNRESET|ETIMEDOUT|ENOTFOUND|UND_ERR/i.test(err?.message || "");
-        if ((isRetryableHttp || isNetworkOrTimeout) && attempt < maxAttempts) {
-          const waitMs = retryDelaysMs[Math.min(attempt - 1, retryDelaysMs.length - 1)];
-          console.log(
-            `[TTS] Retry ${attempt}/${maxAttempts} provider=gemini-tts voice=${voiceName} model=${modelName} err=${err?.name || "Error"} wait=${waitMs / 1000}s`,
-          );
-          await new Promise((r) => setTimeout(r, waitMs));
-          continue;
-        }
-        break;
       }
     }
   }
-  throw lastErr || new Error("Gemini Native Audio TTS synthesis failed");
-}
-
-async function synthesizeEdgeSceneNode(
-  tashkeelText,
-  voice,
-  rate,
-  pitch,
-  ffmpeg,
-  ffprobe,
-  tmpDir,
-  sceneId,
-  opts = {},
-) {
-  const isYoutube = Boolean(opts.isYoutube);
-  const leadKeepMs = Number.isFinite(opts.leadKeepMs) ? opts.leadKeepMs : (isYoutube ? 35 : 20);
-  const finalTailPadMs = Number.isFinite(opts.finalTailPadMs)
-    ? opts.finalTailPadMs
-    : isYoutube
-      ? INTERMEDIATE_TAIL_PAD_MS
-      : VERTICAL_SAFETY_TAIL_MS;
-  const clauses = prepareEdgeSubClauses(tashkeelText, Boolean(opts.isSeamlessTail), isYoutube);
-  const segWavFiles = [];
-  const wordEvents = [];
-  let cursorMs = 0;
-
-  for (let i = 0; i < clauses.length; i++) {
-    const clause = clauses[i];
-    let segResult = null;
-    let primaryErr = null;
-    for (let attempt = 1; attempt <= 3; attempt++) {
-      try {
-        segResult = await synthesizePlainSegmentWithMsEdgeTts(clause.text, voice, rate, pitch);
-        break;
-      } catch (err) {
-        primaryErr = err;
-        if (attempt < 3) await new Promise((r) => setTimeout(r, 450 * attempt));
-      }
-    }
-    if (!segResult) {
-      try {
-        segResult = await synthesizePlainSegmentWithUniversal(clause.text, voice, rate, pitch);
-      } catch (fallbackErr) {
-        throw new Error(
-          `Edge TTS failed (${sceneId} seg ${i}): primary=${primaryErr?.message}; fallback=${fallbackErr.message}`,
-        );
-      }
-    }
-
-    const segMp3 = path.join(tmpDir, `${sceneId}-edge-${i}.mp3`);
-    const segWav = path.join(tmpDir, `${sceneId}-edge-${i}.wav`);
-    fs.writeFileSync(segMp3, segResult.audioBuffer);
-
-    const segTail = clause.pauseAfterMs > 0
-      ? (isYoutube ? 90 : VERTICAL_INTER_CLAUSE_TAIL_MS)
-      : finalTailPadMs;
-    const { trimStartMs } = trimAndPadSceneWavWithFfmpeg(
-      ffmpeg,
-      ffprobe,
-      segMp3,
-      segWav,
-      i === 0 ? leadKeepMs : (isYoutube ? 30 : 20),
-      segTail,
-      0,
-      true, // skip per-clause atempo; full-scene WPM guardrail runs in masterSceneWavWithFallback
-    );
-    const segDurMs = probeDurationMs(ffprobe, segWav);
-    for (const w of segResult.wordEvents) {
-      const shiftedStart = Math.max(0, w.startMs - trimStartMs);
-      const shiftedEnd = Math.max(shiftedStart + 50, Math.min(segDurMs, w.endMs - trimStartMs));
-      wordEvents.push({ word: w.word, startMs: cursorMs + shiftedStart, endMs: cursorMs + shiftedEnd });
-    }
-    segWavFiles.push(segWav);
-    cursorMs += segDurMs;
-
-    if (clause.pauseAfterMs > 0) {
-      const gapWav = path.join(tmpDir, `${sceneId}-gap-${i}.wav`);
-      createSilenceWav(gapWav, clause.pauseAfterMs);
-      segWavFiles.push(gapWav);
-      cursorMs += clause.pauseAfterMs;
-    }
-  }
-
-  const outWav = path.join(tmpDir, `${sceneId}-raw.wav`);
-  if (segWavFiles.length === 1) {
-    fs.copyFileSync(segWavFiles[0], outWav);
-  } else {
-    const listFile = path.join(tmpDir, `${sceneId}-edge-concat.txt`);
-    fs.writeFileSync(listFile, segWavFiles.map((f) => `file '${f.replace(/'/g, "'\\''")}'`).join("\n"));
-    execFileSync(ffmpeg, ["-y", "-f", "concat", "-safe", "0", "-i", listFile, "-c", "copy", outWav], { stdio: "pipe" });
-  }
-  return { rawWav: outWav, wordEvents };
+  throw lastErr || new Error("Gemini Native Audio TTS synthesis failed across all models and keys");
 }
 
 const CHAPTER_BUMPER_MS = 1050;
@@ -959,22 +777,16 @@ function probePythonVoiceEngine() {
         [...cand.prefixArgs, "-c", "import faster_whisper; print('FW_OK')"],
         { encoding: "utf8", timeout: 15000, env },
       );
-      const edgeRes = spawnSync(
-        cand.bin,
-        [...cand.prefixArgs, "-c", "import edge_tts; print('EDGE_OK')"],
-        { encoding: "utf8", timeout: 10000, env },
-      );
       return {
         bin: cand.bin,
         prefixArgs: cand.prefixArgs,
         hasPython: true,
         hasFasterWhisper: fwRes.status === 0 && (fwRes.stdout || "").includes("FW_OK"),
-        hasEdgeTts: edgeRes.status === 0 && (edgeRes.stdout || "").includes("EDGE_OK"),
       };
     }
   }
 
-  return { bin: null, prefixArgs: [], hasPython: false, hasFasterWhisper: false, hasEdgeTts: false };
+  return { bin: null, prefixArgs: [], hasPython: false, hasFasterWhisper: false };
 }
 
 function runPythonVoiceEngine(py, args, ffmpeg, ffprobe) {
@@ -1035,12 +847,16 @@ function alignHumanVoiceRecording({
   }
 
   const audioDurationMs = probeDurationMs(ffprobe, finalVoicePath);
-  const totalFrames = Math.ceil(((audioDurationMs + COMPOSITION_TAIL_BUFFER_MS) / 1000) * fps);
+  const isYoutubeOverride = String(script?.platform || "").trim().toLowerCase() === "youtube";
+  const tailOverrideMs = isYoutubeOverride ? Math.round(YOUTUBE_OUTRO_STING_SEC * 1000) : COMPOSITION_TAIL_BUFFER_MS;
+  const totalFrames = isYoutubeOverride
+    ? Math.ceil((audioDurationMs / 1000 + YOUTUBE_OUTRO_STING_SEC) * fps)
+    : Math.ceil(((audioDurationMs + COMPOSITION_TAIL_BUFFER_MS) / 1000) * fps);
   const baseAudioFrames = Math.ceil((audioDurationMs / 1000) * fps);
   const loopTailFrames = Math.max(1, totalFrames - baseAudioFrames);
 
   const sceneCharWeights = script.scenes.map((scene) => {
-    const clean = stripSsmlTags(String(scene.narration || scene.displayText || scene.spokenText || ""));
+    const clean = stripSsmlTags(String(scene.display_text || scene.narration || scene.displayText || scene.spokenText || ""));
     const bare = clean.replace(/[\u064B-\u065F\u0670\u06D6-\u06ED\s]/g, "");
     return Math.max(8, bare.length);
   });
@@ -1072,7 +888,7 @@ function alignHumanVoiceRecording({
     const startMs = boundaries[i];
     const endMs = boundaries[i + 1];
     const durMs = Math.max(200, endMs - startMs);
-    const text = stripSsmlTags(String(scene.narration || scene.displayText || scene.spokenText || ""));
+    const text = stripSsmlTags(String(scene.display_text || scene.narration || scene.displayText || scene.spokenText || ""));
     const words = distributeProportionalWords(text, durMs, startMs);
 
     for (const w of words) {
@@ -1089,11 +905,16 @@ function alignHumanVoiceRecording({
     }
 
     const startFrame = Math.round((startMs / 1000) * fps);
-    const endFrame = i === script.scenes.length - 1 ? totalFrames : Math.ceil((endMs / 1000) * fps);
+    const endFrame =
+      i === script.scenes.length - 1
+        ? isYoutubeOverride
+          ? baseAudioFrames
+          : totalFrames
+        : Math.ceil((endMs / 1000) * fps);
     sceneTimings.push({
       sceneId: scene.id,
       startMs,
-      endMs: i === script.scenes.length - 1 ? Math.round((totalFrames / fps) * 1000) : endMs,
+      endMs: i === script.scenes.length - 1 ? (isYoutubeOverride ? audioDurationMs : Math.round((totalFrames / fps) * 1000)) : endMs,
       startFrame,
       endFrame,
       durationFrames: Math.max(1, endFrame - startFrame),
@@ -1113,7 +934,7 @@ function alignHumanVoiceRecording({
     fps,
     totalMs: Math.round((totalFrames / fps) * 1000),
     audioDurationMs,
-    tailBufferMs: COMPOSITION_TAIL_BUFFER_MS,
+    tailBufferMs: tailOverrideMs,
     loopTailFrames,
     outroSettleFrames,
     outroFadeFrames,
@@ -1141,15 +962,17 @@ async function main() {
   const args = process.argv.slice(2);
   const slug = args.find((a) => !a.startsWith("--"));
   if (!slug) {
-    console.error("Usage: node scripts/generate-voice.mjs <slug> [--force] [--engine=auto|elevenlabs|gemini|edge] [--voice=...] [--rate=...] [--pitch=...]");
+    console.error("Usage: node scripts/generate-voice.mjs <slug> [--force] [--engine=gemini] [--voice=...] [--fps=30|60]");
     process.exit(1);
   }
 
   const voiceFlag = args.find((a) => a.startsWith("--voice="))?.split("=")[1];
   const engineFlag = args.find((a) => a.startsWith("--engine="))?.split("=")[1];
-  const rateFlag = args.find((a) => a.startsWith("--rate="))?.split("=")[1];
-  const pitchFlag = args.find((a) => a.startsWith("--pitch="))?.split("=")[1];
   const fpsFlag = args.find((a) => a.startsWith("--fps="))?.split("=")[1];
+
+  if (engineFlag && engineFlag.toLowerCase() === "edge") {
+    throw new Error("Athar Studio uses Gemini Native Documentary TTS exclusively; legacy neural fallback is permanently disabled.");
+  }
 
   const scriptPath = path.resolve(process.cwd(), "src", "videos", slug, "script.json");
   if (!fs.existsSync(scriptPath)) {
@@ -1163,21 +986,6 @@ async function main() {
   const MIN_WORD_FRAMES = Math.max(2, Math.round(0.06 * FPS));
 
   const voiceCfg = script.voice_config || {};
-  const isYoutubeScript = String(script?.platform || "").trim().toLowerCase() === "youtube";
-  const voiceLocked = !isYoutubeScript && script?.voice_locked !== false && voiceCfg?.voice_locked !== false;
-  const legacyScriptVoice =
-    FLAT_FALLBACK_VOICES_BLOCKLIST.has(script.voice) && !voiceCfg.edge_tts_voice ? "" : script.voice;
-  const rawEdgeVoice = voiceFlag || voiceCfg.edge_tts_voice || legacyScriptVoice || DEFAULT_VOICE;
-  const edgeVoice =
-    voiceLocked && !voiceFlag && FLAT_FALLBACK_VOICES_BLOCKLIST.has(rawEdgeVoice)
-      ? DEFAULT_VOICE
-      : rawEdgeVoice;
-  const rawScriptRate = String(script.voiceRate || "").trim();
-  const normalizedScriptRate = !isYoutubeScript && ["-7%", "-5%", "+0%", "0%"].includes(rawScriptRate) ? "" : rawScriptRate;
-  const rawScriptPitch = String(script.voicePitch || "").trim();
-  const normalizedScriptPitch = !isYoutubeScript && rawScriptPitch === "-4Hz" ? "" : rawScriptPitch;
-  const baseRate = rateFlag || normalizedScriptRate || DEFAULT_RATE;
-  const basePitch = pitchFlag || normalizedScriptPitch || DEFAULT_PITCH;
 
   if (!Array.isArray(script.scenes) || script.scenes.length === 0) {
     throw new Error(`No scenes found in ${scriptPath}`);
@@ -1231,11 +1039,9 @@ async function main() {
     return;
   }
 
-  // Priority 2: Python Tiered Human Documentary TTS Engine (ElevenLabs -> Gemini TTS -> Tuned Edge TTS)
-  const hasAnyRemoteKey = Boolean(
-    (process.env.ELEVENLABS_API_KEY || "").trim() || (process.env.GEMINI_API_KEY || "").trim(),
-  );
-  if (pyEngine.hasPython && (hasAnyRemoteKey || pyEngine.hasEdgeTts)) {
+  // Priority 2: Python Gemini Documentary TTS Engine + faster-whisper
+  const geminiKeys = resolveGeminiTtsApiKeys();
+  if (pyEngine.hasPython && geminiKeys.length > 0) {
     try {
       const pyArgs = [
         "--script",
@@ -1246,20 +1052,19 @@ async function main() {
         timingsPath,
         "--fps",
         String(FPS),
+        "--engine",
+        "gemini",
       ];
-      if (engineFlag) pyArgs.push("--engine", engineFlag);
-      if (voiceFlag) pyArgs.push("--voice", voiceFlag);
-      if (rateFlag) pyArgs.push("--rate", rateFlag);
-      if (pitchFlag) pyArgs.push("--pitch", pitchFlag);
-      console.log(`[generate-voice] Invoking Python Tiered Human Voice Engine (${pyEngine.bin})...`);
+      if (voiceFlag) pyArgs.push("--gemini-voice", voiceFlag);
+      console.log(`[generate-voice] Invoking Python Gemini Documentary Voice Engine (${pyEngine.bin})...`);
       runPythonVoiceEngine(pyEngine, pyArgs, ffmpeg, ffprobe);
       return;
     } catch (pyErr) {
-      console.warn(`[generate-voice] Python engine failed (${pyErr.message}); falling back to Node Tiered TTS...`);
+      console.warn(`[generate-voice] Python Gemini TTS engine error (${pyErr.message}); retrying via Node Gemini TTS...`);
     }
   }
 
-  // Priority 3: Node Tiered TTS Fallback (ElevenLabs -> Gemini Native TTS -> Tuned Documentary Edge TTS)
+  // Priority 3: Exclusive Node Gemini Native Audio TTS (zero robotic fallback)
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), `voice-${slug}-`));
   const isYoutube = String(script.platform || "").trim().toLowerCase() === "youtube";
   const isSeamlessLoop = isYoutube
@@ -1268,45 +1073,20 @@ async function main() {
       ? true
       : Boolean(script.seamless_loop);
 
-  const prefEngine = (engineFlag || voiceCfg.voice_engine || "auto").toLowerCase();
-  const elKey = (process.env.ELEVENLABS_API_KEY || "").trim();
-  const gemKey = (process.env.GEMINI_API_KEY || "").trim();
-  const voiceLockedFallback = !isYoutube && script?.voice_locked !== false && voiceCfg?.voice_locked !== false;
-  const allowTierFallback = String(process.env.TRACK_A_ALLOW_VOICE_FALLBACK || "").trim() === "1";
-  const rawElVoiceId = voiceCfg.elevenlabs_voice_id || (process.env.ELEVENLABS_VOICE_ID || "").trim();
-  const elVoiceId =
-    voiceLockedFallback && (!rawElVoiceId || FLAT_FALLBACK_VOICES_BLOCKLIST.has(rawElVoiceId))
-      ? DEFAULT_ELEVENLABS_VOICE_ID
-      : rawElVoiceId || DEFAULT_ELEVENLABS_VOICE_ID;
-  const rawGemVoice = voiceCfg.gemini_tts_voice || (process.env.GEMINI_TTS_VOICE || "").trim();
-  const gemVoice =
-    voiceLockedFallback && (!rawGemVoice || FLAT_FALLBACK_VOICES_BLOCKLIST.has(rawGemVoice))
-      ? DEFAULT_GEMINI_TTS_VOICE
-      : rawGemVoice || DEFAULT_GEMINI_TTS_VOICE;
-
-  const tierOrder = [];
-  if (prefEngine === "elevenlabs") {
-    if (!elKey) throw new Error("voice_engine='elevenlabs' locked but ELEVENLABS_API_KEY is missing");
-    tierOrder.push("elevenlabs");
-  } else if (prefEngine === "gemini") {
-    if (!gemKey) throw new Error("voice_engine='gemini' locked but GEMINI_API_KEY is missing");
-    tierOrder.push("gemini");
-  } else if (prefEngine === "edge") {
-    tierOrder.push("edge");
-  } else if (elKey && voiceLockedFallback && !allowTierFallback) {
-    tierOrder.push("elevenlabs");
-  } else {
-    for (const t of [...(elKey ? ["elevenlabs"] : []), ...(gemKey ? ["gemini"] : []), "edge"]) {
-      if (!tierOrder.includes(t)) tierOrder.push(t);
-    }
+  if (geminiKeys.length === 0) {
+    throw new Error("GEMINI_API_KEY is missing. Athar Studio requires Gemini Native Documentary TTS exclusively.");
   }
+  const gemVoice =
+    String(voiceFlag || voiceCfg.gemini_tts_voice || process.env.GEMINI_TTS_VOICE || DEFAULT_GEMINI_TTS_VOICE).trim() ||
+    DEFAULT_GEMINI_TTS_VOICE;
+  const tierOrder = ["gemini"];
 
   try {
     let lastTierErr = null;
     for (const tierName of tierOrder) {
       const tierDir = path.join(tmpDir, `tier-${tierName}`);
       fs.mkdirSync(tierDir, { recursive: true });
-      console.log(`[generate-voice] Node Tiered TTS selecting: ${tierName}...`);
+      console.log(`[generate-voice] Generating human documentary voice via Gemini TTS (${gemVoice})...`);
 
       try {
         const concatEntries = [];
@@ -1315,12 +1095,12 @@ async function main() {
         let timelineCursorMs = 0;
         let prevChapterTitle = "";
         let usedFallbackTimings = false;
-        let resolvedVoiceLabel = tierName;
+        let resolvedVoiceLabel = `gemini-tts:${gemVoice}`;
 
-        const tashkeelList = script.scenes.map((sc) =>
+        const ttsList = script.scenes.map((sc) =>
           enforcePausalSukoon(
             sanitizeArabicForTts(
-              String(sc.narration_tashkeel || sc.spokenText || sc.narration || sc.displayText || "").trim(),
+              String(sc.tts_text || sc.narration_tashkeel || sc.spokenText || sc.narration || sc.display_text || sc.displayText || "").trim(),
               true,
             ),
           ),
@@ -1328,8 +1108,8 @@ async function main() {
 
         for (let i = 0; i < script.scenes.length; i++) {
           const scene = script.scenes[i];
-          const tashkeelText = tashkeelList[i];
-          if (!tashkeelText) {
+          const ttsText = ttsList[i];
+          if (!ttsText) {
             throw new Error(`Scene ${scene.id} is missing narration text`);
           }
 
@@ -1352,19 +1132,11 @@ async function main() {
             timelineCursorMs += bumperMs;
           }
 
-          const { rate: sceneRate, pitch: scenePitch } = resolveSceneProsody(
-            scene,
-            baseRate,
-            basePitch,
-            rateFlag,
-            pitchFlag,
-          );
-
           const rawInputPath = path.join(tierDir, `${scene.id}-src.audio`);
           const prepWavPath = path.join(tierDir, `${scene.id}-prep.wav`);
           const masteredWavPath = path.join(tierDir, `${scene.id}-mastered.wav`);
           let rawWords = [];
-          const displaySource = String(scene.narration || scene.displayText || tashkeelText).trim();
+          const displaySource = String(scene.display_text || scene.displayText || scene.narration || ttsText).trim();
           const sceneWordCount = Math.max(
             1,
             stripSsmlTags(displaySource).split(/\s+/).filter((t) => isWordToken(t)).length,
@@ -1376,79 +1148,38 @@ async function main() {
             : VERTICAL_SAFETY_TAIL_MS;
           const leadKeepForScene = isYoutube ? 35 : 24;
           let sceneAtempoFactor = 1.0;
-          let edgeTrimLeadMs = 0;
 
-          if (tierName === "elevenlabs") {
-            const mp3Out = `${rawInputPath}.mp3`;
-            resolvedVoiceLabel = await synthesizeElevenLabsNode(
-              tashkeelText,
-              mp3Out,
-              elKey,
-              elVoiceId,
-              i > 0 ? tashkeelList[i - 1] : "",
-              !isLast ? tashkeelList[i + 1] : "",
-            );
-            const trimInfo = trimAndPadSceneWavWithFfmpeg(
-              ffmpeg,
-              ffprobe,
-              mp3Out,
-              prepWavPath,
-              leadKeepForScene,
-              targetTailMs,
-              sceneWordCount,
-              isYoutube,
-            );
-            sceneAtempoFactor = trimInfo.atempoFactor;
-          } else if (tierName === "gemini") {
-            const gemOut = `${rawInputPath}.wav`;
-            resolvedVoiceLabel = await synthesizeGeminiTtsNode(tashkeelText, gemOut, gemKey, gemVoice);
-            const trimInfo = trimAndPadSceneWavWithFfmpeg(
-              ffmpeg,
-              ffprobe,
-              gemOut,
-              prepWavPath,
-              leadKeepForScene,
-              targetTailMs,
-              sceneWordCount,
-              isYoutube,
-            );
-            sceneAtempoFactor = trimInfo.atempoFactor;
-          } else {
-            resolvedVoiceLabel = `edge-tts:${edgeVoice}`;
-            const edgeRes = await synthesizeEdgeSceneNode(
-              tashkeelText,
-              edgeVoice,
-              sceneRate,
-              scenePitch,
-              ffmpeg,
-              ffprobe,
-              tierDir,
-              scene.id,
-              {
-                leadKeepMs: leadKeepForScene,
-                finalTailPadMs: targetTailMs,
-                isSeamlessTail: isSeamlessLoop && isLast,
-                isYoutube,
-              },
-            );
-            const trimInfo = trimAndPadSceneWavWithFfmpeg(
-              ffmpeg,
-              ffprobe,
-              edgeRes.rawWav,
-              prepWavPath,
-              leadKeepForScene,
-              targetTailMs,
-              sceneWordCount,
-              isYoutube,
-            );
-            sceneAtempoFactor = trimInfo.atempoFactor;
-            edgeTrimLeadMs = trimInfo.trimStartMs;
-            rawWords = edgeRes.wordEvents.map((w) => {
-              const s = Math.max(0, Math.round((w.startMs - edgeTrimLeadMs) / Math.max(1.0, sceneAtempoFactor)));
-              const e = Math.max(s + 35, Math.round((w.endMs - edgeTrimLeadMs) / Math.max(1.0, sceneAtempoFactor)));
-              return { word: w.word, startMs: s, endMs: e };
-            });
-          }
+          const inferredTone =
+            String(scene.tone_hint || "").trim() ||
+            (isFirst
+              ? "hook_intriguing"
+              : isLast
+                ? "reflection_calm"
+                : ["shock", "twist"].includes(String(scene.emotion || "").toLowerCase())
+                  ? "climax_urgent"
+                  : String(scene.emotion || "").toLowerCase() === "tension"
+                    ? "tension_rising"
+                    : "narrative_steady");
+
+          const gemOut = `${rawInputPath}.wav`;
+          resolvedVoiceLabel = await synthesizeGeminiTtsNode(
+            ttsText,
+            gemOut,
+            geminiKeys,
+            gemVoice,
+            inferredTone,
+          );
+          const trimInfo = trimAndPadSceneWavWithFfmpeg(
+            ffmpeg,
+            ffprobe,
+            gemOut,
+            prepWavPath,
+            leadKeepForScene,
+            targetTailMs,
+            sceneWordCount,
+            isYoutube,
+          );
+          sceneAtempoFactor = Math.max(ATEMPO_MIN, Math.min(ATEMPO_MAX, trimInfo.atempoFactor));
 
           // Master per-scene BEFORE duration measurement (falls back cleanly to prepWavPath on FFmpeg error)
           const sceneDurationMs = masterSceneWavWithFallback(
@@ -1516,10 +1247,6 @@ async function main() {
             word_timings: sceneWordTimings,
             ...(bumperMs > 0 ? { bumperMs, bumperFrames } : {}),
           });
-
-          if (tierName === "edge" && !isLast) {
-            await new Promise((r) => setTimeout(r, 200));
-          }
         }
 
         const concatListPath = path.join(tierDir, "concat-list.txt");
@@ -1541,12 +1268,18 @@ async function main() {
         );
 
         const audioDurationMs = probeDurationMs(ffprobe, finalVoicePath);
-        const compTailMs = isSeamlessLoop ? 0 : isYoutube ? COMPOSITION_TAIL_BUFFER_MS : VERTICAL_SAFETY_TAIL_MS;
-        const totalFrames = Math.ceil(((audioDurationMs + compTailMs) / 1000) * FPS);
+        const compTailMs = isSeamlessLoop
+          ? 0
+          : isYoutube
+            ? Math.round(YOUTUBE_OUTRO_STING_SEC * 1000)
+            : VERTICAL_SAFETY_TAIL_MS;
+        const totalFrames = isYoutube
+          ? Math.ceil((audioDurationMs / 1000 + YOUTUBE_OUTRO_STING_SEC) * FPS)
+          : Math.ceil(((audioDurationMs + compTailMs) / 1000) * FPS);
         const baseAudioFrames = Math.ceil((audioDurationMs / 1000) * FPS);
         const loopTailFrames = isSeamlessLoop ? 0 : Math.max(1, totalFrames - baseAudioFrames);
 
-        if (sceneTimings.length > 0) {
+        if (sceneTimings.length > 0 && !isYoutube) {
           const lastScene = sceneTimings[sceneTimings.length - 1];
           lastScene.endMs = Math.round((totalFrames / FPS) * 1000);
           lastScene.endFrame = totalFrames;
