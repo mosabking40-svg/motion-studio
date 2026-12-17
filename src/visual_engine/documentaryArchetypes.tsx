@@ -36,6 +36,7 @@ import {
   getTypographicHierarchy,
   getViewportLayout,
   resolveScenePayload,
+  stripComparisonMarkerSymbols,
   tokenizeBidiStatSegments,
 } from "./tokens";
 import { BidiText, resolveFocalObjectPosition } from "./authorityPrimitives";
@@ -881,7 +882,9 @@ export const SymmetricSplitDuel: DocumentaryArchetypeComponent = (props) => {
                   paddingBottom: 10,
                 }}
               >
-                {leftPositive ? `✓ ${comparison.leftTitle}` : `✕ ${comparison.leftTitle}`}
+                {leftPositive
+                  ? `✓ ${stripComparisonMarkerSymbols(comparison.leftTitle)}`
+                  : `✕ ${stripComparisonMarkerSymbols(comparison.leftTitle)}`}
               </div>
               {comparison.leftItems.slice(0, 3).map((item, idx) => (
                 <BodyCopy
@@ -921,7 +924,9 @@ export const SymmetricSplitDuel: DocumentaryArchetypeComponent = (props) => {
                   paddingBottom: 10,
                 }}
               >
-                {rightPositive ? `✓ ${comparison.rightTitle}` : `✕ ${comparison.rightTitle}`}
+                {rightPositive
+                  ? `✓ ${stripComparisonMarkerSymbols(comparison.rightTitle)}`
+                  : `✕ ${stripComparisonMarkerSymbols(comparison.rightTitle)}`}
               </div>
               {comparison.rightItems.slice(0, 3).map((item, idx) => (
                 <BodyCopy

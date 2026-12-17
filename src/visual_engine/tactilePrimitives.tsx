@@ -383,7 +383,7 @@ export const DossierSurface: React.FC<DossierSurfaceProps> = ({
           clipPath,
           width: "100%",
           height: "100%",
-          overflow: "hidden",
+          overflow: tornEdge !== "none" ? "hidden" : "visible",
         }}
       >
         {/* Subtle inner dossier hairline frame */}
@@ -395,7 +395,7 @@ export const DossierSurface: React.FC<DossierSurfaceProps> = ({
             pointerEvents: "none",
           }}
         />
-        <div style={{ position: "relative", zIndex: 2, height: "100%" }}>
+        <div style={{ position: "relative", zIndex: 2, height: "100%", paddingInline: 4 }}>
           {children}
         </div>
       </div>

@@ -747,7 +747,9 @@ export const MaskedKineticHeadline: React.FC<MaskedKineticHeadlineProps> = ({
     <div
       dir={direction}
       style={{
-        overflow: "hidden",
+        overflow: "visible",
+        paddingInline: 14,
+        paddingBlock: 6,
         textAlign: textAlign ?? (direction === "rtl" ? "right" : "left"),
         ...style,
       }}
@@ -757,11 +759,14 @@ export const MaskedKineticHeadline: React.FC<MaskedKineticHeadlineProps> = ({
           fontFamily: fonts.displaySerif,
           fontSize,
           fontWeight: 700,
-          lineHeight: lineHeight ?? (isArabic ? 1.3 : 1.1),
+          lineHeight: lineHeight ?? (isArabic ? 1.38 : 1.15),
           color,
           letterSpacing: isArabic ? 0 : `${trackingEm.toFixed(4)}em`,
           wordSpacing: wordSpacingPx ? `${wordSpacingPx.toFixed(1)}px` : undefined,
-          clipPath: `inset(0% 0% ${clipInsetBottom.toFixed(1)}% 0%)`,
+          clipPath:
+            clipInsetBottom > 0.5
+              ? `inset(-12px -18px ${clipInsetBottom.toFixed(1)}% -18px)`
+              : undefined,
           transform: `translate3d(0px, ${translateY.toFixed(2)}px, 0px)`,
           opacity: interpolate(reveal, [0, 0.22, 1], [0, 0.9, 1], {
             extrapolateLeft: "clamp",

@@ -11,7 +11,7 @@ import { ThemeProvider } from "./ThemeContext";
 import type { CoverPosterProps } from "./types";
 
 const stripHeavyDiacritics = (text: string): string =>
-  (text || "").replace(/[\u064B-\u065F\u0670\u06D6-\u06ED\u0640]/g, "").trim();
+  (text || "").replace(/[\u064B-\u0650\u0652-\u065F\u0670\u06D6-\u06ED\u0640]/g, "").trim();
 
 export const calculateCoverMetadata: CalculateMetadataFunction<
   CoverPosterProps
@@ -124,15 +124,15 @@ const resolveBookCoverInfo = (
   };
 };
 
-const extractHighCtrHookWords = (raw: string, fallback = "السر الذي أخفوه!"): string => {
+const extractHighCtrHookWords = (raw: string, fallback = "السر الذي أخفوه!", maxWords = 4): string => {
   const cleaned = stripHeavyDiacritics(raw)
     .replace(/[«»"'`()،؛]/g, " ")
     .replace(/\s+/g, " ")
     .trim();
   const words = cleaned.split(/\s+/).filter(Boolean);
   if (words.length === 0) return fallback;
-  if (words.length <= 4) return words.join(" ");
-  return words.slice(0, 4).join(" ");
+  if (words.length <= maxWords) return words.join(" ");
+  return words.slice(0, maxWords).join(" ");
 };
 
 const renderPsychologicalHook = (
@@ -162,8 +162,8 @@ const renderPsychologicalHook = (
   const targetAccent =
     (accentWord && words.find((w) => w.includes(accentWord))) || words[words.length - 1];
   const isDangerAccent = contrastCue === "collapse" || contrastCue === "shock";
-  const accentColor = isDangerAccent ? "#E04F33" : "#C9A86A";
-  const accentBg = isDangerAccent ? "rgba(224, 79, 51, 0.2)" : "rgba(201, 168, 106, 0.16)";
+  const accentColor = isDangerAccent ? "#E04F33" : "#F5C451";
+  const accentBg = isDangerAccent ? "rgba(224, 79, 51, 0.22)" : "rgba(245, 196, 81, 0.16)";
 
   return (
     <div
@@ -384,10 +384,20 @@ export const CoverPoster: React.FC<CoverPosterProps> = ({
   const numericBadge = concept?.numeric_badge || null;
   const triggerMode = concept?.directional_trigger || (numericBadge ? "value_contrast" : isDangerCue ? "arrow_red" : "arrow_gold");
   const resolvedFileNum = file_number ?? script.file_number;
-  const fileNumLabel =
+  const formattedFileNum =
     resolvedFileNum && resolvedFileNum > 0
-      ? `ملف #${String(resolvedFileNum).padStart(2, "0")}`
-      : "ملف أثر";
+      ? `#${String(resolvedFileNum).padStart(2, "0")}`
+      : "";
+  const fileNumBadgeNode = formattedFileNum ? (
+    <>
+      <span>ملف أَثَر</span>{" "}
+      <span dir="ltr" style={{ unicodeBidi: "isolate", display: "inline-block" }}>
+        {formattedFileNum}
+      </span>
+    </>
+  ) : (
+    <span>ملف أثر</span>
+  );
 
   const renderVisual = (targetW: number, targetH: number) => {
     if (isVariantB && (bookInfo.realCoverPath || bookInfo.fallbackCutoutPath)) {
@@ -473,113 +483,101 @@ export const CoverPoster: React.FC<CoverPosterProps> = ({
   };
 
   if (isLandscape) {
-    // 16:9 YouTube High-CTR Psychological Cover (1280x720)
-    // Strictly max 3 elements: (1) Left focal subject/graphic, (2) Giant 2-4 word hook, (3) Directional trigger/badge.
-    // Bottom-right corner (240x128px YouTube duration stamp safe zone) intentionally kept 100% clear of text/badges.
-    const fontSize = hookText.length > 18 ? 78 : 94;
+    // 16:9 High-CTR Full-Bleed YouTube Thumbnail (1280x720)
+    // 100% Full-Bleed background image + dark RTL right-side vignette + ultra-bold 2-3 word hook.
+    // Zero clutter: no file badges, no random number circles, no arrows; bottom-right YouTube timestamp corner kept clear.
+    const ytHookText = extractHighCtrHookWords(hookText, "السر الخفي", 3);
+    const ytWords = ytHookText.split(/\s+/).filter(Boolean);
+    const ytFontSize = ytWords.length >= 3 || ytHookText.length > 14 ? 116 : 132;
+    const ytTargetAccent =
+      (concept?.highlight_word && ytWords.find((w) => w.includes(concept.highlight_word!))) ||
+      ytWords[ytWords.length - 1];
+    const ytHeroColor = isDangerCue ? "#E04F33" : "#F5C451";
+
     return (
       <ThemeProvider themeId={palette.id} channelHandle={resolvedHandle}>
         <AbsoluteFill
-          data-thumbnail-layout="youtube-high-ctr"
+          data-thumbnail-layout="youtube-high-ctr-fullbleed"
           data-safe-zone-bottom-right="clear"
           style={{
             backgroundColor: "#0A0B0D",
             overflow: "hidden",
           }}
         >
-          {/* Quiet Luxury atmospheric charcoal vignette + crisp directional glow */}
+          {/* 100% Full-Bleed Background Image */}
+          {heroSrc ? (
+            <SafeImg
+              src={heroSrc}
+              alt={ytHookText}
+              style={{
+                width: "100%",
+                height: "100%",
+                objectFit: "cover",
+                filter: "contrast(1.12) saturate(1.06)",
+              }}
+            />
+          ) : (
+            <AbsoluteFill
+              style={{
+                backgroundImage: `radial-gradient(circle at 26% 48%, ${
+                  isDangerCue ? "rgba(224,79,51,0.34)" : "rgba(245,196,81,0.28)"
+                } 0%, #111317 55%, #0A0B0D 100%)`,
+              }}
+            />
+          )}
+
+          {/* Smooth dark right-side gradient vignette for crisp RTL Arabic text legibility */}
           <AbsoluteFill
             style={{
-              backgroundImage: [
-                `radial-gradient(circle at 24% 48%, ${
-                  isDangerCue ? "rgba(224,79,51,0.22)" : "rgba(201,168,106,0.20)"
-                } 0%, rgba(18,20,23,0.85) 48%, #0A0B0D 84%)`,
-                "linear-gradient(rgba(243,240,232,0.03) 1px, transparent 1px)",
-                "linear-gradient(90deg, rgba(243,240,232,0.03) 1px, transparent 1px)",
-              ].join(", "),
-              backgroundSize: "100% 100%, 72px 72px, 72px 72px",
+              background:
+                "linear-gradient(270deg, rgba(10,11,13,0.95) 0%, rgba(10,11,13,0.82) 38%, rgba(10,11,13,0.28) 72%, rgba(10,11,13,0.10) 100%)",
             }}
           />
 
+          {/* RTL Giant Hook Container (Bottom-right 240x128px YouTube timestamp corner completely clear) */}
           <div
             dir="rtl"
+            lang="ar"
             style={{
               position: "absolute",
-              top: 42,
-              right: 54,
-              left: 54,
-              bottom: 128, // Reserve bottom-right YouTube timestamp safe zone completely clear
+              top: 48,
+              right: 64,
+              bottom: 136,
+              width: "62%",
               display: "flex",
-              flexDirection: "row",
-              alignItems: "center",
-              justifyContent: "space-between",
-              gap: 44,
+              flexDirection: "column",
+              justifyContent: "center",
+              alignItems: "flex-start",
             }}
           >
-            {/* Element 2 & 3 (Right 2/3 Rule-of-Thirds column): Single small top file marker + Giant 2-4 Word Hook + Directional Trigger */}
-            <div
-              lang="ar"
-              style={{
-                flex: 1,
-                height: "100%",
-                display: "flex",
-                flexDirection: "column",
-                justifyContent: "center",
-                alignItems: "flex-start",
-                gap: 28,
-                paddingBottom: 18,
-              }}
-            >
-              <div
-                style={{
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: 10,
-                  padding: "6px 16px",
-                  borderRadius: 6,
-                  backgroundColor: "rgba(18, 20, 23, 0.94)",
-                  border: `1.5px solid #C9A86A`,
-                }}
-              >
-                <span
-                  style={{
-                    fontFamily: ARABIC_FONT_FAMILIES.display,
-                    fontSize: 22,
-                    fontWeight: 800,
-                    color: "#C9A86A",
-                  }}
-                >
-                  {fileNumLabel}
-                </span>
-              </div>
-
-              {renderPsychologicalHook(
-                hookText,
-                concept?.highlight_word,
-                contrastCue,
-                palette,
-                fontSize,
-              )}
-
-              <DirectionalTriggerVisual
-                mode={triggerMode}
-                badgeText={numericBadge}
-                pointTowardLeft
-              />
-            </div>
-
-            {/* Element 1 (Left 1/3 focal centerpiece) */}
             <div
               style={{
-                width: 500,
-                height: 530,
                 display: "flex",
-                justifyContent: "center",
-                alignItems: "center",
-                flexShrink: 0,
+                flexWrap: "wrap",
+                justifyContent: "flex-start",
+                alignItems: "baseline",
+                gap: "8px 22px",
+                fontFamily: ARABIC_FONT_FAMILIES.display,
+                fontSize: ytFontSize,
+                fontWeight: 900,
+                lineHeight: 1.12,
+                textShadow: "0 12px 36px rgba(0,0,0,0.98), 0 4px 14px rgba(0,0,0,0.95)",
               }}
             >
-              {renderVisual(480, 510)}
+              {ytWords.map((word, idx) => {
+                const isHero = word === ytTargetAccent;
+                return (
+                  <span
+                    key={`${word}-${idx}`}
+                    style={{
+                      color: isHero ? ytHeroColor : "#FFFFFF",
+                      display: "inline-block",
+                    }}
+                  >
+                    {word}
+                  </span>
+                );
+              })}
             </div>
           </div>
         </AbsoluteFill>
@@ -626,7 +624,7 @@ export const CoverPoster: React.FC<CoverPosterProps> = ({
                 color: "#C9A86A",
               }}
             >
-              {fileNumLabel}
+              {fileNumBadgeNode}
             </div>
             <DirectionalTriggerVisual
               mode={triggerMode}

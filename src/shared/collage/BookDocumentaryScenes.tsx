@@ -254,7 +254,7 @@ const hasArabicLetters = (text: string): boolean => ARABIC_CHAR_RE.test(text);
 
 const normalizeArabicCardTypos = (text: string): string =>
   normalizeArabicDisplayCopy(text)
-    .replace(/[\u064B-\u065F\u0670\u06D6-\u06ED\u0640]/g, "")
+    .replace(/[\u064B-\u0650\u0652-\u065F\u0670\u06D6-\u06ED\u0640]/g, "")
     .replace(/(^|\s)تطبيق\s+العملي(?=\s|$)/g, "$1التطبيق العملي")
     .replace(/\s+/g, " ")
     .trim();
@@ -1941,7 +1941,8 @@ export const HookCardScene: React.FC<SceneTemplateProps> = ({
                           style={{
                             position: "relative",
                             display: "inline-block",
-                            padding: "4px 20px 6px",
+                            padding: "6px 28px 8px",
+                            overflow: "visible",
                             transform: `scale(${headlineEmphasisPulse.toFixed(4)})`,
                           }}
                         >
@@ -1966,7 +1967,8 @@ export const HookCardScene: React.FC<SceneTemplateProps> = ({
                         style={{
                           position: "relative",
                           display: "inline-block",
-                          padding: "4px 20px 6px",
+                          padding: "6px 28px 8px",
+                          overflow: "visible",
                         }}
                       >
                         <BrushStrokeHighlight

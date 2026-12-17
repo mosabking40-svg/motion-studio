@@ -100,6 +100,12 @@ DISTANT_LANDSCAPE_NOISE_RE = re.compile(
     re.IGNORECASE,
 )
 
+COVER_PSYCH_BLOCKLIST_RE = re.compile(
+    r"\b(skull|skulls|skeleton|mannequin|mannequins|dummy|dummies|statue|statues|"
+    r"bust|busts|sculpture|sculptures|gargoyle|marble\s+head|wax\s+figure)\b",
+    re.IGNORECASE,
+)
+
 HUMAN_SUBJECT_HINT_RE = re.compile(
     r"\b(portrait|face|person|people|man|woman|human|silhouette|statue|bust|"
     r"sculpture|eye|iris|worker|businessman|executive|thinker|philosopher|"
@@ -1843,6 +1849,9 @@ def fetch_media_for_script(
         resolved_cover_a: Optional[str] = None
         cover_q = str(script.get("cover_search_query_en") or "").strip()
         if cover_q:
+            # Guard cover query against unrelated dark skulls, statues, or mannequins on psychology/habit topics
+            if COVER_PSYCH_BLOCKLIST_RE.search(cover_q):
+                cover_q = COVER_PSYCH_BLOCKLIST_RE.sub("focused person moody lighting", cover_q).strip()
             res = fetch_contextual_image(
                 cover_q,
                 asset_dir,
@@ -1856,8 +1865,10 @@ def fetch_media_for_script(
                 pixabay_api_key=pixabay_api_key,
                 platform=platform,
                 gemini_api_key=gemini_api_key,
-                scene_text=str(script.get("topic") or script.get("title") or ""),
+                scene_text=f"{script.get('topic') or script.get('title') or ''} (COVER: reject skulls, skeletons, statues, busts, and mannequins)",
             )
+            if res and COVER_PSYCH_BLOCKLIST_RE.search(str(res[2] or "")):
+                res = None
             if res:
                 saved_path, prov, src_url, sha = res
                 shutil.copy2(saved_path, ws_media_dir / saved_path.name)

@@ -786,7 +786,7 @@ export const LiveWordHighlighter: React.FC<LiveWordHighlighterProps> = ({
             style={{
               position: "relative",
               display: "inline-block",
-              padding: "0 4px",
+              padding: "0 7px",
               overflow: "visible",
               color: wordColor,
               transform:
@@ -893,11 +893,11 @@ export const toConciseCardHeadline = (
   maxWords = 6,
 ): string => {
   const cleanCand = normalizeArabicDisplayCopy(normalizeArabicQuestionPunctuation(candidate || ""))
-    .replace(/[\u064B-\u065F\u0670\u06D6-\u06ED\u0640]/g, "")
+    .replace(/[\u064B-\u0650\u0652-\u065F\u0670\u06D6-\u06ED\u0640]/g, "")
     .replace(/\s+/g, " ")
     .trim();
   const cleanNarr = normalizeArabicDisplayCopy(normalizeArabicQuestionPunctuation(narrationText || ""))
-    .replace(/[\u064B-\u065F\u0670\u06D6-\u06ED\u0640]/g, "")
+    .replace(/[\u064B-\u0650\u0652-\u065F\u0670\u06D6-\u06ED\u0640]/g, "")
     .replace(/\s+/g, " ")
     .trim();
 
@@ -996,7 +996,7 @@ export const WordPopCaptionStage: React.FC<{
         position: "absolute",
         ...(isLandscape && isFixedOverlay
           ? {
-              bottom: 76,
+              bottom: 52,
               left: "50%",
               transform: "translateX(-50%)",
               width: "min(84%, 1280px)",

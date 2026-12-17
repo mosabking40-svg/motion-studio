@@ -24,7 +24,7 @@ export interface DerivedChapterSegment {
 }
 
 const stripDiacritics = (text: string): string =>
-  (text || "").replace(/[\u064B-\u065F\u0670\u06D6-\u06ED\u0640]/g, "").trim();
+  (text || "").replace(/[\u064B-\u0650\u0652-\u065F\u0670\u06D6-\u06ED\u0640]/g, "").trim();
 
 export const deriveYoutubeChapters = (
   scenes: VideoSceneSpec[],
@@ -254,41 +254,42 @@ export const ChapterTransitionCard: React.FC<{
     return null;
   }
 
-  const fixedCardFrames = Math.round(1.2 * fps); // Unified 1.2s card
+  const fixedCardFrames = Math.round(0.9 * fps); // Unified 0.9s opaque transition card
   const activeBumper = chapters.find((ch) => {
     if (ch.index === 0 || ch.bumperFrames <= 0) return false;
-    const clampedDur = Math.max(fixedCardFrames, Math.min(Math.round(1.35 * fps), ch.bumperFrames));
+    const clampedDur = Math.max(fixedCardFrames, Math.min(fixedCardFrames, ch.bumperFrames));
     return frame >= ch.startFrame && frame < ch.startFrame + clampedDur;
   });
 
   if (!activeBumper) return null;
 
-  const bumperDur = Math.max(
-    fixedCardFrames,
-    Math.min(Math.round(1.35 * fps), activeBumper.bumperFrames),
-  );
+  const bumperDur = fixedCardFrames;
   const localFrame = frame - activeBumper.startFrame;
-  const fadeEdge = Math.max(3, Math.round(0.16 * fps));
-  const fadeOutEdge = Math.max(fadeEdge, Math.round(0.24 * fps));
+  const bgFadeInEnd = Math.max(2, Math.round(0.14 * fps));
+  const bgFadeOutStart = Math.max(bgFadeInEnd + 4, bumperDur - Math.round(0.18 * fps));
 
-  const bgFadeIn = interpolate(localFrame, [0, fadeEdge], [0, 1], {
+  const bgFadeIn = interpolate(localFrame, [0, bgFadeInEnd], [0, 1], {
     extrapolateLeft: "clamp",
     extrapolateRight: "clamp",
   });
-  const bgFadeOut = interpolate(localFrame, [Math.max(fadeEdge, bumperDur - fadeOutEdge), bumperDur], [1, 0], {
+  const bgFadeOut = interpolate(localFrame, [bgFadeOutStart, bumperDur], [1, 0], {
     extrapolateLeft: "clamp",
     extrapolateRight: "clamp",
   });
   const bgOpacity = Math.min(bgFadeIn, bgFadeOut);
 
-  // Content clears slightly earlier so chapter label never bleeds transparently over the next slide
+  // Content fades in after background is opaque and clears strictly before bgFadeOutStart (zero transparent bleed)
+  const contentFadeIn = interpolate(localFrame, [bgFadeInEnd, bgFadeInEnd + Math.max(3, Math.round(0.12 * fps))], [0, 1], {
+    extrapolateLeft: "clamp",
+    extrapolateRight: "clamp",
+  });
   const contentFadeOut = interpolate(
     localFrame,
-    [Math.max(fadeEdge, bumperDur - Math.round(0.32 * fps)), Math.max(fadeEdge + 2, bumperDur - Math.round(0.12 * fps))],
+    [Math.max(bgFadeInEnd + 2, bgFadeOutStart - Math.round(0.16 * fps)), bgFadeOutStart],
     [1, 0],
     { extrapolateLeft: "clamp", extrapolateRight: "clamp" },
   );
-  const contentOpacity = Math.min(bgFadeIn, contentFadeOut);
+  const contentOpacity = Math.min(contentFadeIn, contentFadeOut);
 
   const pop = spring({
     frame: localFrame,
@@ -304,7 +305,7 @@ export const ChapterTransitionCard: React.FC<{
   return (
     <AbsoluteFill
       data-component="ChapterTransitionCard"
-      data-transition-sec="1.2"
+      data-transition-sec="0.9"
       style={{
         backgroundColor: "#0A0B0D",
         backgroundImage: `radial-gradient(circle at 50% 48%, rgba(201, 168, 106, 0.14) 0%, #0A0B0D 72%)`,

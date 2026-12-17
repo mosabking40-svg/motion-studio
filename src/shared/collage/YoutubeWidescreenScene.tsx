@@ -21,7 +21,7 @@ import {
   PeakQuoteScene,
   StatTimelineScene,
 } from "./BehavioralSceneTemplates";
-import { InkStampBadge, KraftPaperTape } from "./BookDocumentaryScenes";
+import { InkStampBadge } from "./BookDocumentaryScenes";
 import {
   AnimatedChartBeat,
   DecisionFlowBeat,
@@ -34,6 +34,7 @@ import { KineticAccent } from "./KineticAccent";
 import { BookCoverFrame, PaperCutout } from "./PaperCutout";
 import { ParallaxStage } from "./ParallaxStage";
 import { BrushStrokeHighlight, InkUnderline } from "./RedInkMarks";
+import { SafeImg } from "./SafeImg";
 import { SafeZoneBox } from "./SafeZoneBox";
 import {
   EditorialBackdrop,
@@ -54,7 +55,7 @@ export interface YoutubeWidescreenSceneProps extends SceneTemplateProps {
 
 const stripDiacritics = (text: string): string =>
   text
-    .replace(/[\u064B-\u065F\u0670\u06D6-\u06ED\u0640]/g, "")
+    .replace(/[\u064B-\u0650\u0652-\u065F\u0670\u06D6-\u06ED\u0640]/g, "")
     .replace(/(^|\s)تطبيق\s+العملي(?=\s|$)/g, "$1التطبيق العملي")
     .replace(/\s+(?:عام|في|منذ|حتى)\s*$/g, "")
     .trim();
@@ -195,43 +196,12 @@ const YoutubeStandardWidescreenScene: React.FC<YoutubeWidescreenSceneProps> = ({
     archetype === "hook-card" ||
     archetype === "HookCardScene" ||
     archetype === "HookImpactScene";
-  const impactSpring = isHook
-    ? spring({ frame, fps, config: { damping: 14, stiffness: 280, mass: 0.55 } })
-    : 1;
-  const impactScale = isHook ? 1.16 - impactSpring * 0.16 : 1;
 
   const enter = spring({
     frame,
     fps,
     config: { damping: 14, stiffness: 155, mass: 0.85 },
   });
-
-  const dividerSweep = interpolate(
-    frame,
-    [0, Math.max(12, Math.round(0.65 * fps))],
-    [0, 1],
-    {
-      extrapolateLeft: "clamp",
-      extrapolateRight: "clamp",
-      easing: Easing.out(Easing.cubic),
-    },
-  );
-
-  const heroPush =
-    interpolate(
-      frame,
-      [0, Math.max(Math.round(fps), sceneDurationFrames)],
-      [1.0, 1.08],
-      { extrapolateLeft: "clamp", extrapolateRight: "clamp" },
-    ) *
-    impactScale *
-    microPulse.scale;
-  const heroKenBurnsPanX = interpolate(
-    frame,
-    [0, Math.max(Math.round(fps), sceneDurationFrames)],
-    [-10, 10],
-    { extrapolateLeft: "clamp", extrapolateRight: "clamp" },
-  );
 
   const heroAnnotation = resolveHeroCutoutAnnotation(
     scene,
@@ -427,135 +397,71 @@ const YoutubeStandardWidescreenScene: React.FC<YoutubeWidescreenSceneProps> = ({
 
   const displayWordLen = scene.displayText.trim().length;
   const captionFontSize = displayWordLen > 120 ? 44 : displayWordLen > 80 ? 49 : 54;
-  const resolvedChapterLabel =
-    chapterTitle ||
-    scene.chapterTitle ||
-    (chapterNumber ? `الفصل ${String(chapterNumber).padStart(2, "0")}` : "");
-  const headerTag =
-    scene.dossierTag ||
-    scene.stampText ||
-    (scene.emotion === "hook"
-      ? "مدخل الحلقة"
-      : scene.emotion === "revelation"
-        ? "كشف فكري"
-        : scene.emotion === "action"
-          ? "التطبيق العملي"
-          : "ملف التحليل");
 
   const spotlightColor =
     scene.emotion === "tension" || scene.emotion === "hook"
       ? "rgba(185, 28, 28, 0.18)"
       : "rgba(201, 154, 46, 0.18)";
 
+  const fullBleedSrc =
+    resolvedAssets.heroCutout ||
+    resolvedAssets.backdrop ||
+    resolvedAssets.secondaryCutout;
+  const fullBleedScale = interpolate(
+    frame,
+    [0, Math.max(1, sceneDurationFrames)],
+    [1.0, 1.08],
+    { extrapolateLeft: "clamp", extrapolateRight: "clamp" },
+  );
+  const hasInteractiveBeat =
+    Boolean(activeBeat && (
+      activeBeat.module === "animated_chart" ||
+      activeBeat.module === "rapid_counter" ||
+      activeBeat.module === "map_route" ||
+      activeBeat.module === "decision_flow"
+    )) ||
+    archetype === "book-card" ||
+    archetype === "BookCardScene";
+
   return (
     <ParallaxStage
       driftX={driftX}
       driftY={driftY}
       sceneDurationFrames={sceneDurationFrames}
-      backgroundBlurPx={resolvedAssets.backdrop ? 3.0 : 0}
+      backgroundBlurPx={0}
       background={
-        <EditorialBackdrop
-          src={resolvedAssets.backdrop}
-          spotlightColor={spotlightColor}
-          spotlightY="46%"
-        />
-      }
-      midground={
-        <AbsoluteFill style={{ pointerEvents: "none" }}>
-          <TornParchmentLayer
-            top={140}
-            height={780}
-            rotate="-1.6deg"
-            opacity={0.11}
-            accentColor={palette.gold}
-            left={-80}
-            right={920}
+        fullBleedSrc ? (
+          <AbsoluteFill style={{ backgroundColor: "#0A0B0D", overflow: "hidden" }}>
+            <SafeImg
+              src={fullBleedSrc}
+              alt={stripDiacritics(scene.hookHeadline || scene.displayText || "scene")}
+              style={{
+                width: "100%",
+                height: "100%",
+                objectFit: "cover",
+                transform: `scale(${fullBleedScale.toFixed(4)})`,
+                transformOrigin: "center center",
+                filter: "contrast(1.06) brightness(0.92)",
+              }}
+            />
+            <AbsoluteFill
+              style={{
+                background:
+                  "linear-gradient(90deg, rgba(10,11,13,0.34) 0%, rgba(10,11,13,0.68) 46%, rgba(10,11,13,0.88) 74%, rgba(10,11,13,0.94) 100%)",
+              }}
+            />
+          </AbsoluteFill>
+        ) : (
+          <EditorialBackdrop
+            src={resolvedAssets.backdrop}
+            spotlightColor={spotlightColor}
+            spotlightY="46%"
           />
-          <TornParchmentLayer
-            top={210}
-            height={640}
-            rotate="1.4deg"
-            opacity={0.07}
-            accentColor={palette.crimson}
-            left={880}
-            right={-80}
-          />
-        </AbsoluteFill>
+        )
       }
       foreground={
-        <SafeZoneBox style={{ justifyContent: "space-between", gap: 18 }}>
-          {/* Top Chapter Divider Banner */}
-          <div
-            dir="rtl"
-            lang="ar"
-            style={{
-              width: "100%",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              gap: 18,
-              paddingBottom: 10,
-              borderBottom: `1.5px solid rgba(201, 154, 46, ${(0.25 + 0.35 * dividerSweep).toFixed(2)})`,
-              opacity: isChapterStart ? dividerSweep : 0.94,
-              translate: `0px ${isChapterStart ? ((1 - dividerSweep) * -14).toFixed(1) : "0"}px`,
-            }}
-          >
-            <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
-              {chapterNumber ? (
-                <span
-                  dir="rtl"
-                  lang="ar"
-                  style={{
-                    padding: "4px 14px",
-                    backgroundColor: isChapterStart ? palette.crimson : "rgba(185, 28, 28, 0.85)",
-                    color: palette.parchment,
-                    fontFamily: ARABIC_FONT_FAMILIES.body,
-                    fontSize: 20,
-                    fontWeight: 700,
-                    borderRadius: 4,
-                    border: `1px solid ${palette.gold}`,
-                    fontVariantNumeric: "tabular-nums",
-                    whiteSpace: "nowrap",
-                  }}
-                >
-                  <span>الفصل </span>
-                  <span dir="ltr" style={{ unicodeBidi: "isolate", display: "inline-block" }}>
-                    {String(chapterNumber).padStart(2, "0")}
-                  </span>
-                </span>
-              ) : null}
-
-              {resolvedChapterLabel ? (
-                <span
-                  style={{
-                    fontFamily: ARABIC_FONT_FAMILIES.display,
-                    fontSize: 30,
-                    fontWeight: 700,
-                    color: palette.gold,
-                  }}
-                >
-                  {stripDiacritics(resolvedChapterLabel)}
-                </span>
-              ) : null}
-
-              <span
-                style={{
-                  fontFamily: ARABIC_FONT_FAMILIES.body,
-                  fontSize: 20,
-                  fontWeight: 600,
-                  color: "rgba(243, 239, 230, 0.78)",
-                  padding: "4px 14px",
-                  borderRadius: 4,
-                  backgroundColor: "rgba(20, 19, 17, 0.75)",
-                  border: "1px solid rgba(201, 154, 46, 0.32)",
-                }}
-              >
-                {stripDiacritics(headerTag)}
-              </span>
-            </div>
-          </div>
-
-          {/* 16:9 Widescreen Split-Layout Body */}
+        <SafeZoneBox style={{ justifyContent: "center", gap: 18 }}>
+          {/* 16:9 Widescreen 55/45 Split-Layout Body (100% Full-Bleed, Zero Top/Bottom Bars) */}
           <div
             dir="rtl"
             style={{
@@ -569,10 +475,10 @@ const YoutubeStandardWidescreenScene: React.FC<YoutubeWidescreenSceneProps> = ({
               minHeight: 0,
             }}
           >
-            {/* RIGHT COLUMN (53%): Editorial Context, Cards, Accents & Live Synced Narration */}
+            {/* RIGHT COLUMN (54%): Editorial Context, Cards, Accents & Live Synced Narration */}
             <div
               style={{
-                width: "52%",
+                width: "54%",
                 height: "100%",
                 display: "flex",
                 flexDirection: "column",
@@ -600,12 +506,13 @@ const YoutubeStandardWidescreenScene: React.FC<YoutubeWidescreenSceneProps> = ({
                     style={{
                       position: "relative",
                       display: "inline-block",
-                      padding: "4px 14px",
+                      padding: "6px 26px",
+                      overflow: "visible",
                       fontFamily: ARABIC_FONT_FAMILIES.display,
                       fontSize: isHook ? 46 : 40,
                       fontWeight: 700,
                       color: isHook ? "#FFFFFF" : palette.gold,
-                      lineHeight: 1.4,
+                      lineHeight: 1.44,
                     }}
                   >
                     {isHook ? (
@@ -731,7 +638,7 @@ const YoutubeStandardWidescreenScene: React.FC<YoutubeWidescreenSceneProps> = ({
               {/* Practical Steps List (if present) */}
               {scene.steps && scene.steps.length > 0 ? (
                 <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-                  {scene.steps.slice(0, 3).map((stepItem, sIdx) => {
+                  {scene.steps.map((stepItem, sIdx) => {
                     const trig = Math.round((0.06 + sIdx * 0.24) * sceneDurationFrames);
                     const stepEnter = spring({
                       frame: Math.max(0, frame - trig),
@@ -899,70 +806,47 @@ const YoutubeStandardWidescreenScene: React.FC<YoutubeWidescreenSceneProps> = ({
               />
             </div>
 
-            {/* LEFT COLUMN (43%): Taped Archival Collage Visual Pedestal */}
+            {/* LEFT COLUMN (44%): Clean Full-Bleed Visual Stage (or Interactive Beat / Book Card) */}
             <div
               style={{
-                width: "43%",
+                width: "44%",
                 height: "100%",
+                position: "relative",
                 display: "flex",
+                flexDirection: "column",
                 alignItems: "center",
                 justifyContent: "center",
+                gap: 16,
               }}
             >
-              <div
-                style={{
-                  position: "relative",
-                  width: "100%",
-                  maxWidth: 660,
-                  minHeight: 540,
-                  padding: "30px 32px",
-                  backgroundColor: "rgba(15, 14, 13, 0.94)",
-                  borderRadius: 12,
-                  border: `2px solid rgba(212, 175, 55, 0.52)`,
-                  boxShadow: "0 30px 68px rgba(0,0,0,0.86), 0 0 32px rgba(220, 38, 38, 0.16)",
-                  display: "flex",
-                  flexDirection: "column",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  gap: 16,
-                  transform: `perspective(1200px) rotateY(${(-2.0 + Math.cos((frame / Math.max(1, fps)) * 0.5) * 1.4).toFixed(2)}deg) rotate(${(-1.2 + (1 - enter) * -2).toFixed(2)}deg)`,
-                  opacity: Math.min(1, enter * 1.35),
-                }}
-              >
-                <KraftPaperTape
-                  width={136}
-                  height={34}
-                  rotate={-14}
-                  delayFrames={Math.round(0.04 * fps)}
-                  style={{ top: -17, left: -18 }}
+              {scene.stampText ? (
+                <InkStampBadge
+                  text={stripDiacritics(scene.stampText)}
+                  triggerFrame={Math.min(Math.round(0.32 * fps), Math.round(sceneDurationFrames * 0.16))}
+                  rotate={-6}
+                  fontSize={28}
+                  style={{ position: "absolute", top: 24, left: 24, zIndex: 30 }}
                 />
-                <KraftPaperTape
-                  width={128}
-                  height={34}
-                  rotate={15}
-                  delayFrames={Math.round(0.1 * fps)}
-                  style={{ top: -16, right: -16 }}
-                />
+              ) : null}
 
-                {scene.stampText ? (
-                  <InkStampBadge
-                    text={stripDiacritics(scene.stampText)}
-                    triggerFrame={Math.min(Math.round(0.32 * fps), Math.round(sceneDurationFrames * 0.16))}
-                    rotate={-6}
-                    fontSize={28}
-                    style={{ position: "absolute", top: 24, right: -18, zIndex: 30 }}
-                  />
-                ) : null}
-
+              {hasInteractiveBeat ? (
                 <div
                   style={{
-                    width: "100%",
                     position: "relative",
+                    width: "100%",
+                    maxWidth: 680,
+                    padding: "26px 28px",
+                    backgroundColor: "rgba(12, 12, 14, 0.86)",
+                    backdropFilter: "blur(8px)",
+                    borderRadius: 12,
+                    border: `1.5px solid rgba(212, 175, 55, 0.45)`,
+                    boxShadow: "0 24px 60px rgba(0,0,0,0.78)",
                     display: "flex",
+                    flexDirection: "column",
                     alignItems: "center",
                     justifyContent: "center",
-                    overflow: "hidden",
-                    borderRadius: 10,
+                    gap: 16,
+                    opacity: Math.min(1, enter * 1.35),
                   }}
                 >
                   {activeBeat && activeBeat.module === "animated_chart" ? (
@@ -1001,97 +885,70 @@ const YoutubeStandardWidescreenScene: React.FC<YoutubeWidescreenSceneProps> = ({
                       durationFrames={beatDurationFrames}
                     />
                   ) : (
-                    <div
-                      style={{
-                        transform: `translate3d(${heroKenBurnsPanX.toFixed(1)}px, 0px, 0px) scale(${heroPush.toFixed(4)})`,
-                        position: "relative",
-                      }}
-                    >
-                      {archetype === "book-card" || archetype === "BookCardScene" ? (
-                        <BookCoverFrame
-                          bookCoverSrc={resolvedAssets.bookCoverPath}
-                          fallbackCutoutSrc={resolvedAssets.heroCutout}
-                          bookTitle={ensureArabicDisplayText(scene.bookTitle, "ملف الكتاب")}
-                          bookSubtitle={ensureArabicDisplayText(scene.bookSubtitle, "")}
-                          width={340}
-                          height={510}
-                          delayFrames={0}
-                        />
-                      ) : (
-                        <PaperCutout
-                          src={resolvedAssets.heroCutout}
-                          alt={
-                            stripDiacritics(
-                              scene.hookHeadline || scene.secondaryText || scene.displayText.split(/\s+/).slice(0, 5).join(" "),
-                            )
-                          }
-                          motif={resolvedAssets.heroMotif || "bust"}
-                          sceneDurationFrames={sceneDurationFrames}
-                          delayFrames={0}
-                          rotation={-1.5}
-                          maxWidth={480}
-                          maxHeight={480}
-                          bottomFeather={resolvedAssets.heroBottomFeather}
-                          annotation={heroAnnotation}
-                          shadowDepth="high"
-                        />
-                      )}
-                    </div>
+                    <BookCoverFrame
+                      bookCoverSrc={resolvedAssets.bookCoverPath}
+                      fallbackCutoutSrc={resolvedAssets.heroCutout}
+                      bookTitle={ensureArabicDisplayText(scene.bookTitle, "ملف الكتاب")}
+                      bookSubtitle={ensureArabicDisplayText(scene.bookSubtitle, "")}
+                      width={340}
+                      height={510}
+                      delayFrames={0}
+                    />
                   )}
                 </div>
+              ) : !fullBleedSrc ? (
+                <PaperCutout
+                  src={resolvedAssets.heroCutout}
+                  alt={stripDiacritics(scene.hookHeadline || scene.secondaryText || scene.displayText)}
+                  motif={resolvedAssets.heroMotif || "bust"}
+                  sceneDurationFrames={sceneDurationFrames}
+                  delayFrames={0}
+                  rotation={0}
+                  maxWidth={520}
+                  maxHeight={520}
+                  bottomFeather={resolvedAssets.heroBottomFeather}
+                  annotation={heroAnnotation}
+                  shadowDepth="high"
+                />
+              ) : null}
 
-                {resolvedAssets.secondaryCutout ? (
-                  <div
-                    style={{
-                      position: "absolute",
-                      bottom: 22,
-                      left: 22,
-                      opacity: 0.92,
-                    }}
-                  >
-                    <PaperCutout
-                      src={resolvedAssets.secondaryCutout}
-                      sceneDurationFrames={sceneDurationFrames}
-                      delayFrames={Math.round(0.13 * fps)}
-                      rotation={3}
-                      maxWidth={190}
-                      maxHeight={190}
-                      shadowDepth="medium"
-                    />
-                  </div>
-                ) : null}
-
-                {scene.authorName ? (
-                  <div
-                    style={{
-                      padding: "6px 20px",
-                      backgroundColor: palette.ink,
-                      color: palette.gold,
-                      borderRadius: 4,
-                      fontFamily: ARABIC_FONT_FAMILIES.display,
-                      fontSize: 30,
-                      fontWeight: 700,
-                    }}
-                  >
-                    {stripDiacritics(scene.authorName)}
-                  </div>
-                ) : scene.fieldNoteAction ? (
-                  <div
-                    style={{
-                      padding: "8px 20px",
-                      backgroundColor: "rgba(20, 19, 17, 0.9)",
-                      color: palette.parchment,
-                      borderRight: `4px solid ${palette.crimson}`,
-                      borderRadius: 4,
-                      fontFamily: ARABIC_FONT_FAMILIES.body,
-                      fontSize: 24,
-                      fontWeight: 700,
-                    }}
-                  >
-                    {stripDiacritics(scene.fieldNoteAction)}
-                  </div>
-                ) : null}
-              </div>
+              {scene.authorName ? (
+                <div
+                  style={{
+                    position: "absolute",
+                    bottom: 24,
+                    left: 24,
+                    padding: "8px 22px",
+                    backgroundColor: "rgba(10, 11, 13, 0.88)",
+                    color: palette.gold,
+                    borderRadius: 6,
+                    border: `1px solid rgba(201, 168, 106, 0.45)`,
+                    fontFamily: ARABIC_FONT_FAMILIES.display,
+                    fontSize: 28,
+                    fontWeight: 700,
+                  }}
+                >
+                  {stripDiacritics(scene.authorName)}
+                </div>
+              ) : scene.fieldNoteAction ? (
+                <div
+                  style={{
+                    position: "absolute",
+                    bottom: 24,
+                    left: 24,
+                    padding: "8px 20px",
+                    backgroundColor: "rgba(10, 11, 13, 0.88)",
+                    color: palette.parchment,
+                    borderRight: `4px solid ${palette.crimson}`,
+                    borderRadius: 6,
+                    fontFamily: ARABIC_FONT_FAMILIES.body,
+                    fontSize: 24,
+                    fontWeight: 700,
+                  }}
+                >
+                  {stripDiacritics(scene.fieldNoteAction)}
+                </div>
+              ) : null}
             </div>
           </div>
         </SafeZoneBox>

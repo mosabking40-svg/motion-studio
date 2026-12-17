@@ -471,7 +471,7 @@ export const formatRtlStatText = (
 export const tokenizeBidiStatSegments = (text: string): BidiStatSegment[] => {
   const clean = String(text || "");
   if (!clean) return [];
-  const regex = /([+-]?\d+(?:[.,:/]\d+)*(?:\s*\/\s*\d+)*%?(?:[xX×+])?)/g;
+  const regex = /(#[0-9]+|[+-]?\d+(?:[.,:/]\d+)*(?:\s*\/\s*\d+)*%?(?:[xX×+])?)/g;
   const out: BidiStatSegment[] = [];
   let lastIdx = 0;
   let match: RegExpExecArray | null;
@@ -486,6 +486,91 @@ export const tokenizeBidiStatSegments = (text: string): BidiStatSegment[] => {
     out.push({ text: clean.slice(lastIdx), isNumericLtr: false });
   }
   return out;
+};
+
+/**
+ * Strip vowel harakat & tatweel for clean modern display while preserving Arabic SHADDA (\u0651),
+ * preventing verbs like `حوّل` / `تحوّل` from collapsing to `حول` / `تحول`.
+ */
+export const stripArabicVowelHarakat = (text: string): string =>
+  (text || "")
+    .replace(/[\u064B-\u0650\u0652-\u065F\u0670\u06D6-\u06ED\u0640]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+
+/**
+ * Strip redundant comparison verdict symbols like `(✕)`, `(✓)`, leading `✕`/`✓` before formatting once.
+ */
+export const stripComparisonMarkerSymbols = (label: string): string =>
+  String(label || "")
+    .replace(/[\u200E\u200F\u202A-\u202E\u2066-\u2069]/g, "")
+    .replace(/^\s*(?:[✓✔✕✖✗❌✅×]+\s*)+/g, "")
+    .replace(/\s*(?:\(\s*[✓✔✕✖✗❌✅×]+\s*\)|\[\s*[✓✔✕✖✗❌✅×]+\s*\]|[✓✔✕✖✗❌✅×]+)\s*$/g, "")
+    .replace(/\(\s*[✓✔✕✖✗❌✅×]+\s*\)/g, "")
+    .replace(/[✓✔✕✖✗❌✅]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+
+/**
+ * Remove list items that duplicate any card title/heading verbatim or near-verbatim, plus duplicate items.
+ */
+export const filterDuplicateListItems = (
+  items: readonly string[],
+  ...headings: Array<string | undefined | null>
+): string[] => {
+  const normalizeKey = (raw: string): string =>
+    String(raw || "")
+      .replace(/[\u064B-\u065F\u0670\u06D6-\u06ED\u0640]/g, "")
+      .replace(/^\s*\d+[.\):\-]\s*/, "")
+      .replace(/[أإآ]/g, "ا")
+      .replace(/ة/g, "ه")
+      .replace(/ى/g, "ي")
+      .replace(/[^\p{L}\p{N}\s]/gu, "")
+      .replace(/\s+/g, " ")
+      .trim()
+      .toLowerCase();
+
+  const headingKeys = headings.map((h) => normalizeKey(h || "")).filter(Boolean);
+  const seenItems = new Set<string>();
+  const out: string[] = [];
+
+  for (const raw of items) {
+    const clean = stripArabicVowelHarakat(String(raw || ""));
+    if (!clean) continue;
+    const itemKey = normalizeKey(clean);
+    if (!itemKey) continue;
+    const matchesHeading = headingKeys.some((hk) => itemKey === hk);
+    if (matchesHeading || seenItems.has(itemKey)) continue;
+    seenItems.add(itemKey);
+    out.push(clean);
+  }
+  return out;
+};
+
+/**
+ * Format counter integers with comma grouping (e.g. 1/1,000,000) while keeping 4-digit historical years intact.
+ */
+export const formatCounterStatNumber = (
+  value: number,
+  fromVal: number,
+  toVal: number,
+  unitLabel = "",
+  prefix = "",
+): string => {
+  const rounded = Math.round(value);
+  const isFourDigitYearRange =
+    Math.min(fromVal, toVal) >= 1000 &&
+    Math.max(fromVal, toVal) <= 2150 &&
+    Math.abs(toVal - fromVal) <= 300 &&
+    !prefix.includes("/") &&
+    /(?:عام|سنة|تاريخ|year|since)/i.test(unitLabel || "");
+  if (isFourDigitYearRange) {
+    return String(rounded);
+  }
+  if (Math.abs(toVal) >= 10000 || prefix.includes("/") || (Math.abs(rounded) >= 1000 && !isFourDigitYearRange)) {
+    return rounded.toLocaleString("en-US");
+  }
+  return String(rounded);
 };
 
 export const ARABIC_STAMP_TRANSLATIONS: Readonly<Record<string, string>> = {

@@ -26,7 +26,10 @@ import { useMicroPulse } from "./timingUtils";
 import { useTheme } from "./ThemeContext";
 import {
   containsArabicScript,
+  filterDuplicateListItems,
+  formatCounterStatNumber,
   formatRtlStatText,
+  stripComparisonMarkerSymbols,
   tokenizeBidiStatSegments,
 } from "../../visual_engine/tokens";
 import type { ComparisonData, VideoSceneSpec, WordTiming } from "./types";
@@ -54,7 +57,7 @@ export interface BehavioralTemplateProps {
 
 const stripDiacritics = (text: string): string =>
   (text || "")
-    .replace(/[\u064B-\u065F\u0670\u06D6-\u06ED\u0640]/g, "")
+    .replace(/[\u064B-\u0650\u0652-\u065F\u0670\u06D6-\u06ED\u0640]/g, "")
     .replace(/\s+/g, " ")
     .trim();
 
@@ -98,6 +101,9 @@ const POSITIVE_VS_CUES_AR = [
   "الاعتراف بالخسارة", "الاعتراف", "التوقف فوراً", "التوقف فورا", "توقف فوراً", "توقف فورا",
   "إغلاق الخسارة", "الانضباط", "منضبط", "البدء من الصفر", "نقطة الصفر", "قبول الواقع",
   "الشفافية", "المساءلة", "رقابة", "حماية", "نجاة",
+  "الراحة العميقة", "الاسترخاء", "التعافي", "النوم", "الهدوء", "التركيز", "التوازن",
+  "الإنتاجية", "العمل العميق", "التفكير النقدي", "الحل", "النجاح", "الاستقرار",
+  "التقدم", "الالتزام", "الصحة", "العقلاني", "المنطقي", "الواعي", "الأثر الحقيقي",
 ];
 const NEGATIVE_VS_CUES_AR = [
   "الجاهل", "جاهل", "المبتدئ", "مبتدئ", "الوهم", "وهم", "ثقة عمياء", "ثقه عمياء",
@@ -106,6 +112,9 @@ const NEGATIVE_VS_CUES_AR = [
   "مضاعفة الخسارة", "مضاعفة الرهان", "الإنكار", "انكار", "الإخفاء", "اخفاء", "التستر",
   "المقامرة", "مقامرة", "الاستمرار بالخسارة", "خسارة أكبر", "الهروب", "خداع النفس",
   "غرق التكلفة", "تكلفة غارقة", "تهور", "انهيار", "إفلاس",
+  "التشتت", "التسويف", "المماطلة", "الإدمان", "الاستنزاف", "الضغط", "القلق",
+  "الفوضى", "السطحية", "العشوائية", "الفشل", "التراجع", "التحيز", "الخطأ الشائع",
+  "الإرهاق", "الاحتراق", "الشكلي", "المزيف",
 ];
 
 const scoreVsSidePolarity = (text: string): number => {
@@ -131,6 +140,19 @@ export const resolveComparisonSidePolarity = (
   const sB = scoreVsSidePolarity(sideBTextFull);
   if (sA > sB) return { sideAIsPositive: true, sideBIsPositive: false };
   if (sB > sA) return { sideAIsPositive: false, sideBIsPositive: true };
+
+  if (/[✓✔✅]/.test(sideATextFull) && !/[✓✔✅]/.test(sideBTextFull)) {
+    return { sideAIsPositive: true, sideBIsPositive: false };
+  }
+  if (/[✓✔✅]/.test(sideBTextFull) && !/[✓✔✅]/.test(sideATextFull)) {
+    return { sideAIsPositive: false, sideBIsPositive: true };
+  }
+  if (/[✕✖✗❌]/.test(sideATextFull) && !/[✕✖✗❌]/.test(sideBTextFull)) {
+    return { sideAIsPositive: false, sideBIsPositive: true };
+  }
+  if (/[✕✖✗❌]/.test(sideBTextFull) && !/[✕✖✗❌]/.test(sideATextFull)) {
+    return { sideAIsPositive: true, sideBIsPositive: false };
+  }
 
   const rawPos = String(comp?.positiveSide || comp?.positive_side || "").trim().toUpperCase();
   if (rawPos === "A" || rawPos === "TOP" || rawPos === "LEFT") {
@@ -194,22 +216,28 @@ export const ComparisonScene: React.FC<BehavioralTemplateProps> = ({
     .filter(Boolean);
 
   const comp = scene.comparisonData;
-  const sideALabel = normalizeArabicDisplayCopy(
+  const rawSideALabel = normalizeArabicDisplayCopy(
     stripDiacritics(comp?.sideALabel || scene.strikeWord || rawClauses[0] || scene.hookHeadline || ""),
   );
-  const sideAText = normalizeArabicDisplayCopy(
-    stripDiacritics(comp?.sideAText || scene.steps?.[0] || rawClauses[0] || scene.displayText || ""),
-  );
-  const sideBLabel = normalizeArabicDisplayCopy(
+  const rawSideBLabel = normalizeArabicDisplayCopy(
     stripDiacritics(comp?.sideBLabel || scene.secondaryText || rawClauses[1] || scene.hookHeadline || ""),
   );
-  const sideBText = normalizeArabicDisplayCopy(
-    stripDiacritics(comp?.sideBText || scene.steps?.[1] || rawClauses[1] || scene.secondaryText || ""),
+  const sideALabel = stripComparisonMarkerSymbols(rawSideALabel);
+  const sideAText = stripComparisonMarkerSymbols(
+    normalizeArabicDisplayCopy(
+      stripDiacritics(comp?.sideAText || scene.steps?.[0] || rawClauses[0] || scene.displayText || ""),
+    ),
+  );
+  const sideBLabel = stripComparisonMarkerSymbols(rawSideBLabel);
+  const sideBText = stripComparisonMarkerSymbols(
+    normalizeArabicDisplayCopy(
+      stripDiacritics(comp?.sideBText || scene.steps?.[1] || rawClauses[1] || scene.secondaryText || ""),
+    ),
   );
   const { sideAIsPositive, sideBIsPositive } = resolveComparisonSidePolarity(
     comp,
-    `${sideALabel} ${sideAText}`,
-    `${sideBLabel} ${sideBText}`,
+    `${rawSideALabel} ${sideAText}`,
+    `${rawSideBLabel} ${sideBText}`,
   );
 
   const sideASrc = comp?.sideAMediaPath || resolvedAssets.heroCutout;
@@ -338,7 +366,9 @@ export const ComparisonScene: React.FC<BehavioralTemplateProps> = ({
                     fontWeight: 700,
                   }}
                 >
-                  {sideAIsPositive ? `✓ ${sideALabel}` : `✕ ${sideALabel}`}
+                  {sideAIsPositive
+                    ? `✓ ${stripComparisonMarkerSymbols(sideALabel)}`
+                    : `✕ ${stripComparisonMarkerSymbols(sideALabel)}`}
                 </span>
                 {sideAText ? (
                   <div
@@ -484,7 +514,9 @@ export const ComparisonScene: React.FC<BehavioralTemplateProps> = ({
                     fontWeight: 700,
                   }}
                 >
-                  {sideBIsPositive ? `✓ ${sideBLabel}` : `✕ ${sideBLabel}`}
+                  {sideBIsPositive
+                    ? `✓ ${stripComparisonMarkerSymbols(sideBLabel)}`
+                    : `✕ ${stripComparisonMarkerSymbols(sideBLabel)}`}
                 </span>
                 {sideBText ? (
                   <div
@@ -750,8 +782,15 @@ export const StatTimelineScene: React.FC<BehavioralTemplateProps> = ({
               }}
             >
               {(() => {
+                const formattedCurrentNum = formatCounterStatNumber(
+                  currentNum,
+                  startVal,
+                  targetVal,
+                  unitLabel,
+                  prefix,
+                );
                 const rawStatStr = formatRtlStatText(
-                  `${prefix}${currentNum}${suffix}`,
+                  `${prefix}${formattedCurrentNum}${suffix}`,
                   "rtl",
                 );
                 const hasArabicStat = containsArabicScript(rawStatStr);
@@ -764,18 +803,23 @@ export const StatTimelineScene: React.FC<BehavioralTemplateProps> = ({
                     style={{
                       position: "relative",
                       display: "inline-block",
-                      padding: "8px 26px",
+                      padding: "14px 42px",
+                      overflow: "visible",
                       fontFamily: ARABIC_FONT_FAMILIES.body,
                       fontSize: isLandscape
                         ? hasArabicStat
-                          ? 84
-                          : 128
+                          ? 82
+                          : rawStatStr.length > 8
+                            ? 96
+                            : 124
                         : hasArabicStat
-                          ? 78
-                          : 118,
+                          ? 76
+                          : rawStatStr.length > 8
+                            ? 86
+                            : 112,
                       fontWeight: 700,
                       color: theme.gold,
-                      lineHeight: hasArabicStat ? 1.15 : 1.0,
+                      lineHeight: hasArabicStat ? 1.18 : 1.04,
                       fontVariantNumeric: "tabular-nums",
                       unicodeBidi: "isolate",
                       textShadow: `0 8px 28px ${theme.activeWordGlow}`,
@@ -797,7 +841,7 @@ export const StatTimelineScene: React.FC<BehavioralTemplateProps> = ({
                           ),
                         )
                       : rawStatStr}
-                    <InkCircle triggerSeconds={0.78} strokeWidth={4.5} color={theme.crimson} />
+                    <InkCircle triggerSeconds={0.78} strokeWidth={5.2} color={theme.crimson} />
                   </div>
                 );
               })()}
@@ -815,54 +859,127 @@ export const StatTimelineScene: React.FC<BehavioralTemplateProps> = ({
                 {unitLabel}
               </div>
 
-              {/* Progress / Timeline Ticks */}
+              {/* Animated Ratio / Comparison Bar & Milestone Graphic (replaces thin 4px hairline) */}
               {ticks && ticks.length > 0 ? (
-                <div style={{ width: "100%", paddingTop: 8 }}>
-                  <div
-                    style={{
-                      position: "relative",
-                      height: 4,
-                      backgroundColor: "rgba(255,255,255,0.16)",
-                      borderRadius: 99,
-                      marginBottom: 14,
-                    }}
-                  >
-                    <div
-                      style={{
-                        width: `${(lineProgress * 100).toFixed(1)}%`,
-                        height: "100%",
-                        backgroundColor: theme.crimson,
-                        borderRadius: 99,
-                        marginLeft: "auto",
-                      }}
-                    />
-                  </div>
-                  <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
-                    {ticks.map((tk, i) => {
-                      const threshold = ticks.length > 1 ? i / (ticks.length - 1) : 0;
-                      const active = lineProgress >= threshold - 0.04;
+                <div
+                  style={{
+                    width: "100%",
+                    padding: "16px 18px",
+                    borderRadius: 10,
+                    backgroundColor: "rgba(255, 255, 255, 0.04)",
+                    border: "1px solid rgba(201, 168, 106, 0.34)",
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 14,
+                  }}
+                >
+                  {ticks.length === 2 ? (
+                    (() => {
+                      const expectedPct = Math.round(lineProgress * 100);
+                      const realityPct = Math.max(8, Math.round(rollProgress * 100));
                       return (
-                        <span
-                          key={i}
-                          style={{
-                            fontFamily: ARABIC_FONT_FAMILIES.body,
-                            fontSize: 21,
-                            fontWeight: active ? 700 : 500,
-                            color: active ? theme.gold : theme.muted,
-                          }}
-                        >
-                          {stripDiacritics(tk)}
-                        </span>
+                        <>
+                          <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                              <span style={{ fontFamily: ARABIC_FONT_FAMILIES.body, fontSize: 23, fontWeight: 700, color: "#F5E6C4" }}>
+                                {stripDiacritics(ticks[0])}
+                              </span>
+                              <span dir="ltr" style={{ fontFamily: ARABIC_FONT_FAMILIES.body, fontSize: 20, fontWeight: 700, color: theme.gold }}>
+                                {expectedPct}%
+                              </span>
+                            </div>
+                            <div style={{ position: "relative", height: 18, borderRadius: 9, backgroundColor: "rgba(255,255,255,0.10)", border: "1px solid rgba(201,168,106,0.32)", overflow: "hidden" }}>
+                              <div
+                                style={{
+                                  width: `${Math.max(6, expectedPct).toFixed(1)}%`,
+                                  height: "100%",
+                                  background: `linear-gradient(90deg, rgba(201,168,106,0.62) 0%, ${theme.gold} 100%)`,
+                                  borderRadius: 9,
+                                  marginLeft: "auto",
+                                }}
+                              />
+                            </div>
+                          </div>
+                          <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                              <span style={{ fontFamily: ARABIC_FONT_FAMILIES.body, fontSize: 24, fontWeight: 800, color: "#F3F0E8" }}>
+                                {stripDiacritics(ticks[1])}
+                              </span>
+                              <span dir="ltr" style={{ fontFamily: ARABIC_FONT_FAMILIES.body, fontSize: 20, fontWeight: 800, color: theme.crimson }}>
+                                {realityPct}%
+                              </span>
+                            </div>
+                            <div style={{ position: "relative", height: 20, borderRadius: 10, backgroundColor: "rgba(255,255,255,0.10)", border: "1px solid rgba(224,79,51,0.42)", overflow: "hidden" }}>
+                              <div
+                                style={{
+                                  width: `${Math.max(6, realityPct).toFixed(1)}%`,
+                                  height: "100%",
+                                  background: `linear-gradient(90deg, ${theme.gold} 0%, ${theme.crimson} 100%)`,
+                                  borderRadius: 10,
+                                  marginLeft: "auto",
+                                  boxShadow: "0 0 14px rgba(224,79,51,0.45)",
+                                }}
+                              />
+                            </div>
+                          </div>
+                        </>
                       );
-                    })}
-                  </div>
+                    })()
+                  ) : (
+                    <>
+                      <div
+                        style={{
+                          position: "relative",
+                          height: 18,
+                          backgroundColor: "rgba(255,255,255,0.12)",
+                          border: "1px solid rgba(201,168,106,0.34)",
+                          borderRadius: 99,
+                          overflow: "hidden",
+                        }}
+                      >
+                        <div
+                          style={{
+                            width: `${(lineProgress * 100).toFixed(1)}%`,
+                            height: "100%",
+                            background: `linear-gradient(90deg, ${theme.gold}, ${theme.crimson})`,
+                            borderRadius: 99,
+                            marginLeft: "auto",
+                          }}
+                        />
+                      </div>
+                      <div style={{ display: "flex", justifyContent: "space-between", gap: 10 }}>
+                        {ticks.map((tk, i) => {
+                          const threshold = ticks.length > 1 ? i / (ticks.length - 1) : 0;
+                          const active = lineProgress >= threshold - 0.04;
+                          return (
+                            <span
+                              key={i}
+                              style={{
+                                padding: "5px 12px",
+                                borderRadius: 6,
+                                backgroundColor: active ? "rgba(201,168,106,0.16)" : "rgba(255,255,255,0.04)",
+                                border: `1px solid ${active ? "rgba(201,168,106,0.45)" : "rgba(255,255,255,0.10)"}`,
+                                fontFamily: ARABIC_FONT_FAMILIES.body,
+                                fontSize: 23,
+                                fontWeight: active ? 800 : 600,
+                                color: active ? "#F5E6C4" : theme.muted,
+                              }}
+                            >
+                              {stripDiacritics(tk)}
+                            </span>
+                          );
+                        })}
+                      </div>
+                    </>
+                  )}
                 </div>
               ) : (
                 <div
                   style={{
-                    width: "82%",
-                    height: 6,
-                    backgroundColor: "rgba(255,255,255,0.14)",
+                    width: "88%",
+                    height: 16,
+                    backgroundColor: "rgba(255,255,255,0.12)",
+                    border: "1px solid rgba(201,168,106,0.34)",
                     borderRadius: 99,
                     overflow: "hidden",
                   }}
@@ -871,7 +988,7 @@ export const StatTimelineScene: React.FC<BehavioralTemplateProps> = ({
                     style={{
                       width: `${(rollProgress * 100).toFixed(1)}%`,
                       height: "100%",
-                      background: `linear-gradient(90deg, ${theme.crimson}, ${theme.gold})`,
+                      background: `linear-gradient(90deg, ${theme.gold}, ${theme.crimson})`,
                       borderRadius: 99,
                     }}
                   />
@@ -1303,28 +1420,22 @@ export const PauseDossierScene: React.FC<BehavioralTemplateProps> = ({
       .replace(/(?:—|-)?\s*أوقف\s+الشاشة(?:\s+للقراءة)?/g, "")
       .trim(),
   );
-  const normHeadingKey = rawHookTitle
-    .replace(/[أإآ]/g, "ا")
-    .replace(/ة/g, "ه")
-    .replace(/[^\u0600-\u06FF\s]/g, "")
-    .trim();
-  const dedupedRawItems = rawItems
-    .map((item) => normalizeArabicDisplayCopy(stripDiacritics(item)))
-    .filter(Boolean)
-    .filter((item, i) => {
-      if (i !== 0 || !normHeadingKey) return true;
-      const itemKey = item
-        .replace(/^\d+[\.\)\-:]\s*/, "")
-        .replace(/[أإآ]/g, "ا")
-        .replace(/ة/g, "ه")
-        .replace(/[^\u0600-\u06FF\s]/g, "")
-        .trim();
-      return itemKey !== normHeadingKey;
-    });
+  const dedupedRawItems = filterDuplicateListItems(
+    rawItems.map((it) => normalizeArabicDisplayCopy(stripDiacritics(it))),
+    rawHookTitle,
+    scene.hookHeadline,
+    scene.secondaryText,
+    scene.bookTitle,
+  );
   const clues = (
-    dedupedRawItems.length >= 2
+    dedupedRawItems.length > 0
       ? dedupedRawItems
-      : rawItems.map((it) => normalizeArabicDisplayCopy(stripDiacritics(it))).filter(Boolean)
+      : filterDuplicateListItems(
+          fallbackDossierClues.map((it) => normalizeArabicDisplayCopy(stripDiacritics(it))),
+          rawHookTitle,
+          scene.hookHeadline,
+          scene.secondaryText,
+        )
   ).slice(0, 4);
   const sheetTitle =
     rawHookTitle ||

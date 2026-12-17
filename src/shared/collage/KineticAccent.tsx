@@ -4,6 +4,7 @@ import { ARABIC_FONT_FAMILIES } from "./ArabicKineticText";
 import { useTheme } from "./ThemeContext";
 import {
   containsArabicScript,
+  formatCounterStatNumber,
   formatRtlStatText,
   tokenizeBidiStatSegments,
 } from "../../visual_engine/tokens";
@@ -87,8 +88,15 @@ export const KineticAccent: React.FC<KineticAccentProps> = ({
         }}
       >
         {(() => {
+          const formattedVal = formatCounterStatNumber(
+            currentValue,
+            fromVal,
+            toVal,
+            spec.label || "",
+            spec.prefix ?? "",
+          );
           const counterStr = formatRtlStatText(
-            `${spec.prefix ?? ""}${currentValue}${spec.suffix ?? ""}`,
+            `${spec.prefix ?? ""}${formattedVal}${spec.suffix ?? ""}`,
             "rtl",
           );
           const counterHasArabic = containsArabicScript(counterStr);

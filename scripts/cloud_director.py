@@ -2402,11 +2402,16 @@ def postprocess_director_output(
                             "endFraction": e_frac,
                         }
                     else:
+                        step_list = [
+                            str(s).strip()
+                            for s in (sc.get("steps") or [])
+                            if str(s).strip()
+                        ]
                         beat_item = {
                             "id": f"beat-{bi+1}",
                             "module": "decision_flow",
                             "headline": clause_head,
-                            "flowNodes": ["السبب الخفي", "تصاعد الرهان", "نقطة اللاعودة"],
+                            "flowNodes": step_list[:3] if step_list else [clause_head],
                             "startFraction": s_frac,
                             "endFraction": e_frac,
                         }

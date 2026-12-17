@@ -12,7 +12,11 @@ import { TemplateRenderer } from "../../visual_engine/TemplateRenderer";
 import { isValidTemplateId } from "../../visual_engine/registry";
 import type { ViewportMode } from "../../visual_engine/types";
 import { ATHAR_LOCKS, ATHAR_PALETTE } from "../../visual_engine/theme";
-import { tokenizeBidiStatSegments } from "../../visual_engine/tokens";
+import {
+  filterDuplicateListItems,
+  stripArabicVowelHarakat,
+  tokenizeBidiStatSegments,
+} from "../../visual_engine/tokens";
 import {
   VERTICAL_SAFE_ZONES_9X16,
   buildTrackAVisualPayload,
@@ -415,7 +419,7 @@ export const HookImpactScene: React.FC<SceneTemplateProps> = ({
                 surface="dark"
               />
             ) : !suppressInSceneCaptions && scene.secondaryText ? (
-              <div style={{ position: "relative", display: "inline-block", padding: "6px 18px" }}>
+              <div style={{ position: "relative", display: "inline-block", padding: "8px 28px", overflow: "visible" }}>
                 <BrushStrokeHighlight triggerFrame={brushTrigger} color={palette.crimson} />
                 <div style={{ position: "relative", zIndex: 2 }}>
                   <EditorialEyebrow
@@ -437,12 +441,13 @@ export const HookImpactScene: React.FC<SceneTemplateProps> = ({
                   style={{
                     position: "relative",
                     display: "inline-block",
-                    padding: "10px 26px",
+                    padding: "12px 36px",
+                    overflow: "visible",
                     textAlign: "center",
                     fontFamily: ARABIC_FONT_FAMILIES.display,
                     fontSize: suppressInSceneCaptions ? 78 : (hookImpactHeadline.length > 24 ? 62 : 74),
                     fontWeight: 800,
-                    lineHeight: 1.3,
+                    lineHeight: 1.38,
                     color: "#FFFFFF",
                     textShadow: "0 6px 24px rgba(0, 0, 0, 0.92)",
                   }}
@@ -1097,8 +1102,7 @@ export const PracticalBlueprintScene: React.FC<SceneTemplateProps> = ({
   const microPulse = useMicroPulse(sceneDurationFrames, 5);
   const stepsHeading = toConciseCardHeadline(scene.secondaryText, scene.displayText, 4);
 
-  const derivedStepClauses = String(scene.secondaryText || scene.displayText || "")
-    .replace(/[\u064B-\u065F\u0670\u06D6-\u06ED\u0640]/g, "")
+  const derivedStepClauses = stripArabicVowelHarakat(scene.secondaryText || scene.displayText || "")
     .split(/[،؛.!؟\n]+/)
     .map((s: string) => s.trim())
     .filter((s: string) => s.split(/\s+/).length >= 2);
@@ -1108,26 +1112,23 @@ export const PracticalBlueprintScene: React.FC<SceneTemplateProps> = ({
       : derivedStepClauses.length > 0
         ? derivedStepClauses.slice(0, 3)
         : [
-            String(scene.hookHeadline || scene.displayText || "")
-              .replace(/[\u064B-\u065F\u0670\u06D6-\u06ED\u0640]/g, "")
-              .trim(),
+            stripArabicVowelHarakat(scene.hookHeadline || scene.displayText || ""),
           ].filter(Boolean);
-  const normHeadingKey = stepsHeading
-    .replace(/[أإآ]/g, "ا")
-    .replace(/ة/g, "ه")
-    .replace(/[^\u0600-\u06FF\s]/g, "")
-    .trim();
-  const dedupedSteps = rawStepsSource.filter((it, i) => {
-    if (i !== 0 || !normHeadingKey) return true;
-    const itemKey = it
-      .replace(/^\d+[\.\)\-:]\s*/, "")
-      .replace(/[أإآ]/g, "ا")
-      .replace(/ة/g, "ه")
-      .replace(/[^\u0600-\u06FF\s]/g, "")
-      .trim();
-    return itemKey !== normHeadingKey;
-  });
-  const stepsList: string[] = dedupedSteps.length >= 2 ? dedupedSteps : rawStepsSource;
+  const dedupedSteps = filterDuplicateListItems(
+    rawStepsSource,
+    stepsHeading,
+    scene.hookHeadline,
+    scene.secondaryText,
+  );
+  const stepsList: string[] =
+    dedupedSteps.length >= 2
+      ? dedupedSteps
+      : filterDuplicateListItems(
+          [...dedupedSteps, ...derivedStepClauses],
+          stepsHeading,
+          scene.hookHeadline,
+          scene.secondaryText,
+        ).slice(0, 3);
 
   const heroPush =
     interpolate(

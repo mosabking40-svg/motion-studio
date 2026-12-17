@@ -133,20 +133,20 @@ export const InkCircle: React.FC<InkMarkProps> = ({
 
   return (
     <svg
-      viewBox="0 0 220 110"
+      viewBox="0 0 260 130"
       preserveAspectRatio="none"
       style={{
         position: "absolute",
-        inset: -12,
-        width: "calc(100% + 24px)",
-        height: "calc(100% + 24px)",
+        inset: "-18px -28px",
+        width: "calc(100% + 56px)",
+        height: "calc(100% + 36px)",
         overflow: "visible",
         pointerEvents: "none",
         ...style,
       }}
     >
       <path
-        d="M 192 26 C 216 52, 198 92, 114 98 C 32 103, 8 76, 14 48 C 21 18, 92 8, 174 16 C 194 18, 206 29, 196 42"
+        d="M 228 24 C 254 54, 238 110, 134 118 C 30 124, 6 92, 12 56 C 18 20, 104 6, 206 16 C 232 18, 246 34, 234 50"
         fill="none"
         stroke={strokeColor}
         strokeWidth={strokeWidth}
@@ -274,9 +274,9 @@ export const BrushStrokeHighlight: React.FC<
       preserveAspectRatio="none"
       style={{
         position: "absolute",
-        inset: 0,
-        width: "100%",
-        height: "100%",
+        inset: "-6px -14px",
+        width: "calc(100% + 28px)",
+        height: "calc(100% + 12px)",
         overflow: "visible",
         pointerEvents: "none",
         ...style,

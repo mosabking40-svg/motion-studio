@@ -14,9 +14,8 @@ import { AudioRig, useVoiceEnergy } from "./AudioRig";
 import { FilmAtmosphere } from "./FilmAtmosphere";
 import { InfiniteDeskCamera } from "./InfiniteDeskCamera";
 import { ProgressWhisperBar } from "./ProgressWhisperBar";
-import { YOUTUBE_SAFE_ZONE } from "./SafeZoneBox";
 import { ThemeProvider } from "./ThemeContext";
-import { YoutubeChaptersBar, ChapterTransitionCard } from "./YoutubeChaptersBar";
+import { ChapterTransitionCard } from "./YoutubeChaptersBar";
 import { ATHAR_LOCKS, ATHAR_PALETTE, ATHAR_SAFE_ZONES, ATHAR_Z_INDEX } from "../../visual_engine/theme";
 import { enrichTrackAVisualScenes } from "../../visual_engine/verticalRtlAdapter";
 import { normalizeTimingsToFps } from "./timingUtils";
@@ -350,7 +349,10 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
       ? Math.min(durationInFrames, Math.ceil(rawAudioDurationSec * fps))
       : Math.max(1, durationInFrames - Math.round(2.5 * fps));
   const outroStingFrames = isLandscape
-    ? Math.max(Math.round(1.5 * fps), durationInFrames - resolvedAudioEndFrame)
+    ? Math.min(
+        Math.round(2.5 * fps),
+        Math.max(Math.round(1.5 * fps), durationInFrames - resolvedAudioEndFrame),
+      )
     : 0;
   const outroStingStart = Math.max(0, durationInFrames - outroStingFrames);
 
@@ -479,55 +481,53 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
           />
         ) : null}
 
-        <ProgressWhisperBar
-          sceneTimings={effectiveTimings.scenes}
-          totalScenes={script.scenes.length}
-          outroTailFrames={visualOutroTailFrames}
-          scenes={script.scenes}
-          explicitChapters={script.chapters}
-        />
+        {!isLandscape ? (
+          <ProgressWhisperBar
+            sceneTimings={effectiveTimings.scenes}
+            totalScenes={script.scenes.length}
+            outroTailFrames={visualOutroTailFrames}
+            scenes={script.scenes}
+            explicitChapters={script.chapters}
+          />
+        ) : null}
 
-        {/* Brand Identity & ملف أثر Dossier Badge Layer (zIndex: 50) positioned cleanly without header collisions */}
-        <div
-          dir="rtl"
-          lang="ar"
-          style={{
-            position: "absolute",
-            top: isLandscape ? 26 : ATHAR_SAFE_ZONES.trackA9x16.top,
-            right: isLandscape ? YOUTUBE_SAFE_ZONE.right : ATHAR_SAFE_ZONES.trackA9x16.right,
-            padding: isLandscape ? "6px 14px" : "6px 14px",
-            borderRadius: 6,
-            backgroundColor: "rgba(17, 17, 20, 0.90)",
-            border: `2px solid ${ATHAR_PALETTE.redInk}`,
-            borderRight: `4px solid ${ATHAR_PALETTE.gold}`,
-            color: ATHAR_PALETTE.editorialInk,
-            fontFamily: ARABIC_FONT_FAMILIES.body,
-            fontSize: isLandscape ? 18 : 22,
-            fontWeight: 700,
-            boxShadow: "0 8px 20px rgba(0,0,0,0.65)",
-            transform: `scale(${stampScale.toFixed(4)})`,
-            opacity: Math.min(0.98, 0.4 + stampEntrance * 0.6),
-            pointerEvents: "none",
-            zIndex: ATHAR_Z_INDEX.brandBadge,
-            display: "inline-flex",
-            alignItems: "center",
-            gap: 6,
-            whiteSpace: "nowrap",
-          }}
-        >
-          <span>ملف أَثَر</span>
-          {resolvedFileNum && resolvedFileNum > 0 ? (
-            <span dir="ltr" style={{ unicodeBidi: "isolate", display: "inline-block", color: "#F5E6C4" }}>
-              #{String(resolvedFileNum).padStart(2, "0")}
-            </span>
-          ) : null}
-        </div>
-
-        <YoutubeChaptersBar
-          scenes={script.scenes}
-          sceneTimings={effectiveTimings.scenes}
-          explicitChapters={script.chapters}
-        />
+        {/* Brand Identity & ملف أثر Dossier Badge Layer (9:16 only; 16:9 is 100% full-bleed) */}
+        {!isLandscape ? (
+          <div
+            dir="rtl"
+            lang="ar"
+            style={{
+              position: "absolute",
+              top: ATHAR_SAFE_ZONES.trackA9x16.top,
+              right: ATHAR_SAFE_ZONES.trackA9x16.right,
+              padding: "6px 14px",
+              borderRadius: 6,
+              backgroundColor: "rgba(17, 17, 20, 0.90)",
+              border: `2px solid ${ATHAR_PALETTE.redInk}`,
+              borderRight: `4px solid ${ATHAR_PALETTE.gold}`,
+              color: ATHAR_PALETTE.editorialInk,
+              fontFamily: ARABIC_FONT_FAMILIES.body,
+              fontSize: 22,
+              fontWeight: 700,
+              boxShadow: "0 8px 20px rgba(0,0,0,0.65)",
+              transform: `scale(${stampScale.toFixed(4)})`,
+              opacity: Math.min(0.98, 0.4 + stampEntrance * 0.6),
+              pointerEvents: "none",
+              zIndex: ATHAR_Z_INDEX.brandBadge,
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 6,
+              whiteSpace: "nowrap",
+            }}
+          >
+            <span>ملف أَثَر</span>
+            {resolvedFileNum && resolvedFileNum > 0 ? (
+              <span dir="ltr" style={{ unicodeBidi: "isolate", display: "inline-block", color: "#F5E6C4" }}>
+                #{String(resolvedFileNum).padStart(2, "0")}
+              </span>
+            ) : null}
+          </div>
+        ) : null}
 
         <ChapterTransitionCard
           scenes={script.scenes}

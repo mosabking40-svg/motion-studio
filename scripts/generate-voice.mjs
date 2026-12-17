@@ -16,7 +16,9 @@ const VERTICAL_PAUSE_ELLIPSIS_MS = 60;
 const MIN_VERTICAL_WPM = 138;
 const TARGET_VERTICAL_WPM = 152;
 const ATEMPO_MIN = 0.95;
-const ATEMPO_MAX = 1.05;
+const ATEMPO_MAX = 1.15;
+const YOUTUBE_ATEMPO = 1.10;
+const TIKTOK_ATEMPO = 1.12;
 const INTERMEDIATE_TAIL_PAD_MS = 180;
 const FINAL_TAIL_PAD_MS = 200;
 const FINAL_FADE_OUT_MS = 120;
@@ -24,15 +26,15 @@ const DEFAULT_GEMINI_TTS_VOICE = "Charon";
 const GEMINI_VOICE_FALLBACK_POOL = ["Charon", "Fenrir", "Orus", "Puck"];
 const GEMINI_TONE_DIRECTIVES = {
   hook_intriguing:
-    "اقرأ بصوت وثائقي رجالي عميق، دافئ ومشوّق، بنبرة فضول ذكية تكشف لغزاً حقيقياً من أول ثانية، بإيقاع متماسك وطبيعي بدون تصنّع مع وقفات طبيعية قصيرة عند الفواصل.",
+    "اقرأ بصوت وثائقي رجالي عميق، حيوي وحاد التركيز، بإيقاع سريع متماسك ومندفع للأمام يجذب الانتباه من أول كلمة، بدون أي وقفات ناعسة أو مطّ في مخارج الحروف.",
   narrative_steady:
-    "اقرأ بصوت راوٍ وثائقي عربي رصين ومتمكّن (بأسلوب التحقيقات السينمائية الحديثة)، بطبقات صوتية طبيعية وحية، مع مخارج حروف واضحة، ووقفات تنفّس قصيرة عند الفواصل والنقاط دون قراءة آلية.",
+    "اقرأ بصوت راوٍ وثائقي عربي متمكّن ونشيط بإيقاع سردي متدفق وسلس يتحرك للأمام باستمرار، مع وضوح حاسم في الحروف ووقفات نفس خاطفة فقط عند النقاط دون أي بطء أو رتابة.",
   tension_rising:
-    "اقرأ بنبرة استقصائية متصاعدة التوتر تدريجياً، كأنك تكشف تفاصيل خفيّة تتسارع نحو أزمة وشيكة، مع إبراز الأرقام والتحوّلات المفصلية بوضوح وحسم إنساني طبيعي.",
+    "اقرأ بنبرة استقصائية حماسية متصاعدة الإيقاع، كأنك تكشف خيوطاً متسارعة نحو مفاجأة وشيكة، مع إبراز الأرقام والتحوّلات بقوة وحسم وحيوية عالية.",
   climax_urgent:
-    "اقرأ بنبرة حاسمة عالية التركيز والشدّة الدرامية المتزنة في لحظة الذروة والانهيار، بصوت عميق واضح الحروف دون صراخ ودون إسراع يبتلع الكلمات.",
+    "اقرأ بنبرة حاسمة مشدودة الإيقاع وعالية الطاقة في لحظة الذروة والانكشاف، بصوت عميق حاد الوضوح يندفع للأمام دون صراخ ودون أي تباطؤ.",
   reflection_calm:
-    "اقرأ بصوت هادئ عميق وحكيم، بنبرة تأمّل واستخلاص درس عملي عميق يبقى في ذهن المشاهد، مع تباطؤ طفيف وواضح في الجملة الختامية.",
+    "اقرأ بصوت واثق، حاسم ومُلهِم بإيقاع متماسك وسريع نسبياً يترك أثراً قوياً في الختام، مع إنهاء الجملة الأخيرة بحسم سريع ونبرة واضحة دون سحب أو مطّ.",
 };
 const GEMINI_DOC_PERFORMANCE_PROMPT = GEMINI_TONE_DIRECTIVES.narrative_steady;
 
@@ -227,7 +229,7 @@ function buildMasteringChain() {
     "equalizer=f=7500:t=q:w=1.2:g=1.5",
     "acompressor=threshold=-18dB:ratio=2.8:attack=12:release=140:makeup=2",
     "aecho=0.8:0.88:18:0.06",
-    "loudnorm=I=-15:TP=-1.5:LRA=9",
+    "loudnorm=I=-14:TP=-1.5:LRA=9",
   ].join(",");
 }
 
@@ -290,11 +292,12 @@ function trimAndPadSceneWavWithFfmpeg(
   const speechEndMs = Math.max(leadEndMs + 120, trailStartMs);
   const speechSec = Math.max(0.2, (speechEndMs - leadEndMs) / 1000);
   const rawWpm = wordCount > 0 ? (wordCount / speechSec) * 60 : TARGET_VERTICAL_WPM;
-  let atempoFactor = 1.0;
+  let atempoFactor = isYoutube ? YOUTUBE_ATEMPO : TIKTOK_ATEMPO;
   if (!isYoutube && wordCount >= 2 && speechSec >= 0.3 && rawWpm < MIN_VERTICAL_WPM) {
-    atempoFactor = Number(
-      Math.max(ATEMPO_MIN, Math.min(ATEMPO_MAX, TARGET_VERTICAL_WPM / Math.max(1, rawWpm))).toFixed(3),
+    const wpmBoost = Number(
+      Math.max(TIKTOK_ATEMPO, Math.min(ATEMPO_MAX, TARGET_VERTICAL_WPM / Math.max(1, rawWpm))).toFixed(3),
     );
+    atempoFactor = wpmBoost;
   }
   atempoFactor = Math.max(ATEMPO_MIN, Math.min(ATEMPO_MAX, atempoFactor));
 
@@ -342,7 +345,9 @@ function masterSceneWavWithFallback(
   const prepDurMs = probeDurationMs(ffprobe, prepWavPath);
   const prepDurSec = Math.max(0.15, prepDurMs / 1000);
   const expectedPostSec = Math.max(0.15, prepDurSec / Math.max(1.0, atempoFactor));
-  const chainParts = ["silenceremove=start_periods=1:start_threshold=-42dB:start_silence=0.02"];
+  const chainParts = [
+    "silenceremove=start_periods=1:start_threshold=-42dB:start_silence=0.02:stop_periods=-1:stop_duration=0.20:stop_threshold=-42dB",
+  ];
   const safeTempo = Math.max(ATEMPO_MIN, Math.min(ATEMPO_MAX, atempoFactor));
   if (Math.abs(safeTempo - 1.0) > 0.005) {
     chainParts.push(`atempo=${safeTempo.toFixed(3)}`);
