@@ -21,7 +21,7 @@ export interface BrandCanvas {
   height: number;
   /** Default FPS for vertical 9:16 Shorts/TikTok/Reels (60fps silky-smooth motion) */
   fps: number;
-  /** Default FPS for long-form 16:9 YouTube (30fps to prevent CI timeouts) */
+  /** Default FPS for long-form 16:9 YouTube (60fps silky-smooth motion) */
   youtubeFps: number;
   stopMotionStep: number;
 }
@@ -67,7 +67,7 @@ export const BRAND_CONFIG: BrandConfig = {
     width: 1080,
     height: 1920,
     fps: 60,
-    youtubeFps: 30,
+    youtubeFps: 60,
     stopMotionStep: 2,
   },
   tiktokSafeZone: {
@@ -91,7 +91,7 @@ export function getStopMotionStep(fps: number): number {
 /**
  * Resolves composition FPS dynamically:
  * - Vertical 9:16 Shorts / TikTok / Reels default to 60 FPS
- * - Long-form 16:9 YouTube defaults to 30 FPS (with optional 60fps override)
+ * - Long-form 16:9 YouTube defaults to 60 FPS (with optional 30fps override)
  */
 export function resolvePlatformFps(
   platform?: string | null,

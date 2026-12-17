@@ -49,7 +49,7 @@ except Exception:
 
 DEFAULT_FRAME_ZERO_MIN_LUMINANCE: float = 45.0
 DEFAULT_FRAME_ZERO_MIN_CONTRAST: float = 22.0
-DEFAULT_MIN_IMAGE_WIDTH_PX: int = 480
+DEFAULT_MIN_IMAGE_WIDTH_PX: int = 1080
 DEFAULT_MIN_IMAGE_HEIGHT_PX: int = 200
 
 BANNED_OFF_TOPIC_LIFESTYLE_RE = re.compile(
@@ -58,6 +58,60 @@ BANNED_OFF_TOPIC_LIFESTYLE_RE = re.compile(
     r"smoothie|salad|cupcake|cocktail|nightclub)\b",
     re.IGNORECASE,
 )
+
+_BANNED_TEXT_POSTER_RE = re.compile(
+    r"\b(do\s+more|never\s+give\s+up|work\s+hard|hustle|grind|believe\s+in\s+yourself|"
+    r"stay\s+positive|motivational\s+quote|inspirational\s+quote|quote\s+poster|"
+    r"neon\s+sign|typography\s+poster|lettering|word\s+art|chalkboard\s+quote)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_text_heavy_motivational_stock(
+    alt_or_metadata_text: str,
+    gray_np: Any | None = None,
+) -> tuple[bool, str]:
+    """Reject text-heavy motivational stock photos (e.g. 'DO MORE.') via metadata & edge-banner density."""
+    if alt_or_metadata_text and _BANNED_TEXT_POSTER_RE.search(alt_or_metadata_text):
+        return (
+            True,
+            f"Text-heavy motivational stock image rejected by metadata: {alt_or_metadata_text[:80]!r}",
+        )
+    if HAS_CV2 and cv2 is not None and HAS_NUMPY and np is not None and gray_np is not None:
+        try:
+            h, w = gray_np.shape[:2]
+            if h >= 120 and w >= 120:
+                # Focus on center 60% where motivational poster text overlays sit
+                cy0, cy1 = int(h * 0.2), int(h * 0.8)
+                cx0, cx1 = int(w * 0.15), int(w * 0.85)
+                roi = gray_np[cy0:cy1, cx0:cx1]
+                # High-contrast binary edges typical of crisp overlaid typography
+                edges = cv2.Canny(roi, 140, 260)
+                kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (15, 3))
+                closed = cv2.morphologyEx(edges, cv2.MORPH_CLOSE, kernel)
+                num_labels, _, stats, _ = cv2.connectedComponentsWithStats(closed)
+                text_like_bands = 0
+                roi_area = float(max(1, roi.shape[0] * roi.shape[1]))
+                for idx in range(1, num_labels):
+                    bw = int(stats[idx, cv2.CC_STAT_WIDTH])
+                    bh = int(stats[idx, cv2.CC_STAT_HEIGHT])
+                    area = int(stats[idx, cv2.CC_STAT_AREA])
+                    if bw >= roi.shape[1] * 0.18 and 10 <= bh <= roi.shape[0] * 0.28 and (area / roi_area) >= 0.015:
+                        # Verify sharp bimodal intensity (text vs solid background)
+                        patch = roi[
+                            int(stats[idx, cv2.CC_STAT_TOP]) : int(stats[idx, cv2.CC_STAT_TOP] + bh),
+                            int(stats[idx, cv2.CC_STAT_LEFT]) : int(stats[idx, cv2.CC_STAT_LEFT] + bw),
+                        ]
+                        if patch.size > 0 and float(np.std(patch)) >= 58.0:
+                            text_like_bands += 1
+                if text_like_bands >= 3:
+                    return (
+                        True,
+                        f"Text-heavy stock photo rejected (detected {text_like_bands} high-contrast text bands).",
+                    )
+        except Exception:
+            pass
+    return False, ""
 
 _DOCUMENTARY_SERIOUS_TOPIC_RE = re.compile(
     r"\b(bank|banking|finance|financial|crisis|crash|market|trading|trader|stock|economy|"
@@ -533,36 +587,52 @@ def inspect_image_asset(
         bgr_np = rgb_np[:, :, ::-1].copy()
 
     faces, eyes, backend = _detect_faces_and_eyes_cv2(gray_np, bgr_np=bgr_np)
+    text_heavy, text_reason = _is_text_heavy_motivational_stock(
+        alt_or_metadata_text,
+        gray_np=gray_np if isinstance(gray_np, np.ndarray) else None,
+    )
+    if text_heavy:
+        return AssetGuardResult(
+            passed=False,
+            reason=text_reason,
+            fallback_technique_id="clean_typography",
+            width=width,
+            height=height,
+            mean_luminance=round(mean_lum, 3),
+            contrast_std=round(contrast_std, 3),
+            detector_backend=backend,
+            face_boxes=tuple(faces),
+        )
+
     non_portrait_topic = _is_non_portrait_historical_or_object_context(
         f"{alt_or_metadata_text} {scene_topic_text}".strip(),
         visual_mode=visual_mode,
     )
-    if non_portrait_topic or frame_zero:
-        closeup_rejected, closeup_reason = _is_oversized_closeup_face_or_mouth(
-            faces,
-            width,
-            height,
-            gray_np=gray_np,
-            bgr_np=bgr_np,
-            is_frame_zero=frame_zero,
+    is_explicit_portrait = str(visual_mode or "").strip().lower() == "portrait"
+    closeup_rejected, closeup_reason = _is_oversized_closeup_face_or_mouth(
+        faces,
+        width,
+        height,
+        gray_np=gray_np,
+        bgr_np=bgr_np,
+        is_frame_zero=frame_zero,
+    )
+    if closeup_rejected and (non_portrait_topic or (not is_explicit_portrait and not eyes)):
+        return AssetGuardResult(
+            passed=False,
+            reason=closeup_reason,
+            fallback_technique_id="clean_typography",
+            width=width,
+            height=height,
+            mean_luminance=round(mean_lum, 3),
+            contrast_std=round(contrast_std, 3),
+            has_face=bool(faces),
+            face_count=len(faces),
+            clipped_face=False,
+            detector_backend=backend,
+            face_boxes=tuple(faces),
         )
-        # On portrait topics at Frame 0, only reject extreme macro close-ups filling the frame (area>=0.38 or height>=0.60)
-        # while on non-portrait topics enforce stricter historical/object framing limits.
-        if closeup_rejected and non_portrait_topic:
-            return AssetGuardResult(
-                passed=False,
-                reason=closeup_reason,
-                fallback_technique_id="clean_typography",
-                width=width,
-                height=height,
-                mean_luminance=round(mean_lum, 3),
-                contrast_std=round(contrast_std, 3),
-                has_face=bool(faces),
-                face_count=len(faces),
-                clipped_face=False,
-                detector_backend=backend,
-                face_boxes=tuple(faces),
-            )
+    if non_portrait_topic or frame_zero:
         if frame_zero and faces:
             max_face = max(faces, key=lambda b: b[2] * b[3])
             f_area = (max_face[2] * max_face[3]) / float(max(1, width * height))

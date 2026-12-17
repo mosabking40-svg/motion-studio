@@ -137,9 +137,9 @@ export const InkCircle: React.FC<InkMarkProps> = ({
       preserveAspectRatio="none"
       style={{
         position: "absolute",
-        inset: "-18px -28px",
-        width: "calc(100% + 56px)",
-        height: "calc(100% + 36px)",
+        inset: "-22px -36px",
+        width: "calc(100% + 72px)",
+        height: "calc(100% + 44px)",
         overflow: "visible",
         pointerEvents: "none",
         ...style,

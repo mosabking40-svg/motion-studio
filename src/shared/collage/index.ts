@@ -17,6 +17,7 @@ export * from "./AudioRig";
 export * from "./FilmAtmosphere";
 export * from "./EditorialBackdrop";
 export * from "./BehavioralSceneTemplates";
+export * from "./AtharVarietyBeats";
 export * from "./BookDocumentaryScenes";
 export * from "./SceneArchetypes";
 export * from "./YoutubeWidescreenScene";

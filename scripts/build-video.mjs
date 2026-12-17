@@ -96,12 +96,18 @@ function main() {
     "remotion",
     "render",
     slug,
-    `out/${slug}.mp4`,
+    `out/${slug}-raw.mp4`,
+    "--image-format=png",
     "--codec=h264",
     "--crf=16",
     "--pixel-format=yuv420p",
     "--overwrite",
   ]);
+  runNodeScript("scripts/encode-final-mp4.mjs", [
+    `out/${slug}-raw.mp4`,
+    `out/${slug}.mp4`,
+  ]);
+  fs.rmSync(path.resolve(process.cwd(), `out/${slug}-raw.mp4`), { force: true });
   runNpx([
     "remotion",
     "still",

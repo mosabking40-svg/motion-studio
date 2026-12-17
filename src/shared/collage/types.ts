@@ -16,7 +16,11 @@ export type SceneTemplateName =
   | "book_reveal"
   | "peak_quote"
   | "practical"
-  | "pause_dossier";
+  | "pause_dossier"
+  | "full_bleed_kinetic"
+  | "animated_data_visual"
+  | "document_highlighter"
+  | "split_contrast";
 
 export type SceneEmotion =
   | "hook"

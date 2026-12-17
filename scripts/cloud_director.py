@@ -2433,7 +2433,7 @@ def postprocess_director_output(
     )
 
     raw_fps = raw.get("fps")
-    resolved_fps = 60 if platform != "youtube" else (int(raw_fps) if raw_fps in (30, 60) else 30)
+    resolved_fps = int(raw_fps) if raw_fps in (30, 60) else 60
 
     voice_mp3_candidate = Path("public") / "assets" / slug / "voice.mp3"
     raw_audio_sec = raw.get("probedAudioDurationSec")
@@ -3493,7 +3493,7 @@ def write_remotion_props(
 
     platform_val = str(script.get("platform") or "tiktok").strip().lower()
     raw_fps = script.get("fps") or timings.get("fps")
-    resolved_fps = 60 if platform_val != "youtube" else (int(raw_fps) if raw_fps in (30, 60) else 30)
+    resolved_fps = int(raw_fps) if raw_fps in (30, 60) else 60
     script["fps"] = resolved_fps
 
     # Read-only audio duration probe -> enforce Zero-Cutoff Lock: ceil(audioSec * fps) + 15

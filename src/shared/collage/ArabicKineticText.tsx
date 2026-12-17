@@ -786,7 +786,7 @@ export const LiveWordHighlighter: React.FC<LiveWordHighlighterProps> = ({
             style={{
               position: "relative",
               display: "inline-block",
-              padding: "0 7px",
+              padding: "0 12px",
               overflow: "visible",
               color: wordColor,
               transform:
@@ -861,19 +861,30 @@ const PROPER_NAME_AFTER_ALA_RE =
  */
 export const normalizeArabicDisplayCopy = (text: string | undefined): string => {
   const raw = String(text || "");
-  if (!raw || !raw.includes("علي")) return raw;
-  return raw.replace(
-    /(?<![\u0621-\u064A])ع[\u064B-\u065F]*ل[\u064B-\u065F]*ي[\u064B-\u065F]*(?![\u0621-\u064A])/g,
-    (match, offset: number, full: string) => {
-      if (match.includes("\u0651")) return match;
-      const before = full.slice(0, offset);
-      const after = full.slice(offset + match.length);
-      if (PROPER_NAME_BEFORE_ALA_RE.test(before) || PROPER_NAME_AFTER_ALA_RE.test(after)) {
-        return match;
-      }
-      return `على${match.slice("علي".length)}`;
-    },
-  );
+  if (!raw) return raw;
+  let out = raw;
+  if (out.includes("علي")) {
+    out = out.replace(
+      /(?<![\u0621-\u064A])ع[\u064B-\u065F]*ل[\u064B-\u065F]*ي[\u064B-\u065F]*(?![\u0621-\u064A])/g,
+      (match, offset: number, full: string) => {
+        if (match.includes("\u0651")) return match;
+        const before = full.slice(0, offset);
+        const after = full.slice(offset + match.length);
+        if (PROPER_NAME_BEFORE_ALA_RE.test(before) || PROPER_NAME_AFTER_ALA_RE.test(after)) {
+          return match;
+        }
+        return `على${match.slice("علي".length)}`;
+      },
+    );
+  }
+  // Enforce `حوّل` shadda when used as imperative/past verb ("حوّل X إلى Y") without touching preposition `حول`
+  if (out.includes("حول")) {
+    out = out.replace(
+      /(?<![\u0621-\u064A])حول(?=\s+(?:[\u0621-\u064A]+\s+){1,3}(?:إلى|الى)\b)/g,
+      "حوّل",
+    );
+  }
+  return out;
 };
 
 const DANGLING_ARABIC_TAIL = new Set([

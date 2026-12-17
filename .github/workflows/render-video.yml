@@ -547,9 +547,9 @@ jobs:
               --write-props /tmp/remotion-props.json
 
             if [ "${{ steps.detect.outputs.is_cloud }}" = "true" ]; then
-              npx remotion render AtharFactoryVideo "out/${SLUG}.mp4" --props="/tmp/remotion-props.json" --codec=h264 --crf=16 --pixel-format=yuv420p --concurrency=50%
+              npx remotion render AtharFactoryVideo "out/${SLUG}.mp4" --props="/tmp/remotion-props.json" --image-format=png --codec=h264 --crf=16 --pixel-format=yuv420p --concurrency=50%
             else
-              npx remotion render "${SLUG}" "out/${SLUG}.mp4" --codec=h264 --crf=16 --pixel-format=yuv420p --concurrency=50%
+              npx remotion render "${SLUG}" "out/${SLUG}.mp4" --image-format=png --codec=h264 --crf=16 --pixel-format=yuv420p --concurrency=50%
             fi
 
             npx remotion still ThumbnailA "out/cover_a.png" --props="/tmp/remotion-props.json"
@@ -568,11 +568,9 @@ jobs:
           {
             SLUG="${{ steps.detect.outputs.slug }}"
             FFMPEG_BIN="$(command -v ffmpeg || echo "./node_modules/ffmpeg-static/ffmpeg")"
+            FFPROBE_BIN="$(command -v ffprobe || echo "./node_modules/ffprobe-static/bin/linux/x64/ffprobe")"
             mv "out/${SLUG}.mp4" "out/${SLUG}-raw.mp4"
-            "${FFMPEG_BIN}" -y -hide_banner -loglevel warning -i "out/${SLUG}-raw.mp4" \
-              -c:v copy \
-              -movflags +faststart -c:a aac -b:a 192k \
-              "out/${SLUG}.mp4"
+            FFMPEG_BIN="${FFMPEG_BIN}" FFPROBE_BIN="${FFPROBE_BIN}" node scripts/encode-final-mp4.mjs "out/${SLUG}-raw.mp4" "out/${SLUG}.mp4"
             rm -f "out/${SLUG}-raw.mp4"
             ls -lh "out/${SLUG}.mp4"
             BOOK_SLUG="$(python -c "import sys; sys.path.insert(0, 'scripts'); import json, factory_paths; s=json.load(open('src/videos/${SLUG}/script.json', encoding='utf-8')); print(factory_paths.derive_book_slug(s))")"

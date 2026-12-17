@@ -25,7 +25,7 @@ function getCompositionTotalFrames(slug) {
     if (Number.isFinite(script?.durationInFrames) && script.durationInFrames > 0) {
       return script.durationInFrames;
     }
-    const fps = script?.fps || (script?.platform === "youtube" ? 30 : 60);
+    const fps = script?.fps || 60;
     const est = (script?.scenes || []).reduce(
       (sum, s) => sum + (s.estimatedDurationSec || 8),
       0,

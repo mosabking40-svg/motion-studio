@@ -62,8 +62,8 @@ except Exception:
 
 
 USER_AGENT = "AtharDocumentaryStudio/2.0 (https://github.com/mosabking40-svg/motion-studio; media-fetcher)"
-HD_MIN_WIDTH_PX = 900
-FALLBACK_MIN_WIDTH_PX = 500
+HD_MIN_WIDTH_PX = 1080
+FALLBACK_MIN_WIDTH_PX = 1080
 MIN_WIDTH_PX = FALLBACK_MIN_WIDTH_PX
 BOOK_MIN_WIDTH_PX = 480
 MAX_SCENE_AXIS_PX = 1600

@@ -35,6 +35,12 @@ import {
   PeakQuoteScene,
   StatTimelineScene,
 } from "./BehavioralSceneTemplates";
+import {
+  AnimatedDataVisualBeat,
+  DocumentHighlighterBeat,
+  FullBleedKineticTextBeat,
+  SplitContrastBeat,
+} from "./AtharVarietyBeats";
 import { EditorialBackdrop, TornParchmentLayer } from "./EditorialBackdrop";
 import { KineticAccent } from "./KineticAccent";
 import { PaperCutout } from "./PaperCutout";
@@ -1761,6 +1767,18 @@ export const SceneRenderer: React.FC<SceneTemplateProps> = (props) => {
     return <PeakQuoteScene {...props} />;
   }
 
+  if (rawTemplate === "full_bleed_kinetic") {
+    return <FullBleedKineticTextBeat {...props} />;
+  }
+  if (rawTemplate === "animated_data_visual") {
+    return <AnimatedDataVisualBeat {...props} />;
+  }
+  if (rawTemplate === "document_highlighter") {
+    return <DocumentHighlighterBeat {...props} />;
+  }
+  if (rawTemplate === "split_contrast") {
+    return <SplitContrastBeat {...props} />;
+  }
   if (rawTemplate === "comparison") {
     return <ComparisonScene {...props} />;
   }
