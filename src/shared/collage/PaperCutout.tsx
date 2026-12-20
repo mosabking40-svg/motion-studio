@@ -483,7 +483,7 @@ export const PaperCutout: React.FC<PaperCutoutProps> = ({
   motif = "bust",
   variant,
   sceneDurationFrames = 150,
-  showTape = true,
+  showTape = false,
   delayFrames = 0,
   rotation = 0,
   scale = 1,
@@ -508,6 +508,7 @@ export const PaperCutout: React.FC<PaperCutoutProps> = ({
   const theme = useTheme();
   const filterId = useId().replace(/:/g, "");
   void motif;
+  void showTape;
 
   const isRealMediaPath = Boolean(
     src &&
@@ -616,16 +617,6 @@ export const PaperCutout: React.FC<PaperCutoutProps> = ({
           ...restStyle,
         }}
       >
-        {showTape ? (
-          <KraftPaperTape
-            width={112}
-            height={30}
-            rotate={-11}
-            delayFrames={delayFrames + 2}
-            style={{ top: -14, left: "28%" }}
-          />
-        ) : null}
-
         {/* Dark obsidian collector frame with subtle gold hairline & theme rim glow */}
         <div
           style={{

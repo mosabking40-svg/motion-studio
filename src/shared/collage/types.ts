@@ -1,7 +1,14 @@
 import type { ThemeId } from "../../config/themes";
+import type {
+  MotionBeatSpec,
+  ViralSpinoffBound,
+  WordTimingsManifest,
+} from "../../motion/palette";
 import type { BlueprintId, FocalPoint } from "../../types/studio";
 import type { EmotionTone } from "../../visual_engine/atmosphere";
 import type { VisualScenePayload } from "../../visual_engine/types";
+
+export type { MotionBeatSpec, ViralSpinoffBound, WordTimingsManifest };
 
 export type PlatformType = "tiktok" | "youtube";
 export type ProductionMode = "standard_30s" | "loop_shock_15s" | "youtube_long";
@@ -337,6 +344,10 @@ export interface VideoSceneSpec {
   mediaUrl?: string | null;
   backgroundImage?: string | null;
   photoUrl?: string | null;
+  video_url?: string | null;
+  videoUrl?: string | null;
+  backgroundVideo?: string | null;
+  brollUrl?: string | null;
   bookCoverPath?: string | null;
   focalPoint?: FocalPoint | null;
   focal_point?: FocalPoint | null;
@@ -354,6 +365,10 @@ export interface VideoSceneSpec {
   emotion_tone?: EmotionTone;
   is_story_moment?: boolean;
   visual_beats?: VisualBeatSpec[];
+  motion_beats?: MotionBeatSpec[];
+  silence_intro?: boolean;
+  re_hook?: boolean;
+  clip_worthy?: boolean;
   is_breather?: boolean;
   show_light_leak?: boolean;
   emphasis_keyword?: string;
@@ -495,6 +510,10 @@ export interface VideoScriptSpec {
   blueprint_id?: BlueprintId;
   lockedTotalFrames?: number;
   probedAudioDurationSec?: number;
+  music_drop_sec?: number;
+  music_drop_ms?: number;
+  viral_spinoffs?: ViralSpinoffBound[];
+  wordTimingsManifest?: WordTimingsManifest;
   scenes: VideoSceneSpec[];
 }
 
@@ -552,6 +571,8 @@ export type UniversalVideoProps = {
   blueprint_id?: BlueprintId;
   lockedTotalFrames?: number;
   probedAudioDurationSec?: number;
+  music_drop_sec?: number;
+  wordTimingsManifest?: WordTimingsManifest;
   script: VideoScriptSpec;
   timings: VideoTimings;
 };

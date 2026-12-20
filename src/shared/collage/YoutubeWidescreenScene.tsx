@@ -38,7 +38,6 @@ import { SafeImg } from "./SafeImg";
 import { SafeZoneBox } from "./SafeZoneBox";
 import {
   EditorialBackdrop,
-  TornParchmentLayer,
   TrackARetentionSceneView,
   resolveHeroCutoutAnnotation,
   shouldUseRetentionEngine,
@@ -276,17 +275,7 @@ const YoutubeStandardWidescreenScene: React.FC<YoutubeWidescreenSceneProps> = ({
             gridOpacity={0.05}
           />
         }
-        midground={
-          <AbsoluteFill style={{ pointerEvents: "none" }}>
-            <TornParchmentLayer
-              top={190}
-              height={430}
-              rotate="-1.2deg"
-              opacity={0.07}
-              accentColor={palette.gold}
-            />
-          </AbsoluteFill>
-        }
+        midground={null}
         foreground={
           <SafeZoneBox style={{ justifyContent: "space-evenly", paddingTop: 28, paddingBottom: 24 }}>
             <div

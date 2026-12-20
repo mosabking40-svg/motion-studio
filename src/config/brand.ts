@@ -51,16 +51,16 @@ export const BRAND_CONFIG: BrandConfig = {
   logoPath: "",
   showWatermark: true,
   palette: {
-    obsidian: ATHAR_PALETTE.charcoal,
-    parchment: ATHAR_PALETTE.editorialInk,
-    gold: ATHAR_PALETTE.gold,
-    crimson: ATHAR_PALETTE.redInk,
-    ink: ATHAR_PALETTE.archivalInk,
+    obsidian: "#0A0B0D",
+    parchment: "#F3F0E8",
+    gold: "#C9A86A",
+    crimson: "#E04F33",
+    ink: "#121417",
     muted: ATHAR_PALETTE.mutedInk,
   },
   fonts: {
-    display: "Amiri",
-    accent: "Aref Ruqaa",
+    display: "Cairo",
+    accent: "Cairo",
     body: "IBM Plex Sans Arabic",
   },
   canvas: {

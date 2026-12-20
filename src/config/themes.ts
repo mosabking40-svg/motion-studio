@@ -1,5 +1,3 @@
-import { ATHAR_PALETTE } from "../visual_engine/theme";
-
 export type ThemeId = "power" | "mind" | "habits";
 
 export interface ThemeTokens {
@@ -8,17 +6,19 @@ export interface ThemeTokens {
   obsidian: string;
   /** Elevated dark charcoal/slate card surface */
   surface: string;
-  /** Warm parchment / cream light card surface */
+  /** Ivory ink / warm parchment light text */
   parchment: string;
-  /** Primary signal accent (warm red `#E04F33` / deep signal `#C83E37` / archival gold `#C9A86A`) */
+  /** Primary signal accent (Signal Red `#E04F33` / `#C83E37`) */
   crimson: string;
-  /** Secondary highlight accent (warm gold / brushed gold / warm cream-gold) */
+  /** Secondary highlight accent (Archival Gold `#C9A86A`) */
   gold: string;
-  /** High-contrast ink for text on light parchment/cream surfaces */
+  /** Emerald positive semantic accent */
+  emerald: string;
+  /** High-contrast dark ink */
   ink: string;
   /** Muted secondary copy color */
   muted: string;
-  /** Accent tuned for dark-mode Word-Pop active word glow */
+  /** Accent tuned for dark-mode active word illumination */
   activeWordDark: string;
   /** Accent tuned for light-card highlights */
   activeWordLight: string;
@@ -26,60 +26,63 @@ export interface ThemeTokens {
   spotlightPrimary: string;
   /** Radial secondary warm spotlight tint */
   spotlightSecondary: string;
-  /** Subtle archival tint overlay applied to documentary photo cutouts */
+  /** Subtle archival tint overlay applied to documentary photos */
   photoTintOverlay: string;
-  /** Glow shadow for active Word-Pop word */
+  /** Glow shadow for active word */
   activeWordGlow: string;
 }
 
 export const THEMES: Record<ThemeId, ThemeTokens> = {
   power: {
     id: "power",
-    obsidian: ATHAR_PALETTE.charcoal,
-    surface: ATHAR_PALETTE.charcoalElevated,
-    parchment: ATHAR_PALETTE.editorialInk,
-    crimson: ATHAR_PALETTE.redInk,
-    gold: ATHAR_PALETTE.gold,
-    ink: ATHAR_PALETTE.archivalInk,
-    muted: ATHAR_PALETTE.mutedInk,
-    activeWordDark: "#F5C451",
-    activeWordLight: "#991B1B",
-    spotlightPrimary: ATHAR_PALETTE.redInkSoft,
-    spotlightSecondary: ATHAR_PALETTE.goldSoft,
-    photoTintOverlay: "rgba(200, 50, 40, 0.14)",
-    activeWordGlow: "rgba(212, 164, 76, 0.40)",
+    obsidian: "#0A0B0D",
+    surface: "#121417",
+    parchment: "#F3F0E8",
+    crimson: "#E04F33",
+    gold: "#C9A86A",
+    emerald: "#34C77B",
+    ink: "#121417",
+    muted: "#8E939C",
+    activeWordDark: "#F5E6C4",
+    activeWordLight: "#C83E37",
+    spotlightPrimary: "rgba(224, 79, 51, 0.16)",
+    spotlightSecondary: "rgba(201, 168, 106, 0.18)",
+    photoTintOverlay: "rgba(201, 168, 106, 0.10)",
+    activeWordGlow: "rgba(201, 168, 106, 0.36)",
   },
   mind: {
     id: "mind",
     obsidian: "#0A0B0D",
-    surface: "#16191E",
+    surface: "#121417",
     parchment: "#F3F0E8",
     crimson: "#E04F33",
     gold: "#C9A86A",
+    emerald: "#34C77B",
     ink: "#121417",
     muted: "#8E939C",
-    activeWordDark: "#C9A86A",
+    activeWordDark: "#F5E6C4",
     activeWordLight: "#C83E37",
-    spotlightPrimary: "rgba(201, 168, 106, 0.22)",
-    spotlightSecondary: "rgba(224, 79, 51, 0.16)",
-    photoTintOverlay: "rgba(201, 168, 106, 0.14)",
-    activeWordGlow: "rgba(201, 168, 106, 0.42)",
+    spotlightPrimary: "rgba(201, 168, 106, 0.18)",
+    spotlightSecondary: "rgba(224, 79, 51, 0.14)",
+    photoTintOverlay: "rgba(201, 168, 106, 0.12)",
+    activeWordGlow: "rgba(201, 168, 106, 0.38)",
   },
   habits: {
     id: "habits",
     obsidian: "#0A0B0D",
-    surface: "#14171C",
+    surface: "#121417",
     parchment: "#F3F0E8",
-    crimson: "#E04F33",
-    gold: "#D8B97F",
+    crimson: "#C83E37",
+    gold: "#C9A86A",
+    emerald: "#34C77B",
     ink: "#121417",
     muted: "#8E939C",
-    activeWordDark: "#C9A86A",
+    activeWordDark: "#F5E6C4",
     activeWordLight: "#C83E37",
-    spotlightPrimary: "rgba(201, 168, 106, 0.20)",
-    spotlightSecondary: "rgba(224, 79, 51, 0.16)",
-    photoTintOverlay: "rgba(201, 168, 106, 0.12)",
-    activeWordGlow: "rgba(216, 185, 127, 0.40)",
+    spotlightPrimary: "rgba(201, 168, 106, 0.16)",
+    spotlightSecondary: "rgba(200, 62, 55, 0.14)",
+    photoTintOverlay: "rgba(201, 168, 106, 0.10)",
+    activeWordGlow: "rgba(201, 168, 106, 0.36)",
   },
 };
 

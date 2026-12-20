@@ -1,6 +1,5 @@
 import React, { createContext, useContext, useMemo } from "react";
-import { loadFont as loadAmiri } from "@remotion/google-fonts/Amiri";
-import { loadFont as loadArefRuqaa } from "@remotion/google-fonts/ArefRuqaa";
+import { loadFont as loadCairo } from "@remotion/google-fonts/Cairo";
 import { loadFont as loadIbmPlexSansArabic } from "@remotion/google-fonts/IBMPlexSansArabic";
 import { interpolate, spring, useCurrentFrame, useVideoConfig } from "remotion";
 import rough from "roughjs";
@@ -10,24 +9,21 @@ import { tokenizeBidiStatSegments } from "../../visual_engine/tokens";
 import { useTheme } from "./ThemeContext";
 import type { WordTiming, WordTimingEntry } from "./types";
 
-const amiri = loadAmiri("normal", {
-  weights: ["400", "700"],
+const cairo = loadCairo("normal", {
+  weights: ["400", "600", "700", "800", "900"],
   subsets: ["arabic", "latin"],
-});
-
-const arefRuqaa = loadArefRuqaa("normal", {
-  weights: ["400", "700"],
-  subsets: ["arabic", "latin"],
+  ignoreTooManyRequestsWarning: true,
 });
 
 const ibmPlexArabic = loadIbmPlexSansArabic("normal", {
   weights: ["400", "500", "600", "700"],
   subsets: ["arabic", "latin"],
+  ignoreTooManyRequestsWarning: true,
 });
 
 export const ARABIC_FONT_FAMILIES = {
-  display: amiri.fontFamily,
-  accent: arefRuqaa.fontFamily,
+  display: cairo.fontFamily,
+  accent: cairo.fontFamily,
   body: ibmPlexArabic.fontFamily,
 } as const;
 
@@ -740,7 +736,9 @@ export const LiveWordHighlighter: React.FC<LiveWordHighlighterProps> = ({
         const popY = isDocumentaryMode ? 0 : (isSpokenNow ? (isPowerBoost ? -4 : -3) * popSpring : 0);
 
         const underlineSpan = Math.min(Math.round(0.28 * fps), Math.max(3, wordSpan));
-        const showUnderline = !isDocumentaryMode && (isSpokenNow || (isBoosted && hasBeenSpoken));
+        const showUnderline = false;
+        void wordSpan;
+        void underlineSpan;
         const underlineProgress = showUnderline
           ? interpolate(
               globalFrame,
@@ -988,16 +986,15 @@ export const WordPopCaptionStage: React.FC<{
   const { width, height } = useVideoConfig();
   const isVertical = height > width;
   const isLandscape = width > height;
-  const theme = useTheme();
   const { suppressInSceneCaptions } = useContext(CaptionLayerContext);
 
   if (suppressInSceneCaptions && !isFixedOverlay) {
     return null;
   }
 
-  const resolvedVariant = subtitleVariant ?? (isLandscape ? "documentary" : "kinetic");
+  const resolvedVariant = subtitleVariant ?? "documentary";
   const effectiveFontSize =
-    isLandscape ? Math.min(44, Math.max(34, fontSize)) : isVertical || isFixedOverlay ? Math.max(64, fontSize) : fontSize;
+    isLandscape ? Math.min(40, Math.max(32, fontSize)) : isVertical || isFixedOverlay ? Math.max(46, Math.min(58, fontSize)) : fontSize;
 
   return (
     <div
@@ -1007,28 +1004,27 @@ export const WordPopCaptionStage: React.FC<{
         position: "absolute",
         ...(isLandscape && isFixedOverlay
           ? {
-              bottom: 52,
+              bottom: 36,
               left: "50%",
               transform: "translateX(-50%)",
-              width: "min(84%, 1280px)",
-              minHeight: 74,
-              padding: "12px 28px",
+              width: "min(82%, 1260px)",
+              minHeight: 68,
+              padding: "10px 28px",
               borderRadius: 999,
-              backgroundColor: "rgba(10, 11, 13, 0.88)",
-              border: "1px solid rgba(201, 168, 106, 0.34)",
-              boxShadow: "0 12px 32px rgba(0, 0, 0, 0.78)",
+              backgroundColor: "rgba(10, 11, 13, 0.80)",
+              border: "1px solid rgba(201, 168, 106, 0.24)",
+              boxShadow: "0 12px 30px rgba(10, 11, 13, 0.72)",
             }
           : {
-              bottom: isFixedOverlay ? ATHAR_SAFE_ZONES.trackA9x16.bottom : 68,
+              bottom: isFixedOverlay ? ATHAR_SAFE_ZONES.trackA9x16.bottom - 140 : 68,
               left: isFixedOverlay ? ATHAR_SAFE_ZONES.trackA9x16.left : 6,
               right: isFixedOverlay ? ATHAR_SAFE_ZONES.trackA9x16.right : 14,
-              minHeight: 138,
-              padding: "12px 20px",
-              borderRadius: 12,
-              backgroundColor: "rgba(9, 9, 11, 0.88)",
-              border: "1px solid rgba(212, 164, 76, 0.28)",
-              borderBottom: `3px solid ${theme.gold}`,
-              boxShadow: "0 16px 36px rgba(0, 0, 0, 0.72), 0 0 24px rgba(0, 0, 0, 0.55)",
+              minHeight: 96,
+              padding: "12px 22px",
+              borderRadius: 16,
+              backgroundColor: "rgba(10, 11, 13, 0.82)",
+              border: "1px solid rgba(201, 168, 106, 0.22)",
+              boxShadow: "0 14px 32px rgba(10, 11, 13, 0.72)",
             }),
         display: "flex",
         alignItems: "center",

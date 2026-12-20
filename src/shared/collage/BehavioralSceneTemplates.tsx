@@ -16,8 +16,8 @@ import {
   resolveSceneWordTimings,
   useCaptionLayer,
 } from "./ArabicKineticText";
-import { EditorialBackdrop, TornParchmentLayer } from "./EditorialBackdrop";
-import { BookCoverFrame, KraftPaperTape, PaperCutout } from "./PaperCutout";
+import { EditorialBackdrop } from "./EditorialBackdrop";
+import { BookCoverFrame, PaperCutout } from "./PaperCutout";
 import { PAPER_GRAIN_PNG_DATA_URI } from "./paperGrain";
 import { ParallaxStage } from "./ParallaxStage";
 import { InkCircle, InkStrike, InkUnderline } from "./RedInkMarks";
@@ -275,17 +275,7 @@ export const ComparisonScene: React.FC<BehavioralTemplateProps> = ({
           spotlightY="44%"
         />
       }
-      midground={
-        <AbsoluteFill style={{ pointerEvents: "none" }}>
-          <TornParchmentLayer
-            top={isLandscape ? 160 : 280}
-            height={isLandscape ? 700 : 860}
-            rotate="-1.8deg"
-            opacity={0.09}
-            accentColor={theme.gold}
-          />
-        </AbsoluteFill>
-      }
+      midground={null}
       foreground={
         <SafeZoneBox
           style={{
@@ -483,14 +473,6 @@ export const ComparisonScene: React.FC<BehavioralTemplateProps> = ({
                 transform: `translate3d(${isLandscape ? ((1 - enterB) * -50).toFixed(1) : "0"}px, ${isLandscape ? "0" : ((1 - enterB) * 32).toFixed(1)}px, 0px) scale(${microPulse.scale.toFixed(4)})`,
               }}
             >
-              <KraftPaperTape
-                width={116}
-                height={30}
-                rotate={-7}
-                delayFrames={stdDelayB}
-                style={{ top: -15, right: 24 }}
-              />
-
               <div
                 style={{
                   flex: 1,
@@ -728,17 +710,7 @@ export const StatTimelineScene: React.FC<BehavioralTemplateProps> = ({
           gridOpacity={0.08}
         />
       }
-      midground={
-        <AbsoluteFill style={{ pointerEvents: "none" }}>
-          <TornParchmentLayer
-            top={isLandscape ? 140 : 250}
-            height={isLandscape ? 720 : 830}
-            rotate="2.1deg"
-            opacity={0.1}
-            accentColor={theme.crimson}
-          />
-        </AbsoluteFill>
-      }
+      midground={null}
       foreground={
         <SafeZoneBox
           style={{
@@ -1463,17 +1435,7 @@ export const PauseDossierScene: React.FC<BehavioralTemplateProps> = ({
           gridOpacity={0.055}
         />
       }
-      midground={
-        <AbsoluteFill style={{ pointerEvents: "none" }}>
-          <TornParchmentLayer
-            top={isLandscape ? 110 : 230}
-            height={isLandscape ? 780 : 1040}
-            rotate="-1.2deg"
-            opacity={0.08}
-            accentColor={theme.crimson}
-          />
-        </AbsoluteFill>
-      }
+      midground={null}
       foreground={
         <SafeZoneBox
           style={{
@@ -1508,14 +1470,6 @@ export const PauseDossierScene: React.FC<BehavioralTemplateProps> = ({
               transform: `perspective(1200px) rotateX(${tiltX.toFixed(2)}deg) rotateY(${tiltY.toFixed(2)}deg) translate3d(0px, ${((1 - cardEnter) * 28).toFixed(1)}px, 0px) scale(${microPulse.scale.toFixed(4)})`,
             }}
           >
-            <KraftPaperTape
-              width={126}
-              height={32}
-              rotate={-12}
-              delayFrames={Math.round(0.05 * fps)}
-              style={{ top: -15, right: 26 }}
-            />
-
             {/* Header Row: Title + Red Classified Stamp */}
             <div
               style={{

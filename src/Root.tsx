@@ -1,6 +1,7 @@
 import { Composition, Still } from "remotion";
 import { BRAND_CONFIG, resolvePlatformFps } from "./config/brand";
 import { MyComposition } from "./Composition";
+import { MotionShowcaseFixture } from "./motion/MotionShowcaseFixture";
 import { ThumbnailComposition } from "./visual_engine/ThumbnailComposition";
 import {
   CoverPoster,
@@ -221,6 +222,28 @@ export const RemotionRoot: React.FC = () => {
           accentStat: "2X",
           stampLabel: "مكشوف",
           topic: benFranklinScript.title,
+        }}
+      />
+      <Composition
+        id="AtharMotionShowcase16x9"
+        component={MotionShowcaseFixture}
+        durationInFrames={11 * 3 * 60}
+        fps={60}
+        width={1920}
+        height={1080}
+        defaultProps={{
+          subtitleText: "في عام 1634 بيعت بصلة توليب مقابل منزل كامل — الملف #26",
+        }}
+      />
+      <Composition
+        id="AtharMotionShowcase9x16"
+        component={MotionShowcaseFixture}
+        durationInFrames={11 * 3 * 60}
+        fps={60}
+        width={1080}
+        height={1920}
+        defaultProps={{
+          subtitleText: "في عام 1634 بيعت بصلة توليب مقابل منزل كامل — الملف #26",
         }}
       />
     </>

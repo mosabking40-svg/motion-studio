@@ -1,9 +1,11 @@
 import React, { useMemo } from "react";
 import { getAudioDurationInSeconds } from "@remotion/media-utils";
 import type { CalculateMetadataFunction } from "remotion";
-import { AbsoluteFill, Sequence, interpolate, spring, staticFile, useCurrentFrame, useVideoConfig } from "remotion";
+import { AbsoluteFill, Sequence, interpolate, staticFile, useCurrentFrame, useVideoConfig } from "remotion";
 import { BRAND_CONFIG, resolvePlatformFps } from "../../config/brand";
 import { resolveTheme } from "../../config/themes";
+import { AtharWatermark } from "../../motion/AtharWatermark";
+import { ATHAR_MOTION_PALETTE } from "../../motion/palette";
 import {
   ARABIC_FONT_FAMILIES,
   CaptionLayerProvider,
@@ -13,10 +15,9 @@ import {
 import { AudioRig, useVoiceEnergy } from "./AudioRig";
 import { FilmAtmosphere } from "./FilmAtmosphere";
 import { InfiniteDeskCamera } from "./InfiniteDeskCamera";
-import { ProgressWhisperBar } from "./ProgressWhisperBar";
 import { ThemeProvider } from "./ThemeContext";
 import { ChapterTransitionCard } from "./YoutubeChaptersBar";
-import { ATHAR_LOCKS, ATHAR_PALETTE, ATHAR_SAFE_ZONES, ATHAR_Z_INDEX } from "../../visual_engine/theme";
+import { ATHAR_LOCKS, ATHAR_PALETTE, ATHAR_Z_INDEX } from "../../visual_engine/theme";
 import { enrichTrackAVisualScenes } from "../../visual_engine/verticalRtlAdapter";
 import { normalizeTimingsToFps } from "./timingUtils";
 import type { SceneTiming, UniversalVideoProps, VideoTimings } from "./types";
@@ -221,6 +222,8 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
   production_mode,
   targetDurationSec,
   use_retention_engine,
+  music_drop_sec,
+  wordTimingsManifest,
   script,
   timings,
 }) => {
@@ -245,15 +248,44 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
     );
   }, [slug, platform, resolvedThemeId, targetDurationSec, script, timings, durationInFrames, fps]);
 
+  const effectiveMusicDropSec =
+    music_drop_sec ??
+    wordTimingsManifest?.music_drop_sec ??
+    script?.music_drop_sec ??
+    null;
+
+  const effectiveViralSpinoffs =
+    wordTimingsManifest?.viral_spinoffs ?? script?.viral_spinoffs;
+
+  // Hydrate Prompt 1 `motion_beats` trigger_sec timestamps from wordTimingsManifest if provided
+  const hydratedScenes = useMemo(() => {
+    const manifestScenes = wordTimingsManifest?.scenes;
+    if (!manifestScenes || manifestScenes.length === 0) return script.scenes;
+    const byId = new Map(manifestScenes.map((ms) => [ms.scene_id, ms]));
+    return script.scenes.map((sc) => {
+      const hit = byId.get(sc.id);
+      if (!hit) return sc;
+      return {
+        ...sc,
+        silence_intro: sc.silence_intro ?? hit.silence_intro,
+        re_hook: sc.re_hook ?? hit.re_hook,
+        motion_beats:
+          Array.isArray(hit.motion_beats) && hit.motion_beats.length > 0
+            ? hit.motion_beats
+            : sc.motion_beats,
+      };
+    });
+  }, [script.scenes, wordTimingsManifest]);
+
   const retentionEnabled = isTrackARetentionEnabled({
     use_retention_engine,
     script,
   });
   const effectiveScenes = useMemo(() => {
     if (!retentionEnabled) {
-      return script.scenes;
+      return hydratedScenes;
     }
-    return enrichTrackAVisualScenes(script.scenes, {
+    return enrichTrackAVisualScenes(hydratedScenes, {
       direction: "rtl",
       viewportMode: isLandscape ? "16:9" : "9:16",
       dna: "athar_dossier",
@@ -266,7 +298,7 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
     });
   }, [
     retentionEnabled,
-    script.scenes,
+    hydratedScenes,
     script?.book_title_ar,
     script?.author_ar,
     isLandscape,
@@ -302,27 +334,17 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
         )
       : 0;
 
-  // Pavlovian Frame-0 rubber ink-stamp entrance (stiffness: 190, scale 1.45 -> 1.0)
-  const resolvedFileNum = file_number ?? script?.file_number;
   const cleanSceneCaption = (sc: (typeof script.scenes)[number]): string => {
     const raw =
+      (typeof sc.display_text === "string" && sc.display_text.trim()) ||
+      (typeof sc.displayText === "string" && sc.displayText.trim()) ||
       (typeof sc.narration_text === "string" && sc.narration_text.trim()) ||
       (typeof sc.narration === "string" && sc.narration.trim()) ||
-      sc.displayText ||
       "";
     return /[\u0600-\u06FF]/.test(raw) ? raw.replace(/\?+/g, "؟").trim() : raw.trim();
   };
-  const stampEntrance = spring({
-    frame,
-    fps,
-    config: { damping: 14, stiffness: ATHAR_LOCKS.frameZeroStampStiffness },
-  });
-  const stampScale = interpolate(
-    stampEntrance,
-    [0, 1],
-    [ATHAR_LOCKS.frameZeroStampScaleStart, ATHAR_LOCKS.frameZeroStampScaleEnd],
-    { extrapolateLeft: "clamp", extrapolateRight: "clamp" },
-  );
+  void file_number;
+  void visualOutroTailFrames;
 
   // Seamless 18-Frame Loop Bridge (strictly post-audio visual transition back to Frame 0 atmosphere)
   const loopBridgeFrames = ATHAR_LOCKS.loopBridgeFrames;
@@ -360,7 +382,7 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
     <ThemeProvider themeId={resolvedThemeId} channelHandle={resolvedHandle}>
       <AbsoluteFill
         style={{
-          backgroundColor: ATHAR_PALETTE.charcoal,
+          backgroundColor: ATHAR_MOTION_PALETTE.obsidian,
           WebkitFontSmoothing: "antialiased",
           MozOsxFontSmoothing: "grayscale",
           textRendering: "optimizeLegibility",
@@ -387,6 +409,8 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
               scenes={effectiveScenes}
               timings={effectiveTimings}
               bookCoverPath={script.bookCoverPath ?? undefined}
+              musicDropSec={effectiveMusicDropSec}
+              viralSpinoffs={effectiveViralSpinoffs}
             />
           </CaptionLayerProvider>
         </AbsoluteFill>
@@ -429,8 +453,6 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
             if (seqDur <= 1) return null;
 
             const sceneWords = (effectiveTimings.words || []).filter((w) => w.sceneId === sc.id);
-            const isBookCard =
-              tpl === "book_reveal" || arch === "book-card" || arch === "BookCardScene";
             const sceneHighlightPhrase = [
               sc.highlightPhrase,
               sc.strikeWord,
@@ -450,7 +472,7 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
               >
                 <WordPopCaptionStage
                   isFixedOverlay
-                  subtitleVariant={isLandscape ? "documentary" : "kinetic"}
+                  subtitleVariant="documentary"
                   displayText={captionDisplayText}
                   sceneWords={sceneWords}
                   wordTimings={sc.word_timings ?? st.word_timings}
@@ -459,8 +481,8 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
                   sceneDurationFrames={seqDur}
                   highlightWords={sc.highlightWords}
                   highlightedPhrase={sceneHighlightPhrase || undefined}
-                  fontRole={isLandscape ? "body" : isBookCard ? "display" : "body"}
-                  fontSize={isLandscape ? 38 : captionDisplayText.split(/\s+/).filter(Boolean).length > 6 ? 64 : 68}
+                  fontRole="body"
+                  fontSize={isLandscape ? 36 : captionDisplayText.split(/\s+/).filter(Boolean).length > 8 ? 48 : 54}
                 />
               </Sequence>
             );
@@ -481,53 +503,8 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
           />
         ) : null}
 
-        {!isLandscape ? (
-          <ProgressWhisperBar
-            sceneTimings={effectiveTimings.scenes}
-            totalScenes={script.scenes.length}
-            outroTailFrames={visualOutroTailFrames}
-            scenes={script.scenes}
-            explicitChapters={script.chapters}
-          />
-        ) : null}
-
-        {/* Brand Identity & ملف أثر Dossier Badge Layer (9:16 only; 16:9 is 100% full-bleed) */}
-        {!isLandscape ? (
-          <div
-            dir="rtl"
-            lang="ar"
-            style={{
-              position: "absolute",
-              top: ATHAR_SAFE_ZONES.trackA9x16.top,
-              right: ATHAR_SAFE_ZONES.trackA9x16.right,
-              padding: "6px 14px",
-              borderRadius: 6,
-              backgroundColor: "rgba(17, 17, 20, 0.90)",
-              border: `2px solid ${ATHAR_PALETTE.redInk}`,
-              borderRight: `4px solid ${ATHAR_PALETTE.gold}`,
-              color: ATHAR_PALETTE.editorialInk,
-              fontFamily: ARABIC_FONT_FAMILIES.body,
-              fontSize: 22,
-              fontWeight: 700,
-              boxShadow: "0 8px 20px rgba(0,0,0,0.65)",
-              transform: `scale(${stampScale.toFixed(4)})`,
-              opacity: Math.min(0.98, 0.4 + stampEntrance * 0.6),
-              pointerEvents: "none",
-              zIndex: ATHAR_Z_INDEX.brandBadge,
-              display: "inline-flex",
-              alignItems: "center",
-              gap: 6,
-              whiteSpace: "nowrap",
-            }}
-          >
-            <span>ملف أَثَر</span>
-            {resolvedFileNum && resolvedFileNum > 0 ? (
-              <span dir="ltr" style={{ unicodeBidi: "isolate", display: "inline-block", color: "#F5E6C4" }}>
-                #{String(resolvedFileNum).padStart(2, "0")}
-              </span>
-            ) : null}
-          </div>
-        ) : null}
+        {/* Center-Safe Discreet Brand Watermark ("أثر") — zero corner chrome, zero top/bottom bars */}
+        <AtharWatermark text="أثر" opacity={0.28} />
 
         <ChapterTransitionCard
           scenes={script.scenes}

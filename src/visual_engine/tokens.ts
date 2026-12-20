@@ -471,7 +471,8 @@ export const formatRtlStatText = (
 export const tokenizeBidiStatSegments = (text: string): BidiStatSegment[] => {
   const clean = String(text || "");
   if (!clean) return [];
-  const regex = /(#[0-9]+|[+-]?\d+(?:[.,:/]\d+)*(?:\s*\/\s*\d+)*%?(?:[xX×+])?)/g;
+  const regex =
+    /(#[0-9A-Za-z_-]+|[$€£¥][+-]?\d+(?:[.,]\d+)*(?:[KMBTkmbt])?(?:%|[xX×+])?|[+-]?\d+(?:[.,:/]\d+)*(?:\s*\/\s*\d+(?:,\d+)*)*(?:[KMBTkmbt])?%?(?:[xX×+])?)/g;
   const out: BidiStatSegment[] = [];
   let lastIdx = 0;
   let match: RegExpExecArray | null;

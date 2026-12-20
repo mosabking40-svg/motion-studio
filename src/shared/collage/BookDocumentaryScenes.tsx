@@ -1,6 +1,5 @@
 import React, { useMemo } from "react";
 import {
-  AbsoluteFill,
   Easing,
   interpolate,
   spring,
@@ -18,7 +17,7 @@ import {
   toConciseCardHeadline,
   useCaptionLayer,
 } from "./ArabicKineticText";
-import { BookCoverFrame, KraftPaperTape, PaperCutout } from "./PaperCutout";
+import { BookCoverFrame, PaperCutout } from "./PaperCutout";
 import { ParallaxStage } from "./ParallaxStage";
 import { BrushStrokeHighlight, InkStrike, InkUnderline } from "./RedInkMarks";
 import { RoughAnnotation } from "./RoughAnnotation";
@@ -28,11 +27,8 @@ import { useChannelHandle, useTheme } from "./ThemeContext";
 import type { SceneTemplateProps } from "./SceneArchetypes";
 import {
   EditorialBackdrop,
-  TornParchmentLayer,
   resolveHeroCutoutAnnotation,
 } from "./SceneArchetypes";
-
-export { KraftPaperTape };
 
 /**
  * Distressed ink rubber-stamp badge with kinetic thud overshoot.
@@ -739,26 +735,7 @@ export const BookCardScene: React.FC<SceneTemplateProps> = ({
           spotlightY="42%"
         />
       }
-      midground={
-        <AbsoluteFill style={{ pointerEvents: "none" }}>
-          <TornParchmentLayer
-            top={310}
-            height={740}
-            rotate="-3.2deg"
-            opacity={0.14}
-            accentColor={palette.gold}
-          />
-          <TornParchmentLayer
-            top={490}
-            height={410}
-            rotate="2.4deg"
-            opacity={0.09}
-            accentColor={palette.crimson}
-            left={35}
-            right={35}
-          />
-        </AbsoluteFill>
-      }
+      midground={null}
       foreground={
         <SafeZoneBox>
           <div
@@ -790,22 +767,6 @@ export const BookCardScene: React.FC<SceneTemplateProps> = ({
                 opacity: Math.min(1, slideEnter * 1.4),
               }}
             >
-              {/* Kraft tape strips pinning top corners */}
-              <KraftPaperTape
-                width={154}
-                height={40}
-                rotate={-19}
-                delayFrames={Math.round(0.07 * fps)}
-                style={{ top: -20, left: -26 }}
-              />
-              <KraftPaperTape
-                width={142}
-                height={38}
-                rotate={17}
-                delayFrames={Math.round(0.16 * fps)}
-                style={{ top: -18, right: -24 }}
-              />
-
               {/* Crimson Ink Stamp Badge — positioned cleanly in dedicated top header row above cover */}
               {stampLabel ? (
                 <div
@@ -1109,26 +1070,7 @@ export const AuthorQuoteScene: React.FC<SceneTemplateProps> = ({
           spotlightY="42%"
         />
       }
-      midground={
-        <AbsoluteFill style={{ pointerEvents: "none" }}>
-          <TornParchmentLayer
-            top={300}
-            height={430}
-            rotate="2.2deg"
-            opacity={0.12}
-            accentColor={palette.crimson}
-          />
-          <TornParchmentLayer
-            top={730}
-            height={440}
-            rotate="-2.1deg"
-            opacity={0.1}
-            accentColor={palette.gold}
-            left={30}
-            right={30}
-          />
-        </AbsoluteFill>
-      }
+      midground={null}
       foreground={
         <SafeZoneBox>
           <div
@@ -1180,13 +1122,6 @@ export const AuthorQuoteScene: React.FC<SceneTemplateProps> = ({
                     zIndex: 10,
                   }}
                 >
-                  <KraftPaperTape
-                    width={122}
-                    height={32}
-                    rotate={-8}
-                    delayFrames={Math.round(0.07 * fps)}
-                    style={{ top: -16, left: "28%" }}
-                  />
                   <div
                     style={{
                       width: 280,
@@ -1513,26 +1448,7 @@ export const RealWorldCardScene: React.FC<SceneTemplateProps> = ({
           spotlightY="42%"
         />
       }
-      midground={
-        <AbsoluteFill style={{ pointerEvents: "none" }}>
-          <TornParchmentLayer
-            top={290}
-            height={750}
-            rotate="-2.1deg"
-            opacity={0.13}
-            accentColor={palette.gold}
-          />
-          <TornParchmentLayer
-            top={530}
-            height={420}
-            rotate="2.6deg"
-            opacity={0.08}
-            accentColor={palette.crimson}
-            left={30}
-            right={30}
-          />
-        </AbsoluteFill>
-      }
+      midground={null}
       foreground={
         <SafeZoneBox>
           <div
@@ -1567,15 +1483,6 @@ export const RealWorldCardScene: React.FC<SceneTemplateProps> = ({
                 gap: 20,
               }}
             >
-              {/* Top Kraft Tape */}
-              <KraftPaperTape
-                width={156}
-                height={38}
-                rotate={-4}
-                delayFrames={Math.round(0.07 * fps)}
-                style={{ top: -19, left: "38%" }}
-              />
-
               {/* Header Row: Field Note Label + Crimson Ink Stamp */}
               <div
                 dir="rtl"
@@ -1829,26 +1736,7 @@ export const HookCardScene: React.FC<SceneTemplateProps> = ({
           spotlightY="40%"
         />
       }
-      midground={
-        <AbsoluteFill style={{ pointerEvents: "none" }}>
-          <TornParchmentLayer
-            top={295}
-            height={740}
-            rotate="-2.6deg"
-            opacity={0.12}
-            accentColor={palette.crimson}
-          />
-          <TornParchmentLayer
-            top={490}
-            height={420}
-            rotate="2.1deg"
-            opacity={0.08}
-            accentColor={palette.gold}
-            left={32}
-            right={32}
-          />
-        </AbsoluteFill>
-      }
+      midground={null}
       foreground={
         <SafeZoneBox>
           <div
@@ -1882,21 +1770,6 @@ export const HookCardScene: React.FC<SceneTemplateProps> = ({
                 gap: 16,
               }}
             >
-              <KraftPaperTape
-                width={150}
-                height={38}
-                rotate={-15}
-                delayFrames={0}
-                style={{ top: -18, left: -20 }}
-              />
-              <KraftPaperTape
-                width={142}
-                height={36}
-                rotate={14}
-                delayFrames={Math.round(0.066 * fps)}
-                style={{ top: -16, right: -18 }}
-              />
-
               {/* Huge Upper-Center Scroll-Stopper Headline + Signature Crimson Brush-Stroke Sweep (Frames 4-16) */}
               {heroHeadline ? (
                 <div
@@ -2302,26 +2175,7 @@ export const TwistCardScene: React.FC<SceneTemplateProps> = ({
           spotlightY="42%"
         />
       }
-      midground={
-        <AbsoluteFill style={{ pointerEvents: "none" }}>
-          <TornParchmentLayer
-            top={300}
-            height={740}
-            rotate="2.3deg"
-            opacity={0.13}
-            accentColor={palette.crimson}
-          />
-          <TornParchmentLayer
-            top={520}
-            height={380}
-            rotate="-2.0deg"
-            opacity={0.09}
-            accentColor={palette.gold}
-            left={35}
-            right={35}
-          />
-        </AbsoluteFill>
-      }
+      midground={null}
       foreground={
         <SafeZoneBox>
           <div
@@ -2342,8 +2196,7 @@ export const TwistCardScene: React.FC<SceneTemplateProps> = ({
                   "radial-gradient(circle at 20% 24%, rgba(220, 38, 38, 0.16) 0%, rgba(15, 14, 13, 0) 62%)",
                   "repeating-linear-gradient(0deg, rgba(243,239,230,0.035) 0px, rgba(243,239,230,0.035) 1px, transparent 1px, transparent 42px)",
                 ].join(", "),
-                clipPath:
-                  "polygon(1% 2%, 21% 0%, 46% 2%, 74% 0%, 98% 2%, 100% 97%, 81% 100%, 54% 97%, 26% 100%, 2% 98%, 0% 95%)",
+                borderRadius: 14,
                 borderTop: `2.5px solid ${palette.crimson}`,
                 boxShadow:
                   "0 34px 72px rgba(0,0,0,0.88), 0 0 36px rgba(220, 38, 38, 0.18)",
@@ -2355,14 +2208,6 @@ export const TwistCardScene: React.FC<SceneTemplateProps> = ({
                 gap: 18,
               }}
             >
-              <KraftPaperTape
-                width={148}
-                height={36}
-                rotate={-5}
-                delayFrames={Math.round(0.066 * fps)}
-                style={{ top: -16, left: "39%" }}
-              />
-
               <div
                 dir="rtl"
                 lang="ar"
@@ -2653,17 +2498,7 @@ export const SignatureOutroScene: React.FC<SceneTemplateProps> = ({
           gridOpacity={0.045}
         />
       }
-      midground={
-        <AbsoluteFill style={{ pointerEvents: "none" }}>
-          <TornParchmentLayer
-            top={310}
-            height={520}
-            rotate="-1.6deg"
-            opacity={0.07}
-            accentColor={palette.gold}
-          />
-        </AbsoluteFill>
-      }
+      midground={null}
       foreground={
         <SafeZoneBox>
           {/* Centered High-Contrast Obsidian Finale Statement */}

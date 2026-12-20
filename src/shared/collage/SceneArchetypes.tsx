@@ -340,26 +340,7 @@ export const HookImpactScene: React.FC<SceneTemplateProps> = ({
           spotlightY="34%"
         />
       }
-      midground={
-        <AbsoluteFill style={{ pointerEvents: "none" }}>
-          <TornParchmentLayer
-            top={220}
-            height={520}
-            rotate="-3.2deg"
-            opacity={0.14}
-            accentColor={palette.gold}
-          />
-          <TornParchmentLayer
-            top={360}
-            height={260}
-            rotate="2.1deg"
-            opacity={0.09}
-            accentColor={palette.crimson}
-            left={40}
-            right={40}
-          />
-        </AbsoluteFill>
-      }
+      midground={null}
       foreground={
         <SafeZoneBox
           style={{
@@ -552,43 +533,17 @@ export const SplitPhilosophyScene: React.FC<SceneTemplateProps> = ({
       }
       midground={
         <AbsoluteFill style={{ pointerEvents: "none" }}>
-          {/* Upper translucent gradient scrim preserving background visibility */}
-          <div
-            style={{
-              position: "absolute",
-              top: 0,
-              left: 0,
-              right: 0,
-              height: "53%",
-              background:
-                "linear-gradient(180deg, rgba(9, 9, 11, 0.72) 0%, rgba(9, 9, 11, 0.42) 85%, transparent 100%)",
-              backgroundImage:
-                "radial-gradient(circle at 50% 42%, rgba(212,175,55,0.16) 0%, rgba(220,38,38,0.12) 48%, rgba(10,10,10,0.92) 100%)",
-              clipPath: "polygon(0 0, 100% 0, 100% 89%, 74% 94%, 49% 88%, 24% 95%, 0 88%)",
-              transform: `translate3d(0px, ${((1 - splitSlide) * -80).toFixed(1)}px, 0px)`,
-            }}
-          />
-          {/* Gold torn accent ribbon across the seam */}
+          {/* Gold accent horizon line across the seam */}
           <div
             style={{
               position: "absolute",
               top: "46.5%",
               left: -40,
               right: -40,
-              height: 18,
-              backgroundColor: palette.gold,
-              rotate: "-2.2deg",
-              boxShadow: "0 10px 24px rgba(0,0,0,0.6)",
-              opacity: splitSlide,
+              height: 4,
+              background: `linear-gradient(90deg, transparent, ${palette.gold}, transparent)`,
+              opacity: splitSlide * 0.72,
             }}
-          />
-          {/* Subtle lower archival strip */}
-          <TornParchmentLayer
-            top="64%"
-            height={280}
-            rotate="1.5deg"
-            opacity={0.07}
-            accentColor={palette.gold}
           />
         </AbsoluteFill>
       }
@@ -752,26 +707,7 @@ export const RealityTensionScene: React.FC<SceneTemplateProps> = ({
           spotlightY="35%"
         />
       }
-      midground={
-        <AbsoluteFill style={{ pointerEvents: "none" }}>
-          <TornParchmentLayer
-            top={200}
-            height={560}
-            rotate="2.6deg"
-            opacity={0.13}
-            accentColor={palette.crimson}
-          />
-          <TornParchmentLayer
-            top={310}
-            height={380}
-            rotate="-3.4deg"
-            opacity={0.09}
-            accentColor={palette.gold}
-            left={30}
-            right={30}
-          />
-        </AbsoluteFill>
-      }
+      midground={null}
       foreground={
         <SafeZoneBox
           style={{
@@ -944,29 +880,7 @@ export const QuestionCardScene: React.FC<SceneTemplateProps> = ({
           spotlightY="30%"
         />
       }
-      midground={
-        <AbsoluteFill style={{ pointerEvents: "none" }}>
-          <TornParchmentLayer
-            top={180}
-            height={480}
-            rotate="-2.4deg"
-            opacity={0.14}
-            accentColor={palette.gold}
-          />
-          <div
-            style={{
-              position: "absolute",
-              top: 630,
-              left: -60,
-              right: -60,
-              height: 14,
-              backgroundColor: palette.gold,
-              opacity: 0.38,
-              rotate: "1.6deg",
-            }}
-          />
-        </AbsoluteFill>
-      }
+      midground={null}
       foreground={
         <SafeZoneBox
           style={{
@@ -1166,24 +1080,7 @@ export const PracticalBlueprintScene: React.FC<SceneTemplateProps> = ({
           gridOpacity={0.085}
         />
       }
-      midground={
-        <AbsoluteFill style={{ pointerEvents: "none" }}>
-          <TornParchmentLayer
-            top={160}
-            height={420}
-            rotate="-2deg"
-            opacity={0.13}
-            accentColor={palette.gold}
-          />
-          <TornParchmentLayer
-            top={760}
-            height={480}
-            rotate="1.4deg"
-            opacity={0.08}
-            accentColor={palette.gold}
-          />
-        </AbsoluteFill>
-      }
+      midground={null}
       foreground={
         <SafeZoneBox
           style={{
@@ -1440,26 +1337,7 @@ export const LoopTakeawayScene: React.FC<SceneTemplateProps> = ({
           spotlightY="35%"
         />
       }
-      midground={
-        <AbsoluteFill style={{ pointerEvents: "none" }}>
-          <TornParchmentLayer
-            top={220}
-            height={540}
-            rotate="2.2deg"
-            opacity={0.14}
-            accentColor={palette.gold}
-          />
-          <TornParchmentLayer
-            top={430}
-            height={220}
-            rotate="-1.8deg"
-            opacity={0.08}
-            accentColor={palette.crimson}
-            left={40}
-            right={40}
-          />
-        </AbsoluteFill>
-      }
+      midground={null}
       foreground={
         <SafeZoneBox
           style={{
