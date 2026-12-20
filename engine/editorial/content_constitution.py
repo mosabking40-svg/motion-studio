@@ -229,3 +229,66 @@ def build_constitution_prompt_block(
         f"- Pillar Focus Areas: {focus}\n"
         f"- Pillar-Specific Prohibitions: {forbidden}\n"
     )
+
+
+_GENERIC_SELF_HELP_TOPIC_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"لماذا\s+يهرب\s+عقلك\s+من\s+الإنجاز", re.IGNORECASE),
+    re.compile(r"فخ\s+الثلاث\s+ساعات", re.IGNORECASE),
+    re.compile(r"كيف\s+(?:ترفع|تزيد|تضاعف)\s+(?:إنتاجيتك|تركيزك|ثقتك)", re.IGNORECASE),
+    re.compile(r"كيف\s+تنجح\s+في\s+حياتك", re.IGNORECASE),
+    re.compile(r"كيف\s+تتخلص\s+من\s+(?:التسويف|الكسل)", re.IGNORECASE),
+    re.compile(r"(?:^|\s)(?:نصائح|خطوات|عادات)\s+(?:للنجاح|للإنجاز|للتركيز|للإنتاجية)", re.IGNORECASE),
+    re.compile(r"تطوير\s+الذات\s+(?:والنجاح|السريع|اليومي)", re.IGNORECASE),
+    re.compile(r"استيقظ\s+باكر[اًا]|اصحَ?\s+الفجر|قوة\s+الإرادة\s+لتحقيق", re.IGNORECASE),
+    re.compile(r"\b(?:how\s+to\s+be\s+productive|stop\s+procrastinating|self[- ]help\s+tips|morning\s+routine)\b", re.IGNORECASE),
+)
+
+_DOCUMENTARY_ANCHOR_MARKER_RE = re.compile(
+    r"(?:\b1[5-9]\d{2}\b|\b20[0-3]\d\b|تجربة|دراسة|جامعة|انهيار|فقاعة|بنك|قضية|أرشيف|وثائقي|مليون|مليار|توليب|بارينجز|أوكلاهوما|سوق)",
+    re.IGNORECASE,
+)
+
+
+def is_generic_self_help_topic(topic: str) -> bool:
+    """Return True when a topic reads like generic productivity/self-help advice without a concrete case study."""
+    cleaned = re.sub(r"\s+", " ", str(topic or "")).strip()
+    if not cleaned:
+        return False
+    has_doc_anchor = bool(_DOCUMENTARY_ANCHOR_MARKER_RE.search(cleaned))
+    if any(pat.search(cleaned) for pat in _GENERIC_SELF_HELP_TOPIC_PATTERNS):
+        return not has_doc_anchor
+    return False
+
+
+def reframe_youtube_topic_to_documentary(
+    topic: str,
+    pillar_tag: str = "rare_cases",
+) -> tuple[str, str, bool]:
+    """Enforce the 3-pillar documentary filter on YouTube topics.
+
+    If a topic is generic productivity/self-help advice (e.g. 'فخ الثلاث ساعات لماذا يهرب عقلك من الإنجاز'),
+    reframes it into a concrete historical, financial, or psychological case study anchored in a real event/study.
+    Returns `(final_topic, resolved_pillar_tag, was_reframed)`.
+    """
+    cleaned = re.sub(r"\s+", " ", str(topic or "")).strip()
+    if not is_generic_self_help_topic(cleaned):
+        return cleaned, (pillar_tag if pillar_tag in CONTENT_PILLARS else "rare_cases"), False
+
+    if re.search(r"مال|فلوس|ثروة|راتب|استثمار|ادخار|ديون|money|wealth", cleaned, re.IGNORECASE):
+        reframed = (
+            "قضية انهيار بنك بارينجز عام 1995: كيف أخفى متداول واحد خسارة 1.3 مليار دولار "
+            "عبر الحساب السري 88888 بسبب فخ الهروب من الخسارة؟"
+        )
+        return reframed, "money_psychology", True
+    if re.search(r"قرار|تفاوض|اجتماع|قوة|خداع|تلاعب|decision|bias", cleaned, re.IGNORECASE):
+        reframed = (
+            "دراسة كانيمان وتفرسكي حول انحياز التأطير عام 1981: كيف يغيّر صياغة الرقم الواحد "
+            "قرار البشر العقلانيين تحت الضغط؟"
+        )
+        return reframed, "decision_biases", True
+    # Default for procrastination/productivity/achievement traps -> documented psychology/neuroscience case study
+    reframed = (
+        "تجربة ستانفورد للتأجيل الزمني ونظام التنبؤ بالمكافأة في الدماغ: لماذا يختار الإنسان العاقل "
+        "المكسب الفوري الأصغر حتى عندما يعرف تكلفة الانهيار لاحقاً؟"
+    )
+    return reframed, "brain_habits", True

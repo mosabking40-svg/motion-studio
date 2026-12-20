@@ -25,6 +25,7 @@ import os
 from pathlib import Path
 import re
 from typing import Any, Callable, Mapping, Sequence
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -53,7 +54,55 @@ from engine.guards.asset_guard import (
 
 _LOGGER = logging.getLogger(__name__)
 
-USER_AGENT = "AtharDocumentaryStudio/3.0 (https://github.com/mosabking40-svg/motion-studio; media-asset-guard)"
+USER_AGENT = "AtharStudioBot/1.0 (https://github.com/mosabking40-svg/motion-studio)"
+
+TIER2_FALLBACK_QUERIES: tuple[str, ...] = (
+    "Rembrandt painting",
+    "Caravaggio chiaroscuro",
+    "classical oil painting portrait",
+    "historical library archive",
+    "antique pocket watch",
+    "marble bust sculpture museum",
+    "old manuscript parchment",
+    "vintage chess board",
+    "Amsterdam historical painting",
+    "archival black white photograph",
+    "classical architecture dark",
+    "19th century engraving portrait",
+)
+
+_PILLAR_ENGLISH_QUERY_SEEDS: dict[str, tuple[str, ...]] = {
+    "money_psychology": ("Amsterdam stock exchange engraving", "antique gold coins ledger", "historical bank architecture"),
+    "decision_biases": ("vintage chess board shadow", "brass balance scale antique", "classical marble philosopher bust"),
+    "rare_cases": ("historical archive newspaper", "vintage laboratory apparatus", "old library reading room"),
+    "brain_habits": ("antique pocket watch desk", "vintage hourglass sand", "anatomical brain engraving"),
+}
+
+
+def synthesize_english_visual_query(
+    raw_query: str = "",
+    *,
+    scene: Mapping[str, Any] | None = None,
+    pillar_tag: str = "",
+    scene_index: int = 0,
+) -> str:
+    """Return a clean concrete English Wikimedia/B-roll query, never empty or Arabic-only."""
+    cleaned = re.sub(r"[^A-Za-z0-9\s\-]", " ", str(raw_query or "")).strip()
+    words = [w for w in cleaned.split() if len(w) >= 3]
+    if len(words) >= 2:
+        return " ".join(words[:5])
+
+    if scene is not None:
+        for key in ("visual_search_query_en", "image_query", "entity_name", "topic_en"):
+            val = re.sub(r"[^A-Za-z0-9\s\-]", " ", str(scene.get(key) or "")).strip()
+            val_words = [w for w in val.split() if len(w) >= 3]
+            if len(val_words) >= 2:
+                return " ".join(val_words[:5])
+
+    pillar_seeds = _PILLAR_ENGLISH_QUERY_SEEDS.get(str(pillar_tag or "").strip().lower())
+    if pillar_seeds:
+        return pillar_seeds[scene_index % len(pillar_seeds)]
+    return TIER2_FALLBACK_QUERIES[scene_index % len(TIER2_FALLBACK_QUERIES)]
 
 TIER1_MIN_VIDEO_DURATION_SEC: float = 5.0
 TIER1_MAX_VIDEO_DURATION_SEC: float = 15.0
@@ -281,12 +330,28 @@ def check_metadata_rejection(
     return False, [], ""
 
 
-def _default_http_get_json(url: str, headers: dict[str, str], timeout: float = 10.0) -> Any:
+def _default_http_get_json(url: str, headers: dict[str, str], timeout: float = 12.0) -> Any:
     merged_headers = {"User-Agent": USER_AGENT, "Accept": "application/json", **headers}
     req = urllib.request.Request(url, headers=merged_headers, method="GET")
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        raw = resp.read(6 * 1024 * 1024)
-    return json.loads(raw.decode("utf-8", errors="replace"))
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read(6 * 1024 * 1024)
+        return json.loads(raw.decode("utf-8", errors="replace"))
+    except urllib.error.HTTPError as exc:
+        body_snippet = ""
+        try:
+            body_snippet = exc.read(240).decode("utf-8", errors="replace").replace("\n", " ")
+        except Exception:
+            body_snippet = str(exc.reason or "")
+        msg = f"[asset-guard] HTTP {exc.code} for {url[:140]}: {body_snippet[:180]}"
+        _LOGGER.warning(msg)
+        print(msg, flush=True)
+        raise
+    except Exception as exc:
+        msg = f"[asset-guard] Request error for {url[:140]}: {type(exc).__name__}: {exc}"
+        _LOGGER.warning(msg)
+        print(msg, flush=True)
+        raise
 
 
 def _default_http_get_bytes(url: str, timeout: float = 12.0) -> bytes | None:
@@ -523,8 +588,15 @@ def search_wikimedia_videos(
     url = f"https://commons.wikimedia.org/w/api.php?{params}"
     try:
         data = getter(url, {}, 10.0)
+    except urllib.error.HTTPError as exc:
+        msg = f"[asset-guard][wikimedia-video] HTTP {exc.code} query={query!r}: {exc.reason}"
+        _LOGGER.warning(msg)
+        print(msg, flush=True)
+        return []
     except Exception as exc:
-        _LOGGER.warning("[asset-guard][wikimedia-video] fetch failed cleanly: %s", exc)
+        msg = f"[asset-guard][wikimedia-video] fetch failed cleanly query={query!r}: {type(exc).__name__}: {exc}"
+        _LOGGER.warning(msg)
+        print(msg, flush=True)
         return []
 
     pages = ((data.get("query") or {}).get("pages") or {}) if isinstance(data, dict) else {}
@@ -642,15 +714,18 @@ def fetch_tier2_wikimedia_archival(
     *,
     min_width: int = TIER2_MIN_ARCHIVAL_WIDTH_PX,
     limit: int = 10,
+    strict_bitmap_filter: bool = True,
     http_get_json: HttpJsonFn | None = None,
 ) -> list[ImageCandidate]:
     """
     Tier 2 authentic archival photos, documents & dark classical paintings via Wikimedia Commons.
     Strictly enforces `width >= 1280px`, bitmap MIME types, and zero cliché/watermark/text junk.
     """
-    if not query.strip():
+    clean_query = synthesize_english_visual_query(query)
+    if not clean_query.strip():
         return []
     getter = http_get_json or _default_http_get_json
+    search_expr = f"{clean_query.strip()} filetype:bitmap" if strict_bitmap_filter else clean_query.strip()
     params = urllib.parse.urlencode(
         {
             "action": "query",
@@ -658,7 +733,7 @@ def fetch_tier2_wikimedia_archival(
             "generator": "search",
             "gsrnamespace": "6",
             "gsrlimit": str(max(10, min(30, limit * 3))),
-            "gsrsearch": f"{query.strip()} filetype:bitmap",
+            "gsrsearch": search_expr,
             "prop": "imageinfo",
             "iiprop": "url|size|mime|extmetadata",
             "iiurlwidth": "1600",
@@ -666,9 +741,16 @@ def fetch_tier2_wikimedia_archival(
     )
     url = f"https://commons.wikimedia.org/w/api.php?{params}"
     try:
-        data = getter(url, {}, 10.0)
+        data = getter(url, {"User-Agent": USER_AGENT}, 12.0)
+    except urllib.error.HTTPError as exc:
+        msg = f"[asset-guard][wikimedia-archival] HTTP {exc.code} query={clean_query!r}: {exc.reason}"
+        _LOGGER.warning(msg)
+        print(msg, flush=True)
+        return []
     except Exception as exc:
-        _LOGGER.warning("[asset-guard][wikimedia-archival] fetch failed cleanly: %s", exc)
+        msg = f"[asset-guard][wikimedia-archival] fetch failed cleanly query={clean_query!r}: {type(exc).__name__}: {exc}"
+        _LOGGER.warning(msg)
+        print(msg, flush=True)
         return []
 
     pages = ((data.get("query") or {}).get("pages") or {}) if isinstance(data, dict) else {}
@@ -1107,6 +1189,9 @@ def source_episode_visual_assets(
     tier3_count = 0
     rejected_count = 0
     rejection_reasons: list[dict[str, str]] = []
+    tier2_fallback_hits = 0
+    tier_errors: list[str] = []
+    pillar_tag = str(script.get("pillar_tag") or "").strip()
     running_sec = 0.0
 
     for sc_idx, sc in enumerate(scenes):
@@ -1141,7 +1226,16 @@ def source_episode_visual_assets(
             targets.append((None, q, sc_start))
 
         for beat, raw_query, trig_sec in targets:
-            query = raw_query or "17th century dark chiaroscuro oil painting archive"
+            query = synthesize_english_visual_query(
+                raw_query,
+                scene=sc,
+                pillar_tag=pillar_tag,
+                scene_index=sc_idx,
+            )
+            if beat is not None and not str(beat.get("visual_search_query") or "").strip():
+                beat["visual_search_query"] = query
+            if not str(sc.get("visual_search_query_en") or "").strip():
+                sc["visual_search_query_en"] = query
             target_broll = is_broll_target_beat(
                 sc,
                 beat,
@@ -1195,43 +1289,64 @@ def source_episode_visual_assets(
 
             # Tier 2: Authentic archival photos & dark classical paintings (Wikimedia Commons >= 1280px)
             if chosen_video is None:
-                arch_cands = fetch_tier2_wikimedia_archival(
-                    query,
-                    min_width=TIER2_MIN_ARCHIVAL_WIDTH_PX,
-                    limit=10,
-                    http_get_json=http_get_json,
-                )
-                for cand in arch_cands:
-                    if reg.has_asset(cand.asset_id, url=cand.image_url):
-                        continue
-                    img_bytes = bytes_getter(cand.image_url, 12.0) or b""
-                    content_hash = hashlib.sha256(img_bytes).hexdigest() if img_bytes else ""
-                    if content_hash and reg.has_asset("", content_hash=content_hash):
-                        continue
-                    decision = gemini_vision_quality_gate(
-                        img_bytes,
-                        query=query,
-                        scene_text=sc_text,
-                        title=cand.title,
-                        description=cand.description,
-                        url=cand.image_url,
-                        width=cand.width,
-                        height=cand.height,
-                        is_hook_scene=is_hook,
-                        gemini_api_key=gemini_api_key,
+                arch_queries: list[tuple[str, bool]] = [(query, True)]
+                # Broad fallback queries guarantee real Wikimedia archival recovery when specific queries miss
+                fb_start = sc_idx % len(TIER2_FALLBACK_QUERIES)
+                for fb_off in range(3):
+                    fb_q = TIER2_FALLBACK_QUERIES[(fb_start + fb_off) % len(TIER2_FALLBACK_QUERIES)]
+                    if fb_q.lower() != query.lower():
+                        arch_queries.append((fb_q, fb_off < 2))
+
+                for q_idx, (arch_q, use_bitmap_filter) in enumerate(arch_queries):
+                    arch_cands = fetch_tier2_wikimedia_archival(
+                        arch_q,
                         min_width=TIER2_MIN_ARCHIVAL_WIDTH_PX,
-                        vision_caller=vision_caller,
+                        limit=10,
+                        strict_bitmap_filter=use_bitmap_filter,
+                        http_get_json=http_get_json,
                     )
-                    if not decision.accepted:
-                        rejected_count += 1
-                        rejection_reasons.append(
-                            {"asset_id": cand.asset_id, "tier": "tier2_archival", "reason": decision.reason}
+                    for cand in arch_cands:
+                        if reg.has_asset(cand.asset_id, url=cand.image_url):
+                            continue
+                        img_bytes = bytes_getter(cand.image_url, 12.0) or b""
+                        content_hash = hashlib.sha256(img_bytes).hexdigest() if img_bytes else ""
+                        if content_hash and reg.has_asset("", content_hash=content_hash):
+                            continue
+                        decision = gemini_vision_quality_gate(
+                            img_bytes,
+                            query=arch_q,
+                            scene_text=sc_text,
+                            title=cand.title,
+                            description=cand.description,
+                            url=cand.image_url,
+                            width=cand.width,
+                            height=cand.height,
+                            is_hook_scene=is_hook,
+                            gemini_api_key=gemini_api_key,
+                            min_width=TIER2_MIN_ARCHIVAL_WIDTH_PX,
+                            vision_caller=vision_caller,
                         )
-                        continue
-                    if reg.register(cand.asset_id, url=cand.image_url, content_hash=content_hash):
-                        chosen_image = cand
-                        tier2_count += 1
+                        if not decision.accepted:
+                            rejected_count += 1
+                            rejection_reasons.append(
+                                {"asset_id": cand.asset_id, "tier": "tier2_archival", "reason": decision.reason}
+                            )
+                            continue
+                        if reg.register(cand.asset_id, url=cand.image_url, content_hash=content_hash):
+                            chosen_image = cand
+                            tier2_count += 1
+                            if q_idx > 0:
+                                tier2_fallback_hits += 1
+                            break
+                    if chosen_image is not None:
                         break
+                    # Avoid hammering live APIs when an explicit mock returns the same exhausted pool
+                    if q_idx == 0 and http_get_json is not None and arch_cands and all(
+                        reg.has_asset(c.asset_id, url=c.image_url) for c in arch_cands
+                    ):
+                        break
+                    if q_idx == 0 and not arch_cands:
+                        tier_errors.append(f"{sid}: primary Tier 2 query returned 0 hits ({query!r})")
 
             # Tier 3: Style-locked Athar dark chiaroscuro fallback (optional Gemini key / generator)
             if chosen_video is None and chosen_image is None:
@@ -1289,10 +1404,21 @@ def source_episode_visual_assets(
         "unique_count": len(reg.used_asset_ids),
         "tier1_broll_count": tier1_count,
         "tier2_archival_count": tier2_count,
+        "tier2_fallback_hits": tier2_fallback_hits,
         "tier3_generated_count": tier3_count,
         "rejected_count": rejected_count,
         "rejection_reasons": rejection_reasons[:50],
+        "tier_diagnostics": tier_errors[:20],
+        "pexels_key_configured": bool((pexels_api_key or os.environ.get("PEXELS_API_KEY", "")).strip()),
+        "pixabay_key_configured": bool((pixabay_api_key or os.environ.get("PIXABAY_API_KEY", "")).strip()),
     }
+    if audit["unique_count"] == 0:
+        print(
+            "[asset-guard] WARNING: unique=0 across all 3 tiers! "
+            f"pexels_key={audit['pexels_key_configured']} pixabay_key={audit['pixabay_key_configured']} "
+            f"rejected={rejected_count} diagnostics={tier_errors[:5]}",
+            flush=True,
+        )
     script["episode_asset_audit"] = audit
     return audit
 
@@ -1319,8 +1445,10 @@ __all__ = [
     "TIER1_MIN_VIDEO_DURATION_SEC",
     "TIER1_MIN_VIDEO_HEIGHT_PX",
     "TIER1_POST_DROP_BROLL_WINDOW_SEC",
+    "TIER2_FALLBACK_QUERIES",
     "TIER2_MIN_ARCHIVAL_HEIGHT_PX",
     "TIER2_MIN_ARCHIVAL_WIDTH_PX",
+    "USER_AGENT",
     "BrollVideoCandidate",
     "EpisodeAssetRegistry",
     "ImageCandidate",
@@ -1335,5 +1463,6 @@ __all__ = [
     "search_pixabay_videos",
     "search_wikimedia_videos",
     "source_episode_visual_assets",
+    "synthesize_english_visual_query",
     "try_generate_style_locked_image",
 ]

@@ -9,9 +9,9 @@ import { buildEpisodeSlug, formatNetworkErrorAr } from "./lib/arabic";
 import {
   approveEditorialPitch,
   deleteEditorialEpisode,
+  dispatchFactoryDraft,
   fetchEditorialDashboard,
   rejectEditorialPitch,
-  requestEditorialPitchOrTopic,
   retryEditorialEpisode,
 } from "./lib/editorialApi";
 import { isAwaitingApprovalDraft } from "./lib/archiveHelpers";
@@ -594,12 +594,10 @@ export const App: React.FC = () => {
     setActionNotice(null);
     setActionError(null);
     try {
-      const res = await requestEditorialPitchOrTopic({
-        action: "hunt",
+      const res = await dispatchFactoryDraft({
         blueprint,
         ...(pillarTag ? { pillar_tag: pillarTag } : {}),
         ...(optionalTopic?.trim() ? { topic: optionalTopic.trim() } : {}),
-        flags,
       });
       updateGenerationSession({
         action: "hunt",
@@ -609,7 +607,11 @@ export const App: React.FC = () => {
         startedAt,
         settled: false,
       });
-      setActionNotice("تم إطلاق عقل أثر لاختيار وتوليد الحلقة تلقائياً ✓");
+      setActionNotice(
+        blueprint === "athar_youtube_ar"
+          ? "تم إطلاق مسودة يوتيوب الوثائقية (draft_youtube_master) للمراجعة قبل الرندر ✓"
+          : "تم إطلاق مسودة تيك توك السريعة (draft_tiktok_viral) للمراجعة قبل الرندر ✓",
+      );
       await loadDashboard(true);
     } catch (err) {
       const errMsg = formatNetworkErrorAr(err, "تعذر إطلاق الصيد التلقائي.");
@@ -650,12 +652,10 @@ export const App: React.FC = () => {
     setActionNotice(null);
     setActionError(null);
     try {
-      const res = await requestEditorialPitchOrTopic({
-        action: "manual_topic",
+      const res = await dispatchFactoryDraft({
         blueprint: payload.blueprint,
         pillar_tag: payload.pillar_tag,
         topic: payload.topic,
-        flags,
       });
       updateGenerationSession({
         action: "manual",
@@ -665,7 +665,11 @@ export const App: React.FC = () => {
         startedAt,
         settled: false,
       });
-      setActionNotice(`تم إرسال الموضوع المخصص للإنتاج السحابي بنجاح ✓`);
+      setActionNotice(
+        payload.blueprint === "athar_youtube_ar"
+          ? "تم إطلاق مسودة يوتيوب الوثائقية (draft_youtube_master) بنجاح ✓"
+          : "تم إطلاق مسودة تيك توك (draft_tiktok_viral) بنجاح ✓",
+      );
       await loadDashboard(true);
     } catch (err) {
       const msg = formatNetworkErrorAr(err, "تعذر إرسال الموضوع المخصص.");

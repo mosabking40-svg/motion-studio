@@ -237,3 +237,85 @@ test("Prompt 4 archiveHelpers: resolveEpisodeBundle, QA badge & awaiting_approva
   assert.deepEqual(resolveEpisodeQaScore(ep), { score: 8.7, verdict: "ممتاز" });
   assert.ok(buildEdgeAssetProxyUrl({ tag: "episode-1", asset: "a.mp4", inline: true })?.includes("inline=1"));
 });
+
+test("Hotfix #4: pitches/request, factory-gate & workflow default YouTube to draft_youtube_master (stage=draft)", async () => {
+  const { handlePitchRequestEndpoint } = await import(
+    pathToFileURL(path.join(REPO_ROOT, "web/functions/api/editorial/pitches/request.js")).href
+  );
+  const { handleFactoryGateRequest } = await import(
+    pathToFileURL(path.join(REPO_ROOT, "web/functions/api/factory-gate.js")).href
+  );
+
+  const dispatchedModes = [];
+  const fakeFetch = async (url, init = {}) => {
+    const u = String(url);
+    const body = init.body ? JSON.parse(init.body) : null;
+    if (u.includes("/actions/workflows/render-video.yml/dispatches")) {
+      dispatchedModes.push(body?.inputs?.mode);
+      return new Response(null, { status: 204 });
+    }
+    if (u.includes("/rest/v1/episodes") && init.method === "POST") {
+      return new Response(
+        JSON.stringify([{ id: "33333333-3333-3333-3333-333333333333", slug: "athar-yt-test", platform: "youtube" }]),
+        { status: 201 },
+      );
+    }
+    if (u.includes("/rest/v1/rpc/next_episode_number")) {
+      return new Response(JSON.stringify(12), { status: 200 });
+    }
+    return new Response(JSON.stringify([]), { status: 200 });
+  };
+
+  const env = {
+    SUPABASE_URL: "https://x.supabase.co",
+    SUPABASE_SERVICE_ROLE_KEY: "svc",
+    GITHUB_TOKEN: "ghp_tok",
+  };
+
+  // 1) Legacy pitches/request defaults YouTube -> draft_youtube_master (stage=draft)
+  const reqYt = await handlePitchRequestEndpoint(
+    new Request("https://athar.pages.dev/api/editorial/pitches/request", {
+      method: "POST",
+      body: JSON.stringify({
+        action: "manual_topic",
+        blueprint: "athar_youtube_ar",
+        topic: "فقاعة التوليب عام 1637",
+      }),
+    }),
+    env,
+    fakeFetch,
+  );
+  const reqYtJson = await reqYt.json();
+  assert.equal(reqYt.status, 200);
+  assert.equal(reqYtJson.stage, "draft");
+  assert.equal(reqYtJson.mode, "draft_youtube_master");
+
+  // 2) factory-gate dispatch_draft defaults TikTok -> draft_tiktok_viral (stage=draft)
+  const fgTt = await handleFactoryGateRequest(
+    new Request("https://athar.pages.dev/api/factory-gate", {
+      method: "POST",
+      body: JSON.stringify({
+        action: "dispatch_draft",
+        blueprint: "athar_tiktok_ar",
+        topic: "انحياز التأطير عام 1981",
+      }),
+    }),
+    env,
+    fakeFetch,
+  );
+  const fgTtJson = await fgTt.json();
+  assert.equal(fgTt.status, 200);
+  assert.equal(fgTtJson.stage, "draft");
+  assert.equal(fgTtJson.mode, "draft_tiktok_viral");
+
+  assert.deepEqual(dispatchedModes, ["draft_youtube_master", "draft_tiktok_viral"]);
+
+  // 3) Workflow YAML defaults mode to draft_youtube_master
+  const wfText = fs.readFileSync(path.join(REPO_ROOT, ".github/workflows/render-video.yml"), "utf8");
+  assert.match(wfText, /default:\s*["']?draft_youtube_master["']?/);
+
+  // 4) App.tsx routes DecisionRoomPage submit handlers through dispatchFactoryDraft
+  const appText = fs.readFileSync(path.join(REPO_ROOT, "web/src/App.tsx"), "utf8");
+  assert.match(appText, /dispatchFactoryDraft\(/);
+  assert.doesNotMatch(appText, /requestEditorialPitchOrTopic\(/);
+});

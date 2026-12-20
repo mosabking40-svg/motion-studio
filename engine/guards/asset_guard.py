@@ -732,7 +732,7 @@ def validate_remote_image_url(
     try:
         req = urllib.request.Request(
             clean,
-            headers={"User-Agent": "AtharDocumentaryStudio/2.0", "Accept": "image/*,*/*;q=0.8"},
+            headers={"User-Agent": "AtharStudioBot/1.0 (https://github.com/mosabking40-svg/motion-studio)", "Accept": "image/*,*/*;q=0.8"},
             method="GET",
         )
         with urllib.request.urlopen(req, timeout=timeout) as resp:

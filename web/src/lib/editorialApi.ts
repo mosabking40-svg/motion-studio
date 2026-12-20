@@ -228,15 +228,64 @@ export async function rejectEditorialPitch(payload: {
   });
 }
 
+export async function dispatchFactoryDraft(payload: {
+  blueprint: AtharBlueprint;
+  pillar_tag?: AtharPillarTag;
+  topic?: string;
+}): Promise<{
+  ok: boolean;
+  action: string;
+  stage: string;
+  mode: string;
+  dispatched_at?: string;
+  episode?: { id: string; slug: string };
+}> {
+  return callEditorialJson({
+    endpoint: "/api/factory-gate",
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      ...buildGithubBridgeHeaders(),
+    },
+    body: {
+      action: "dispatch_draft",
+      stage: "draft",
+      blueprint: payload.blueprint,
+      ...(payload.pillar_tag ? { pillar_tag: payload.pillar_tag } : {}),
+      topic: payload.topic?.trim() || "autopilot",
+    },
+    defaultSource: "توليد الفيديو",
+    fallbackMessageAr: (status) =>
+      `تعذر إطلاق مسودة الإنتاج الجديدة (HTTP ${status})`,
+    validateOk: (
+      json: {
+        ok: boolean;
+        action: string;
+        stage: string;
+        mode: string;
+        episode?: { id: string; slug: string };
+        error?: string;
+      },
+      status,
+    ) =>
+      status >= 400 || !json.ok
+        ? json.error || `تعذر إطلاق مسودة الإنتاج الجديدة (HTTP ${status})`
+        : null,
+  });
+}
+
 export async function requestEditorialPitchOrTopic(payload: {
   action: "hunt" | "manual_topic";
   blueprint: AtharBlueprint;
   pillar_tag?: AtharPillarTag;
   topic?: string;
+  stage?: "draft" | "render";
   flags: PipelineControlFlags;
 }): Promise<{
   ok: boolean;
   action: string;
+  stage?: string;
+  mode?: string;
   dispatched_at?: string;
   episode?: { id: string; slug: string };
 }> {
@@ -247,7 +296,10 @@ export async function requestEditorialPitchOrTopic(payload: {
       "Content-Type": "application/json",
       ...buildGithubBridgeHeaders(),
     },
-    body: payload,
+    body: {
+      ...payload,
+      stage: payload.stage || "draft",
+    },
     defaultSource: "توليد الفيديو",
     fallbackMessageAr: (status) =>
       `تعذر إرسال الطلب إلى المحرك السحابي (HTTP ${status})`,

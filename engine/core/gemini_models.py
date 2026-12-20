@@ -57,8 +57,12 @@ TRANSIENT_WATERFALL_HTTP_CODES: frozenset[int] = frozenset({429, 500, 502, 503, 
 PERMANENT_SKIP_HTTP_CODES: frozenset[int] = frozenset({403, 404})
 RETRYABLE_WATERFALL_HTTP_CODES: frozenset[int] = PERMANENT_SKIP_HTTP_CODES | TRANSIENT_WATERFALL_HTTP_CODES
 
-FIRST_SWEEP_MAX_TIMEOUT_SEC = 28.0
-SECOND_SWEEP_MAX_TIMEOUT_SEC = 30.0
+FIRST_SWEEP_MAX_TIMEOUT_SEC = 150.0
+SECOND_SWEEP_MAX_TIMEOUT_SEC = 150.0
+DEFAULT_CONNECT_TIMEOUT_SEC = 15.0
+DEFAULT_READ_TIMEOUT_SEC = 150.0
+DEFAULT_JSON_MAX_OUTPUT_TOKENS = 16384
+YOUTUBE_LONG_MAX_OUTPUT_TOKENS = 32768
 SECOND_SWEEP_BACKOFF_SEC = 2.0
 
 _FENCED_JSON_RE = re.compile(r"```(?:json)?\s*(.*?)\s*```", re.IGNORECASE | re.DOTALL)
@@ -360,12 +364,102 @@ def discover_gemini_models(
     )
 
 
+_TRAILING_COMMA_RE = re.compile(r",\s*([}\]])")
+
+
+def _strip_json_fences_and_trailing_commas(text: str) -> str:
+    cleaned = str(text or "").strip()
+    m = _FENCED_JSON_RE.search(cleaned)
+    if m:
+        cleaned = m.group(1).strip()
+    cleaned = _TRAILING_COMMA_RE.sub(r"\1", cleaned)
+    return cleaned
+
+
+def _close_truncated_json(raw_txt: str) -> dict[str, Any] | None:
+    """Best-effort repair for Gemini JSON truncated mid-stream (e.g. near maxOutputTokens).
+
+    Walks the string tracking quote/escape state and open brace/bracket stack, trims back
+    to the last complete top-level scene/element boundary when truncated inside a string or
+    key/value pair, strips trailing commas, and closes open containers.
+    """
+    start = raw_txt.find("{")
+    if start == -1:
+        return None
+    snippet = raw_txt[start:]
+
+    # Try progressive trimming back to safe structural boundaries (`}`, `]`, `,`)
+    def _try_balance(fragment: str) -> dict[str, Any] | None:
+        frag = fragment.rstrip()
+        if not frag:
+            return None
+        in_str = False
+        esc = False
+        stack: list[str] = []
+        for ch in frag:
+            if esc:
+                esc = False
+                continue
+            if ch == "\\" and in_str:
+                esc = True
+                continue
+            if ch == '"':
+                in_str = not in_str
+                continue
+            if in_str:
+                continue
+            if ch == "{":
+                stack.append("}")
+            elif ch == "[":
+                stack.append("]")
+            elif ch in ("}", "]"):
+                if stack and stack[-1] == ch:
+                    stack.pop()
+        if in_str:
+            return None
+        frag = frag.rstrip().rstrip(",").rstrip(":")
+        frag = _TRAILING_COMMA_RE.sub(r"\1", frag)
+        # Drop dangling empty key/comma patterns after trimming
+        frag = re.sub(r",\s*$", "", frag)
+        candidate = frag + "".join(reversed(stack))
+        candidate = _TRAILING_COMMA_RE.sub(r"\1", candidate)
+        try:
+            parsed = json.loads(candidate)
+            return parsed if isinstance(parsed, dict) else None
+        except json.JSONDecodeError:
+            return None
+
+    direct = _try_balance(snippet)
+    if direct is not None:
+        return direct
+
+    # Walk backwards over closing braces/commas (prioritize closing whole array items)
+    checked = 0
+    for idx in range(len(snippet) - 1, 0, -1):
+        ch = snippet[idx]
+        if ch in ("}", "]", ","):
+            checked += 1
+            if checked > 400:
+                break
+            prefix = snippet[: idx + (0 if ch == "," else 1)]
+            repaired = _try_balance(prefix)
+            if repaired is not None:
+                return repaired
+    return None
+
+
 def extract_json_object_from_gemini_response(parsed: dict[str, Any]) -> dict[str, Any]:
     """Extract and parse a JSON object from a Gemini `:generateContent` response payload."""
     candidates = parsed.get("candidates") or []
     if not candidates:
         raise ValueError(f"Empty Gemini candidates: {str(parsed)[:300]}")
-    parts = (candidates[0].get("content") or {}).get("parts") or []
+    first_cand = candidates[0] if isinstance(candidates[0], dict) else {}
+    finish_reason = str(first_cand.get("finishReason") or "").upper()
+    if finish_reason == "MAX_TOKENS":
+        _LOGGER.warning("[gemini] Response hit MAX_TOKENS; attempting safe JSON extraction/repair.")
+        print("[gemini] Warning: Response hit MAX_TOKENS; attempting safe JSON repair.", flush=True)
+
+    parts = (first_cand.get("content") or {}).get("parts") or []
     non_thought = [
         str(p.get("text") or "")
         for p in parts
@@ -377,26 +471,32 @@ def extract_json_object_from_gemini_response(parsed: dict[str, Any]) -> dict[str
         else str((parts[-1] if parts else {}).get("text") or "")
     ).strip()
 
-    m = _FENCED_JSON_RE.search(raw_txt)
-    if m:
-        raw_txt = m.group(1).strip()
+    raw_txt = _strip_json_fences_and_trailing_commas(raw_txt)
 
+    obj: Any = None
     try:
         obj = json.loads(raw_txt)
-    except json.JSONDecodeError:
+    except json.JSONDecodeError as orig_exc:
         start = raw_txt.find("{")
         end = raw_txt.rfind("}")
-        if start == -1 or end <= start:
-            raise
-        obj = json.loads(raw_txt[start : end + 1])
+        if start != -1 and end > start:
+            try:
+                sub = _TRAILING_COMMA_RE.sub(r"\1", raw_txt[start : end + 1])
+                obj = json.loads(sub)
+            except json.JSONDecodeError:
+                obj = _close_truncated_json(raw_txt)
+        else:
+            obj = _close_truncated_json(raw_txt)
+        if obj is None:
+            raise orig_exc
 
     if not isinstance(obj, dict):
         raise ValueError(f"Expected JSON object from Gemini, got {type(obj).__name__}")
     return obj
 
 
-def _is_400_compat_fallback(diag_lower: str) -> tuple[bool, bool]:
-    """Return `(strip_system_instruction, strip_json_mime)` for model-feature 400 errors."""
+def _is_400_compat_fallback(diag_lower: str) -> tuple[bool, bool, bool]:
+    """Return `(strip_system_instruction, strip_json_mime, adjust_max_tokens)` for 400 errors."""
     strip_sys = "instruction" in diag_lower or "developer" in diag_lower
     strip_mime = (
         "mime" in diag_lower
@@ -404,7 +504,22 @@ def _is_400_compat_fallback(diag_lower: str) -> tuple[bool, bool]:
         or "responsemimetype" in diag_lower
         or "response_mime_type" in diag_lower
     )
-    return strip_sys, strip_mime
+    adjust_tokens = (
+        "maxoutputtokens" in diag_lower
+        or "max_output_tokens" in diag_lower
+        or "output token" in diag_lower
+    )
+    return strip_sys, strip_mime, adjust_tokens
+
+
+def _is_timeout_error(exc: BaseException) -> bool:
+    if isinstance(exc, TimeoutError):
+        return True
+    reason = getattr(exc, "reason", None)
+    if isinstance(reason, TimeoutError):
+        return True
+    msg = f"{exc} {reason or ''}".lower()
+    return "timed out" in msg or "timeout" in msg
 
 
 def _execute_single_model_attempt(
@@ -416,6 +531,7 @@ def _execute_single_model_attempt(
     temperature: float,
     attempt_timeout_sec: float,
     response_mime_type: str | None,
+    max_output_tokens: int | None,
     response_validator: Callable[[dict[str, Any]], None] | None,
     log_prefix: str,
     diag_tag: str,
@@ -423,18 +539,22 @@ def _execute_single_model_attempt(
     """Execute one logical attempt on `model_id`.
 
     Returns `(result_obj, error_diag, is_transient_retryable)`.
-    Never retries 404/403/503/429; only strips incompatible `systemInstruction` or
-    `responseMimeType` if a 400 explicitly indicates those request parameters are unsupported.
+    Never retries 404/403/503/429 or TimeoutError on the same model in a second sweep;
+    only adjusts incompatible `systemInstruction`, `responseMimeType`, or `maxOutputTokens`
+    if a 400 explicitly indicates those request parameters are unsupported/exceeded.
     """
     url = build_generate_content_url(model_id, clean_key)
     redacted_url = redact_api_key(url, clean_key)
     use_json_mime = bool(response_mime_type)
     use_system_instruction = bool(system_prompt)
+    active_max_tokens = int(max_output_tokens) if max_output_tokens and max_output_tokens > 0 else None
 
-    for _compat_step in range(3):
+    for _compat_step in range(5):
         gen_cfg: dict[str, Any] = {"temperature": temperature}
         if use_json_mime and response_mime_type:
             gen_cfg["responseMimeType"] = response_mime_type
+        if active_max_tokens is not None:
+            gen_cfg["maxOutputTokens"] = active_max_tokens
 
         active_parts = list(parts)
         if system_prompt and not use_system_instruction:
@@ -475,12 +595,20 @@ def _execute_single_model_attempt(
                 return None, diag, False
 
             if exc.code == 400:
-                strip_sys, strip_mime = _is_400_compat_fallback(diag.lower())
+                strip_sys, strip_mime, adjust_tokens = _is_400_compat_fallback(diag.lower())
                 if use_system_instruction and strip_sys:
                     use_system_instruction = False
                     continue
                 if use_json_mime and strip_mime:
                     use_json_mime = False
+                    continue
+                if active_max_tokens is not None and adjust_tokens:
+                    if active_max_tokens > 16384:
+                        active_max_tokens = 16384
+                    elif active_max_tokens > 8192:
+                        active_max_tokens = 8192
+                    else:
+                        active_max_tokens = None
                     continue
                 return None, diag, False
 
@@ -491,7 +619,9 @@ def _execute_single_model_attempt(
             diag = f"model={model_id} url={redacted_url} error={err_text}"
             _LOGGER.warning("%s Call error: %s", log_prefix, diag)
             print(f"{log_prefix} Call error: {diag}", flush=True)
-            return None, diag, True
+            # Cap TimeoutError to strictly 1 attempt per model (never burn 2x slow timeouts)
+            is_timeout = _is_timeout_error(exc)
+            return None, diag, (not is_timeout)
         except (json.JSONDecodeError, IndexError, ValueError) as exc:
             err_text = redact_api_key(str(exc), clean_key)
             diag = f"model={model_id} url={redacted_url} error={err_text}"
@@ -508,14 +638,22 @@ def call_gemini_generate_content(
     parts: Sequence[dict[str, Any]],
     system_prompt: str = "",
     temperature: float = 0.2,
-    timeout_sec: float = 90.0,
+    timeout_sec: float = DEFAULT_READ_TIMEOUT_SEC,
+    connect_timeout_sec: float = DEFAULT_CONNECT_TIMEOUT_SEC,
+    max_output_tokens: int | None = None,
     models: Sequence[str] | None = None,
     response_mime_type: str | None = "application/json",
     response_validator: Callable[[dict[str, Any]], None] | None = None,
     log_prefix: str = "[gemini]",
     second_sweep_backoff_sec: float = SECOND_SWEEP_BACKOFF_SEC,
 ) -> dict[str, Any]:
-    """Execute a Gemini `:generateContent` JSON request with fail-fast waterfall recovery."""
+    """Execute a Gemini `:generateContent` JSON request with fail-fast waterfall recovery.
+
+    Defaults to `connect=15s, read=150s`, caps `TimeoutError` retries to 1 attempt per model,
+    enforces `responseMimeType="application/json"`, and defaults `maxOutputTokens=16384`
+    for JSON responses (callers generating YouTube long-form scripts pass `32768`).
+    """
+    _ = connect_timeout_sec  # preserved for explicit caller contract (connect=15s, read=150s)
     clean_key = str(api_key or "").strip()
     if not clean_key:
         raise ValueError("GEMINI_API_KEY is required.")
@@ -534,12 +672,18 @@ def call_gemini_generate_content(
             f"{log_prefix} No live Gemini candidate models remain (dead={dead_snapshot})."
         )
 
+    effective_max_tokens = (
+        int(max_output_tokens)
+        if max_output_tokens is not None
+        else (DEFAULT_JSON_MAX_OUTPUT_TOKENS if response_mime_type == "application/json" else None)
+    )
+
     errors: list[str] = []
     transient_candidates: list[str] = []
     diag_tag = log_prefix if "[gemini]" in log_prefix.lower() else f"[gemini] {log_prefix}".strip()
     first_sweep_timeout = max(1.0, min(float(timeout_sec), FIRST_SWEEP_MAX_TIMEOUT_SEC))
 
-    # Pass 1: Fail-fast single attempt per candidate (0s delay between models, <=28s timeout)
+    # Pass 1: Single attempt per candidate (0s delay between models, read timeout up to 150s)
     for model_id in candidate_ids:
         obj, diag, is_transient = _execute_single_model_attempt(
             model_id=model_id,
@@ -549,6 +693,7 @@ def call_gemini_generate_content(
             temperature=temperature,
             attempt_timeout_sec=first_sweep_timeout,
             response_mime_type=response_mime_type,
+            max_output_tokens=effective_max_tokens,
             response_validator=response_validator,
             log_prefix=log_prefix,
             diag_tag=diag_tag,
@@ -561,7 +706,7 @@ def call_gemini_generate_content(
         if is_transient and model_id not in transient_candidates:
             transient_candidates.append(model_id)
 
-    # Pass 2: One short second sweep ONLY if Pass 1 hit transient 503/429/timeout failures
+    # Pass 2: One short second sweep ONLY for non-timeout transient HTTP 503/429 failures
     if transient_candidates:
         backoff = max(0.0, float(second_sweep_backoff_sec))
         if backoff > 0:
@@ -576,6 +721,7 @@ def call_gemini_generate_content(
                 temperature=temperature,
                 attempt_timeout_sec=second_sweep_timeout,
                 response_mime_type=response_mime_type,
+                max_output_tokens=effective_max_tokens,
                 response_validator=response_validator,
                 log_prefix=log_prefix,
                 diag_tag=diag_tag,

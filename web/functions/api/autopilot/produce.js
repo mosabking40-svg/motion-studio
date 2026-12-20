@@ -332,7 +332,7 @@ async function callGeminiJson(geminiKey, promptText, temperature = 0.6) {
         headers: { "Content-Type": "application/json; charset=utf-8" },
         body: JSON.stringify({
           contents: [{ parts: [{ text: promptText }] }],
-          generationConfig: { temperature, responseMimeType: "application/json" },
+          generationConfig: { temperature, responseMimeType: "application/json", maxOutputTokens: 16384 },
         }),
       });
       if (!res.ok) {

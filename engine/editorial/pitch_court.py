@@ -382,7 +382,10 @@ def _default_gemini_json_caller(system_prompt: str, user_prompt: str) -> dict[st
             parts=[{"text": user_prompt}],
             system_prompt=system_prompt,
             temperature=0.45,
-            timeout_sec=90.0,
+            timeout_sec=150.0,
+            connect_timeout_sec=15.0,
+            max_output_tokens=16384,
+            response_mime_type="application/json",
             log_prefix="[pitch-court]",
         )
 
@@ -395,7 +398,7 @@ def _default_gemini_json_caller(system_prompt: str, user_prompt: str) -> dict[st
         raise RuntimeError(
             "GEMINI_API_KEY (or Track-B failover credentials) is required to run Pitch Court."
         )
-    client = TrackBLLMClient(creds, min_interval_sec=0.0, request_timeout_sec=90.0)
+    client = TrackBLLMClient(creds, min_interval_sec=0.0, request_timeout_sec=150.0)
 
     class _RawDictModel(BaseModel):
         model_config = ConfigDict(extra="allow")

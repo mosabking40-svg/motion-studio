@@ -101,8 +101,9 @@ export async function handleApprovePitchRequest(request, env, fetchImpl = fetch)
   const platform = blueprintToPlatform(blueprint);
   const slug = buildEditorialSlug(platform);
   const isYt = platform === "youtube";
-  const targetDurationSec = isYt ? 300 : 30;
-  const productionMode = isYt ? "youtube_long" : "standard_30s";
+  const requestedStage = String(body.stage || "draft").trim().toLowerCase() === "render" ? "render" : "draft";
+  const targetDurationSec = isYt ? 300 : 50;
+  const productionMode = isYt ? "youtube_master" : "tiktok_viral";
   const userPrompt = [
     pitch.title,
     pitch.story_source ? `المصدر الموثق: ${pitch.story_source}` : "",
@@ -180,12 +181,16 @@ export async function handleApprovePitchRequest(request, env, fetchImpl = fetch)
   }
   const episode = epInsertRes.data[0];
 
-  // 5. Dispatch GitHub Actions production workflow
+  // 5. Dispatch Prompt 4 two-stage GitHub Actions workflow (`draft_*` by default)
+  const wfMode =
+    requestedStage === "render"
+      ? (isYt ? "render_youtube_master" : "render_tiktok_viral")
+      : (isYt ? "draft_youtube_master" : "draft_tiktok_viral");
   const dispatch = await dispatchRenderWorkflow(
     gh,
     {
       episodeId: episode.id,
-      mode: "full_auto",
+      mode: wfMode,
       flags,
       pitchId: pitch.id,
       blueprint,

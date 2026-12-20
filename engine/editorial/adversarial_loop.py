@@ -281,7 +281,10 @@ def _default_llm_caller(system_prompt: str, user_prompt: str) -> dict[str, Any]:
         parts=[{"text": user_prompt}],
         system_prompt=system_prompt,
         temperature=0.55,
-        timeout_sec=120.0,
+        timeout_sec=150.0,
+        connect_timeout_sec=15.0,
+        max_output_tokens=32768,
+        response_mime_type="application/json",
         log_prefix="[adversarial-loop]",
     )
 

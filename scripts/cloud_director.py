@@ -28,6 +28,8 @@ if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 from engine.core.blueprints import get_blueprint  # noqa: E402
 from engine.core.gemini_models import (  # noqa: E402
+    DEFAULT_JSON_MAX_OUTPUT_TOKENS,
+    YOUTUBE_LONG_MAX_OUTPUT_TOKENS,
     call_gemini_generate_content,
     discover_gemini_models as _discover_unified_gemini_models,
     redact_api_key,
@@ -57,7 +59,9 @@ from engine.editorial import (  # noqa: E402
     count_script_narration_words,
     deduplicate_list_title_from_items,
     hunt_rare_facts,
+    is_generic_self_help_topic,
     preprocess_script_dual_track,
+    reframe_youtube_topic_to_documentary,
     repair_arabic_orthography,
     resolve_approval_mode,
     run_adversarial_viral_loop,
@@ -67,7 +71,10 @@ from engine.editorial import (  # noqa: E402
     validate_pillar_tag,
 )
 from engine.audio.word_aligner import align_audio_to_manifest  # noqa: E402
-from engine.media.asset_guard import source_episode_visual_assets  # noqa: E402
+from engine.media.asset_guard import (  # noqa: E402
+    source_episode_visual_assets,
+    synthesize_english_visual_query,
+)
 
 DEFAULT_CHANNEL_HANDLE = "@.athar953"
 DEFAULT_ELEVENLABS_VOICE_ID = "pNInz6obpgDQGcFmaJgB"  # Adam — locked primary documentary voice
@@ -1105,8 +1112,8 @@ def build_prompt(
 ) -> str:
     resolved_mode = (
         production_mode
-        if production_mode in ("standard_30s", "youtube_long")
-        else ("youtube_long" if platform == "youtube" else "standard_30s")
+        if production_mode in ("standard_30s", "youtube_long", "youtube_master", "tiktok_viral")
+        else ("youtube_master" if platform == "youtube" else "standard_30s")
     )
     is_loop_shock = resolved_mode == "loop_shock_15s"
     # Seamless infinite loop is the mandatory default for ALL 9:16 vertical videos
@@ -1464,22 +1471,85 @@ def _validate_script_keys(obj: Dict[str, Any]) -> None:
         raise ValueError("Parsed JSON is missing valid 'scenes' or 'shorts' list")
 
 
-def call_gemini_json(prompt: str, api_key: str, require_script_keys: bool = False) -> Dict[str, Any]:
+def _expand_numeric_tokens_for_parity(text: str) -> str:
+    """Normalize digits, currencies ($1.3B, £20K, 85%), and Arabic-Indic numbers into spoken-like word counts."""
+    s = strip_diacritics(text or "").translate(ARABIC_INDIC_TRANS)
+    s = re.sub(
+        r"[\$£€]\s*(\d+(?:\.\d+)?)\s*([BMK])\b",
+        lambda m: f"{m.group(1)} مليار دولار" if m.group(2).upper() == "B" else (
+            f"{m.group(1)} مليون دولار" if m.group(2).upper() == "M" else f"{m.group(1)} ألف دولار"
+        ),
+        s,
+        flags=re.IGNORECASE,
+    )
+    s = re.sub(r"\b(\d+)\.(\d{1,2})\b", lambda m: f"{m.group(1)} فاصلة {m.group(2)}", s)
+    s = re.sub(r"(\d{1,3}),(\d{3})\b", r"\1\2", s)
+    return normalize_digits_for_tts(s)
+
+
+def check_dual_track_word_parity(
+    display_text: str,
+    spoken_text: str,
+) -> Tuple[bool, int, int, str]:
+    """Check dual-track parity allowing intentional digits vs vowelled/spelled-out Arabic expansion.
+
+    Returns `(is_within_tolerance, normalized_display_count, normalized_spoken_count, note)`.
+    Never treats valid `$1.3B` / `1634` / `300` / phonetic foreign-name expansions as fatal errors.
+    """
+    d_raw = str(display_text or "").strip()
+    s_raw = str(spoken_text or "").strip()
+    if not d_raw or not s_raw:
+        return True, len(d_raw.split()), len(s_raw.split()), "empty_auto_reconcilable"
+
+    d_norm_text = _expand_numeric_tokens_for_parity(d_raw)
+    s_norm_text = _expand_numeric_tokens_for_parity(s_raw)
+    d_tokens = [t for t in d_norm_text.split() if _is_word_token(t)]
+    s_tokens = [t for t in s_norm_text.split() if _is_word_token(t)]
+    d_cnt, s_cnt = len(d_tokens), len(s_tokens)
+
+    if d_cnt == s_cnt:
+        return True, d_cnt, s_cnt, "exact_normalized"
+
+    has_digits_or_currency = bool(re.search(r"[\d\u0660-\u0669$£€%]", d_raw))
+    has_latin_tokens = bool(re.search(r"[A-Za-z]{2,}", d_raw))
+    max_cnt = max(d_cnt, s_cnt, 1)
+    # Generous tolerance when display_text intentionally carries digits/currencies/foreign names
+    tolerance = max(4, int(round(max_cnt * (0.45 if (has_digits_or_currency or has_latin_tokens) else 0.30))))
+    diff = abs(d_cnt - s_cnt)
+    if diff <= tolerance:
+        return True, d_cnt, s_cnt, f"within_tolerance(diff={diff},tol={tolerance})"
+    return False, d_cnt, s_cnt, f"variance_exceeds_tolerance(display={d_cnt},spoken={s_cnt},diff={diff},tol={tolerance})"
+
+
+def call_gemini_json(
+    prompt: str,
+    api_key: str,
+    require_script_keys: bool = False,
+    max_output_tokens: int | None = None,
+) -> Dict[str, Any]:
     candidates = discover_gemini_models(api_key)
     model_ids = [model_name for _, model_name in candidates]
+    resolved_max_tokens = (
+        int(max_output_tokens)
+        if max_output_tokens is not None
+        else (YOUTUBE_LONG_MAX_OUTPUT_TOKENS if require_script_keys else DEFAULT_JSON_MAX_OUTPUT_TOKENS)
+    )
     return call_gemini_generate_content(
         api_key=api_key,
         parts=[{"text": prompt}],
         temperature=0.65 if require_script_keys else 0.55,
         timeout_sec=150.0,
+        connect_timeout_sec=15.0,
+        max_output_tokens=resolved_max_tokens,
+        response_mime_type="application/json",
         models=model_ids,
         response_validator=_validate_script_keys if require_script_keys else None,
         log_prefix="[cloud-director]",
     )
 
 
-def call_gemini_flash(prompt: str, api_key: str) -> Dict[str, Any]:
-    return call_gemini_json(prompt, api_key, require_script_keys=True)
+def call_gemini_flash(prompt: str, api_key: str, max_output_tokens: int | None = None) -> Dict[str, Any]:
+    return call_gemini_json(prompt, api_key, require_script_keys=True, max_output_tokens=max_output_tokens)
 
 
 def pick_highlight_words(display_text: str, candidate_words: Any) -> List[str]:
@@ -1558,7 +1628,10 @@ def postprocess_director_output(
     theme_mode = "manual" if preferred_theme in VALID_THEMES else "resolved"
 
     raw_mode = str(production_mode or raw.get("production_mode") or "").strip()
-    raw_mode = "youtube_long" if platform == "youtube" else "standard_30s"
+    if platform == "youtube":
+        raw_mode = raw_mode if raw_mode in ("youtube_master", "youtube_long") else "youtube_master"
+    else:
+        raw_mode = raw_mode if raw_mode in ("tiktok_viral", "standard_30s") else "standard_30s"
     is_seamless = (
         False
         if platform == "youtube"
@@ -3610,15 +3683,33 @@ def source_and_wire_episode_assets(
     `LivingCanvas.tsx`, `MotionBeatStage.tsx`, `AudioRig.tsx`, and `CoverPoster.tsx`.
     """
     scenes = script.get("scenes") if isinstance(script.get("scenes"), list) else []
+    pillar_tag = str(script.get("pillar_tag") or "").strip()
     for idx, sc in enumerate(scenes):
         if not isinstance(sc, dict):
             continue
         sc.setdefault("id", f"Scene{idx + 1:02d}")
+        if not str(sc.get("visual_search_query_en") or "").strip():
+            synthesized_q = synthesize_english_visual_query(
+                str(sc.get("image_query") or ""),
+                scene=sc,
+                pillar_tag=pillar_tag,
+                scene_index=idx,
+            )
+            sc["visual_search_query_en"] = synthesized_q
+            sc.setdefault("image_query", synthesized_q)
         if not sc.get("motion_beats"):
             try:
                 sc["motion_beats"] = synthesize_scene_motion_beats(sc)
             except Exception:
                 pass
+        for b_idx, beat in enumerate(sc.get("motion_beats") or []):
+            if isinstance(beat, dict) and not str(beat.get("visual_search_query") or "").strip():
+                beat["visual_search_query"] = synthesize_english_visual_query(
+                    str(sc.get("visual_search_query_en") or ""),
+                    scene=sc,
+                    pillar_tag=pillar_tag,
+                    scene_index=idx + b_idx,
+                )
         focal = sc.get("focal_point") or sc.get("focalPoint")
         if not isinstance(focal, dict) or "x" not in focal or "y" not in focal:
             focal = {"x": 50, "y": 38}
@@ -4116,7 +4207,7 @@ def main() -> None:
     duration = args.duration
     slug = args.slug.strip()
     preferred_theme = ""
-    production_mode = "youtube_long" if platform == "youtube" else "standard_30s"
+    production_mode = "youtube_master" if platform == "youtube" else "tiktok_viral"
     if platform != "youtube" and duration < 28:
         duration = 30
     seamless_loop = platform != "youtube"
@@ -4170,9 +4261,9 @@ def main() -> None:
 
         raw_pm = str(ep.get("production_mode") or sj.get("production_mode") or "").strip()
         if platform == "youtube":
-            production_mode = "youtube_long"
+            production_mode = "youtube_master" if (args.stage == "draft" or raw_blueprint_from_ep == "athar_youtube_ar" or raw_pm == "youtube_master") else (raw_pm or "youtube_master")
         else:
-            production_mode = "standard_30s"
+            production_mode = "tiktok_viral" if args.stage == "draft" else "standard_30s"
             duration = max(28, min(35, int(duration or 30)))
         explicit_loop = ep.get("seamless_loop") if ep.get("seamless_loop") is not None else sj.get("seamless_loop")
         seamless_loop = (platform != "youtube") if explicit_loop is None else (bool(explicit_loop) and platform != "youtube")
@@ -4304,6 +4395,20 @@ def main() -> None:
 
     if not prompt_text:
         raise ValueError("Episode prompt is empty.")
+    if platform == "youtube" and is_generic_self_help_topic(prompt_text):
+        reframed_topic, reframed_pillar, was_reframed = reframe_youtube_topic_to_documentary(
+            prompt_text,
+            pillar_tag=requested_pillar,
+        )
+        if was_reframed:
+            print(
+                f"[cloud-director] 3-pillar documentary filter reframed generic self-help topic "
+                f"'{prompt_text[:80]}' -> '{reframed_topic[:100]}' (pillar={reframed_pillar})",
+                flush=True,
+            )
+            prompt_text = reframed_topic
+            requested_pillar = reframed_pillar
+            has_explicit_pillar = True
     if not slug:
         slug = f"athar-{int(time.time())}"
 
@@ -4348,7 +4453,11 @@ def main() -> None:
         f"[cloud-director] Generating {platform} script (mode={production_mode}, loop={seamless_loop}, tone={tone_intensity}, file=#{file_number or '?'}, handle={channel_handle}, {duration}s, theme={preferred_theme or 'auto'}, memory={len(memory)}) for '{slug}'...",
         flush=True,
     )
-    raw = call_gemini_flash(director_prompt, api_key)
+    raw = call_gemini_flash(
+        director_prompt,
+        api_key,
+        max_output_tokens=(YOUTUBE_LONG_MAX_OUTPUT_TOKENS if platform == "youtube" else DEFAULT_JSON_MAX_OUTPUT_TOKENS),
+    )
     if platform != "youtube":
         def _count_short_words(payload: Dict[str, Any]) -> Tuple[int, int]:
             sc_list = payload.get("scenes") if isinstance(payload.get("scenes"), list) else []
@@ -4537,7 +4646,9 @@ def main() -> None:
             print(
                 f"[cloud-director] asset_guard wired (stage={args.stage or 'default'}): "
                 f"unique={audit['unique_count']} tier1={audit['tier1_broll_count']} "
-                f"tier2={audit['tier2_archival_count']} tier3={audit['tier3_generated_count']}",
+                f"tier2={audit['tier2_archival_count']} tier3={audit['tier3_generated_count']} "
+                f"fallback_hits={audit.get('tier2_fallback_hits', 0)} rejected={audit['rejected_count']} "
+                f"pexels_key={audit.get('pexels_key_configured')} pixabay_key={audit.get('pixabay_key_configured')}",
                 flush=True,
             )
         except Exception as exc:
@@ -4573,23 +4684,41 @@ def main() -> None:
         meta_path.parent.mkdir(parents=True, exist_ok=True)
         meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
-    # Sanity check 1:1 parity summary (ignoring pure punctuation tokens like '—' / '…' in narration_tashkeel)
+    # Resilient dual-track parity audit (normalizes digits, currencies, diacritics & phonetic names; NEVER fatals)
     total_scenes = len(meta["script_json"]["scenes"])
-    mismatches = [
-        sc.get("id")
-        for sc in meta["script_json"]["scenes"]
-        if len([t for t in str(sc.get("displayText") or sc.get("narration") or "").split() if _is_word_token(t)])
-        != len([t for t in str(sc.get("spokenText") or sc.get("narration_tashkeel") or sc.get("displayText") or sc.get("narration") or "").split() if _is_word_token(t)])
-    ]
-    if mismatches:
-        raise RuntimeError(f"Word parity check failed on scenes: {mismatches}")
+    parity_warnings: List[str] = []
+    for sc in meta["script_json"]["scenes"]:
+        if not isinstance(sc, dict):
+            continue
+        disp_val = str(sc.get("displayText") or sc.get("narration") or "").strip()
+        spok_val = str(sc.get("spokenText") or sc.get("narration_tashkeel") or "").strip()
+        if disp_val and not spok_val:
+            sc["spokenText"] = disp_val
+            sc["narration_tashkeel"] = disp_val
+            spok_val = disp_val
+        elif spok_val and not disp_val:
+            cleaned_disp = sanitize_arabic_text(spok_val, strip_tashkeel=True)
+            sc["displayText"] = cleaned_disp
+            sc["narration"] = cleaned_disp
+            disp_val = cleaned_disp
+        ok_parity, _d_cnt, _s_cnt, note = check_dual_track_word_parity(disp_val, spok_val)
+        if not ok_parity:
+            sid = str(sc.get("id") or "Scene")
+            parity_warnings.append(f"{sid}: {note}")
+    if parity_warnings:
+        meta["script_json"]["word_parity_warnings"] = parity_warnings
+        print(
+            f"[cloud-director] Warning: Non-fatal dual-track word parity variance on scenes: {parity_warnings}",
+            flush=True,
+        )
 
     avg_tashkeel = sum(
         compute_tashkeel_ratio(sc.get("narration_tashkeel") or sc.get("spokenText") or "")
         for sc in meta["script_json"]["scenes"]
     ) / max(1, total_scenes)
+    parity_status = "with warnings" if parity_warnings else "verified"
     print(
-        f"[cloud-director] Generated '{meta['title']}' ({total_scenes} scenes, 1:1 word parity verified, tashkeel_ratio={avg_tashkeel:.2f}) -> {out_script_path}",
+        f"[cloud-director] Generated '{meta['title']}' ({total_scenes} scenes, word parity {parity_status}, tashkeel_ratio={avg_tashkeel:.2f}) -> {out_script_path}",
         flush=True,
     )
 

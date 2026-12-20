@@ -79,21 +79,25 @@ export async function handlePitchRequestEndpoint(request, env, fetchImpl = fetch
     fileNumber = await allocateNextEpisodeNumber(supa, baselineMax, fetchImpl, secrets);
   }
 
+  const requestedStage = String(body.stage || "draft").trim().toLowerCase() === "render" ? "render" : "draft";
   const episodePayload = {
     slug,
     platform,
-    target_duration_sec: isYt ? 300 : 30,
-    production_mode: isYt ? "youtube_long" : "standard_30s",
+    target_duration_sec: isYt ? 300 : 50,
+    production_mode: isYt ? "youtube_master" : "tiktok_viral",
     seamless_loop: !isYt,
     tone_intensity: isYt ? "balanced" : "sharp",
     ...(fileNumber ? { file_number: fileNumber } : {}),
     user_prompt: isManual ? customTopic : "autopilot",
-    status: isManual ? "rendering" : "drafting",
+    status: requestedStage === "render" ? "rendering" : "drafting",
     auto_generated: !isManual,
     script_json: {
       slug,
       platform,
       blueprint_id: blueprint,
+      production_mode: isYt ? "youtube_master" : "tiktok_viral",
+      workflow_stage: requestedStage === "render" ? "rendering" : "drafting",
+      ...(isYt ? { enforce_documentary_pillars: true } : {}),
       ...(pillarTag ? { pillar_tag: pillarTag } : {}),
       ...(fileNumber ? { file_number: fileNumber } : {}),
       auto_generated: !isManual,
@@ -135,8 +139,12 @@ export async function handlePitchRequestEndpoint(request, env, fetchImpl = fetch
   }
   const episode = epRes.data[0];
 
-  const wfMode = isManual || flags.APPROVAL_MODE === "auto" ? "full_auto" : "generate_script_only";
-  const huntOnly = !isManual && flags.APPROVAL_MODE === "manual";
+  // Prompt 4 two-stage default: always route through draft_youtube_master / draft_tiktok_viral
+  const wfMode =
+    requestedStage === "render"
+      ? (isYt ? "render_youtube_master" : "render_tiktok_viral")
+      : (isYt ? "draft_youtube_master" : "draft_tiktok_viral");
+  const huntOnly = false;
   const dispatch = await dispatchRenderWorkflow(
     gh,
     {
@@ -174,6 +182,8 @@ export async function handlePitchRequestEndpoint(request, env, fetchImpl = fetch
     {
       ok: true,
       action: isManual ? "manual_topic" : "hunt",
+      stage: requestedStage,
+      mode: wfMode,
       episode,
       flags,
       dispatched_at: dispatch.dispatched_at || dispatch.dispatch_payload?.dispatched_at || new Date().toISOString(),

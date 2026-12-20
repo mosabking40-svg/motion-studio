@@ -14,7 +14,7 @@ on:
       mode:
         description: "Pipeline execution mode (supports 2-stage draft/render routing)"
         required: true
-        default: "full_auto"
+        default: "draft_youtube_master"
         type: choice
         options:
           - full_auto
@@ -164,6 +164,7 @@ jobs:
             if [ "${{ inputs.mode }}" = "draft_tiktok_viral" ]; then VIRAL_MODE="tiktok_viral"; fi
             TARGET_BP="athar_youtube_ar"
             if [ "$VIRAL_MODE" = "tiktok_viral" ]; then TARGET_BP="athar_tiktok_ar"; fi
+            export ATHAR_BLUEPRINT="${ATHAR_BLUEPRINT:-$TARGET_BP}"
 
             if [ -n "$EP_ID" ]; then
               python scripts/supabase_sync.py fetch --episode-id "$EP_ID" --out /tmp/episode.json

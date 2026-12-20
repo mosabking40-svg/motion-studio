@@ -403,8 +403,8 @@ class TestGeminiModelDiscovery(unittest.TestCase):
         self.assertEqual(res1["model"], "gemini-3.5-flash-lite")
         self.assertEqual(res2["model"], "gemini-3.5-flash-lite")
         self.assertLess(elapsed, 1.0)
-        # Strict per-request timeout on first sweep (<= 30s even when caller requests 150s)
-        self.assertTrue(all(25.0 <= t <= 30.0 for _, t in call_log))
+        # Preserve caller read timeout up to 150s (no premature 28s clamp)
+        self.assertTrue(all(t >= 90.0 for _, t in call_log))
         # Exactly ONE attempt per 503 model on first sweep -> directly to gemini-3.5-flash-lite
         self.assertEqual(
             first_pass_models,

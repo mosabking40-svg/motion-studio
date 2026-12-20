@@ -73,7 +73,7 @@ export const DecisionRoomPage: React.FC<DecisionRoomPageProps> = ({
   onDispatchManualTopic,
 }) => {
   const [composerMode, setComposerMode] = useState<PromptComposerMode>("manual");
-  const [blueprint, setBlueprint] = useState<AtharBlueprint>("athar_tiktok_ar");
+  const [blueprint, setBlueprint] = useState<AtharBlueprint>("athar_youtube_ar");
   const [pillar, setPillar] = useState<AtharPillarTag | "auto">("auto");
   const [effortIndex, setEffortIndex] = useState<number>(3);
   const [forceUnlocked, setForceUnlocked] = useState(false);
