@@ -89,6 +89,38 @@ _NEGATION_MARKERS_AR: frozenset[str] = frozenset(
     {"لا", "لم", "لن", "ليس", "ليست", "ليسوا", "غير", "ممنوع", "ابدا", "أبداً", "مستحيل"}
 )
 
+_CONTRAST_MARKERS_AR: frozenset[str] = frozenset(
+    {"لكن", "لكنه", "لكنها", "لكنهم", "لكنا", "ولكن", "ولكنه", "ولكنها", "ولكنهم", "بل"}
+)
+
+_CONTRAST_PHRASES_AR: tuple[str, ...] = (
+    "الا ان",
+    "غير ان",
+    "على العكس",
+    "رغم ذلك",
+    "مع ذلك",
+)
+
+_QUALIFIED_NEGATION_MARKERS_AR: frozenset[str] = frozenset(
+    {
+        "بحذافيره", "بحذافيرها", "حرفيا", "تماما", "كليا", "بالكامل",
+        "دائما", "مطلقا", "وحدها", "وحده", "وحدهما", "وحدهم", "فقط",
+        "مجرد",
+    }
+)
+
+_QUALIFIED_NEGATION_PHRASES_AR: tuple[str, ...] = (
+    "ليس فقط",
+    "ليست فقط",
+    "ليس مجرد",
+    "ليست مجرد",
+    "ليس بالضروره",
+    "ليست بالضروره",
+    "لا يعني فقط",
+    "ليس دائما",
+    "ليست دائما",
+)
+
 _OPPOSITE_POLARITY_PAIRS: tuple[tuple[frozenset[str], frozenset[str]], ...] = (
     (frozenset({"يزيد", "تزيد", "يرفع", "ترفع", "يضاعف", "تضاعف"}), frozenset({"ينقص", "تنقص", "يقلل", "تقلل", "يخفض", "تخفض"})),
     (frozenset({"يربح", "تربح", "ينجح", "تنجح", "مكسب", "فوز"}), frozenset({"يخسر", "تخسر", "يفشل", "تفشل", "خسارة", "انهيار"})),
@@ -246,6 +278,25 @@ def _normalize_polarity_content_token(tok: str) -> str:
     if len(t) >= 4 and t[0] in ("و", "ف", "ب", "ل", "ك") and t not in _NEGATION_MARKERS_AR:
         return t[1:]
     return t
+
+
+def _has_contrast_or_qualification(text: str) -> tuple[bool, bool]:
+    """Return `(has_contrast_clause, has_qualified_negation)` for normalized Arabic text.
+
+    Recognizes contrast/nuance idioms such as `لا ... بحذافيره، لكنه ...`, `ليس فقط ... بل ...`,
+    `حرفياً`, `إلا أن`, etc., so rhetorical qualification is not misclassified as a polarity conflict.
+    """
+    norm = normalize_arabic_for_match(_strip_arabic_guillemets_and_quotes(text))
+    if not norm:
+        return False, False
+    tokens = set(norm.split())
+    has_contrast = bool(tokens & _CONTRAST_MARKERS_AR) or any(
+        ph in norm for ph in _CONTRAST_PHRASES_AR
+    )
+    has_qual = bool(tokens & _QUALIFIED_NEGATION_MARKERS_AR) or any(
+        ph in norm for ph in _QUALIFIED_NEGATION_PHRASES_AR
+    )
+    return has_contrast, has_qual
 
 
 def _extract_polarity_tokens(text: str, author_candidates: Sequence[str] = ()) -> tuple[set[str], set[str], bool]:
@@ -906,14 +957,16 @@ def audit_card_narration_consistency(
             resolved_authors.append(v)
 
     narr_tokens_all, narr_content_all, narr_has_neg = _extract_polarity_tokens(narration)
+    narr_has_contrast, narr_has_qual = _has_contrast_or_qualification(narration)
     narr_norm = normalize_arabic_for_match(_strip_arabic_guillemets_and_quotes(narration))
     clauses = _split_arabic_clauses(narration) or [narration]
-    clause_records: list[tuple[str, set[str], set[str], bool]] = []
+    clause_records: list[tuple[str, set[str], set[str], bool, bool, bool]] = []
     for cl in clauses:
         cl_norm = normalize_arabic_for_match(_strip_arabic_guillemets_and_quotes(cl))
         cl_tokens, cl_content, cl_has_neg = _extract_polarity_tokens(cl)
+        cl_has_contrast, cl_has_qual = _has_contrast_or_qualification(cl)
         if cl_tokens:
-            clause_records.append((cl_norm, cl_tokens, cl_content, cl_has_neg))
+            clause_records.append((cl_norm, cl_tokens, cl_content, cl_has_neg, cl_has_contrast, cl_has_qual))
 
     if not clause_records:
         return errors
@@ -939,6 +992,7 @@ def audit_card_narration_consistency(
             continue
 
         c_tokens, c_content, c_has_neg = _extract_polarity_tokens(c_txt, resolved_authors)
+        c_has_contrast, c_has_qual = _has_contrast_or_qualification(c_cleaned)
         if not c_content:
             continue
 
@@ -952,6 +1006,17 @@ def audit_card_narration_consistency(
                 errors.append(
                     f"{sid}: Semantic antonym contradiction between card ({c_txt!r}) and narration ({narration!r})."
                 )
+            continue
+
+        # Arabic qualified-negation + contrast idiom safeguard (fixes Scene18):
+        # e.g. Narration: "التاريخ لا يعيد نفسه بحذافيره، لكنه يطبع نفس الطمع..."
+        #      Card:      "التاريخ يعيد نفسه، لكن بطمع جديد ولباس مختلف."
+        # When narration or card uses qualified negation (`بحذافيره`, `حرفياً`, `ليس فقط`, ...)
+        # paired with a contrast clause (`لكن`/`لكنه`/`لكنها`/`بل`/`إلا أن`), treat it as
+        # rhetorical nuance rather than a polarity contradiction.
+        if (narr_has_contrast and narr_has_qual) or (c_has_contrast and c_has_qual):
+            continue
+        if (narr_has_contrast and c_has_contrast) and (narr_has_neg != c_has_neg):
             continue
 
         # If the card itself has multiple clauses, evaluate clause-by-clause rather than pitting
@@ -969,7 +1034,7 @@ def audit_card_narration_consistency(
             best_score = -1.0
             best_shared_count = 0
             best_overlap = 0.0
-            for _cl_norm, cl_tokens, cl_content, cl_has_neg in clause_records:
+            for _cl_norm, cl_tokens, cl_content, cl_has_neg, _cl_contrast, cl_qual in clause_records:
                 if not cl_content:
                     continue
                 shared = u_content & cl_content
@@ -985,7 +1050,7 @@ def audit_card_narration_consistency(
                         best_score = score
                         best_shared_count = len(shared)
                         best_overlap = overlap_ratio
-                        best_clause = (cl_tokens, cl_has_neg)
+                        best_clause = (cl_tokens, cl_has_neg, cl_qual)
 
             if best_score >= 999.0:
                 continue
@@ -1000,10 +1065,15 @@ def audit_card_narration_consistency(
                     continue
                 target_tokens = narr_tokens_all
                 target_has_neg = None
+                target_is_qualified = False
             else:
-                target_tokens, target_has_neg = best_clause
+                target_tokens, target_has_neg, target_is_qualified = best_clause
 
             if target_has_neg is not None and u_has_neg != target_has_neg and best_shared_count >= 2:
+                # Qualified negation clauses (`لا يعيد نفسه بحذافيره`, `ليس فقط`, `حرفياً`, ...)
+                # express partial scope/nuance rather than direct logical contradiction.
+                if target_is_qualified or c_has_qual or (narr_has_neg and narr_has_contrast):
+                    continue
                 # Only emit a hard polarity contradiction when lexical overlap is strong enough
                 # to confirm the card is making the opposing claim about the SAME proposition.
                 if best_overlap >= 0.55:

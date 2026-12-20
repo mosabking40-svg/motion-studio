@@ -4596,17 +4596,47 @@ def main() -> None:
             and any(tok in fallback_reason for tok in ("429", "quota", "timeout", "timed out", "cooldown", "no live gemini"))
         )
         tier2_passed = bool(council_report.code_guard.get("passed"))
-        blocking_script_issues = [
+        all_script_issues = [
             i for i in (council_report.script_critic.get("issues") or [])
-            if isinstance(i, dict) and str(i.get("severity") or "").lower() == "high"
+            if isinstance(i, dict)
         ]
-        # Resilient pre-export fallback: if Tier-1 LLM critic hit 429/quota exhaustion and
-        # Tier-2 deterministic guard passed, keep the completed draft instead of aborting.
-        if llm_degraded and tier2_passed:
+
+        def _is_non_blocking_polarity_issue(issue: Dict[str, Any]) -> bool:
+            rule_id = str(issue.get("rule_id") or "")
+            field_name = str(issue.get("field") or "")
+            severity = str(issue.get("severity") or "").lower()
+            message = str(issue.get("message") or "").lower()
+            if severity in ("warning", "low", "info"):
+                return True
+            is_polarity_heuristic = (
+                (rule_id == "card_to_voice_alignment" or field_name == "card_vs_narration")
+                and ("contradict narration numeric" not in message)
+                and ("contradict narration year" not in message)
+            )
+            return is_polarity_heuristic and (issue.get("suggestion") is None or "polarity" in message)
+
+        fatal_script_issues = [
+            i for i in all_script_issues
+            if str(i.get("severity") or "").lower() in ("high", "medium")
+            and not _is_non_blocking_polarity_issue(i)
+        ]
+        code_violations = council_report.code_guard.get("violations_found") or []
+        # Resilient pre-export fallback:
+        # 1) Never abort on stylistic/heuristic Arabic `card_vs_narration` polarity warnings.
+        # 2) If Tier-1 LLM critic hit 429/quota exhaustion and Tier-2 deterministic guard passed,
+        #    keep the completed draft instead of aborting.
+        if tier2_passed and not fatal_script_issues:
+            print(
+                f"[cloud-director] Warning: Proceeding for '{slug}' with non-blocking Tier-1 warning(s) "
+                f"(script_issues={len(all_script_issues)}, code_violations=0).",
+                flush=True,
+            )
+            repaired_sj.setdefault("critic_council_summary", {})["non_blocking_polarity_proceeded"] = True
+        elif llm_degraded and tier2_passed:
             print(
                 f"[cloud-director] Warning: Tier-1 LLM critic degraded ({fallback_reason[:160]}); "
                 f"proceeding on Tier-2 deterministic guard for '{slug}' "
-                f"(non-blocking remaining script issues={len(blocking_script_issues)}).",
+                f"(non-blocking remaining script issues={len(fatal_script_issues)}).",
                 flush=True,
             )
             repaired_sj.setdefault("critic_council_summary", {})["llm_degraded_proceeded"] = True
@@ -4615,7 +4645,7 @@ def main() -> None:
             raise RuntimeError(
                 f"Pre-export CriticCouncil (Tiers 1-2) rejected script '{slug}': "
                 f"script_issues={council_report.script_critic.get('issues')}, "
-                f"code_violations={council_report.code_guard.get('violations_found')}"
+                f"code_violations={code_violations}"
             )
 
     telemetry.bind_script_json(meta["script_json"])

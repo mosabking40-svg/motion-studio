@@ -569,6 +569,14 @@ def _is_timeout_error(exc: BaseException) -> bool:
     return "timed out" in msg or "timeout" in msg
 
 
+def _emit_diag_warning(msg: str) -> None:
+    """Emit a diagnostic warning once without duplicating across stderr lastResort and stdout."""
+    if _LOGGER.hasHandlers():
+        _LOGGER.warning("%s", msg)
+    else:
+        print(msg, flush=True)
+
+
 def _execute_single_model_attempt(
     *,
     model_id: str,
@@ -636,8 +644,7 @@ def _execute_single_model_attempt(
                 exc=exc,
                 api_key=clean_key,
             )
-            _LOGGER.warning("%s HTTP error: %s", diag_tag, diag)
-            print(f"{diag_tag} HTTP error: {diag}", flush=True)
+            _emit_diag_warning(f"{diag_tag} HTTP error: {diag}")
 
             if exc.code in PERMANENT_SKIP_HTTP_CODES:
                 _mark_model_dead(model_id, clean_key)
@@ -648,8 +655,12 @@ def _execute_single_model_attempt(
                 mark_model_cooldown(model_id, clean_key)
                 return None, diag, "cooldown"
 
+            if exc.code == 503:
+                # Strictly 0 retries in primary pass; eligible for emergency 2nd sweep only if
+                # EVERY discovered candidate model fails first.
+                return None, diag, "transient_503"
+
             if exc.code in NO_RETRY_WATERFALL_HTTP_CODES:
-                # Strictly 0 retries on 503: immediately fail over to next candidate model
                 return None, diag, "no_retry"
 
             if exc.code == 400:
@@ -674,8 +685,7 @@ def _execute_single_model_attempt(
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             err_text = redact_api_key(str(exc), clean_key)
             diag = f"model={model_id} url={redacted_url} error={err_text}"
-            _LOGGER.warning("%s Call error: %s", log_prefix, diag)
-            print(f"{log_prefix} Call error: {diag}", flush=True)
+            _emit_diag_warning(f"{log_prefix} Call error: {diag}")
             if _is_timeout_error(exc):
                 # Strictly 0 retries + run-scoped cooldown on TimeoutError
                 mark_model_cooldown(model_id, clean_key)
@@ -684,8 +694,7 @@ def _execute_single_model_attempt(
         except (json.JSONDecodeError, IndexError, ValueError) as exc:
             err_text = redact_api_key(str(exc), clean_key)
             diag = f"model={model_id} url={redacted_url} error={err_text}"
-            _LOGGER.warning("%s Call error: %s", log_prefix, diag)
-            print(f"{log_prefix} Call error: {diag}", flush=True)
+            _emit_diag_warning(f"{log_prefix} Call error: {diag}")
             return None, diag, "no_retry"
 
     return None, f"model={model_id} url={redacted_url} error=exhausted 400 compatibility options", "no_retry"
@@ -747,10 +756,11 @@ def call_gemini_generate_content(
     first_sweep_timeout = max(1.0, min(float(timeout_sec), FIRST_SWEEP_MAX_TIMEOUT_SEC))
 
     queue = list(candidate_ids)
+    transient_503_models: list[str] = []
     cooldown_hits = 0
     promoted_fast = False
 
-    # Strictly 1 attempt per candidate model (0 retries on TimeoutError, 429, or 503)
+    # Pass 1: Strictly 1 attempt per candidate model (0 retries on TimeoutError, 429, or 503)
     while queue:
         model_id = queue.pop(0)
         obj, diag, failure_kind = _execute_single_model_attempt(
@@ -771,6 +781,8 @@ def call_gemini_generate_content(
             return obj
         if diag:
             errors.append(diag)
+        if failure_kind == "transient_503" and model_id not in transient_503_models:
+            transient_503_models.append(model_id)
         if failure_kind == "cooldown":
             cooldown_hits += 1
             if not promoted_fast and cooldown_hits >= FAST_PROMOTION_FAILURE_THRESHOLD:
@@ -784,6 +796,30 @@ def call_gemini_generate_content(
                     )
                     queue = reordered
                 promoted_fast = True
+
+    # Pass 2 (emergency only): Retry 503-errored models ONCE only if EVERY candidate model
+    # in the entire discovered list failed during Pass 1.
+    if transient_503_models:
+        second_sweep_timeout = max(1.0, min(float(timeout_sec), SECOND_SWEEP_MAX_TIMEOUT_SEC))
+        for model_id in transient_503_models:
+            obj, diag, _ = _execute_single_model_attempt(
+                model_id=model_id,
+                clean_key=clean_key,
+                parts=parts,
+                system_prompt=system_prompt,
+                temperature=temperature,
+                attempt_timeout_sec=second_sweep_timeout,
+                response_mime_type=response_mime_type,
+                max_output_tokens=effective_max_tokens,
+                response_validator=response_validator,
+                log_prefix=log_prefix,
+                diag_tag=diag_tag,
+            )
+            if obj is not None:
+                _record_sticky_model(clean_key, model_id)
+                return obj
+            if diag:
+                errors.append(diag)
 
     summary = redact_api_key(" | ".join(errors[-6:]), clean_key)
     raise RuntimeError(

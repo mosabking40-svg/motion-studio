@@ -554,10 +554,43 @@ class StoryScriptCritic:
             for err in consistency_errs:
                 is_numeric_err = ("contradict narration numeric" in err) or ("contradict narration year" in err)
                 is_ambiguous_polarity = "Possible polarity nuance" in err
-                issue_severity = "low" if is_ambiguous_polarity else "high"
                 suggestion_txt: str | None = None
-                if is_numeric_err and numeric_repaired_copy is not None:
-                    suggestion_txt = "Auto-repair card number to match authoritative narration value"
+                if is_numeric_err:
+                    issue_severity = "high"
+                    if numeric_repaired_copy is not None:
+                        suggestion_txt = "Auto-repair card number to match authoritative narration value"
+                elif is_ambiguous_polarity:
+                    issue_severity = "low"
+                else:
+                    # Heuristic Arabic polarity/antonym finding: attempt concise card repair
+                    # first, and ALWAYS mark non-blocking (`warning`) so stylistic phrasing
+                    # differences or unrepairable heuristic flags (suggestion=None) never abort.
+                    issue_severity = "warning"
+                    for card_k in ("secondaryText", "hookHeadline", "cardHeadline", "headline"):
+                        raw_card_val = sc.get(card_k)
+                        if isinstance(raw_card_val, str) and raw_card_val.strip():
+                            condensed = enforce_card_copy_constraints(
+                                raw_card_val,
+                                subtitle_text=narr,
+                                min_words=3,
+                                max_words=6,
+                            )
+                            replacement_val = condensed["headline"] or " ".join(strip_diacritics(narr).split()[:4])
+                            if replacement_val and replacement_val != raw_card_val:
+                                add_patch(
+                                    JsonPatchOperation(
+                                        op="replace",
+                                        path=f"scenes[{idx}].{card_k}",
+                                        value=replacement_val,
+                                        reason="Align card summary with spoken narration.",
+                                        scene_index=idx,
+                                        scene_id=sid,
+                                        before=raw_card_val,
+                                    )
+                                )
+                                suggestion_txt = f"Auto-align {card_k} to concise clause from narration"
+                                break
+
                 issues.append(
                     ScriptCriticIssue(
                         rule_id="card_to_voice_alignment",
@@ -569,26 +602,6 @@ class StoryScriptCritic:
                         suggestion=suggestion_txt,
                     )
                 )
-                if not is_numeric_err and not is_ambiguous_polarity and isinstance(sc.get("secondaryText"), str) and sc["secondaryText"].strip():
-                    condensed = enforce_card_copy_constraints(
-                        sc["secondaryText"],
-                        subtitle_text=narr,
-                        min_words=3,
-                        max_words=6,
-                    )
-                    replacement_sec = condensed["headline"] or " ".join(strip_diacritics(narr).split()[:4])
-                    if replacement_sec and replacement_sec != sc["secondaryText"]:
-                        add_patch(
-                            JsonPatchOperation(
-                                op="replace",
-                                path=f"scenes[{idx}].secondaryText",
-                                value=replacement_sec,
-                                reason="Align card summary with spoken narration.",
-                                scene_index=idx,
-                                scene_id=sid,
-                                before=sc["secondaryText"],
-                            )
-                        )
 
             # 2. Strict Spoken Author Ban (forbid author in narration_text; metadata.author only)
             if bp.forbid_author_name_in_audio and author_variants:
