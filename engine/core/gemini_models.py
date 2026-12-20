@@ -433,16 +433,26 @@ def _close_truncated_json(raw_txt: str) -> dict[str, Any] | None:
     if direct is not None:
         return direct
 
-    # Walk backwards over closing braces/commas (prioritize closing whole array items)
+    # First pass: trim ONLY to complete closing braces/brackets (`}`, `]`) so we never emit half-populated objects
     checked = 0
     for idx in range(len(snippet) - 1, 0, -1):
         ch = snippet[idx]
-        if ch in ("}", "]", ","):
+        if ch in ("}", "]"):
             checked += 1
             if checked > 400:
                 break
-            prefix = snippet[: idx + (0 if ch == "," else 1)]
-            repaired = _try_balance(prefix)
+            repaired = _try_balance(snippet[: idx + 1])
+            if repaired is not None:
+                return repaired
+
+    # Second pass: fallback to comma boundaries for top-level metadata truncation
+    checked = 0
+    for idx in range(len(snippet) - 1, 0, -1):
+        if snippet[idx] == ",":
+            checked += 1
+            if checked > 400:
+                break
+            repaired = _try_balance(snippet[:idx])
             if repaired is not None:
                 return repaired
     return None
