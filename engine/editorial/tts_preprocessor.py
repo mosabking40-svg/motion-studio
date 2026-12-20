@@ -32,24 +32,25 @@ TONE_HINTS: Tuple[str, ...] = (
 
 GEMINI_TONE_DIRECTIVES: Dict[str, str] = {
     "hook_intriguing": (
-        "اقرأ بصوت وثائقي رجالي عميق، دافئ ومشوّق، بنبرة فضول ذكية تكشف لغزاً حقيقياً "
-        "من أول ثانية، بإيقاع متماسك وطبيعي بدون تصنّع أو تباطؤ ممل، مع نبرة إيقاف طبيعية عند الفواصل."
+        "اقرأ بصوت وثائقي رجالي عميق، هادئ، متزن وذي هيبة إنسانية طبيعية — كأنك راوٍ استقصائي "
+        "يمسك بيد المشاهد ليكشف له مفارقة حقيقية من أول جملة. نطق فصيح بالغ الوضوح بدون صراخ أو تكلّف، "
+        "مع وقفة تنفّس خاطفة وطبيعية قبل الجملة المفصلية."
     ),
     "narrative_steady": (
-        "اقرأ بصوت راوٍ وثائقي عربي رصين ومتمكّن (بأسلوب التحقيقات السينمائية الحديثة)، "
-        "بطبقات صوتية طبيعية وحية، مع مخارج حروف واضحة، ووقفات تنفّس قصيرة عند الفواصل والنقاط دون قراءة آلية."
+        "اقرأ بصوت راوٍ وثائقي عربي عميق وراسخ وواثق، بأسلوب الأفلام الوثائقية الرفيعة. "
+        "إيقاع إنساني متماسك وطبيعي، وضوح قاطع في مخارج الحروف، ووقفات طبيعية مقتضبة عند الفواصل والنقاط."
     ),
     "tension_rising": (
-        "اقرأ بنبرة استقصائية متصاعدة التوتر تدريجياً، كأنك تكشف تفاصيل خفيّة تتسارع نحو أزمة وشيكة، "
-        "مع إبراز الأرقام والتحوّلات المفصلية بوضوح وحسم إنساني طبيعي."
+        "اقرأ بنبرة استقصائية مركّزة ومشدودة بهدوء، تزداد حدّةً ووضوحاً مع تصاعد الأدلة والأرقام، "
+        "مع إبراز التحوّلات المفصلية بحسم صوتي متزن دون استعجال يبتلع الحروف."
     ),
     "climax_urgent": (
-        "اقرأ بنبرة حاسمة عالية التركيز والشدّة الدرامية المتزنة في لحظة الذروة والانهيار، "
-        "بصوت عميق واضح الحروف دون صراخ ودون إسراع يبتلع الكلمات."
+        "اقرأ بصوت عميق حاسم وشديد الوضوح في لحظة الذروة والانهيار، "
+        "مع وقفة دقيقة جزء من الثانية قبل الكلمة الضاربة لتترك أثراً حقيقياً في أذن المشاهد."
     ),
     "reflection_calm": (
-        "اقرأ بصوت هادئ عميق وحكيم، بنبرة تأمّل واستخلاص درس عملي عميق يبقى في ذهن المشاهد، "
-        "مع تباطؤ طفيف وواضح في الجملة الختامية."
+        "اقرأ بصوت عميق دافئ وحكيم وراسخ، ينهي الفكرة بقاعدة حاسمة وجملة قاطعة لا تقبل التردد، "
+        "بدون مطّ أو سحب أو بطء مبالغ فيه."
     ),
 }
 
@@ -63,23 +64,69 @@ PHONETIC_PROPER_NOUN_MAP: List[Tuple[re.Pattern[str], str]] = [
     (re.compile(r"(?:\bTversky\b|تفرسكي)", re.IGNORECASE), "تْفِرْسْكِي"),
     (re.compile(r"(?:\bWall\s+Street\b|وول\s+ستريت)", re.IGNORECASE), "وُول سْتْرِيت"),
     (re.compile(r"(?:\bSingapore\b|سنغافورة)", re.IGNORECASE), "سِنْغَافُورَة"),
+    (re.compile(r"(?:\bAmsterdam\b|أمستردام|امستردام)", re.IGNORECASE), "أَمْسْتِرْدَام"),
+    (re.compile(r"(?:\bHolland\b|هولندا)", re.IGNORECASE), "هُولَنْدَا"),
+    (re.compile(r"(?:\bHaarlem\b|هارلم)", re.IGNORECASE), "هَارْلِم"),
+    (re.compile(r"(?:\bSemper\s+Augustus\b|سيمبر\s+أوغسطس)", re.IGNORECASE), "سِيمْبِر أُوغُسْتُس"),
+    (re.compile(r"\bTulip\b", re.IGNORECASE), "تُولِيب"),
+    (re.compile(r"(?<![\u0621-\u064A])([وفبكل]?(?:ال)?)توليب(?![\u0621-\u064A])"), r"\1تُولِيب"),
     (re.compile(r"(?:\bLondon\b|لندن)", re.IGNORECASE), "لَنْدَن"),
     (re.compile(r"(?:\bKobe\b|كوبي)", re.IGNORECASE), "كُوبِي"),
     (re.compile(r"(?:\bTokyo\b|طوكيو)", re.IGNORECASE), "طُوكْيُو"),
+    (re.compile(r"(?:\bMilgram\b|ميلغرام)", re.IGNORECASE), "مِيلْغْرَام"),
+    (re.compile(r"(?:\bZimbardo\b|زيمباردو)", re.IGNORECASE), "زِيمْبَارْدُو"),
+    (re.compile(r"(?:\bFestinger\b|فيستينجر)", re.IGNORECASE), "فِيسْتِينْجَر"),
+    (re.compile(r"(?:\bThaler\b|ثالر)", re.IGNORECASE), "ثَالَر"),
+    (re.compile(r"(?:\bShiller\b|شيلر)", re.IGNORECASE), "شِيلَر"),
+    (re.compile(r"(?:\bBernays\b|بيرنايز)", re.IGNORECASE), "بِيرْنَايْز"),
+    (re.compile(r"(?:\bPonzi\b|بونزي)", re.IGNORECASE), "بُونْزِي"),
+    (re.compile(r"(?:\bLehman\b|ليمان)", re.IGNORECASE), "لِيمَان"),
+    (re.compile(r"(?:\bMadoff\b|مادوف)", re.IGNORECASE), "مَادُوف"),
+    (re.compile(r"(?:\bEnron\b|إنرون|انرون)", re.IGNORECASE), "إِنْرُون"),
     (re.compile(r"(?:\bSIMEX\b)", re.IGNORECASE), "سِيمِكس"),
     (re.compile(r"(?:\bNASDAQ\b|ناسداك)", re.IGNORECASE), "نَاسْدَاك"),
     (re.compile(r"(?:\bIMF\b)", re.IGNORECASE), "صُنْدُوق النَّقْدِ الدَّوْلِي"),
 ]
 
+# Mandatory homograph diacritics preventing catastrophic TTS mispronunciations
+HOMOGRAPH_REQUIRED_WORDS: Tuple[str, ...] = (
+    "بصلة",
+    "بوصلة",
+    "دين",
+    "عقد",
+    "علم",
+)
+
+_DEBT_CONTEXT_RE = re.compile(
+    r"(?:بنك|قرض|ديون|سداد|فائدة|فوائد|مبلغ|سوق|بورصة|خسارة|انهيار|إفلاس|افلاس|رهان|مليون|مليار|دولار|جنيه|مال|تمويل|دائنين|أقساط|اقساط)"
+)
+_RELIGION_CONTEXT_RE = re.compile(
+    r"(?:عقيدة|عبادة|إسلام|اسلام|مسيحية|يهودية|شريعة|مؤمن|معبد|مذهب|إيمان|ايمان|الرب|الله)"
+)
+_NECKLACE_CONTEXT_RE = re.compile(
+    r"(?:لؤلؤ|ذهب|عنق|رقبة|مجوهرات|فضة|قلادة|خيط|حبات)"
+)
+_FLAG_CONTEXT_RE = re.compile(
+    r"(?:سارية|راية|يرفرف|علم\s+الدولة|علم\s+البلاد|ألوان)"
+)
+
 # Common documentary lexical vocalizations (sent ONLY to TTS)
 LEXICAL_VOCALIZATION_MAP: List[Tuple[re.Pattern[str], str]] = [
-    (re.compile(r"\bبانهيار\s+كامل\b"), "بانهيارٍ كاملٍ"),
+    (re.compile(r"\bبانهيار\s+كامل\b"), "بانهيارٍ كامل"),
     (re.compile(r"\bقاعدة\s+المراقب\b"), "قاعدةَ المراقب"),
     (re.compile(r"\bضاعف\s+الرهان\b"), "ضاعفَ الرهان"),
-    (re.compile(r"\bخلال\s+ساعات\b"), "خلالَ ساعاتٍ"),
-    (re.compile(r"\bدون\s+علم\b"), "دونَ علمٍ"),
+    (re.compile(r"\bخلال\s+ساعات\b"), "خلالَ ساعات"),
+    (re.compile(r"\bدون\s+علم\b"), "دونَ علم"),
     (re.compile(r"\bفي\s+السر\b"), "في السِّرّ"),
 ]
+
+# Detects spelled-out multi-word years or large Arabic numerals leaked into `display_text`
+_SPELLED_OUT_BIG_NUMBER_RE = re.compile(
+    r"(?:ألف|الف|ألفان|الفان)\s+و\s*(?:مئة|مائة|مئتان|ثلاث\s*مئة|أربع\s*مئة|اربع\s*مئة|خمس\s*مئة|ست\s*مئة|سبع\s*مئة|ثمان\s*مئة|تسع\s*مئة)"
+    r"(?:\s+و\s*(?:واحد|اثنان|اثنين|ثلاثة?|أربعة?|اربعة?|خمسة?|ستة?|سبعة?|ثمانية?|تسعة?|عشرة?|أحد\s+عشر|اثنا\s+عشر|عشرون|عشرين|ثلاثون|ثلاثين|أربعون|أربعين|خمسون|خمسين|ستون|ستين|سبعون|سبعين|ثمانون|ثمانين|تسعون|تسعين))?"
+    r"(?:\s+و\s*(?:عشرون|عشرين|ثلاثون|ثلاثين|أربعون|أربعين|خمسون|خمسين|ستون|ستين|سبعون|سبعين|ثمانون|ثمانين|تسعون|تسعين))?",
+    re.UNICODE,
+)
 
 _HAMZA_INITIAL_AL_RE = re.compile(
     r"(?<!\w)([وفبكل]?)(ال)(اسواق|اعذار|ارقام|اسباب|اصول|ازمة|ازمات|اخطاء|انهيار|ارباح|اموال|اسهم|استثمار|احتياط|ادارة|اعلام|اقتصاد|افلاس|انفجار)(?=\b|\s|[،.؟!؛:])"
@@ -298,10 +345,100 @@ def build_display_text(raw_text: str) -> str:
     s = _MATA_RE.sub("متى", s)
     s = _LADAY_RE.sub("لدى", s)
 
-    # Clean punctuation spacing
+    # Clean punctuation spacing + convert Arabic-Indic digits to clean Western numerals
+    s = _normalize_western_digits(s)
     s = re.sub(r"\s+([،.؛!؟:…])", r"\1", s)
     s = re.sub(r"([،؛:])([^\s\d،.؛!؟:…])", r"\1 \2", s)
     return re.sub(r"\s+", " ", s).strip()
+
+
+def detect_spelled_out_numbers_in_display(text: str) -> List[str]:
+    """Detect spelled-out multi-word numbers/years (e.g. 'ألف وست مئة وأربعة وثلاثين') inside `display_text`."""
+    cleaned = ARABIC_DIACRITICS_RE.sub("", str(text or ""))
+    return [m.group(0).strip() for m in _SPELLED_OUT_BIG_NUMBER_RE.finditer(cleaned)]
+
+
+def enforce_homograph_diacritics(text: str, *, context_hint: str = "") -> str:
+    """
+    Inject mandatory Arabic diacritics on high-risk homographs ONLY inside `tts_text`
+    so Gemini TTS never confuses:
+      - `بَصَلَة` (bulb/onion) vs `بُوصَلَة` (compass)
+      - `دَيْن` (debt) vs `دِين` (religion)
+      - `عَقْد` (contract/decade) vs `عِقْد` (necklace)
+      - `عِلْم` (science/knowledge) vs `عَلَم` (flag)
+    """
+    if not text:
+        return ""
+    ctx = ARABIC_DIACRITICS_RE.sub("", f"{text} {context_hint}")
+
+    def _replace_word(pattern: str, repl: str, src: str) -> str:
+        return re.sub(pattern, repl, src)
+
+    out = text
+    # 1. بصلة -> بَصَلَة (protect optional proclitics و/ف/ب/ك/ال)
+    out = _replace_word(r"(?<![\u0621-\u064A])([وفبكل]?(?:ال)?)بصلة(?![\u0621-\u064A])", r"\1بَصَلَة", out)
+    out = _replace_word(r"(?<![\u0621-\u064A])([وفبكل]?(?:ال)?)بوصلة(?![\u0621-\u064A])", r"\1بُوصَلَة", out)
+    # 2. دين -> دَيْن (debt) or دِين (religion)
+    if _RELIGION_CONTEXT_RE.search(ctx) and not _DEBT_CONTEXT_RE.search(ctx):
+        out = _replace_word(r"(?<![\u0621-\u064A])([وفبكل]?(?:ال)?)دين(?![\u0621-\u064A])", r"\1دِين", out)
+    else:
+        out = _replace_word(r"(?<![\u0621-\u064A])([وفبكل]?(?:ال)?)دين(?![\u0621-\u064A])", r"\1دَيْن", out)
+    # 3. عقد -> عِقْد (necklace) or عَقْد (contract/decade)
+    if _NECKLACE_CONTEXT_RE.search(ctx):
+        out = _replace_word(r"(?<![\u0621-\u064A])([وفبكل]?(?:ال)?)عقد(?![\u0621-\u064A])", r"\1عِقْد", out)
+    else:
+        out = _replace_word(r"(?<![\u0621-\u064A])([وفبكل]?(?:ال)?)عقد(?![\u0621-\u064A])", r"\1عَقْد", out)
+    # 4. علم -> عَلَم (flag) or عِلْم (science)
+    if _FLAG_CONTEXT_RE.search(ctx):
+        out = _replace_word(r"(?<![\u0621-\u064A])([وفبكل]?(?:ال)?)علم(?![\u0621-\u064A])", r"\1عَلَم", out)
+    else:
+        out = _replace_word(r"(?<![\u0621-\u064A])([وفبكل]?(?:ال)?)علم(?![\u0621-\u064A])", r"\1عِلْم", out)
+
+    return out
+
+
+def verify_tts_homograph_diacritics(tts_text: str, display_text: str = "") -> List[str]:
+    """Verify every risky homograph present in `tts_text` carries explicit internal diacritics."""
+    issues: List[str] = []
+    raw_tts = str(tts_text or "")
+    for bare_word in HOMOGRAPH_REQUIRED_WORDS:
+        pat = re.compile(
+            rf"(?<![\u0621-\u064A])(?:[وفبكل][\u064B-\u065F]*)?(?:ال[\u064B-\u065F]*)?{re.escape(bare_word)}(?![\u0621-\u064A])"
+        )
+        for m in pat.finditer(raw_tts):
+            matched = m.group(0)
+            # Focus strictly on the bare homograph core having diacritics (not just the proclitic)
+            core = matched[-len(bare_word):]
+            if not ARABIC_DIACRITICS_RE.search(core):
+                issues.append(
+                    f"Ambiguous homograph '{matched}' in tts_text lacks mandatory diacritics "
+                    f"(e.g., بَصَلَة vs بُوصَلَة, دَيْن vs دِين, عَقْد vs عِقْد)."
+                )
+    _ = display_text
+    return issues
+
+
+def verify_dual_track_hygiene(display_text: str, tts_text: str) -> List[str]:
+    """Audit strict `display_text` vs `tts_text` separation with zero leaks."""
+    errors: List[str] = []
+    disp = str(display_text or "").strip()
+    tts = str(tts_text or "").strip()
+
+    if ARABIC_DIACRITICS_RE.search(disp):
+        errors.append("display_text leaked Arabic tashkeel diacritics (must stay crisp and unvoweled).")
+    spelled_leaks = detect_spelled_out_numbers_in_display(disp)
+    if spelled_leaks:
+        errors.append(
+            f"display_text contains spelled-out number(s) instead of clean digits: {spelled_leaks}"
+        )
+    if re.search(r"[\u0660-\u0669]", disp):
+        errors.append("display_text contains Arabic-Indic digits; use clean Western numerals (e.g., 1634, 300).")
+    if re.search(r"\d", tts):
+        errors.append("tts_text leaked raw numeric digits; expand all numbers into spoken Arabic words.")
+    if re.search(r"\u0629[\u064B-\u065F\u0670]+(?=\s*(?:[،,.:؛!؟?…—–\n]|$))", tts):
+        errors.append("tts_text has vowelized Taa Marbuta ('ة') before pause (causes harsh 'ت' clipping).")
+    errors.extend(verify_tts_homograph_diacritics(tts, disp))
+    return errors
 
 
 def _normalize_western_digits(text: str) -> str:
@@ -418,6 +555,9 @@ def build_tts_text(raw_tts: str, *, tone_hint: str = "narrative_steady") -> str:
     # Apply targeted lexical vocalizations
     for pat, repl in LEXICAL_VOCALIZATION_MAP:
         s = pat.sub(repl, s)
+
+    # Enforce mandatory diacritics on risky homographs (بَصَلَة, دَيْن, عَقْد, عِلْم)
+    s = enforce_homograph_diacritics(s)
 
     # Protect Taa Marbuta at pauses so it sounds breathy '-ah', never harsh '-t'
     s = protect_taa_marbuta_before_pauses(s)

@@ -17,8 +17,9 @@ const MIN_VERTICAL_WPM = 138;
 const TARGET_VERTICAL_WPM = 152;
 const ATEMPO_MIN = 0.95;
 const ATEMPO_MAX = 1.15;
-const YOUTUBE_ATEMPO = 1.10;
-const TIKTOK_ATEMPO = 1.12;
+const YOUTUBE_ATEMPO = 1.06;
+const TIKTOK_ATEMPO = 1.10;
+const SILENCE_REMOVE_STOP_DURATION_SEC = 0.20;
 const INTERMEDIATE_TAIL_PAD_MS = 180;
 const FINAL_TAIL_PAD_MS = 200;
 const FINAL_FADE_OUT_MS = 120;
@@ -26,15 +27,15 @@ const DEFAULT_GEMINI_TTS_VOICE = "Charon";
 const GEMINI_VOICE_FALLBACK_POOL = ["Charon", "Fenrir", "Orus", "Puck"];
 const GEMINI_TONE_DIRECTIVES = {
   hook_intriguing:
-    "اقرأ بصوت وثائقي رجالي عميق، حيوي وحاد التركيز، بإيقاع سريع متماسك ومندفع للأمام يجذب الانتباه من أول كلمة، بدون أي وقفات ناعسة أو مطّ في مخارج الحروف.",
+    "اقرأ بصوت وثائقي رجالي عميق، هادئ، متزن وذي هيبة إنسانية طبيعية — كأنك راوٍ استقصائي يكشف مفارقة حقيقية من أول جملة. وضوح قاطع في مخارج الحروف بدون صراخ أو تكلّف، مع وقفة نفس خاطفة قبل الكلمة الضاربة.",
   narrative_steady:
-    "اقرأ بصوت راوٍ وثائقي عربي متمكّن ونشيط بإيقاع سردي متدفق وسلس يتحرك للأمام باستمرار، مع وضوح حاسم في الحروف ووقفات نفس خاطفة فقط عند النقاط دون أي بطء أو رتابة.",
+    "اقرأ بصوت راوٍ وثائقي عربي عميق وراسخ وواثق بأسلوب الأفلام الوثائقية الرفيعة، بإيقاع إنساني متماسك ومخارج حروف حادة الوضوح ووقفات طبيعية مقتضبة عند الفواصل والنقاط.",
   tension_rising:
-    "اقرأ بنبرة استقصائية حماسية متصاعدة الإيقاع، كأنك تكشف خيوطاً متسارعة نحو مفاجأة وشيكة، مع إبراز الأرقام والتحوّلات بقوة وحسم وحيوية عالية.",
+    "اقرأ بنبرة استقصائية مركّزة ومشدودة بهدوء تزداد حسمها مع تصاعد الأرقام والأدلة، مع إبراز التحوّلات المفصلية بوضوح وقار ودون استعجال يبتلع الحروف.",
   climax_urgent:
-    "اقرأ بنبرة حاسمة مشدودة الإيقاع وعالية الطاقة في لحظة الذروة والانكشاف، بصوت عميق حاد الوضوح يندفع للأمام دون صراخ ودون أي تباطؤ.",
+    "اقرأ بصوت عميق حاسم وشديد الوضوح في لحظة الذروة والانكشاف، مع وقفة دقيقة جزء من الثانية قبل الجملة الصادمة لتترك أثراً قوياً في أذن المشاهد.",
   reflection_calm:
-    "اقرأ بصوت واثق، حاسم ومُلهِم بإيقاع متماسك وسريع نسبياً يترك أثراً قوياً في الختام، مع إنهاء الجملة الأخيرة بحسم سريع ونبرة واضحة دون سحب أو مطّ.",
+    "اقرأ بصوت عميق دافئ وحكيم وراسخ ينهي الفكرة بقاعدة حاسمة وجملة قاطعة لا تقبل التردد، مع وضوح كامل وبدون مطّ أو سحب.",
 };
 const GEMINI_DOC_PERFORMANCE_PROMPT = GEMINI_TONE_DIRECTIVES.narrative_steady;
 
@@ -224,11 +225,12 @@ function parseBreakMs(tag) {
 function buildMasteringChain() {
   return [
     "highpass=f=75",
-    "equalizer=f=145:t=q:w=1.2:g=3.2",
-    "equalizer=f=3200:t=q:w=1.6:g=-2.8",
-    "equalizer=f=7500:t=q:w=1.2:g=1.5",
+    "equalizer=f=135:t=q:w=1.2:g=2.8",
+    "equalizer=f=340:t=q:w=1.4:g=-1.5",
+    "equalizer=f=3200:t=q:w=1.6:g=-2.2",
+    "equalizer=f=4800:t=q:w=1.2:g=1.8",
+    "equalizer=f=8000:t=q:w=1.2:g=1.2",
     "acompressor=threshold=-18dB:ratio=2.8:attack=12:release=140:makeup=2",
-    "aecho=0.8:0.88:18:0.06",
     "loudnorm=I=-14:TP=-1.5:LRA=9",
   ].join(",");
 }
@@ -346,7 +348,7 @@ function masterSceneWavWithFallback(
   const prepDurSec = Math.max(0.15, prepDurMs / 1000);
   const expectedPostSec = Math.max(0.15, prepDurSec / Math.max(1.0, atempoFactor));
   const chainParts = [
-    "silenceremove=start_periods=1:start_threshold=-42dB:start_silence=0.02:stop_periods=-1:stop_duration=0.20:stop_threshold=-42dB",
+    `silenceremove=start_periods=1:start_threshold=-42dB:start_silence=0.02:stop_periods=-1:stop_duration=${SILENCE_REMOVE_STOP_DURATION_SEC.toFixed(2)}:stop_threshold=-42dB`,
   ];
   const safeTempo = Math.max(ATEMPO_MIN, Math.min(ATEMPO_MAX, atempoFactor));
   if (Math.abs(safeTempo - 1.0) > 0.005) {
@@ -963,6 +965,53 @@ function getSceneGapMs(scene, isLast) {
   return 100;
 }
 
+function runWordAligner(py, scriptPath, audioPath, outWordTimingsPath) {
+  if (!py || !py.hasPython) {
+    console.warn("[generate-voice] Python unavailable; skipping word_aligner.py manifest generation.");
+    return;
+  }
+  const alignerModule = "engine.audio.word_aligner";
+  try {
+    execFileSync(
+      py.bin,
+      [
+        ...py.prefixArgs,
+        "-m",
+        alignerModule,
+        "--script",
+        scriptPath,
+        "--audio",
+        audioPath,
+        "--out",
+        outWordTimingsPath,
+        "--model",
+        process.env.WHISPER_MODEL_SIZE || "small",
+      ],
+      {
+        stdio: "inherit",
+        env: { ...process.env, PYTHONPATH: process.cwd() },
+      },
+    );
+  } catch (err) {
+    console.warn(`[generate-voice] word_aligner.py non-fatal skip (${err.message}).`);
+  }
+}
+
+function resolveIsYoutubeMode(script) {
+  const viralMode = String(script?.viral_mode || script?.production_mode || "").trim().toLowerCase();
+  if (viralMode === "youtube_master") return true;
+  if (viralMode === "tiktok_viral") return false;
+  return String(script?.platform || "").trim().toLowerCase() === "youtube";
+}
+
+function resolveTargetFpsWithMode(script, explicitFpsFlag) {
+  const explicit = Number(explicitFpsFlag || script?.fps || 0);
+  if (explicit === 60 || explicit === 30) {
+    return explicit;
+  }
+  return resolveIsYoutubeMode(script) ? DEFAULT_YOUTUBE_FPS : DEFAULT_SHORT_FPS;
+}
+
 async function main() {
   const args = process.argv.slice(2);
   const slug = args.find((a) => !a.startsWith("--"));
@@ -985,7 +1034,7 @@ async function main() {
   }
 
   const script = JSON.parse(fs.readFileSync(scriptPath, "utf8"));
-  const FPS = resolveTargetFps(script, fpsFlag);
+  const FPS = resolveTargetFpsWithMode(script, fpsFlag);
   const OUTRO_SETTLE_FRAMES = Math.round(0.18 * FPS);
   const OUTRO_FADE_FRAMES = Math.max(3, Math.round((FINAL_FADE_OUT_MS / 1000) * FPS));
   const MIN_WORD_FRAMES = Math.max(2, Math.round(0.06 * FPS));
@@ -1004,6 +1053,7 @@ async function main() {
   const finalVoicePath = path.join(outAssetsDir, "voice.mp3");
   const humanVoicePath = path.join(outAssetsDir, "human-voice.mp3");
   const timingsPath = path.resolve(process.cwd(), "src", "videos", slug, "timings.json");
+  const wordTimingsPath = path.resolve(process.cwd(), "src", "videos", slug, "word_timings.json");
 
   const pyEngine = probePythonVoiceEngine();
 
@@ -1063,6 +1113,7 @@ async function main() {
       if (voiceFlag) pyArgs.push("--gemini-voice", voiceFlag);
       console.log(`[generate-voice] Invoking Python Gemini Documentary Voice Engine (${pyEngine.bin})...`);
       runPythonVoiceEngine(pyEngine, pyArgs, ffmpeg, ffprobe);
+      runWordAligner(pyEngine, scriptPath, finalVoicePath, wordTimingsPath);
       return;
     } catch (pyErr) {
       console.warn(`[generate-voice] Python Gemini TTS engine error (${pyErr.message}); retrying via Node Gemini TTS...`);
@@ -1071,7 +1122,7 @@ async function main() {
 
   // Priority 3: Exclusive Node Gemini Native Audio TTS (zero robotic fallback)
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), `voice-${slug}-`));
-  const isYoutube = String(script.platform || "").trim().toLowerCase() === "youtube";
+  const isYoutube = resolveIsYoutubeMode(script);
   const isSeamlessLoop = isYoutube
     ? false
     : script.seamless_loop === undefined || script.seamless_loop === null
@@ -1310,6 +1361,7 @@ async function main() {
         };
 
         fs.writeFileSync(timingsPath, JSON.stringify(timings, null, 2), "utf8");
+        runWordAligner(pyEngine, scriptPath, finalVoicePath, wordTimingsPath);
         const ttsParts = String(resolvedVoiceLabel || "").split(":");
         const ttsProvider = ttsParts[0] || tierName;
         const ttsVoice = ttsParts.length >= 2 ? ttsParts[ttsParts.length - 1] : tierName;

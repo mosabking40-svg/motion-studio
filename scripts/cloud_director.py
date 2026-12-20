@@ -45,11 +45,13 @@ from engine.editorial import (  # noqa: E402
     PILLAR_TAGS,
     AntiClicheMemory,
     PipelineTelemetryTracker,
+    SourceDossier,
     allocate_next_episode_number,
     apply_athar_metadata_and_repairs,
     apply_athar_tiktok_metadata_and_repairs,
     build_constitution_prompt_block,
     build_curiosity_gap_thumbnail_hook,
+    build_source_dossier,
     build_thumbnail_concept_blueprint,
     classify_comparison_polarity,
     count_script_narration_words,
@@ -58,7 +60,9 @@ from engine.editorial import (  # noqa: E402
     preprocess_script_dual_track,
     repair_arabic_orthography,
     resolve_approval_mode,
+    run_adversarial_viral_loop,
     run_pitch_court_and_gate,
+    synthesize_scene_motion_beats,
     validate_athar_tiktok_script,
     validate_pillar_tag,
 )
@@ -1932,6 +1936,13 @@ def postprocess_director_output(
             ka_clean["atProgress"] = float(ka.get("atProgress") or 0.25)
             scene_obj["kineticAccent"] = ka_clean
 
+        if isinstance(sc.get("motion_beats"), list) and sc["motion_beats"]:
+            scene_obj["motion_beats"] = sc["motion_beats"]
+        if sc.get("silence_intro") is not None:
+            scene_obj["silence_intro"] = bool(sc["silence_intro"])
+        if sc.get("re_hook") is not None:
+            scene_obj["re_hook"] = bool(sc["re_hook"])
+
         if platform == "youtube":
             raw_ch = clean_label(sc.get("chapterTitle"))
             raw_ch = re.sub(r"\s+(?:عام|في|منذ|حتى|إلى|من|عن|عند|بين)$", "", raw_ch).strip(" ،:-")
@@ -2544,6 +2555,10 @@ def postprocess_director_output(
         **({"author_en": author_en} if author_en else {}),
         **({"cover_search_query_en": cover_search_query_en} if cover_search_query_en else {}),
         **({"episode_dna": raw_dna} if raw_dna else {}),
+        **({"viral_mode": str(raw["viral_mode"])} if raw.get("viral_mode") in ("youtube_master", "tiktok_viral") else {}),
+        **({"source_dossier": raw["source_dossier"]} if isinstance(raw.get("source_dossier"), dict) else {}),
+        **({"viral_spinoffs": raw["viral_spinoffs"]} if isinstance(raw.get("viral_spinoffs"), list) else {}),
+        **({"test_and_compare_concepts": raw["test_and_compare_concepts"]} if isinstance(raw.get("test_and_compare_concepts"), list) else {}),
         "production_mode": raw_mode,
         "seamless_loop": is_seamless,
         "tone_intensity": resolved_tone,
@@ -3591,6 +3606,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--pillar", default="", help="Editorial pillar tag (brain_habits, decision_biases, rare_cases, money_psychology)")
     p.add_argument("--approval-mode", default="", choices=["", "manual", "auto"], help="Override APPROVAL_MODE (manual | auto)")
     p.add_argument("--hunt-only", action="store_true", help="Explicit pitch-hunt-only run (may halt when APPROVAL_MODE=manual)")
+    p.add_argument("--viral-mode", default="", choices=["", "youtube_master", "tiktok_viral"], help="Run 3-agent Adversarial Viral Loop (youtube_master | tiktok_viral)")
     p.add_argument("--prompt", default="", help="Episode prompt / book / idea")
     p.add_argument("--platform", default="tiktok", choices=["tiktok", "youtube"])
     p.add_argument("--duration", type=int, default=30, help="Target duration in seconds")
@@ -3635,6 +3651,36 @@ def main() -> None:
         out_p.write_text(json.dumps(bundle, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         print(
             f"[cloud-director] Extracted {len(bundle['shorts'])} standalone 9:16 Shorts -> {out_p}",
+            flush=True,
+        )
+        return
+
+    if args.viral_mode:
+        viral_pillar = args.pillar.strip() or "money_psychology"
+        viral_topic = args.prompt.strip()
+        if not viral_topic:
+            raise ValueError("--prompt is required with --viral-mode")
+        viral_slug = args.slug.strip() or f"athar-{args.viral_mode.replace('_', '-')}-{int(time.time())}"
+        res_dict = run_viral_brain_pipeline(
+            viral_topic,
+            pillar_tag=viral_pillar,
+            mode=args.viral_mode,
+            auto_fill_motion_beats=True,
+            auto_prepare_tts_track=True,
+        )
+        script_payload = res_dict["script"]
+        script_payload.setdefault("slug", viral_slug)
+        script_payload.setdefault("platform", "youtube" if args.viral_mode == "youtube_master" else "tiktok")
+        out_script_path = Path(args.out_script) if args.out_script else Path("src") / "videos" / viral_slug / "script.json"
+        out_script_path.parent.mkdir(parents=True, exist_ok=True)
+        out_script_path.write_text(json.dumps(script_payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        if args.out_meta:
+            meta_p = Path(args.out_meta)
+            meta_p.parent.mkdir(parents=True, exist_ok=True)
+            meta_p.write_text(json.dumps(res_dict, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        print(
+            f"[cloud-director] Viral brain ({args.viral_mode}) passed={res_dict['passed']} "
+            f"passes={res_dict['passes_used']}/{res_dict['max_passes']} -> {out_script_path}",
             flush=True,
         )
         return
@@ -4103,6 +4149,48 @@ def main() -> None:
         f"[cloud-director] Generated '{meta['title']}' ({total_scenes} scenes, 1:1 word parity verified, tashkeel_ratio={avg_tashkeel:.2f}) -> {out_script_path}",
         flush=True,
     )
+
+
+def run_viral_brain_pipeline(
+    topic_query: str,
+    *,
+    pillar_tag: str = "money_psychology",
+    mode: str = "youtube_master",
+    memory: Optional[AntiClicheMemory] = None,
+    dossier: Optional[SourceDossier] = None,
+    max_passes: int = 2,
+    hunter: Any = None,
+    writer: Any = None,
+    executioner: Any = None,
+    auto_fill_motion_beats: bool = False,
+    auto_prepare_tts_track: bool = False,
+    strict: bool = False,
+) -> Dict[str, Any]:
+    """
+    End-to-end zero-manual Athar Viral Brain entrypoint:
+    1) Fetches live primary-source `SourceDossier` (Wikipedia deep extracts + arXiv + PsycArXiv + Wikimedia)
+    2) Applies persistent `AntiClicheMemory` (published topics + killed hooks/angles)
+    3) Runs 3-agent adversarial loop (`HUNTER -> WRITER -> EXECUTIONER`, `max_passes <= 2`)
+    """
+    resolved_dossier = dossier or build_source_dossier(
+        pillar_tag,
+        topic_query=topic_query,
+        require_anchor=True,
+    )
+    resolved_memory = memory or AntiClicheMemory()
+    loop_res = run_adversarial_viral_loop(
+        resolved_dossier,
+        mode="youtube_master" if mode == "youtube_master" else "tiktok_viral",
+        max_passes=max_passes,
+        memory=resolved_memory,
+        hunter=hunter,
+        writer=writer,
+        executioner=executioner,
+        auto_fill_motion_beats=auto_fill_motion_beats,
+        auto_prepare_tts_track=auto_prepare_tts_track,
+        strict=strict,
+    )
+    return loop_res.to_dict()
 
 
 def _merge_repaired_tiktok_script(

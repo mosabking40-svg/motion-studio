@@ -56,8 +56,8 @@ FLAT_FALLBACK_VOICES_BLOCKLIST = {
 DEFAULT_GEMINI_TTS_VOICE = "Charon"
 
 GEMINI_DOC_PERFORMANCE_PROMPT = (
-    "اقرأ بصوت وثائقي رجالي عميق، حاد، سريع الإيقاع، مشوّق وواثق كأنك تكشف سراً نفسياً خطيراً للمشاهد في وقت ضيق. "
-    "لا تبطئ أبداً، لا تتصنّع نبرة نشرة أخبار قديمة، وركّز الضغط الصوتي على الكلمات الصادمة."
+    "اقرأ بصوت وثائقي رجالي عميق، هادئ، متزن وواثق بأسلوب الأفلام الوثائقية الرفيعة. "
+    "مخارج حروف قاطعة الوضوح بدون صراخ أو تكلّف أو نبرة إخبارية قديمة، مع وقفات دقيقة جزء من الثانية قبل الكلمات المفصلية."
 )
 
 VERTICAL_SAFETY_TAIL_MS = 65  # 65ms safety decay tail & tight 50-70ms inter-scene pacing for 9:16
@@ -65,9 +65,12 @@ VERTICAL_INTER_CLAUSE_TAIL_MS = 35
 VERTICAL_PAUSE_COMMA_MS = 45
 VERTICAL_PAUSE_ELLIPSIS_MS = 60
 MIN_VERTICAL_WPM = 135.0
-TARGET_VERTICAL_WPM = 142.0
+TARGET_VERTICAL_WPM = 146.0
 ATEMPO_MIN = 0.95
-ATEMPO_MAX = 1.05
+ATEMPO_MAX = 1.15
+YOUTUBE_ATEMPO = 1.06
+TIKTOK_ATEMPO = 1.10
+SILENCE_REMOVE_STOP_DURATION_SEC = 0.20
 
 INTERMEDIATE_TAIL_BUFFER_MS = 180  # Natural tail buffer for 16:9 YouTube
 FINAL_TAIL_BUFFER_MS = 200
@@ -78,12 +81,13 @@ CHAPTER_BUMPER_MS = 1050
 STUDIO_MASTERING_CHAIN = ",".join(
     [
         "highpass=f=75",
-        "equalizer=f=145:t=q:w=1.2:g=3.2",
-        "equalizer=f=3200:t=q:w=1.6:g=-2.8",
-        "equalizer=f=7500:t=q:w=1.2:g=1.5",
+        "equalizer=f=135:t=q:w=1.2:g=2.8",
+        "equalizer=f=340:t=q:w=1.4:g=-1.5",
+        "equalizer=f=3200:t=q:w=1.6:g=-2.2",
+        "equalizer=f=4800:t=q:w=1.2:g=1.8",
+        "equalizer=f=8000:t=q:w=1.2:g=1.2",
         "acompressor=threshold=-18dB:ratio=2.8:attack=12:release=140:makeup=2",
-        "aecho=0.8:0.88:18:0.06",
-        "loudnorm=I=-15:TP=-1.5:LRA=9",
+        "loudnorm=I=-14:TP=-1.5:LRA=9",
     ]
 )
 
@@ -435,10 +439,10 @@ def master_scene_with_ffmpeg(
     speech_sec = max(0.20, (speech_end_smp - speech_start_smp) / float(sr))
     raw_wpm = (word_count / speech_sec) * 60.0 if word_count > 0 else TARGET_VERTICAL_WPM
 
-    atempo_factor = 1.0
+    atempo_factor = YOUTUBE_ATEMPO if is_youtube else TIKTOK_ATEMPO
     if not is_youtube and word_count >= 2 and speech_sec >= 0.30 and raw_wpm < MIN_VERTICAL_WPM:
         raw_factor = TARGET_VERTICAL_WPM / max(1.0, raw_wpm)
-        atempo_factor = round(max(ATEMPO_MIN, min(ATEMPO_MAX, raw_factor)), 3)
+        atempo_factor = round(max(TIKTOK_ATEMPO, min(ATEMPO_MAX, raw_factor)), 3)
 
     target_tail_ms = (
         VERTICAL_SAFETY_TAIL_MS
@@ -457,7 +461,9 @@ def master_scene_with_ffmpeg(
     prep_dur_sec = max(0.15, len(prepared) / float(sr))
     expected_post_sec = max(0.15, prep_dur_sec / atempo_factor)
 
-    chain_parts = ["silenceremove=start_periods=1:start_threshold=-42dB:start_silence=0.02"]
+    chain_parts = [
+        f"silenceremove=start_periods=1:start_threshold=-42dB:start_silence=0.02:stop_periods=-1:stop_duration={SILENCE_REMOVE_STOP_DURATION_SEC:.2f}:stop_threshold=-42dB"
+    ]
     if atempo_factor > 1.0:
         chain_parts.append(f"atempo={atempo_factor:.3f}")
     chain_parts.append(STUDIO_MASTERING_CHAIN)
@@ -546,7 +552,13 @@ def resolve_voice_runtime_config(script: Dict[str, Any], args: argparse.Namespac
     supa_cfg = fetch_studio_voice_settings_from_supabase()
     merged = {**script_cfg, **supa_cfg}
 
-    is_youtube = str(script.get("platform") or "").strip().lower() == "youtube"
+    viral_mode = str(script.get("viral_mode") or script.get("production_mode") or "").strip().lower()
+    if viral_mode == "youtube_master":
+        is_youtube = True
+    elif viral_mode == "tiktok_viral":
+        is_youtube = False
+    else:
+        is_youtube = str(script.get("platform") or "").strip().lower() == "youtube"
     voice_locked = (
         False
         if (script.get("voice_locked") is False or script_cfg.get("voice_locked") is False or is_youtube)
@@ -691,11 +703,11 @@ def synthesize_gemini_scene(
     ffmpeg_bin: str,
     api_key: str,
     voice_name: str = DEFAULT_GEMINI_TTS_VOICE,
+    tone_hint: str = "narrative_steady",
 ) -> Tuple[str, List[Dict[str, Any]]]:
     """
     Tier 2: Gemini Native Audio TTS (`gemini-2.5-flash-preview-tts`) guided by
-    Arabic documentary performance instructions. Raises cleanly on quota/model errors
-    so caller falls back seamlessly to Tier 3.
+    deep, grounded, authoritative Arabic documentary performance instructions.
     """
     if not api_key:
         raise RuntimeError("Missing GEMINI_API_KEY")
@@ -704,7 +716,14 @@ def synthesize_gemini_scene(
     max_attempts = 4
     retryable_codes = {429, 500, 502, 503, 504}
     models = _discover_gemini_tts_models(api_key)
-    prompt_text = f"{GEMINI_DOC_PERFORMANCE_PROMPT}:\n\n{text}"
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+        from engine.editorial.tts_preprocessor import get_gemini_tone_directive
+
+        directive = get_gemini_tone_directive(tone_hint)
+    except Exception:
+        directive = GEMINI_DOC_PERFORMANCE_PROMPT
+    prompt_text = f"{directive}:\n\n{text}"
     last_err: Optional[Exception] = None
 
     for model_name in models:
@@ -810,7 +829,13 @@ def synthesize_tiered_scenes(
     if not scenes:
         raise ValueError("No scenes found in script.json")
 
-    is_youtube = str(script.get("platform") or "").strip().lower() == "youtube"
+    viral_mode = str(script.get("viral_mode") or script.get("production_mode") or "").strip().lower()
+    if viral_mode == "youtube_master":
+        is_youtube = True
+    elif viral_mode == "tiktok_viral":
+        is_youtube = False
+    else:
+        is_youtube = str(script.get("platform") or "").strip().lower() == "youtube"
     is_seamless_loop = (
         False
         if is_youtube
@@ -898,12 +923,16 @@ def synthesize_tiered_scenes(
                         next_text=strip_ssml(scene_texts[idx + 1]) if not is_last else "",
                     )
                 else:
+                    sc_tone = str(sc.get("tone_hint") or "").strip() or (
+                        "hook_intriguing" if is_first else ("reflection_calm" if is_last else "narrative_steady")
+                    )
                     resolved_label, seg_words = synthesize_gemini_scene(
                         strip_ssml(tashkeel_txt),
                         raw_wav,
                         ffmpeg_bin,
                         api_key=runtime_cfg["gemini_api_key"],
                         voice_name=runtime_cfg["gemini_tts_voice"],
+                        tone_hint=sc_tone,
                     )
 
                 mastered_dur_ms, trim_lead_ms, atempo_factor = master_scene_with_ffmpeg(
@@ -1500,7 +1529,13 @@ def main() -> None:
         whisper_words = transcribe_whisper_words(args.out_audio, full_display_prompt)
         aligned_source_words = whisper_words if whisper_words is not None else raw_word_events
 
-        is_youtube = str(script.get("platform") or "").strip().lower() == "youtube"
+        viral_mode = str(script.get("viral_mode") or script.get("production_mode") or "").strip().lower()
+        if viral_mode == "youtube_master":
+            is_youtube = True
+        elif viral_mode == "tiktok_viral":
+            is_youtube = False
+        else:
+            is_youtube = str(script.get("platform") or "").strip().lower() == "youtube"
         is_seamless_loop = (
             False
             if is_youtube

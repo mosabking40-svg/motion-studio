@@ -56,7 +56,10 @@ class TestPillar2VoiceAndAudio(unittest.TestCase):
         voice_js = (REPO_ROOT / "scripts" / "generate-voice.mjs").read_text(encoding="utf-8")
         self.assertIn("Gemini TTS", voice_js)
         self.assertRegex(voice_js, r"ATEMPO_MIN\s*=\s*0\.95")
-        self.assertRegex(voice_js, r"ATEMPO_MAX\s*=\s*1\.05")
+        self.assertRegex(voice_js, r"ATEMPO_MAX\s*=\s*1\.15")
+        self.assertRegex(voice_js, r"YOUTUBE_ATEMPO\s*=\s*1\.06")
+        self.assertRegex(voice_js, r"TIKTOK_ATEMPO\s*=\s*1\.10")
+        self.assertIn("loudnorm=I=-14", voice_js)
 
         audio_rig = (REPO_ROOT / "src" / "shared" / "collage" / "AudioRig.tsx").read_text(encoding="utf-8")
         self.assertIn("MUSIC_BED_DUCKED_MIN", audio_rig)

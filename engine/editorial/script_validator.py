@@ -1015,13 +1015,73 @@ _POSITIVE_VS_CUES: tuple[str, ...] = (
     "يعرف عيوب", "يعترف بحدود", "يعرف حدود", "يتحقق", "يتساءل", "يفحص", "يدقق",
     "الحكيم", "النضج", "نضج", "اتزان", "بصيرة", "موثق", "صائب", "دقيق", "العلم",
     "المعرفة", "الإدراك", "يدرك نقص", "يتواضع", "المحترف", "الاحتراف", "الحذر",
+    "نجاح", "مكسب", "أرباح", "استقرار", "نمو", "انضباط", "وقاية", "حماية", "نجاة",
 )
 _NEGATIVE_VS_CUES: tuple[str, ...] = (
     "الجاهل", "جاهل", "المبتدئ", "مبتدئ", "الوهم", "وهم", "ثقة عمياء", "ثقه عمياء",
     "زائفة", "زائفه", "زائف", "الخطأ", "خطأ", "خرافة", "خرافه", "سذاجة", "غرور",
     "جهل", "اندفاع", "فخ", "تسرع", "مخدوع", "يظن أنه يعرف", "يدعي الكمال", "لا يدرك",
     "الثقة الكاذبة", "ثقة كاذبة", "تجاهل", "سطحي", "عمى", "خسارة",
+    "انهيار", "انهار", "سقوط", "إفلاس", "افلاس", "تفليس", "فقاعة", "تصفير",
+    "صفر", "قيمة صفرية", "خراب", "كارثة", "ديون", "خسائر", "احتيال", "خدعة", "تضليل",
+    "مصيدة", "انفجار الفقاعة", "كارثة مالية", "فشل", "مخاطر", "ضرر",
 )
+
+_HARD_NEGATIVE_COLLAPSE_RE = re.compile(
+    r"(?:انهيار|انهار|إفلاس|افلاس|تفليس|تصفير|قيمة\s*صفرية|فخ\b|فقاعة|كارثة|سقوط\s*مدو|خسارة\s*فادحة|صفر\s*دولار|صفر\s*جنيه|crash|collapse|bankrupt|zero[- ]value|trap|bubble\s+burst)",
+    re.IGNORECASE,
+)
+
+
+def verify_comparison_item_polarity(item: dict[str, Any]) -> tuple[bool, str, str | None]:
+    """
+    Verify a comparison item explicitly carries `polarity: "positive" | "negative"` AND
+    passes semantic sanity (e.g., crash, trap, bankruptcy, zero-value collapse MUST be `"negative"`).
+    Returns `(is_valid, expected_polarity, error_message_or_none)`.
+    """
+    if not isinstance(item, dict):
+        return False, "negative", "Comparison item must be a dict."
+    raw_pol = str(item.get("polarity") or item.get("verdict") or "").strip().lower()
+    text = " ".join(
+        str(item.get(k) or "")
+        for k in ("label", "title", "text", "detail", "value", "description")
+    ).strip()
+    score = _score_vs_side_polarity(text)
+    hard_neg = bool(_HARD_NEGATIVE_COLLAPSE_RE.search(strip_diacritics(text)))
+    inferred = "negative" if (hard_neg or score < 0) else ("positive" if score > 0 else (raw_pol if raw_pol in ("positive", "negative") else "negative"))
+
+    if raw_pol not in ("positive", "negative"):
+        return False, inferred, f"Comparison item {text[:40]!r} is missing explicit polarity ('positive' | 'negative')."
+    if hard_neg and raw_pol != "negative":
+        return False, "negative", (
+            f"Semantic polarity violation: collapse/trap/zero-value item {text[:50]!r} "
+            f"was tagged 'positive' but MUST be 'negative'."
+        )
+    if score <= -2 and raw_pol == "positive":
+        return False, "negative", (
+            f"Semantic polarity violation: strongly negative item {text[:50]!r} "
+            f"was tagged 'positive' but MUST be 'negative'."
+        )
+    if score >= 2 and not hard_neg and raw_pol == "negative":
+        return False, "positive", (
+            f"Semantic polarity violation: strongly positive item {text[:50]!r} "
+            f"was tagged 'negative' but MUST be 'positive'."
+        )
+    return True, raw_pol, None
+
+
+def check_title_not_repeated_in_first_item(headline: str, items: Sequence[Any]) -> bool:
+    """Return True if item #1 does NOT repeat the scene/card headline verbatim."""
+    if not headline or not items:
+        return True
+    h_norm = normalize_arabic_for_match(headline)
+    if not h_norm:
+        return True
+    first = items[0]
+    first_text = first.get("label") or first.get("text") or first.get("title") or "" if isinstance(first, dict) else str(first or "")
+    bare = _LEADING_LIST_INDEX_RE.sub("", str(first_text)).strip()
+    f_norm = normalize_arabic_for_match(bare)
+    return not (f_norm and f_norm == h_norm)
 
 
 def _score_vs_side_polarity(text: str) -> int:
@@ -1075,6 +1135,12 @@ def classify_comparison_polarity(comp: dict[str, Any]) -> dict[str, Any]:
     comp["positiveSide"] = positive_side
     comp["sideAVerdict"] = "positive" if positive_side == "A" else "negative"
     comp["sideBVerdict"] = "positive" if positive_side == "B" else "negative"
+    if isinstance(comp.get("items"), list):
+        for item in comp["items"]:
+            if isinstance(item, dict):
+                ok, expected_pol, _ = verify_comparison_item_polarity(item)
+                if not ok:
+                    item["polarity"] = expected_pol
     return comp
 
 

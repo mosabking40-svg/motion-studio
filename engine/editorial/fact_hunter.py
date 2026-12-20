@@ -7,6 +7,7 @@ and clean HTML/XML sanitization returning typed `FactSeed` objects.
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import html
 import logging
 import re
@@ -33,6 +34,9 @@ FACT_HUNTER_USER_AGENT: str = (
 
 WIKIPEDIA_REST_SEARCH_URL = "https://en.wikipedia.org/w/rest.php/v1/search/page"
 WIKIPEDIA_REST_SUMMARY_URL = "https://en.wikipedia.org/api/rest_v1/page/summary"
+WIKIPEDIA_ACTION_API_URL = "https://en.wikipedia.org/w/api.php"
+WIKIQUOTE_ACTION_API_URL = "https://en.wikiquote.org/w/api.php"
+WIKIMEDIA_COMMONS_API_URL = "https://commons.wikimedia.org/w/api.php"
 ARXIV_API_URL = "https://export.arxiv.org/api/query"
 PSYCARXIV_API_URL = "https://api.osf.io/v2/preprints/"
 
@@ -45,14 +49,65 @@ _ATOM_NS = {"atom": "http://www.w3.org/2005/Atom"}
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
 _WHITESPACE_RE = re.compile(r"\s+")
 _PERCENT_OR_METRIC_RE = re.compile(
-    r"\b(\d{1,4}(?:\.\d+)?(?:\s*%|\s+(?:percent|volts?|ms|seconds?|minutes?|hours?|days?|years?|participants?|subjects?|people|million|billion)\b))",
+    r"\b(\d{1,4}(?:[.,]\d+)?(?:\s*%|\s+(?:percent|volts?|ms|seconds?|minutes?|hours?|days?|years?|participants?|subjects?|people|million|billion|guilders?|pounds?|dollars?)\b))",
     re.IGNORECASE,
 )
-_YEAR_RE = re.compile(r"\b(1[5-9]\d{2}|20[0-2]\d)\b")
+_CURRENCY_RE = re.compile(
+    r"(?:[$£€]\s*\d+(?:[.,]\d+)?(?:\s*(?:thousand|million|billion|trillion|[BMK]))?|\b\d+(?:[.,]\d+)?\s*(?:million|billion|thousand|trillion)?\s*(?:dollars?|pounds?|euros?|guilders?|florins?|percent|%)\b)",
+    re.IGNORECASE,
+)
+_YEAR_RE = re.compile(r"\b(1[4-9]\d{2}|20[0-2]\d)\b")
 _UNSAFE_XML_RE = re.compile(r"<!(?:DOCTYPE|ENTITY)\b", re.IGNORECASE)
 
 
-SourceProvider = Literal["wikipedia", "arxiv", "psycarxiv"]
+SourceProvider = Literal["wikipedia", "arxiv", "psycarxiv", "wikiquote", "wikimedia"]
+
+
+class NumericalContrast(BaseModel):
+    """Exact numerical figure, date, currency, or ratio extracted from a primary source."""
+
+    model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
+
+    value: str = Field(..., min_length=1)
+    context: str = Field(..., min_length=5)
+    source_url: str = Field(..., min_length=8)
+    source_provider: SourceProvider
+
+
+class HistoricalQuoteRecord(BaseModel):
+    """Verified historical quote or archival record from Wikiquote / Wikimedia."""
+
+    model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
+
+    quote: str = Field(..., min_length=10)
+    attribution: str = Field(..., min_length=2)
+    source_url: str = Field(..., min_length=8)
+    year_or_context: str = ""
+    source_provider: Literal["wikiquote", "wikimedia"] = "wikiquote"
+
+
+class SourceDossier(BaseModel):
+    """Structured primary-source dossier handed to the Hunter -> Writer -> Executioner loop."""
+
+    model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
+
+    topic_query: str = Field(..., min_length=2)
+    pillar_tag: PillarTag
+    generated_at: str = Field(
+        default_factory=lambda: datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    )
+    verified_facts: list[FactSeed] = Field(default_factory=list)
+    numerical_contrasts: list[NumericalContrast] = Field(default_factory=list)
+    historical_quotes: list[HistoricalQuoteRecord] = Field(default_factory=list)
+    authoritative_anchors: list[FactSeed] = Field(default_factory=list)
+    source_urls: list[str] = Field(default_factory=list)
+    provider_counts: dict[str, int] = Field(default_factory=dict)
+    has_authoritative_anchor: bool = False
+
+    @field_validator("pillar_tag", mode="before")
+    @classmethod
+    def _validate_dossier_pillar(cls, value: Any) -> PillarTag:
+        return validate_pillar_tag(str(value or ""))
 
 
 class FactSeed(BaseModel):
@@ -200,6 +255,164 @@ def parse_wikipedia_search_response(
             )
         )
     return seeds
+
+
+def extract_numerical_contrasts(
+    seeds: Sequence[FactSeed],
+    *,
+    max_items: int = 16,
+) -> list[NumericalContrast]:
+    """Extract concrete years, percentages, currencies, and quantitative deltas from verified facts."""
+    contrasts: list[NumericalContrast] = []
+    seen_keys: set[tuple[str, str]] = set()
+    sentence_split_re = re.compile(r"(?<=[.!?])\s+")
+
+    for seed in seeds:
+        sentences = [s.strip() for s in sentence_split_re.split(seed.verified_summary) if s.strip()]
+        for sentence in sentences:
+            candidates: list[str] = []
+            for m in _CURRENCY_RE.finditer(sentence):
+                candidates.append(_WHITESPACE_RE.sub(" ", m.group(0)).strip())
+            for m in _PERCENT_OR_METRIC_RE.finditer(sentence):
+                candidates.append(_WHITESPACE_RE.sub(" ", m.group(1)).strip())
+            for m in _YEAR_RE.finditer(sentence):
+                candidates.append(m.group(1))
+
+            for val in candidates:
+                key = (val.lower(), seed.source_url)
+                if key in seen_keys:
+                    continue
+                seen_keys.add(key)
+                contrasts.append(
+                    NumericalContrast(
+                        value=val,
+                        context=sentence[:260],
+                        source_url=seed.source_url,
+                        source_provider=seed.source_provider,
+                    )
+                )
+                if len(contrasts) >= max_items:
+                    return contrasts
+    return contrasts
+
+
+def parse_wikipedia_deep_extract_response(
+    payload: dict[str, Any],
+    pillar_tag: str,
+) -> list[FactSeed]:
+    """Deterministically parse MediaWiki Action API `prop=extracts&explaintext=1` deep page extracts."""
+    validated_pillar = validate_pillar_tag(pillar_tag)
+    if not isinstance(payload, dict):
+        return []
+    query = payload.get("query")
+    if not isinstance(query, dict):
+        return []
+    pages = query.get("pages")
+    if isinstance(pages, dict):
+        page_iter = list(pages.values())
+    elif isinstance(pages, list):
+        page_iter = pages
+    else:
+        return []
+
+    seeds: list[FactSeed] = []
+    for page in page_iter:
+        if not isinstance(page, dict) or page.get("missing") is not None:
+            continue
+        title = sanitize_markup_text(page.get("title"))
+        extract = sanitize_markup_text(page.get("extract"))
+        if not title or len(extract) < 80:
+            continue
+        encoded_title = urllib.parse.quote(title.replace(" ", "_"), safe="()_-'")
+        source_url = str(page.get("fullurl") or f"https://en.wikipedia.org/wiki/{encoded_title}").strip()
+        trimmed_extract = extract[:3200]
+        seeds.append(
+            FactSeed(
+                title=title,
+                verified_summary=trimmed_extract,
+                source_url=source_url,
+                source_provider="wikipedia",
+                year_or_figure=extract_year_or_figure(title, trimmed_extract),
+                pillar_tag=validated_pillar,
+                raw_tags=["deep_extract"],
+            )
+        )
+    return seeds
+
+
+def parse_wikimedia_quotes_response(
+    payload: dict[str, Any],
+    pillar_tag: str,
+    *,
+    provider: Literal["wikiquote", "wikimedia"] = "wikiquote",
+) -> list[HistoricalQuoteRecord]:
+    """Deterministically parse Wikiquote / Wikimedia Commons historical quotes & archival records."""
+    _ = validate_pillar_tag(pillar_tag)
+    if not isinstance(payload, dict):
+        return []
+    query = payload.get("query")
+    if not isinstance(query, dict):
+        return []
+    pages = query.get("pages")
+    if isinstance(pages, dict):
+        page_iter = list(pages.values())
+    elif isinstance(pages, list):
+        page_iter = pages
+    else:
+        return []
+
+    records: list[HistoricalQuoteRecord] = []
+    for page in page_iter:
+        if not isinstance(page, dict) or page.get("missing") is not None:
+            continue
+        attribution = sanitize_markup_text(page.get("title")) or "Historical Record"
+        extract = str(page.get("extract") or "")
+        ext_meta = ""
+        image_info = page.get("imageinfo")
+        if not extract and isinstance(image_info, list) and image_info and isinstance(image_info[0], dict):
+            md = image_info[0].get("extmetadata") if isinstance(image_info[0].get("extmetadata"), dict) else {}
+            desc_val = (md.get("ImageDescription") or {}).get("value") if isinstance(md.get("ImageDescription"), dict) else ""
+            date_val = (md.get("DateTimeOriginal") or {}).get("value") if isinstance(md.get("DateTimeOriginal"), dict) else ""
+            ext_meta = sanitize_markup_text(date_val)
+            extract = sanitize_markup_text(desc_val)
+
+        if not extract:
+            continue
+
+        encoded_title = urllib.parse.quote(attribution.replace(" ", "_"), safe="()_-':")
+        default_base = (
+            "https://en.wikiquote.org/wiki/" if provider == "wikiquote" else "https://commons.wikimedia.org/wiki/"
+        )
+        source_url = str(page.get("fullurl") or f"{default_base}{encoded_title}").strip()
+        if not source_url.startswith(("http://", "https://")):
+            continue
+
+        # Extract meaningful quote/record lines (filtering section headings & tiny fragments)
+        lines = [
+            sanitize_markup_text(ln.lstrip("*-• \t"))
+            for ln in extract.splitlines()
+            if ln.strip() and not ln.strip().startswith("==")
+        ]
+        if not lines:
+            lines = [sanitize_markup_text(extract)]
+        for ln in lines:
+            if len(ln) < 25 or len(ln) > 360:
+                continue
+            if ln.lower().startswith(("see also", "external links", "references", "category:")):
+                continue
+            year_match = _YEAR_RE.search(ln) or _YEAR_RE.search(ext_meta)
+            records.append(
+                HistoricalQuoteRecord(
+                    quote=ln,
+                    attribution=attribution,
+                    source_url=source_url,
+                    year_or_context=year_match.group(1) if year_match else ext_meta[:60],
+                    source_provider=provider,
+                )
+            )
+            if len(records) >= 8:
+                return records
+    return records
 
 
 def parse_wikipedia_rest_response(
@@ -528,6 +741,239 @@ class RareFactHunter:
                     _LOGGER.warning("PsycArXiv query failed for '%s': %s", query, exc)
         return collected
 
+    def fetch_wikipedia_deep_extracts(
+        self,
+        pillar_tag: str,
+        *,
+        titles: Sequence[str] = (),
+        query_override: str | None = None,
+        limit: int = 3,
+    ) -> list[FactSeed]:
+        """Query English Wikipedia Action API for deep plain-text extracts with dates, names, and figures."""
+        pillar = get_pillar_definition(pillar_tag)
+        resolved_titles: list[str] = [str(t).strip() for t in titles if str(t or "").strip()]
+        collected: list[FactSeed] = []
+        seen_urls: set[str] = set()
+
+        with self._build_client() as client:
+            if not resolved_titles:
+                search_q = (query_override or "").strip() or pillar.wikipedia_search_queries[0]
+                try:
+                    sr = self._get_with_retry(
+                        client,
+                        WIKIPEDIA_REST_SEARCH_URL,
+                        params={"q": search_q, "limit": max(1, min(6, int(limit)))},
+                        accept="application/json",
+                    )
+                    pages = (sr.json() or {}).get("pages") or []
+                    for p in pages:
+                        if isinstance(p, dict) and p.get("title"):
+                            resolved_titles.append(str(p["title"]).strip())
+                except Exception as exc:
+                    _LOGGER.warning("Wikipedia deep-extract search failed for '%s': %s", search_q, exc)
+
+            if not resolved_titles:
+                return []
+
+            try:
+                resp = self._get_with_retry(
+                    client,
+                    WIKIPEDIA_ACTION_API_URL,
+                    params={
+                        "action": "query",
+                        "format": "json",
+                        "prop": "extracts|info",
+                        "inprop": "url",
+                        "explaintext": "1",
+                        "exintro": "0",
+                        "exchars": "3500",
+                        "redirects": "1",
+                        "titles": "|".join(resolved_titles[: max(1, min(5, int(limit)))]),
+                    },
+                    accept="application/json",
+                )
+                for seed in parse_wikipedia_deep_extract_response(resp.json(), pillar.tag):
+                    if seed.source_url not in seen_urls:
+                        seen_urls.add(seed.source_url)
+                        collected.append(seed)
+            except Exception as exc:
+                _LOGGER.warning("Wikipedia deep-extract fetch failed for %s: %s", resolved_titles[:3], exc)
+        return collected
+
+    def fetch_wikimedia_quotes(
+        self,
+        pillar_tag: str,
+        *,
+        query_override: str | None = None,
+        limit: int = 3,
+    ) -> list[HistoricalQuoteRecord]:
+        """Query free Wikiquote & Wikimedia Commons archival APIs for historical quotes & records."""
+        pillar = get_pillar_definition(pillar_tag)
+        search_q = (query_override or "").strip() or pillar.wikipedia_search_queries[0]
+        records: list[HistoricalQuoteRecord] = []
+        seen_quotes: set[str] = set()
+
+        with self._build_client() as client:
+            # 1. Wikiquote primary historical quotes
+            try:
+                search_resp = self._get_with_retry(
+                    client,
+                    WIKIQUOTE_ACTION_API_URL,
+                    params={
+                        "action": "query",
+                        "format": "json",
+                        "list": "search",
+                        "srsearch": search_q,
+                        "srlimit": max(1, min(4, int(limit))),
+                    },
+                    accept="application/json",
+                )
+                hits = ((search_resp.json() or {}).get("query") or {}).get("search") or []
+                titles = [str(h["title"]).strip() for h in hits if isinstance(h, dict) and h.get("title")]
+                if titles:
+                    q_resp = self._get_with_retry(
+                        client,
+                        WIKIQUOTE_ACTION_API_URL,
+                        params={
+                            "action": "query",
+                            "format": "json",
+                            "prop": "extracts|info",
+                            "inprop": "url",
+                            "explaintext": "1",
+                            "exchars": "2200",
+                            "redirects": "1",
+                            "titles": "|".join(titles[:3]),
+                        },
+                        accept="application/json",
+                    )
+                    for rec in parse_wikimedia_quotes_response(q_resp.json(), pillar.tag, provider="wikiquote"):
+                        norm_q = rec.quote.lower()[:80]
+                        if norm_q not in seen_quotes:
+                            seen_quotes.add(norm_q)
+                            records.append(rec)
+            except Exception as exc:
+                _LOGGER.warning("Wikiquote lookup failed for '%s': %s", search_q, exc)
+
+            # 2. Wikimedia Commons historical records metadata fallback/supplement
+            if len(records) < 3:
+                try:
+                    c_resp = self._get_with_retry(
+                        client,
+                        WIKIMEDIA_COMMONS_API_URL,
+                        params={
+                            "action": "query",
+                            "format": "json",
+                            "generator": "search",
+                            "gsrnamespace": "6",
+                            "gsrsearch": search_q,
+                            "gsrlimit": max(1, min(4, int(limit))),
+                            "prop": "imageinfo|info",
+                            "inprop": "url",
+                            "iiprop": "extmetadata",
+                        },
+                        accept="application/json",
+                    )
+                    for rec in parse_wikimedia_quotes_response(c_resp.json(), pillar.tag, provider="wikimedia"):
+                        norm_q = rec.quote.lower()[:80]
+                        if norm_q not in seen_quotes:
+                            seen_quotes.add(norm_q)
+                            records.append(rec)
+                except Exception as exc:
+                    _LOGGER.warning("Wikimedia Commons record lookup failed for '%s': %s", search_q, exc)
+
+        return records[:8]
+
+    def build_source_dossier(
+        self,
+        pillar_tag: str,
+        *,
+        topic_query: str | None = None,
+        per_provider_limit: int = 4,
+        require_anchor: bool = False,
+    ) -> SourceDossier:
+        """
+        Assemble a complete verified `SourceDossier` BEFORE script writing by combining:
+        - English Wikipedia deep extracts (exact dates, names, financial/historical figures)
+        - arXiv behavioral/psychology abstracts
+        - PsycArXiv preprints
+        - Wikimedia / Wikiquote historical quotes & archival records
+        """
+        validated = validate_pillar_tag(pillar_tag)
+        pillar = get_pillar_definition(validated)
+        resolved_topic = (topic_query or "").strip() or pillar.wikipedia_search_queries[0]
+
+        deep_wiki = self.fetch_wikipedia_deep_extracts(
+            validated,
+            query_override=resolved_topic,
+            limit=max(2, min(4, per_provider_limit)),
+        )
+        base_seeds = self.hunt(
+            validated,
+            query_override=resolved_topic,
+            per_provider_limit=per_provider_limit,
+        )
+        quotes = self.fetch_wikimedia_quotes(
+            validated,
+            query_override=resolved_topic,
+            limit=max(2, min(4, per_provider_limit)),
+        )
+
+        # Prioritize deep extracts first while deduplicating by URL & normalized title
+        merged_facts: list[FactSeed] = []
+        seen_keys: set[str] = set()
+        for seed in [*deep_wiki, *base_seeds]:
+            norm_title = re.sub(r"\W+", " ", seed.title.lower()).strip()
+            if seed.source_url in seen_keys or (norm_title and norm_title in seen_keys):
+                continue
+            seen_keys.add(seed.source_url)
+            if norm_title:
+                seen_keys.add(norm_title)
+            merged_facts.append(seed)
+
+        contrasts = extract_numerical_contrasts(merged_facts, max_items=18)
+
+        # Authoritative anchors: deep Wikipedia extracts, arXiv papers, or PsycArXiv studies
+        anchors: list[FactSeed] = [
+            s
+            for s in merged_facts
+            if s.source_provider in ("arxiv", "psycarxiv")
+            or ("deep_extract" in s.raw_tags)
+            or (s.source_provider == "wikipedia" and len(s.verified_summary) >= 120)
+        ]
+
+        provider_counts: dict[str, int] = {}
+        source_urls: list[str] = []
+        seen_urls: set[str] = set()
+        for s in merged_facts:
+            provider_counts[s.source_provider] = provider_counts.get(s.source_provider, 0) + 1
+            if s.source_url not in seen_urls:
+                seen_urls.add(s.source_url)
+                source_urls.append(s.source_url)
+        for q in quotes:
+            provider_counts[q.source_provider] = provider_counts.get(q.source_provider, 0) + 1
+            if q.source_url not in seen_urls:
+                seen_urls.add(q.source_url)
+                source_urls.append(q.source_url)
+
+        has_anchor = len(anchors) >= 1
+        if require_anchor and not has_anchor:
+            raise RuntimeError(
+                f"SourceDossier for topic '{resolved_topic}' ({validated}) lacked any authoritative "
+                "historical/scientific anchor from Wikipedia, arXiv, or PsycArXiv."
+            )
+
+        return SourceDossier(
+            topic_query=resolved_topic,
+            pillar_tag=validated,
+            verified_facts=merged_facts,
+            numerical_contrasts=contrasts,
+            historical_quotes=quotes,
+            authoritative_anchors=anchors[:6],
+            source_urls=source_urls,
+            provider_counts=provider_counts,
+            has_authoritative_anchor=has_anchor,
+        )
+
     def hunt(
         self,
         pillar_tag: str,
@@ -561,6 +1007,24 @@ class RareFactHunter:
                 seen_keys.add(norm_title)
             merged.append(seed)
         return merged
+
+
+def build_source_dossier(
+    pillar_tag: str,
+    *,
+    topic_query: str | None = None,
+    per_provider_limit: int = 4,
+    require_anchor: bool = False,
+    hunter: RareFactHunter | None = None,
+) -> SourceDossier:
+    """Convenience entrypoint building a structured primary-source `SourceDossier`."""
+    instance = hunter or RareFactHunter()
+    return instance.build_source_dossier(
+        pillar_tag,
+        topic_query=topic_query,
+        per_provider_limit=per_provider_limit,
+        require_anchor=require_anchor,
+    )
 
 
 def hunt_rare_facts(

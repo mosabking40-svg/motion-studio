@@ -7,10 +7,13 @@ with resilient `httpx` retries/timeouts and deterministic similarity/URL matchin
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
+import json
 import logging
 import os
 from pathlib import Path
 import re
+import tempfile
 import threading
 import time
 from typing import Any, Callable, Iterable, Sequence
@@ -21,6 +24,8 @@ import httpx
 from engine.editorial.fact_hunter import FactSeed
 
 _LOGGER = logging.getLogger(__name__)
+
+DEFAULT_MEMORY_STORE_PATH = Path(".athar_cache") / "anti_cliche_memory.json"
 
 ANTI_CLICHE_USER_AGENT: str = (
     "AtharEditorialEngine/2.0 (https://github.com/mosabking40-svg/motion-studio; "
@@ -154,6 +159,28 @@ class EpisodeMemoryRecord:
 
 
 @dataclass
+class KilledAngleRecord:
+    """Persistent record of a user-killed hook or rejected angle so it is never repeated."""
+
+    angle_id: str
+    hook_text: str = ""
+    angle_summary: str = ""
+    topic: str = ""
+    reason: str = ""
+    killed_at: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "angle_id": self.angle_id,
+            "hook_text": self.hook_text,
+            "angle_summary": self.angle_summary,
+            "topic": self.topic,
+            "reason": self.reason,
+            "killed_at": self.killed_at,
+        }
+
+
+@dataclass
 class RepetitionCheckResult:
     """Structured result from checking a candidate seed/pitch against blacklist + memory."""
 
@@ -161,6 +188,7 @@ class RepetitionCheckResult:
     reasons: list[str] = field(default_factory=list)
     matched_blacklist: list[str] = field(default_factory=list)
     matched_episodes: list[str] = field(default_factory=list)
+    matched_killed_angles: list[str] = field(default_factory=list)
     matched_image_urls: list[str] = field(default_factory=list)
 
 
@@ -525,7 +553,7 @@ def _episode_row_to_memory_record(ep: dict[str, Any]) -> EpisodeMemoryRecord:
 
 
 class AntiClicheMemory:
-    """Loads active blacklist + last-15 episodes from Supabase and blocks repetition."""
+    """Persistent JSON + Supabase anti-cliché memory tracking published topics & killed hooks/angles."""
 
     def __init__(
         self,
@@ -533,17 +561,248 @@ class AntiClicheMemory:
         *,
         blacklist_terms: Sequence[str] | None = None,
         recent_episodes: Sequence[EpisodeMemoryRecord] | None = None,
+        killed_angles: Sequence[KilledAngleRecord] | None = None,
         episode_window: int = 15,
+        memory_file: str | Path | None = None,
+        supabase_sync_hook: Callable[[str, dict[str, Any]], Any] | None = None,
     ) -> None:
         self.client = client or SupabaseEditorialClient()
         self.episode_window = max(1, int(episode_window))
+        self.memory_file: Path | None = Path(memory_file) if memory_file is not None else None
+        self._supabase_sync_hook = supabase_sync_hook
         self._explicit_blacklist = list(blacklist_terms) if blacklist_terms is not None else None
         self._explicit_episodes = list(recent_episodes) if recent_episodes is not None else None
+        self._explicit_killed = list(killed_angles) if killed_angles is not None else None
         self._cached_blacklist: list[str] | None = None
         self._cached_episodes: list[EpisodeMemoryRecord] | None = None
+        self._cached_killed: list[KilledAngleRecord] | None = None
+
+    def _default_local_payload(self) -> dict[str, Any]:
+        return {
+            "version": 1,
+            "published_topics": [],
+            "killed_angles": [],
+            "blacklist_terms": [],
+        }
+
+    def load_local_memory(self) -> dict[str, Any]:
+        """Read persistent anti-cliché JSON store safely (returning empty structure if absent)."""
+        if self.memory_file is None or not self.memory_file.is_file():
+            return self._default_local_payload()
+        try:
+            raw = json.loads(self.memory_file.read_text(encoding="utf-8"))
+            if not isinstance(raw, dict):
+                return self._default_local_payload()
+            raw.setdefault("version", 1)
+            if not isinstance(raw.get("published_topics"), list):
+                raw["published_topics"] = []
+            if not isinstance(raw.get("killed_angles"), list):
+                raw["killed_angles"] = []
+            if not isinstance(raw.get("blacklist_terms"), list):
+                raw["blacklist_terms"] = []
+            return raw
+        except Exception as exc:
+            _LOGGER.warning("Could not read anti-cliche memory file %s: %s", self.memory_file, exc)
+            return self._default_local_payload()
+
+    def save_local_memory(self, payload: dict[str, Any]) -> Path | None:
+        """Atomically persist anti-cliché memory JSON to disk."""
+        if self.memory_file is None:
+            return None
+        self.memory_file.parent.mkdir(parents=True, exist_ok=True)
+        serialized = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=".anti_cliche_",
+            suffix=".tmp",
+            dir=str(self.memory_file.parent),
+        )
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(serialized)
+            os.replace(tmp_name, self.memory_file)
+        finally:
+            if os.path.exists(tmp_name):
+                try:
+                    os.unlink(tmp_name)
+                except OSError:
+                    pass
+        return self.memory_file
+
+    def _run_supabase_sync(self, event_type: str, row: dict[str, Any]) -> bool:
+        """Optional non-fatal Supabase sync hook for published topics and killed angles."""
+        if self._supabase_sync_hook is not None:
+            try:
+                self._supabase_sync_hook(event_type, row)
+                return True
+            except Exception as exc:
+                _LOGGER.warning("Custom Supabase sync hook failed (%s): %s", event_type, exc)
+                return False
+        if not self.client.is_configured:
+            return False
+        try:
+            if event_type == "killed_angle":
+                self.client.request(
+                    "POST",
+                    "rest/v1/editorial_blacklist",
+                    json_body={
+                        "term": str(row.get("hook_text") or row.get("angle_summary") or row.get("topic") or "")[:180],
+                        "category": "killed_angle",
+                        "active": True,
+                        "notes": str(row.get("reason") or "user_killed_angle")[:300],
+                    },
+                )
+                return True
+            if event_type == "published_topic":
+                self.client.request(
+                    "POST",
+                    "rest/v1/editorial_pitches",
+                    json_body={
+                        "title": str(row.get("title") or "")[:200],
+                        "story_source": str(row.get("story_source") or row.get("title") or "")[:240],
+                        "angle": str(row.get("core_thesis") or "")[:400],
+                        "status": "approved",
+                    },
+                )
+                return True
+        except Exception as exc:
+            _LOGGER.warning("Optional Supabase sync failed (%s): %s", event_type, exc)
+        return False
+
+    def record_published_topic(
+        self,
+        *,
+        topic_id: str,
+        title: str,
+        story_source: str = "",
+        author: str = "",
+        core_thesis: str = "",
+        mode: str = "youtube_master",
+        source_urls: Sequence[str] = (),
+        image_urls: Sequence[str] = (),
+        sync_to_supabase: bool = False,
+    ) -> dict[str, Any]:
+        """Record a published topic into persistent JSON memory (+ optional Supabase sync)."""
+        now_iso = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        entry = {
+            "topic_id": str(topic_id).strip(),
+            "title": str(title).strip(),
+            "story_source": str(story_source or title).strip(),
+            "author": str(author).strip(),
+            "core_thesis": str(core_thesis or title).strip(),
+            "mode": str(mode).strip(),
+            "source_urls": [str(u).strip() for u in source_urls if str(u).strip()],
+            "image_urls": [str(u).strip() for u in image_urls if str(u).strip()],
+            "published_at": now_iso,
+        }
+        payload = self.load_local_memory()
+        existing = [
+            item for item in payload["published_topics"]
+            if isinstance(item, dict) and str(item.get("topic_id") or "") != entry["topic_id"]
+        ]
+        existing.insert(0, entry)
+        payload["published_topics"] = existing[: max(50, self.episode_window * 4)]
+        self.save_local_memory(payload)
+
+        rec = EpisodeMemoryRecord(
+            episode_id=entry["topic_id"],
+            title=entry["title"],
+            story_or_book=entry["story_source"],
+            person_or_author=entry["author"],
+            core_thesis=entry["core_thesis"],
+            image_urls=entry["image_urls"],
+        )
+        if self._explicit_episodes is not None:
+            self._explicit_episodes = [
+                r for r in self._explicit_episodes if r.episode_id != rec.episode_id
+            ]
+            self._explicit_episodes.insert(0, rec)
+        self._cached_episodes = None
+
+        if sync_to_supabase:
+            self._run_supabase_sync("published_topic", entry)
+        return entry
+
+    def record_killed_angle(
+        self,
+        *,
+        angle_id: str,
+        hook_text: str = "",
+        angle_summary: str = "",
+        topic: str = "",
+        reason: str = "",
+        sync_to_supabase: bool = False,
+    ) -> KilledAngleRecord:
+        """Persist a user-killed hook or angle so the engine never proposes it again."""
+        now_iso = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        rec = KilledAngleRecord(
+            angle_id=str(angle_id).strip(),
+            hook_text=str(hook_text).strip(),
+            angle_summary=str(angle_summary).strip(),
+            topic=str(topic).strip(),
+            reason=str(reason).strip(),
+            killed_at=now_iso,
+        )
+        payload = self.load_local_memory()
+        existing = [
+            item for item in payload["killed_angles"]
+            if isinstance(item, dict) and str(item.get("angle_id") or "") != rec.angle_id
+        ]
+        existing.insert(0, rec.to_dict())
+        payload["killed_angles"] = existing[:200]
+        self.save_local_memory(payload)
+
+        if self._explicit_killed is not None:
+            self._explicit_killed = [k for k in self._explicit_killed if k.angle_id != rec.angle_id]
+            self._explicit_killed.insert(0, rec)
+        self._cached_killed = None
+
+        if sync_to_supabase:
+            self._run_supabase_sync("killed_angle", rec.to_dict())
+        return rec
+
+    def load_killed_angles(self, *, force_refresh: bool = False) -> list[KilledAngleRecord]:
+        """Load persisted user-killed hooks & angles from explicit overrides or JSON file."""
+        if self._explicit_killed is not None:
+            return list(self._explicit_killed)
+        if self._cached_killed is not None and not force_refresh:
+            return list(self._cached_killed)
+        payload = self.load_local_memory()
+        records: list[KilledAngleRecord] = []
+        for item in payload.get("killed_angles") or []:
+            if not isinstance(item, dict):
+                continue
+            records.append(
+                KilledAngleRecord(
+                    angle_id=str(item.get("angle_id") or "").strip(),
+                    hook_text=str(item.get("hook_text") or "").strip(),
+                    angle_summary=str(item.get("angle_summary") or "").strip(),
+                    topic=str(item.get("topic") or "").strip(),
+                    reason=str(item.get("reason") or "").strip(),
+                    killed_at=str(item.get("killed_at") or "").strip(),
+                )
+            )
+        self._cached_killed = records
+        return list(records)
+
+    def build_memory_avoidance_block(self) -> str:
+        """Render recent published topics & killed angles for Hunter/Writer prompt injection."""
+        lines: list[str] = []
+        eps = self.load_last_episodes()
+        if eps:
+            lines.append("PUBLISHED TOPICS (DO NOT REPEAT):")
+            for ep in eps[:12]:
+                lines.append(f"- {ep.title} ({ep.story_or_book or ep.episode_id})")
+        killed = self.load_killed_angles()
+        if killed:
+            lines.append("USER-KILLED HOOKS & ANGLES (STRICTLY FORBIDDEN):")
+            for ka in killed[:20]:
+                desc = ka.hook_text or ka.angle_summary or ka.topic
+                note = f" — reason: {ka.reason}" if ka.reason else ""
+                lines.append(f"- [{ka.angle_id}] {desc}{note}")
+        return "\n".join(lines)
 
     def load_blacklist(self, *, force_refresh: bool = False) -> list[str]:
-        """Load active blacklist terms from Supabase `editorial_blacklist` with seed fallback."""
+        """Load active blacklist terms from JSON + Supabase `editorial_blacklist` with seed fallback."""
         if self._explicit_blacklist is not None:
             return list(self._explicit_blacklist)
         if self._cached_blacklist is not None and not force_refresh:
@@ -551,6 +810,15 @@ class AntiClicheMemory:
 
         merged: list[str] = list(DEFAULT_BLACKLIST_TERMS)
         seen_norm = {normalize_editorial_text(t) for t in merged}
+
+        if self.memory_file is not None:
+            local_payload = self.load_local_memory()
+            for term in local_payload.get("blacklist_terms") or []:
+                t_str = str(term or "").strip()
+                norm = normalize_editorial_text(t_str)
+                if t_str and norm and norm not in seen_norm:
+                    seen_norm.add(norm)
+                    merged.append(t_str)
 
         if self.client.is_configured:
             try:
@@ -587,7 +855,30 @@ class AntiClicheMemory:
             return list(self._cached_episodes)
 
         records: list[EpisodeMemoryRecord] = []
-        if self.client.is_configured:
+        seen_ids: set[str] = set()
+        if self.memory_file is not None:
+            local_payload = self.load_local_memory()
+            for item in local_payload.get("published_topics") or []:
+                if not isinstance(item, dict):
+                    continue
+                ep_id = str(item.get("topic_id") or item.get("slug") or item.get("title") or "").strip()
+                if not ep_id or ep_id in seen_ids:
+                    continue
+                seen_ids.add(ep_id)
+                records.append(
+                    EpisodeMemoryRecord(
+                        episode_id=ep_id,
+                        title=str(item.get("title") or "").strip(),
+                        story_or_book=str(item.get("story_source") or item.get("title") or "").strip(),
+                        person_or_author=str(item.get("author") or "").strip(),
+                        core_thesis=str(item.get("core_thesis") or item.get("title") or "").strip(),
+                        image_urls=[str(u) for u in (item.get("image_urls") or []) if str(u).strip()],
+                    )
+                )
+                if len(records) >= self.episode_window:
+                    break
+
+        if len(records) < self.episode_window and self.client.is_configured:
             for select_cols in (
                 "id,slug,title,user_prompt,book_slug,file_number,cover_url,script_json,episode_dna,timeline_map,created_at",
                 "id,slug,title,user_prompt,script_json,created_at",
@@ -603,16 +894,22 @@ class AntiClicheMemory:
                         },
                     )
                     if isinstance(rows, list):
-                        records = [
-                            _episode_row_to_memory_record(row)
-                            for row in rows[: self.episode_window]
-                            if isinstance(row, dict)
-                        ]
+                        for row in rows[: self.episode_window]:
+                            if not isinstance(row, dict):
+                                continue
+                            rec = _episode_row_to_memory_record(row)
+                            if rec.episode_id and rec.episode_id in seen_ids:
+                                continue
+                            seen_ids.add(rec.episode_id)
+                            records.append(rec)
+                            if len(records) >= self.episode_window:
+                                break
                         break
                 except Exception as exc:
                     _LOGGER.warning("Last-15 episodes query attempt failed: %s", exc)
                     continue
 
+        records = records[: self.episode_window]
         self._cached_episodes = records
         return list(records)
 
@@ -646,15 +943,20 @@ class AntiClicheMemory:
         summary: str = "",
         story_source: str = "",
         author: str = "",
+        hook_text: str = "",
+        angle_text: str = "",
         image_urls: Iterable[str] = (),
     ) -> RepetitionCheckResult:
         """
-        Check a candidate FactSeed or Pitch against:
+        Check a candidate FactSeed, Hook, or Pitch against:
         1) Active cliché blacklist
-        2) Last 15 episodes (story/book, person/author, core thesis, image URLs)
+        2) Last 15 published episodes (story/book, person/author, core thesis, image URLs)
+        3) Persisted user-killed hooks & angles
         """
         blacklist = self.load_blacklist()
-        combined_text = " ".join(p for p in (title, summary, story_source, author) if p).strip()
+        combined_text = " ".join(
+            p for p in (title, summary, story_source, author, hook_text, angle_text) if p
+        ).strip()
         is_bl, matched_bl = is_blacklisted(combined_text, blacklist)
 
         reasons: list[str] = []
@@ -662,6 +964,7 @@ class AntiClicheMemory:
             reasons.append(f"Blocked by editorial_blacklist: {', '.join(matched_bl)}")
 
         matched_eps: list[str] = []
+        matched_killed: list[str] = []
         matched_imgs: list[str] = []
 
         episodes = self.load_last_episodes()
@@ -720,11 +1023,36 @@ class AntiClicheMemory:
                 matched_imgs.append(img_url)
                 reasons.append(f"Image URL already used in last {self.episode_window} episodes: {img_url}")
 
+        # 4) User-killed hooks & angles memory
+        cand_hook_angle = " ".join(p for p in (hook_text, angle_text, title) if p).strip()
+        cand_hook_norm = normalize_editorial_text(cand_hook_angle)
+        for ka in self.load_killed_angles():
+            ka_texts = [t for t in (ka.hook_text, ka.angle_summary) if t]
+            hit = False
+            for kt in ka_texts:
+                kt_norm = normalize_editorial_text(kt)
+                if not kt_norm:
+                    continue
+                if (
+                    (len(kt_norm) >= 10 and kt_norm in cand_hook_norm)
+                    or _token_similarity(cand_hook_angle, kt) >= 0.55
+                ):
+                    hit = True
+                    break
+            if hit:
+                label = ka.angle_id or ka.hook_text[:40]
+                matched_killed.append(label)
+                reasons.append(
+                    f"Repeats user-killed hook/angle '{label}'"
+                    + (f" ({ka.reason})" if ka.reason else "")
+                )
+
         return RepetitionCheckResult(
             blocked=bool(reasons),
             reasons=reasons,
             matched_blacklist=matched_bl,
             matched_episodes=matched_eps,
+            matched_killed_angles=matched_killed,
             matched_image_urls=matched_imgs,
         )
 
