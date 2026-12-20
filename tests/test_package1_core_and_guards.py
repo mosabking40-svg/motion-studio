@@ -345,7 +345,10 @@ class TestPackage1CoreAndGuards(unittest.TestCase):
             _write_pcm_wav(wav_path, duration_sec=target_sec)
 
             ffprobe_exe = find_ffprobe_binary()
-            self.assertIsNotNone(ffprobe_exe, "Local ffprobe binary should exist in node_modules/ffprobe-static")
+            self.assertIsNotNone(
+                ffprobe_exe,
+                "ffprobe binary should exist in node_modules/ffprobe-static or on system PATH",
+            )
             probed_sec = probe_audio_duration_sec(wav_path, ffprobe_bin=ffprobe_exe)
             self.assertIsNotNone(probed_sec)
             self.assertAlmostEqual(probed_sec, target_sec, delta=0.05)

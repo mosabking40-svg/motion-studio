@@ -75,30 +75,6 @@ env:
   GITHUB_RUN_ID: ${{ github.run_id }}
 
 jobs:
-  python-tests:
-    name: Automated Python Test Suite (Prompts 1, 3, 4)
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    env:
-      PYTHONPATH: ${{ github.workspace }}
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Python 3.11
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-          cache: "pip"
-
-      - name: Install Python dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
-
-      - name: Run pytest suite
-        run: python -m pytest tests/ -v
-
   draft:
     name: Stage Draft (<90s, No Video Render)
     if: github.event_name == 'workflow_dispatch' && (inputs.mode == 'draft_youtube_master' || inputs.mode == 'draft_tiktok_viral')

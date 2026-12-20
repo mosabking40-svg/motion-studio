@@ -27,16 +27,17 @@ _DEFAULT_STOP_WORDS_AR: set[str] = {
 
 
 def find_ffprobe_binary() -> str | None:
-    """Locate a local ffprobe executable without relying on paid APIs."""
-    static_win = _REPO_ROOT / "node_modules" / "ffprobe-static" / "bin" / "win32" / "x64" / "ffprobe.exe"
-    if static_win.is_file():
-        return str(static_win)
-    static_linux = _REPO_ROOT / "node_modules" / "ffprobe-static" / "bin" / "linux" / "x64" / "ffprobe"
-    if static_linux.is_file():
-        return str(static_linux)
-    static_darwin = _REPO_ROOT / "node_modules" / "ffprobe-static" / "bin" / "darwin" / "arm64" / "ffprobe"
-    if static_darwin.is_file():
-        return str(static_darwin)
+    """Locate a local ffprobe binary in node_modules/ffprobe-static, falling back to system PATH."""
+    static_candidates = (
+        _REPO_ROOT / "node_modules" / "ffprobe-static" / "bin" / "win32" / "x64" / "ffprobe.exe",
+        _REPO_ROOT / "node_modules" / "ffprobe-static" / "bin" / "linux" / "x64" / "ffprobe",
+        _REPO_ROOT / "node_modules" / "ffprobe-static" / "bin" / "linux" / "arm64" / "ffprobe",
+        _REPO_ROOT / "node_modules" / "ffprobe-static" / "bin" / "darwin" / "arm64" / "ffprobe",
+        _REPO_ROOT / "node_modules" / "ffprobe-static" / "bin" / "darwin" / "x64" / "ffprobe",
+    )
+    for candidate in static_candidates:
+        if candidate.is_file():
+            return str(candidate)
     return shutil.which("ffprobe")
 
 
