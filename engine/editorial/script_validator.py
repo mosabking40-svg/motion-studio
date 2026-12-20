@@ -217,6 +217,51 @@ def _partition_numbers(nums: set[float]) -> tuple[set[float], set[float]]:
     return years, scalars
 
 
+def _strip_arabic_guillemets_and_quotes(text: str | None) -> str:
+    """Strip Arabic/Latin guillemets and decorative quotes before polarity matching."""
+    return re.sub(r"[«»“”„‟‘’\"'`—–]", " ", str(text or ""))
+
+
+def _strip_trailing_attribution_suffix(text: str, author_candidates: Sequence[str] = ()) -> str:
+    """Remove known author attribution suffixes from card quotes (e.g. '... دانيال كانمان»')."""
+    cleaned = _strip_arabic_guillemets_and_quotes(text).strip()
+    if not cleaned:
+        return ""
+    for raw_author in author_candidates:
+        av = strip_diacritics(str(raw_author or "")).strip()
+        if len(normalize_arabic_for_match(av)) < 3:
+            continue
+        pat = _build_diacritic_insensitive_pattern(av)
+        cleaned = pat.sub(" ", cleaned)
+    # Strip trailing standalone em-dash/hyphen attribution markers like "— اسم الكاتب"
+    cleaned = re.sub(r"\s*[—–\-]\s*$", "", cleaned)
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def _normalize_polarity_content_token(tok: str) -> str:
+    """Lightweight proclitic strip so e.g. 'لكسر' matches 'كسر' and 'واستعادة' matches 'استعادة'."""
+    t = str(tok or "").strip()
+    if len(t) >= 5 and t.startswith(("وال", "فال", "بال", "كال", "لل")):
+        return t[3:] if not t.startswith("لل") else "ال" + t[2:]
+    if len(t) >= 4 and t[0] in ("و", "ف", "ب", "ل", "ك") and t not in _NEGATION_MARKERS_AR:
+        return t[1:]
+    return t
+
+
+def _extract_polarity_tokens(text: str, author_candidates: Sequence[str] = ()) -> tuple[set[str], set[str], bool]:
+    """Return `(raw_tokens, content_tokens, has_negation)` normalized for polarity comparison."""
+    cleaned = _strip_trailing_attribution_suffix(text, author_candidates)
+    norm = normalize_arabic_for_match(cleaned)
+    raw_tokens = set(norm.split())
+    has_neg = bool(raw_tokens & _NEGATION_MARKERS_AR)
+    content_tokens: set[str] = set()
+    for t in raw_tokens:
+        if len(t) < 3 or t in _STOP_WORDS_AR or t in _NEGATION_MARKERS_AR:
+            continue
+        content_tokens.add(_normalize_polarity_content_token(t))
+    return raw_tokens, content_tokens, has_neg
+
+
 def _extract_author_candidates(script_json: dict[str, Any]) -> list[str]:
     meta = script_json.get("metadata") if isinstance(script_json.get("metadata"), dict) else {}
     raw_candidates = [
@@ -416,15 +461,16 @@ def _strip_ar_proclitic_for_dual(tok: str) -> str:
 
 
 def _extract_numbers_from_text(text: str, *, include_dual: bool = True) -> set[float]:
-    """Extract numeric values from digits, compound Arabic number words, and dual count nouns."""
-    norm = normalize_arabic_for_match(text)
+    """Extract numeric values from digits (preserving decimals like `21.0%`), compound Arabic number words, and dual count nouns."""
+    digit_src = strip_diacritics(text).translate(_ARABIC_INDIC_TRANS)
     nums: set[float] = set()
-    for m in re.finditer(r"\b(\d+(?:\.\d+)?)\s*%?", norm):
+    for m in re.finditer(r"(?<![\w.])(\d+(?:\.\d+)?)\s*%?(?!\w)", digit_src):
         try:
             nums.add(float(m.group(1)))
         except ValueError:
             continue
 
+    norm = normalize_arabic_for_match(text)
     tokens = norm.split()
     i = 0
     while i < len(tokens):
@@ -517,13 +563,39 @@ def _collect_scene_card_texts(
     return texts, explicit_card_nums
 
 
+def _format_replacement_number(
+    raw_token: str,
+    replacement: float,
+) -> str:
+    """Format `replacement` preserving Arabic-Indic digits, decimals, and `%` / wrappers."""
+    tok = str(raw_token or "")
+    use_arabic_indic = bool(re.search(r"[\u0660-\u0669]", tok))
+    m = re.search(r"([\d\u0660-\u0669]+(?:[\.,][\d\u0660-\u0669]+)?)", tok)
+    if not m:
+        return tok
+    matched_num = m.group(1)
+    if "." in matched_num or "," in matched_num:
+        sep = "," if "," in matched_num else "."
+        dec_len = len(matched_num.split(sep, 1)[1])
+        formatted = f"{replacement:.{dec_len}f}".replace(".", sep)
+    else:
+        formatted = str(int(replacement)) if float(replacement).is_integer() else str(replacement)
+    if use_arabic_indic:
+        latin_to_ar = str.maketrans("0123456789%", "٠١٢٣٤٥٦٧٨٩٪")
+        formatted = formatted.translate(latin_to_ar)
+    return tok[: m.start(1)] + formatted + tok[m.end(1) :]
+
+
 def _strip_conflicting_numbers_from_card_text(
     text: str,
     allowed_nums: set[float],
     *,
     fallback_narration: str = "",
+    replacement_num: float | None = None,
+    prefer_replace: bool = False,
 ) -> str:
-    """Strip unverified conflicting numbers from card copy while keeping 3-6 concise words."""
+    """Replace a stray single conflicting card digit with `replacement_num` (preserving formatting)
+    when `prefer_replace` is enabled, otherwise strip unverified conflicting numbers from card copy."""
     raw = str(text or "").strip()
     if not raw:
         return raw
@@ -533,14 +605,16 @@ def _strip_conflicting_numbers_from_card_text(
     i = 0
     while i < len(raw_tokens):
         tok = raw_tokens[i]
-        norm_tok = normalize_arabic_for_match(tok)
-        digit_match = re.fullmatch(r"[\(\[]?(\d+(?:\.\d+)?)%?[\)\]]?", norm_tok)
+        digit_tok = strip_diacritics(tok).translate(_ARABIC_INDIC_TRANS).strip()
+        digit_match = re.fullmatch(r"[\(\[]?(\d+(?:\.\d+)?)%?[\)\]]?", digit_tok)
         if digit_match:
             try:
                 num_val = float(digit_match.group(1))
             except ValueError:
                 num_val = None
             if num_val is not None and num_val not in allowed_nums:
+                if prefer_replace and replacement_num is not None:
+                    out_tokens.append(_format_replacement_number(tok, replacement_num))
                 i += 1
                 continue
 
@@ -555,10 +629,14 @@ def _strip_conflicting_numbers_from_card_text(
                 i += 2
                 continue
 
-        # Strip inline digits embedded with punctuation inside a token if unverified
+        # Replace or strip inline digits embedded with punctuation inside a token if unverified
         if re.search(r"[\d\u0660-\u0669]", tok):
             sub_nums = _extract_numbers_from_text(tok, include_dual=False)
             if sub_nums and not (sub_nums & allowed_nums):
+                if prefer_replace and replacement_num is not None and len(sub_nums) == 1:
+                    out_tokens.append(_format_replacement_number(tok, replacement_num))
+                    i += 1
+                    continue
                 cleaned_tok = re.sub(r"[\d\u0660-\u0669]+%?", "", tok).strip("-—:،.")
                 if cleaned_tok:
                     out_tokens.append(cleaned_tok)
@@ -605,11 +683,12 @@ def _resolve_primary_narration_stat(
 def repair_card_narration_numeric_mismatch(scene: dict[str, Any]) -> bool:
     """
     Deterministically reconcile card-vs-narration numeric mismatches on a single scene
-    by aligning `statData.value` or stripping unverified conflicting numeric tokens from
-    card copy (keeping card copy concise 3-6 words). NEVER alters `narration_text` or any
-    narration track. Returns True if any card field was modified.
+    by replacing stray single conflicting numbers with the authoritative narration number
+    (preserving formatting when narration contains explicit digits) or aligning `statData.value`
+    / stripping unverified conflicting numeric tokens from card copy. NEVER alters `narration_text`
+    or any narration track. Returns True if any card field was modified.
     """
-    narration = str(scene.get("narration") or scene.get("displayText") or "").strip()
+    narration = str(scene.get("narration_text") or scene.get("narration") or scene.get("displayText") or "").strip()
     if not narration:
         return False
 
@@ -641,6 +720,25 @@ def repair_card_narration_numeric_mismatch(scene: dict[str, Any]) -> bool:
 
     changed = False
     primary_num = _resolve_primary_narration_stat(explicit_narr_scalars, narr_scalars)
+    narr_has_digits = bool(re.search(r"[\d\u0660-\u0669]", narration))
+    replace_scalar_in_text = (
+        has_scalar_conflict
+        and len(card_scalars) == 1
+        and primary_num is not None
+        and narr_has_digits
+    )
+    replace_year_in_text = (
+        has_year_conflict
+        and len(card_years) == 1
+        and len(narr_years) == 1
+        and narr_has_digits
+    )
+    text_replacement_num: float | None = None
+    if replace_scalar_in_text and not has_year_conflict:
+        text_replacement_num = primary_num
+    elif replace_year_in_text and not has_scalar_conflict:
+        text_replacement_num = next(iter(narr_years))
+    prefer_replace_text = text_replacement_num is not None
 
     stat = scene.get("statData")
     if isinstance(stat, dict):
@@ -675,6 +773,8 @@ def repair_card_narration_numeric_mismatch(scene: dict[str, Any]) -> bool:
                         s_val,
                         allowed_nums,
                         fallback_narration=narration if sk == "subtitle" else "",
+                        replacement_num=text_replacement_num,
+                        prefer_replace=prefer_replace_text,
                     )
                     if repaired_s != s_val:
                         stat[sk] = repaired_s
@@ -690,6 +790,8 @@ def repair_card_narration_numeric_mismatch(scene: dict[str, Any]) -> bool:
                 val,
                 allowed_nums,
                 fallback_narration=narration,
+                replacement_num=text_replacement_num,
+                prefer_replace=prefer_replace_text,
             )
             if repaired != val:
                 scene[k] = repaired
@@ -718,6 +820,8 @@ def repair_card_narration_numeric_mismatch(scene: dict[str, Any]) -> bool:
                     body,
                     allowed_nums,
                     fallback_narration=narration,
+                    replacement_num=text_replacement_num,
+                    prefer_replace=prefer_replace_text,
                 )
                 repaired_it = f"{prefix}{repaired_body}".strip()
                 new_items.append(repaired_it)
@@ -741,6 +845,8 @@ def repair_card_narration_numeric_mismatch(scene: dict[str, Any]) -> bool:
                     c_val,
                     allowed_nums,
                     fallback_narration=narration,
+                    replacement_num=text_replacement_num,
+                    prefer_replace=prefer_replace_text,
                 )
                 if repaired_c != c_val:
                     comp[ck] = repaired_c
@@ -749,12 +855,17 @@ def repair_card_narration_numeric_mismatch(scene: dict[str, Any]) -> bool:
     return changed
 
 
-def audit_card_narration_consistency(scene: dict[str, Any]) -> list[str]:
+def audit_card_narration_consistency(
+    scene: dict[str, Any],
+    *,
+    author_candidates: Sequence[str] = (),
+) -> list[str]:
     """
     Detect logical/semantic contradictions between on-screen card text and the scene's
     spoken `narration_text` (numeric mismatches & clause-scoped opposite-polarity conflicts).
-    Questions and verbatim/near-verbatim substring quotes from narration never trigger
-    false-positive polarity contradictions against earlier separate clauses.
+    Normalizes Arabic guillemets, attribution suffixes, diacritics, and stop-words (`هو/هي`).
+    Cards with high lexical overlap (>= 0.55) and matching negation presence never trigger
+    false-positive polarity contradictions.
     """
     narration = str(scene.get("narration_text") or scene.get("narration") or scene.get("displayText") or "").strip()
     if not narration:
@@ -787,97 +898,125 @@ def audit_card_narration_consistency(scene: dict[str, Any]) -> list[str]:
             f"{sid}: Card numeric value(s) {sorted(card_scalars)} contradict narration numeric value(s) {sorted(narr_scalars)}."
         )
 
-    # 2. Clause-scoped polarity / negation mismatch on matching claims
-    narr_norm = normalize_arabic_for_match(narration)
+    # 2. Normalized & clause-scoped polarity / negation audit
+    resolved_authors = list(author_candidates)
+    for key in ("authorName", "author", "source_author"):
+        v = str(scene.get(key) or "").strip()
+        if v and v not in resolved_authors:
+            resolved_authors.append(v)
+
+    narr_tokens_all, narr_content_all, narr_has_neg = _extract_polarity_tokens(narration)
+    narr_norm = normalize_arabic_for_match(_strip_arabic_guillemets_and_quotes(narration))
     clauses = _split_arabic_clauses(narration) or [narration]
     clause_records: list[tuple[str, set[str], set[str], bool]] = []
     for cl in clauses:
-        cl_norm = normalize_arabic_for_match(cl)
-        cl_tokens = set(cl_norm.split())
-        cl_content = {
-            t for t in cl_tokens
-            if len(t) >= 3 and t not in _STOP_WORDS_AR and t not in _NEGATION_MARKERS_AR
-        }
+        cl_norm = normalize_arabic_for_match(_strip_arabic_guillemets_and_quotes(cl))
+        cl_tokens, cl_content, cl_has_neg = _extract_polarity_tokens(cl)
         if cl_tokens:
-            clause_records.append((cl_norm, cl_tokens, cl_content, bool(cl_tokens & _NEGATION_MARKERS_AR)))
+            clause_records.append((cl_norm, cl_tokens, cl_content, cl_has_neg))
 
     if not clause_records:
         return errors
+
+    def _has_antonym_conflict(tokens_a: set[str], tokens_b: set[str]) -> bool:
+        for pos_set, neg_set in _OPPOSITE_POLARITY_PAIRS:
+            if (bool(tokens_a & pos_set) and bool(tokens_b & neg_set)) or (
+                bool(tokens_a & neg_set) and bool(tokens_b & pos_set)
+            ):
+                return True
+        return False
 
     for c_txt in card_texts:
         # Questions (e.g. Scene08 closing debate prompts) or verbatim/near-verbatim substrings of narration
         # are never contradictory statements against earlier separate clauses.
         if _is_arabic_question(c_txt):
             continue
-        c_norm = normalize_arabic_for_match(c_txt)
+        c_cleaned = _strip_trailing_attribution_suffix(c_txt, resolved_authors)
+        c_norm = normalize_arabic_for_match(c_cleaned)
         if not c_norm:
             continue
         if c_norm in narr_norm:
             continue
 
-        c_tokens = set(c_norm.split())
-        c_content = {
-            t for t in c_tokens
-            if len(t) >= 3 and t not in _STOP_WORDS_AR and t not in _NEGATION_MARKERS_AR
-        }
+        c_tokens, c_content, c_has_neg = _extract_polarity_tokens(c_txt, resolved_authors)
         if not c_content:
             continue
 
-        # Select the best-matching clause in narration for scoped polarity comparison
-        best_clause = None
-        best_score = -1.0
-        best_shared_count = 0
-        for cl_norm, cl_tokens, cl_content, cl_has_neg in clause_records:
-            if not cl_content:
-                continue
-            shared = c_content & cl_content
-            overlap_ratio = len(shared) / float(min(len(c_content), len(cl_content)))
-            if overlap_ratio >= 0.80 and (len(shared) >= 2 or len(c_content) <= 3):
-                # Near-verbatim match with a clause in narration -> check if neg markers match too
-                if bool(c_tokens & _NEGATION_MARKERS_AR) == cl_has_neg:
-                    best_clause = None
-                    best_score = 999.0
-                    break
-            if len(shared) >= 2 or overlap_ratio >= 0.5:
-                score = len(shared) + overlap_ratio
-                if score > best_score:
-                    best_score = score
-                    best_shared_count = len(shared)
-                    best_clause = (cl_tokens, cl_has_neg)
-
-        if best_score >= 999.0:
+        # Whole-card vs whole-narration alignment safeguard (fixes multi-clause quotes like Scene20):
+        # If card and narration share high lexical overlap (>= 0.55) AND matching negation presence
+        # (both contain negation or neither does), NEVER flag a polarity contradiction.
+        shared_whole = c_content & narr_content_all
+        whole_overlap = len(shared_whole) / float(max(1, min(len(c_content), len(narr_content_all))))
+        if whole_overlap >= 0.55 and c_has_neg == narr_has_neg:
+            if _has_antonym_conflict(c_tokens, narr_tokens_all):
+                errors.append(
+                    f"{sid}: Semantic antonym contradiction between card ({c_txt!r}) and narration ({narration!r})."
+                )
             continue
 
-        # Fallback if a single-sentence claim spans across minor comma split
-        if best_clause is None:
-            narr_tokens_all = set(narr_norm.split())
-            narr_content_all = {
-                t for t in narr_tokens_all
-                if len(t) >= 3 and t not in _STOP_WORDS_AR and t not in _NEGATION_MARKERS_AR
-            }
-            shared_all = c_content & narr_content_all
-            overlap_all = len(shared_all) / float(max(1, min(len(c_content), len(narr_content_all))))
-            if len(shared_all) < 2 and overlap_all < 0.5:
+        # If the card itself has multiple clauses, evaluate clause-by-clause rather than pitting
+        # a multi-clause card (which contains negation from clause 1) against only clause 2.
+        card_clauses = _split_arabic_clauses(c_cleaned)
+        units_to_check = card_clauses if len(card_clauses) > 1 else [c_cleaned]
+
+        for unit_txt in units_to_check:
+            u_tokens, u_content, u_has_neg = _extract_polarity_tokens(unit_txt, resolved_authors)
+            if not u_content:
                 continue
-            # Only check antonym polarity across whole narration when no single clause matched
-            target_tokens = narr_tokens_all
-            target_has_neg = None
-        else:
-            target_tokens, target_has_neg = best_clause
 
-        c_has_neg = bool(c_tokens & _NEGATION_MARKERS_AR)
-        if target_has_neg is not None and c_has_neg != target_has_neg and best_shared_count >= 2:
-            errors.append(
-                f"{sid}: Polarity contradiction between card ({c_txt!r}) and narration ({narration!r})."
-            )
-            continue
+            # Select the best-matching clause in narration for scoped polarity comparison
+            best_clause = None
+            best_score = -1.0
+            best_shared_count = 0
+            best_overlap = 0.0
+            for _cl_norm, cl_tokens, cl_content, cl_has_neg in clause_records:
+                if not cl_content:
+                    continue
+                shared = u_content & cl_content
+                overlap_ratio = len(shared) / float(min(len(u_content), len(cl_content)))
+                if overlap_ratio >= 0.55 and u_has_neg == cl_has_neg and (len(shared) >= 2 or len(u_content) <= 3):
+                    if not _has_antonym_conflict(u_tokens, cl_tokens):
+                        best_clause = None
+                        best_score = 999.0
+                        break
+                if len(shared) >= 2 or overlap_ratio >= 0.5:
+                    score = len(shared) + overlap_ratio
+                    if score > best_score:
+                        best_score = score
+                        best_shared_count = len(shared)
+                        best_overlap = overlap_ratio
+                        best_clause = (cl_tokens, cl_has_neg)
 
-        for pos_set, neg_set in _OPPOSITE_POLARITY_PAIRS:
-            c_pos = bool(c_tokens & pos_set)
-            c_neg = bool(c_tokens & neg_set)
-            n_pos = bool(target_tokens & pos_set)
-            n_neg = bool(target_tokens & neg_set)
-            if (c_pos and n_neg) or (c_neg and n_pos):
+            if best_score >= 999.0:
+                continue
+
+            # Fallback if a single-sentence claim spans across minor comma split
+            if best_clause is None:
+                shared_all = u_content & narr_content_all
+                overlap_all = len(shared_all) / float(max(1, min(len(u_content), len(narr_content_all))))
+                if len(shared_all) < 2 and overlap_all < 0.5:
+                    continue
+                if overlap_all >= 0.55 and u_has_neg == narr_has_neg and not _has_antonym_conflict(u_tokens, narr_tokens_all):
+                    continue
+                target_tokens = narr_tokens_all
+                target_has_neg = None
+            else:
+                target_tokens, target_has_neg = best_clause
+
+            if target_has_neg is not None and u_has_neg != target_has_neg and best_shared_count >= 2:
+                # Only emit a hard polarity contradiction when lexical overlap is strong enough
+                # to confirm the card is making the opposing claim about the SAME proposition.
+                if best_overlap >= 0.55:
+                    errors.append(
+                        f"{sid}: Polarity contradiction between card ({c_txt!r}) and narration ({narration!r})."
+                    )
+                else:
+                    errors.append(
+                        f"{sid}: Possible polarity nuance between card ({c_txt!r}) and narration ({narration!r})."
+                    )
+                break
+
+            if _has_antonym_conflict(u_tokens, target_tokens):
                 errors.append(
                     f"{sid}: Semantic antonym contradiction between card ({c_txt!r}) and narration ({narration!r})."
                 )
@@ -979,9 +1118,13 @@ def validate_athar_tiktok_script(
                 typo_issues.append({"scene_id": sid, **item})
                 errors.append(f"{sid}: Orthography error ({item['matched']!r} -> {item['suggestion']!r}): {item['reason']}")
 
-        sc_logic = audit_card_narration_consistency(sc)
-        logic_issues.extend(sc_logic)
-        errors.extend(sc_logic)
+        sc_logic = audit_card_narration_consistency(sc, author_candidates=author_variants)
+        for msg in sc_logic:
+            if "Possible polarity nuance" in msg:
+                warnings.append(msg)
+            else:
+                logic_issues.append(msg)
+                errors.append(msg)
 
     report = ScriptValidationReport(
         passed=(len(errors) == 0),

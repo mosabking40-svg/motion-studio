@@ -43,6 +43,7 @@ from engine.editorial.script_validator import (
     count_arabic_narration_words,
     normalize_arabic_for_match,
     repair_arabic_orthography,
+    repair_card_narration_numeric_mismatch,
     strip_author_from_narration,
     strip_diacritics,
 )
@@ -516,21 +517,59 @@ class StoryScriptCritic:
                         )
 
             # 1b. Card-to-Voice Alignment (numeric / polarity contradiction)
+            scene_for_audit = {**sc, "narration": narr, "displayText": narr}
             consistency_errs = audit_card_narration_consistency(
-                {**sc, "narration": narr, "displayText": narr}
+                scene_for_audit,
+                author_candidates=author_variants,
             )
+            has_numeric_mismatch = any(
+                ("contradict narration numeric" in err) or ("contradict narration year" in err)
+                for err in consistency_errs
+            )
+            numeric_repaired_copy: dict[str, Any] | None = None
+            if has_numeric_mismatch:
+                candidate_copy = copy.deepcopy(scene_for_audit)
+                if repair_card_narration_numeric_mismatch(candidate_copy):
+                    numeric_repaired_copy = candidate_copy
+                    for field_k in (
+                        "statData",
+                        "comparisonData",
+                        "steps",
+                        "dossier_items",
+                        *_CARD_TEXT_KEYS,
+                    ):
+                        if candidate_copy.get(field_k) != scene_for_audit.get(field_k):
+                            add_patch(
+                                JsonPatchOperation(
+                                    op="replace",
+                                    path=f"scenes[{idx}].{field_k}",
+                                    value=copy.deepcopy(candidate_copy.get(field_k)),
+                                    reason="Deterministically repair card numeric value to match authoritative narration.",
+                                    scene_index=idx,
+                                    scene_id=sid,
+                                    before=copy.deepcopy(sc.get(field_k)),
+                                )
+                            )
+
             for err in consistency_errs:
+                is_numeric_err = ("contradict narration numeric" in err) or ("contradict narration year" in err)
+                is_ambiguous_polarity = "Possible polarity nuance" in err
+                issue_severity = "low" if is_ambiguous_polarity else "high"
+                suggestion_txt: str | None = None
+                if is_numeric_err and numeric_repaired_copy is not None:
+                    suggestion_txt = "Auto-repair card number to match authoritative narration value"
                 issues.append(
                     ScriptCriticIssue(
                         rule_id="card_to_voice_alignment",
-                        severity="high",
+                        severity=issue_severity,
                         scene_index=idx,
                         scene_id=sid,
                         field="card_vs_narration",
                         message=err,
+                        suggestion=suggestion_txt,
                     )
                 )
-                if isinstance(sc.get("secondaryText"), str) and sc["secondaryText"].strip():
+                if not is_numeric_err and not is_ambiguous_polarity and isinstance(sc.get("secondaryText"), str) and sc["secondaryText"].strip():
                     condensed = enforce_card_copy_constraints(
                         sc["secondaryText"],
                         subtitle_text=narr,

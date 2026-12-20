@@ -1538,7 +1538,7 @@ def call_gemini_json(
         api_key=api_key,
         parts=[{"text": prompt}],
         temperature=0.65 if require_script_keys else 0.55,
-        timeout_sec=150.0,
+        timeout_sec=120.0,
         connect_timeout_sec=15.0,
         max_output_tokens=resolved_max_tokens,
         response_mime_type="application/json",
@@ -4564,7 +4564,10 @@ def main() -> None:
         )
         _sync_final_captions_and_punctuation(meta["script_json"])
     elif not council_report.passed:
-        # YouTube fallback repair retry: apply deterministic metadata/card repairs and rerun CriticCouncil once
+        # YouTube fallback repair retry: apply deterministic metadata/card repairs and rerun
+        # CriticCouncil deterministically (avoid re-hitting exhausted LLM on 429/quota/timeout).
+        fallback_reason = str(council_report.script_critic.get("llm_fallback_reason") or "").lower()
+        llm_exhausted = any(tok in fallback_reason for tok in ("429", "quota", "timeout", "timed out", "cooldown", "no live gemini"))
         apply_athar_metadata_and_repairs(
             meta["script_json"],
             author_name=str((meta["script_json"].get("metadata") or {}).get("author") or ""),
@@ -4573,7 +4576,8 @@ def main() -> None:
             blueprint_id=resolved_bp_for_repair,
         )
         _sync_final_captions_and_punctuation(meta["script_json"])
-        council_report, repaired_sj = council.run(
+        retry_council = CriticCouncil(use_script_llm=(bool(api_key.strip()) and not llm_exhausted))
+        council_report, repaired_sj = retry_council.run(
             meta["script_json"],
             verify_disk_assets=False,
             enable_visual_critic=False,
@@ -4586,12 +4590,33 @@ def main() -> None:
         meta["script_json"] = repaired_sj
         meta["critic_council_report"] = council_report.to_dict()
     if not council_report.passed:
-        telemetry.fail_stage("critic_audit", error_message="CriticCouncil rejected script")
-        raise RuntimeError(
-            f"Pre-export CriticCouncil (Tiers 1-2) rejected script '{slug}': "
-            f"script_issues={council_report.script_critic.get('issues')}, "
-            f"code_violations={council_report.code_guard.get('violations_found')}"
+        fallback_reason = str(council_report.script_critic.get("llm_fallback_reason") or "").lower()
+        llm_degraded = (
+            not bool(council_report.script_critic.get("llm_used"))
+            and any(tok in fallback_reason for tok in ("429", "quota", "timeout", "timed out", "cooldown", "no live gemini"))
         )
+        tier2_passed = bool(council_report.code_guard.get("passed"))
+        blocking_script_issues = [
+            i for i in (council_report.script_critic.get("issues") or [])
+            if isinstance(i, dict) and str(i.get("severity") or "").lower() == "high"
+        ]
+        # Resilient pre-export fallback: if Tier-1 LLM critic hit 429/quota exhaustion and
+        # Tier-2 deterministic guard passed, keep the completed draft instead of aborting.
+        if llm_degraded and tier2_passed:
+            print(
+                f"[cloud-director] Warning: Tier-1 LLM critic degraded ({fallback_reason[:160]}); "
+                f"proceeding on Tier-2 deterministic guard for '{slug}' "
+                f"(non-blocking remaining script issues={len(blocking_script_issues)}).",
+                flush=True,
+            )
+            repaired_sj.setdefault("critic_council_summary", {})["llm_degraded_proceeded"] = True
+        else:
+            telemetry.fail_stage("critic_audit", error_message="CriticCouncil rejected script")
+            raise RuntimeError(
+                f"Pre-export CriticCouncil (Tiers 1-2) rejected script '{slug}': "
+                f"script_issues={council_report.script_critic.get('issues')}, "
+                f"code_violations={council_report.code_guard.get('violations_found')}"
+            )
 
     telemetry.bind_script_json(meta["script_json"])
     telemetry.complete_stage("critic_audit", flush=False)

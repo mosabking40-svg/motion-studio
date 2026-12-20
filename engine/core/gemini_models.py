@@ -51,19 +51,28 @@ DEFAULT_FALLBACK_GEMINI_MODELS: tuple[str, ...] = (
     "gemini-2.5-flash",
 )
 
+FAST_HIGH_QUOTA_MODELS: tuple[str, ...] = (
+    "gemini-3.5-flash-lite",
+    "gemini-flash-latest",
+    "gemini-2.5-flash",
+)
+
 _DEPRIORITIZED_MODELS: frozenset[str] = frozenset({"gemini-2.5-flash"})
 
 TRANSIENT_WATERFALL_HTTP_CODES: frozenset[int] = frozenset({429, 500, 502, 503, 504})
+NO_RETRY_WATERFALL_HTTP_CODES: frozenset[int] = frozenset({429, 503})
 PERMANENT_SKIP_HTTP_CODES: frozenset[int] = frozenset({403, 404})
 RETRYABLE_WATERFALL_HTTP_CODES: frozenset[int] = PERMANENT_SKIP_HTTP_CODES | TRANSIENT_WATERFALL_HTTP_CODES
 
-FIRST_SWEEP_MAX_TIMEOUT_SEC = 150.0
-SECOND_SWEEP_MAX_TIMEOUT_SEC = 150.0
+FIRST_SWEEP_MAX_TIMEOUT_SEC = 120.0
+SECOND_SWEEP_MAX_TIMEOUT_SEC = 120.0
 DEFAULT_CONNECT_TIMEOUT_SEC = 15.0
-DEFAULT_READ_TIMEOUT_SEC = 150.0
+DEFAULT_READ_TIMEOUT_SEC = 120.0
+CRITIC_MAX_READ_TIMEOUT_SEC = 60.0
+FAST_PROMOTION_FAILURE_THRESHOLD = 2
 DEFAULT_JSON_MAX_OUTPUT_TOKENS = 16384
 YOUTUBE_LONG_MAX_OUTPUT_TOKENS = 32768
-SECOND_SWEEP_BACKOFF_SEC = 2.0
+SECOND_SWEEP_BACKOFF_SEC = 0.0
 
 _FENCED_JSON_RE = re.compile(r"```(?:json)?\s*(.*?)\s*```", re.IGNORECASE | re.DOTALL)
 _KEY_PARAM_RE = re.compile(r"([?&]key=)[^&\s\"'<>]+", re.IGNORECASE)
@@ -72,14 +81,16 @@ _VERSION_TOKEN_RE = re.compile(r"(?:^|[-_])(\d+)(?:\.(\d+))?(?=$|[-_])")
 _CACHE_LOCK = threading.RLock()
 _DISCOVERED_MODELS_CACHE: dict[str, tuple[str, ...]] = {}
 _DEAD_MODELS: set[str] = set()
+_COOLDOWN_MODELS: set[str] = set()
 _STICKY_WORKING_MODELS: dict[str, str] = {}
 
 
 def clear_model_cache() -> None:
-    """Clear process-lifetime model discovery, dead-model, and sticky-model caches."""
+    """Clear process-lifetime model discovery, dead-model, cooldown, and sticky-model caches."""
     with _CACHE_LOCK:
         _DISCOVERED_MODELS_CACHE.clear()
         _DEAD_MODELS.clear()
+        _COOLDOWN_MODELS.clear()
         _STICKY_WORKING_MODELS.clear()
 
 
@@ -87,6 +98,24 @@ def get_dead_models() -> set[str]:
     """Return a snapshot of process-wide blacklisted (404/403) model IDs."""
     with _CACHE_LOCK:
         return set(_DEAD_MODELS)
+
+
+def get_cooldown_models() -> set[str]:
+    """Return a snapshot of run-scoped cooldown/exhausted (429/TimeoutError) model IDs."""
+    with _CACHE_LOCK:
+        return set(_COOLDOWN_MODELS)
+
+
+def mark_model_cooldown(model_id: str, api_key: str | None = None) -> None:
+    """Blacklist a model for the remainder of the current run after 429/TimeoutError."""
+    clean_id = normalize_model_id(model_id)
+    if not clean_id:
+        return
+    fp = _fingerprint_api_key(api_key) if api_key else None
+    with _CACHE_LOCK:
+        _COOLDOWN_MODELS.add(clean_id)
+        if fp and _STICKY_WORKING_MODELS.get(fp) == clean_id:
+            _STICKY_WORKING_MODELS.pop(fp, None)
 
 
 def get_sticky_model(api_key: str) -> str | None:
@@ -97,7 +126,7 @@ def get_sticky_model(api_key: str) -> str | None:
     fp = _fingerprint_api_key(clean_key)
     with _CACHE_LOCK:
         sticky = _STICKY_WORKING_MODELS.get(fp)
-        if sticky and sticky not in _DEAD_MODELS:
+        if sticky and sticky not in _DEAD_MODELS and sticky not in _COOLDOWN_MODELS:
             return sticky
     return None
 
@@ -120,31 +149,39 @@ def _record_sticky_model(api_key: str, model_id: str) -> None:
         return
     fp = _fingerprint_api_key(clean_key)
     with _CACHE_LOCK:
-        if clean_id not in _DEAD_MODELS:
+        if clean_id not in _DEAD_MODELS and clean_id not in _COOLDOWN_MODELS:
             _STICKY_WORKING_MODELS[fp] = clean_id
 
 
 def _apply_process_model_preferences(models: Sequence[str], api_key: str) -> list[str]:
-    """Exclude process-dead models and promote any sticky working model to position #1."""
+    """Exclude process-dead and run-scoped cooldown models, promoting any sticky working model to #1."""
     clean_key = str(api_key or "").strip()
     fp = _fingerprint_api_key(clean_key) if clean_key else ""
     with _CACHE_LOCK:
-        dead = set(_DEAD_MODELS)
+        blocked = set(_DEAD_MODELS) | set(_COOLDOWN_MODELS)
         sticky = _STICKY_WORKING_MODELS.get(fp) if fp else None
 
     filtered: list[str] = []
     seen: set[str] = set()
     for m in models:
         clean_id = normalize_model_id(m)
-        if clean_id and clean_id not in dead and clean_id not in seen:
+        if clean_id and clean_id not in blocked and clean_id not in seen:
             seen.add(clean_id)
             filtered.append(clean_id)
 
-    if sticky and sticky not in dead and sticky in filtered:
+    if sticky and sticky not in blocked and sticky in filtered:
         filtered.remove(sticky)
         filtered.insert(0, sticky)
 
     return filtered
+
+
+def _promote_fast_high_quota_models(remaining: list[str]) -> list[str]:
+    """Move fast high-quota models (`3.5-flash-lite`, `flash-latest`, `2.5-flash`) to the front."""
+    fast_set = set(FAST_HIGH_QUOTA_MODELS)
+    fast_first = [m for m in FAST_HIGH_QUOTA_MODELS if m in remaining]
+    others = [m for m in remaining if m not in fast_set]
+    return fast_first + others
 
 
 def _fingerprint_api_key(api_key: str) -> str:
@@ -545,12 +582,14 @@ def _execute_single_model_attempt(
     response_validator: Callable[[dict[str, Any]], None] | None,
     log_prefix: str,
     diag_tag: str,
-) -> tuple[dict[str, Any] | None, str | None, bool]:
-    """Execute one logical attempt on `model_id`.
+) -> tuple[dict[str, Any] | None, str | None, str | None]:
+    """Execute strictly ONE logical attempt on `model_id`.
 
-    Returns `(result_obj, error_diag, is_transient_retryable)`.
-    Never retries 404/403/503/429 or TimeoutError on the same model in a second sweep;
-    only adjusts incompatible `systemInstruction`, `responseMimeType`, or `maxOutputTokens`
+    Returns `(result_obj, error_diag, failure_kind)` where `failure_kind` is one of:
+    - `"cooldown"` (`HTTP 429` or `TimeoutError` — zero retries, skipped for rest of run)
+    - `"no_retry"` (`HTTP 503`, `403`, `404`, `400`, parse/validation errors — zero retries)
+    - `None` (success)
+    Only adjusts incompatible `systemInstruction`, `responseMimeType`, or `maxOutputTokens`
     if a 400 explicitly indicates those request parameters are unsupported/exceeded.
     """
     url = build_generate_content_url(model_id, clean_key)
@@ -589,7 +628,7 @@ def _execute_single_model_attempt(
             obj = extract_json_object_from_gemini_response(parsed)
             if response_validator is not None:
                 response_validator(obj)
-            return obj, None, False
+            return obj, None, None
         except urllib.error.HTTPError as exc:
             diag = format_http_error_diagnostic(
                 model_id=model_id,
@@ -602,7 +641,16 @@ def _execute_single_model_attempt(
 
             if exc.code in PERMANENT_SKIP_HTTP_CODES:
                 _mark_model_dead(model_id, clean_key)
-                return None, diag, False
+                return None, diag, "no_retry"
+
+            if exc.code == 429:
+                # Zero retries + run-scoped cooldown so critic & later calls skip exhausted models
+                mark_model_cooldown(model_id, clean_key)
+                return None, diag, "cooldown"
+
+            if exc.code in NO_RETRY_WATERFALL_HTTP_CODES:
+                # Strictly 0 retries on 503: immediately fail over to next candidate model
+                return None, diag, "no_retry"
 
             if exc.code == 400:
                 strip_sys, strip_mime, adjust_tokens = _is_400_compat_fallback(diag.lower())
@@ -620,26 +668,27 @@ def _execute_single_model_attempt(
                     else:
                         active_max_tokens = None
                     continue
-                return None, diag, False
+                return None, diag, "no_retry"
 
-            is_transient = exc.code in TRANSIENT_WATERFALL_HTTP_CODES
-            return None, diag, is_transient
+            return None, diag, "no_retry"
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             err_text = redact_api_key(str(exc), clean_key)
             diag = f"model={model_id} url={redacted_url} error={err_text}"
             _LOGGER.warning("%s Call error: %s", log_prefix, diag)
             print(f"{log_prefix} Call error: {diag}", flush=True)
-            # Cap TimeoutError to strictly 1 attempt per model (never burn 2x slow timeouts)
-            is_timeout = _is_timeout_error(exc)
-            return None, diag, (not is_timeout)
+            if _is_timeout_error(exc):
+                # Strictly 0 retries + run-scoped cooldown on TimeoutError
+                mark_model_cooldown(model_id, clean_key)
+                return None, diag, "cooldown"
+            return None, diag, "no_retry"
         except (json.JSONDecodeError, IndexError, ValueError) as exc:
             err_text = redact_api_key(str(exc), clean_key)
             diag = f"model={model_id} url={redacted_url} error={err_text}"
             _LOGGER.warning("%s Call error: %s", log_prefix, diag)
             print(f"{log_prefix} Call error: {diag}", flush=True)
-            return None, diag, False
+            return None, diag, "no_retry"
 
-    return None, f"model={model_id} url={redacted_url} error=exhausted 400 compatibility options", False
+    return None, f"model={model_id} url={redacted_url} error=exhausted 400 compatibility options", "no_retry"
 
 
 def call_gemini_generate_content(
@@ -657,13 +706,16 @@ def call_gemini_generate_content(
     log_prefix: str = "[gemini]",
     second_sweep_backoff_sec: float = SECOND_SWEEP_BACKOFF_SEC,
 ) -> dict[str, Any]:
-    """Execute a Gemini `:generateContent` JSON request with fail-fast waterfall recovery.
+    """Execute a Gemini `:generateContent` JSON request with zero-waste single-attempt failover.
 
-    Defaults to `connect=15s, read=150s`, caps `TimeoutError` retries to 1 attempt per model,
-    enforces `responseMimeType="application/json"`, and defaults `maxOutputTokens=16384`
-    for JSON responses (callers generating YouTube long-form scripts pass `32768`).
+    - Strictly 0 retries (1 attempt max) per model on `TimeoutError`, `HTTP 429`, and `HTTP 503`.
+    - Any model hitting `429` or `TimeoutError` is added to the run-scoped cooldown blacklist so
+      subsequent calls (`cloud_director`, `pitch_court`, `critic`) immediately skip it.
+    - After 2 consecutive `429`/`TimeoutError` failures, remaining fast high-quota models
+      (`gemini-3.5-flash-lite`, `gemini-flash-latest`, `gemini-2.5-flash`) are promoted to the front.
     """
-    _ = connect_timeout_sec  # preserved for explicit caller contract (connect=15s, read=150s)
+    _ = connect_timeout_sec
+    _ = second_sweep_backoff_sec
     clean_key = str(api_key or "").strip()
     if not clean_key:
         raise ValueError("GEMINI_API_KEY is required.")
@@ -678,8 +730,10 @@ def call_gemini_generate_content(
     if not candidate_ids:
         with _CACHE_LOCK:
             dead_snapshot = sorted(_DEAD_MODELS)
+            cooldown_snapshot = sorted(_COOLDOWN_MODELS)
         raise RuntimeError(
-            f"{log_prefix} No live Gemini candidate models remain (dead={dead_snapshot})."
+            f"{log_prefix} No live Gemini candidate models remain "
+            f"(dead={dead_snapshot}, cooldown={cooldown_snapshot})."
         )
 
     effective_max_tokens = (
@@ -689,13 +743,17 @@ def call_gemini_generate_content(
     )
 
     errors: list[str] = []
-    transient_candidates: list[str] = []
     diag_tag = log_prefix if "[gemini]" in log_prefix.lower() else f"[gemini] {log_prefix}".strip()
     first_sweep_timeout = max(1.0, min(float(timeout_sec), FIRST_SWEEP_MAX_TIMEOUT_SEC))
 
-    # Pass 1: Single attempt per candidate (0s delay between models, read timeout up to 150s)
-    for model_id in candidate_ids:
-        obj, diag, is_transient = _execute_single_model_attempt(
+    queue = list(candidate_ids)
+    cooldown_hits = 0
+    promoted_fast = False
+
+    # Strictly 1 attempt per candidate model (0 retries on TimeoutError, 429, or 503)
+    while queue:
+        model_id = queue.pop(0)
+        obj, diag, failure_kind = _execute_single_model_attempt(
             model_id=model_id,
             clean_key=clean_key,
             parts=parts,
@@ -713,34 +771,19 @@ def call_gemini_generate_content(
             return obj
         if diag:
             errors.append(diag)
-        if is_transient and model_id not in transient_candidates:
-            transient_candidates.append(model_id)
-
-    # Pass 2: One short second sweep ONLY for non-timeout transient HTTP 503/429 failures
-    if transient_candidates:
-        backoff = max(0.0, float(second_sweep_backoff_sec))
-        if backoff > 0:
-            time.sleep(backoff)
-        second_sweep_timeout = max(1.0, min(float(timeout_sec), SECOND_SWEEP_MAX_TIMEOUT_SEC))
-        for model_id in transient_candidates:
-            obj, diag, _ = _execute_single_model_attempt(
-                model_id=model_id,
-                clean_key=clean_key,
-                parts=parts,
-                system_prompt=system_prompt,
-                temperature=temperature,
-                attempt_timeout_sec=second_sweep_timeout,
-                response_mime_type=response_mime_type,
-                max_output_tokens=effective_max_tokens,
-                response_validator=response_validator,
-                log_prefix=log_prefix,
-                diag_tag=diag_tag,
-            )
-            if obj is not None:
-                _record_sticky_model(clean_key, model_id)
-                return obj
-            if diag:
-                errors.append(diag)
+        if failure_kind == "cooldown":
+            cooldown_hits += 1
+            if not promoted_fast and cooldown_hits >= FAST_PROMOTION_FAILURE_THRESHOLD:
+                reordered = _promote_fast_high_quota_models(queue)
+                if reordered != queue:
+                    _LOGGER.info(
+                        "%s Promoting fast high-quota Gemini models after %d 429/timeout hit(s): %s",
+                        diag_tag,
+                        cooldown_hits,
+                        reordered[:3],
+                    )
+                    queue = reordered
+                promoted_fast = True
 
     summary = redact_api_key(" | ".join(errors[-6:]), clean_key)
     raise RuntimeError(

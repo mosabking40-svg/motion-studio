@@ -10,7 +10,10 @@ from typing import Any, Callable, Sequence
 
 from pydantic import BaseModel, ConfigDict
 
-from engine.core.gemini_models import call_gemini_generate_content
+from engine.core.gemini_models import (
+    CRITIC_MAX_READ_TIMEOUT_SEC,
+    call_gemini_generate_content,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -152,13 +155,14 @@ def call_free_gemini_json(
     text-only calls) with zero new paid APIs.
     """
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    effective_timeout = max(1.0, min(float(timeout_sec), CRITIC_MAX_READ_TIMEOUT_SEC))
     if api_key:
         return call_gemini_generate_content(
             api_key=api_key,
             parts=parts,
             system_prompt=system_prompt,
             temperature=temperature,
-            timeout_sec=timeout_sec,
+            timeout_sec=effective_timeout,
             models=models,
             log_prefix="[critic]",
         )

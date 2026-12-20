@@ -419,8 +419,8 @@ class TestGeminiModelDiscovery(unittest.TestCase):
         # Sticky working model cache promotes gemini-3.5-flash-lite to #1 on the next call
         self.assertEqual(second_call_models, ["gemini-3.5-flash-lite"])
 
-    def test_8_403_and_non_compat_400_zero_retry_and_second_sweep_after_all_503(self) -> None:
-        api_key = "AIzaSweep2And403Key"
+    def test_8_403_400_and_503_zero_retry_per_model(self) -> None:
+        api_key = "AIzaZeroRetry403And503Key"
         seen: list[str] = []
 
         def fake_urlopen(req, timeout=30):
@@ -436,9 +436,9 @@ class TestGeminiModelDiscovery(unittest.TestCase):
             if model_part == "gemini-503-a":
                 raise _make_http_error(url, 503, "Unavailable", {"error": {"message": "busy"}})
             if model_part == "gemini-503-b":
-                if seen.count("gemini-503-b") == 1:
-                    raise _make_http_error(url, 503, "Unavailable", {"error": {"message": "busy once"}})
-                return _gemini_text_response({"ok": True, "sweep": 2})
+                raise _make_http_error(url, 503, "Unavailable", {"error": {"message": "busy"}})
+            if model_part == "gemini-ok":
+                return _gemini_text_response({"ok": True, "attempts": 1})
             raise AssertionError(f"Unexpected model {model_part}")
 
         with (
@@ -449,16 +449,16 @@ class TestGeminiModelDiscovery(unittest.TestCase):
                 api_key=api_key,
                 parts=[{"text": "hi"}],
                 system_prompt="sys",
-                models=["gemini-404", "gemini-403", "gemini-400", "gemini-503-a", "gemini-503-b"],
+                models=["gemini-404", "gemini-403", "gemini-400", "gemini-503-a", "gemini-503-b", "gemini-ok"],
             )
 
-        self.assertEqual(res, {"ok": True, "sweep": 2})
-        # Sweep 1 tried each once; Sweep 2 only retried transient 503 candidates after 2s backoff
+        self.assertEqual(res, {"ok": True, "attempts": 1})
+        # Strictly 0 retries (1 attempt max per model) across 404/403/400/503 with zero sleep
         self.assertEqual(
             seen,
-            ["gemini-404", "gemini-403", "gemini-400", "gemini-503-a", "gemini-503-b", "gemini-503-a", "gemini-503-b"],
+            ["gemini-404", "gemini-403", "gemini-400", "gemini-503-a", "gemini-503-b", "gemini-ok"],
         )
-        mock_sleep.assert_called_once_with(2.0)
+        mock_sleep.assert_not_called()
         self.assertIn("gemini-404", get_dead_models())
         self.assertIn("gemini-403", get_dead_models())
 
