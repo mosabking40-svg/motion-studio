@@ -16,10 +16,12 @@ export interface PublishKit {
 
 export type EpisodeStatus =
   | "drafting"
+  | "awaiting_approval"
   | "script_ready"
   | "rendering"
   | "completed"
-  | "failed";
+  | "failed"
+  | "cancelled";
 
 export type WorkflowMode =
   | "generate_script_only"
@@ -386,8 +388,49 @@ export interface ScriptJson {
   covers?: {
     coverAUrl?: string;
     coverBUrl?: string;
+    coverCUrl?: string;
     coverUrl?: string;
   };
+  workflow_stage?: string;
+  qa_score?: number | null;
+  qa_report?: Record<string, unknown> | null;
+  draft_manifest?: {
+    release_tag?: string;
+    slug?: string;
+    hook?: string;
+    angle?: string;
+    audio_preview?: { name?: string; tag?: string; download_url?: string; proxy_url?: string; size_bytes?: number } | null;
+    covers?: {
+      A?: { name?: string; tag?: string; download_url?: string; proxy_url?: string } | null;
+      B?: { name?: string; tag?: string; download_url?: string; proxy_url?: string } | null;
+      C?: { name?: string; tag?: string; download_url?: string; proxy_url?: string } | null;
+    };
+    scene_thumbnails?: Array<{ scene_id?: string; url?: string; tier?: string; video_url?: string }>;
+  } | null;
+  bundle_assets?: {
+    release_tag?: string;
+    main_video?: { name?: string; download_url?: string; proxy_url?: string; size_bytes?: number; size_mb?: number };
+    covers?: {
+      A?: { url?: string; asset_name?: string; tag?: string };
+      B?: { url?: string; asset_name?: string; tag?: string };
+      C?: { url?: string; asset_name?: string; tag?: string };
+    };
+    spinoffs?: Array<{
+      spinoff_id?: string;
+      slug?: string;
+      title?: string;
+      duration_sec?: number;
+      asset_name?: string;
+      download_url?: string;
+      proxy_url?: string;
+      size_bytes?: number;
+      size_mb?: number;
+    }>;
+    qa_contact_sheet_url?: string;
+    qa_contact_sheet_proxy_url?: string;
+  } | null;
+  scene_preview_thumbnails?: Array<{ scene_id?: string; url?: string; tier?: string; video_url?: string }>;
+  hunter_brief?: { contrarian_hook_seed?: string; hidden_mechanism?: string; primary_anchor_title?: string };
   postKit?: {
     caption?: string;
     hashtags?: string[];
@@ -442,6 +485,11 @@ export interface Episode {
   cover_url: string | null;
   cover_a_url?: string | null;
   cover_b_url?: string | null;
+  cover_c_url?: string | null;
+  qa_score?: number | null;
+  qa_verdict?: Record<string, unknown> | null;
+  bundle_assets?: ScriptJson["bundle_assets"];
+  draft_manifest?: ScriptJson["draft_manifest"];
   contact_sheet_url?: string | null;
   actual_duration_sec: number | null;
   error_log: string | null;

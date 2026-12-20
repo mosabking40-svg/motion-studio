@@ -242,7 +242,7 @@ class TestPrompt3AssetGuard(unittest.TestCase):
                 output_dir=tmp,
                 pexels_api_key="test-key",
                 http_get_json=_mock_pexels_and_wikimedia_http,
-                http_get_bytes=lambda _u, _t: b"\xff\xd8\xff" + b"0" * 100,
+                http_get_bytes=lambda u, _t: b"\xff\xd8\xff" + u.encode("utf-8"),
                 vision_caller=lambda _b, _q, _s, _h: {"relevant": True, "quality_score": 9, "reason": "authentic dark artwork"},
                 style_image_generator=_fake_style_gen,
             )

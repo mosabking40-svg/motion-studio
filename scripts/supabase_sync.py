@@ -508,6 +508,7 @@ def cmd_upload(args: argparse.Namespace) -> None:
 
     cover_a_url = ""
     cover_b_url = ""
+    cover_c_url = ""
     cover_main_url = ""
     fallback_cover_url = str(getattr(args, "fallback_cover_url", "") or "").strip()
 
@@ -536,7 +537,101 @@ def cmd_upload(args: argparse.Namespace) -> None:
             f"{folder_prefix}/renders/cover_b.png",
             Path(args.cover_b),
             "Cover B",
-        )
+        ) or cover_b_url
+    if getattr(args, "cover_c", "") and Path(args.cover_c).is_file():
+        cover_c_url = _safe_upload_cover(
+            f"{folder_prefix}/renders/cover_c.png",
+            Path(args.cover_c),
+            "Cover C",
+        ) or cover_c_url
+
+    release_manifest: Dict[str, Any] = {}
+    rm_path = str(getattr(args, "release_manifest", "") or "").strip()
+    if rm_path and Path(rm_path).is_file():
+        try:
+            loaded_rm = json.loads(Path(rm_path).read_text(encoding="utf-8"))
+            if isinstance(loaded_rm, dict):
+                release_manifest = loaded_rm
+        except Exception as exc:
+            print(f"[supabase-sync] Non-fatal: invalid release manifest ({exc})", flush=True)
+
+    qa_report: Dict[str, Any] = {}
+    qa_path = str(getattr(args, "qa_report", "") or "").strip()
+    if qa_path and Path(qa_path).is_file():
+        try:
+            loaded_qa = json.loads(Path(qa_path).read_text(encoding="utf-8"))
+            if isinstance(loaded_qa, dict):
+                qa_report = loaded_qa
+        except Exception as exc:
+            print(f"[supabase-sync] Non-fatal: invalid QA report ({exc})", flush=True)
+
+    spinoffs_list: list[Dict[str, Any]] = []
+    sp_path = str(getattr(args, "spinoffs_manifest", "") or "").strip()
+    if sp_path and Path(sp_path).is_file():
+        try:
+            loaded_sp = json.loads(Path(sp_path).read_text(encoding="utf-8"))
+            if isinstance(loaded_sp, list):
+                spinoffs_list = [x for x in loaded_sp if isinstance(x, dict)]
+        except Exception as exc:
+            print(f"[supabase-sync] Non-fatal: invalid spinoffs manifest ({exc})", flush=True)
+
+    rel_tag = str(release_manifest.get("tag") or "").strip()
+    rel_assets = [a for a in (release_manifest.get("assets") or []) if isinstance(a, dict)]
+    rel_by_name = {str(a.get("name")): a for a in rel_assets if a.get("name")}
+    if not cover_a_url and "cover_a.png" in rel_by_name:
+        cover_a_url = str(rel_by_name["cover_a.png"].get("download_url") or "")
+    if not cover_b_url and "cover_b.png" in rel_by_name:
+        cover_b_url = str(rel_by_name["cover_b.png"].get("download_url") or "")
+    if not cover_c_url and "cover_c.png" in rel_by_name:
+        cover_c_url = str(rel_by_name["cover_c.png"].get("download_url") or "")
+
+    main_asset = rel_by_name.get(f"{slug}.mp4")
+    main_size_bytes = int(main_asset.get("size_bytes") or 0) if main_asset else 0
+    bundle_spinoffs: list[Dict[str, Any]] = []
+    for sp in spinoffs_list:
+        sp_mp4_name = Path(str(sp.get("output_mp4") or "")).name
+        sp_asset = rel_by_name.get(sp_mp4_name) or {}
+        if sp_asset or sp_mp4_name:
+            bundle_spinoffs.append(
+                {
+                    "spinoff_id": sp.get("spinoff_id"),
+                    "slug": sp.get("slug"),
+                    "title": sp.get("title"),
+                    "duration_sec": sp.get("total_duration_sec") or sp.get("duration_sec"),
+                    "asset_name": sp_mp4_name,
+                    "download_url": sp_asset.get("download_url") or "",
+                    "proxy_url": sp_asset.get("proxy_url") or (
+                        f"/api/download-asset?tag={urllib.parse.quote(rel_tag, safe='')}&asset={urllib.parse.quote(sp_mp4_name, safe='')}"
+                        if rel_tag and sp_mp4_name
+                        else ""
+                    ),
+                    "size_bytes": sp_asset.get("size_bytes") or sp.get("size_bytes") or 0,
+                    "size_mb": sp_asset.get("size_mb") or sp.get("size_mb") or 0,
+                }
+            )
+    qa_sheet_asset = rel_by_name.get(f"{slug}-qa-3x2.jpg") or {}
+    bundle_assets: Dict[str, Any] = {
+        "release_tag": rel_tag,
+        "main_video": {
+            "name": f"{slug}.mp4",
+            "download_url": patch_payload.get("video_url") or (main_asset or {}).get("download_url") or "",
+            "proxy_url": (main_asset or {}).get("proxy_url") or (
+                f"/api/download-asset?tag={urllib.parse.quote(rel_tag, safe='')}&asset={urllib.parse.quote(f'{slug}.mp4', safe='')}"
+                if rel_tag
+                else ""
+            ),
+            "size_bytes": main_size_bytes,
+            "size_mb": round(main_size_bytes / (1024 * 1024), 2) if main_size_bytes else 0,
+        },
+        "covers": {
+            "A": {"url": cover_a_url, "asset_name": "cover_a.png", "tag": rel_tag},
+            **({"B": {"url": cover_b_url, "asset_name": "cover_b.png", "tag": rel_tag}} if cover_b_url else {}),
+            **({"C": {"url": cover_c_url, "asset_name": "cover_c.png", "tag": rel_tag}} if cover_c_url else {}),
+        },
+        "spinoffs": bundle_spinoffs,
+        "qa_contact_sheet_url": qa_sheet_asset.get("download_url") or "",
+        "qa_contact_sheet_proxy_url": qa_sheet_asset.get("proxy_url") or "",
+    }
     if args.cover and Path(args.cover).is_file() and not cover_main_url:
         # Upload canonical cover only when not already identical to Cover A/B upload, or when A/B absent
         if not (cover_a_url or cover_b_url):
@@ -604,19 +699,38 @@ def cmd_upload(args: argparse.Namespace) -> None:
         patch_payload["platform"] = resolved_plat
         script_obj["platform"] = resolved_plat
         script_obj["blueprint_id"] = resolved_bp
-        if cover_a_url or cover_b_url or winning_cover_url:
+        if cover_a_url or cover_b_url or cover_c_url or winning_cover_url:
             covers_meta = script_obj.get("covers") if isinstance(script_obj.get("covers"), dict) else {}
             if cover_a_url:
                 covers_meta["coverAUrl"] = cover_a_url
             if cover_b_url:
                 covers_meta["coverBUrl"] = cover_b_url
+            if cover_c_url:
+                covers_meta["coverCUrl"] = cover_c_url
             script_obj["covers"] = covers_meta
             if winning_cover_url:
                 script_obj["thumbnail_url"] = winning_cover_url
+        script_obj["workflow_stage"] = "completed"
+        script_obj["bundle_assets"] = bundle_assets
+        if qa_report:
+            script_obj["qa_report"] = qa_report
+            if qa_report.get("art_director_score") is not None:
+                script_obj["qa_score"] = qa_report["art_director_score"]
+        if qa_sheet_asset.get("download_url"):
+            script_obj["contact_sheet_url"] = qa_sheet_asset["download_url"]
         script_obj["book_slug"] = book_slug
         patch_payload["script_json"] = script_obj
 
-    optional_fields: Dict[str, Any] = {"book_slug": book_slug}
+    optional_fields: Dict[str, Any] = {
+        "book_slug": book_slug,
+        "bundle_assets": bundle_assets,
+    }
+    if cover_c_url:
+        optional_fields["cover_c_url"] = cover_c_url
+    if qa_report:
+        optional_fields["qa_verdict"] = qa_report
+        if qa_report.get("art_director_score") is not None:
+            optional_fields["qa_score"] = qa_report["art_director_score"]
     if winning_cover_url:
         optional_fields["thumbnail_url"] = winning_cover_url
     if resolved_description:
@@ -781,6 +895,100 @@ def cmd_cleanup_hunt(args: argparse.Namespace) -> None:
     print(f"[supabase-sync] cleanup-hunt: removed temporary hunt placeholder {eid}.", flush=True)
 
 
+def cmd_save_draft(args: argparse.Namespace) -> None:
+    """
+    Save Stage 1 draft manifest, Gemini TTS preview audio, 3 Test & Compare covers (A/B/C),
+    and B-roll/archival thumbnail strip to Supabase. Sets `status='awaiting_approval'` and
+    gracefully falls back to `status='script_ready'` if the remote CHECK constraint lacks it.
+    """
+    supabase_url, service_key = get_supabase_config()
+    ep_id = args.episode_id.strip()
+    slug = args.slug.strip()
+    script_obj = json.loads(Path(args.script).read_text(encoding="utf-8"))
+    rel_manifest = json.loads(Path(args.release_manifest).read_text(encoding="utf-8")) if (args.release_manifest and Path(args.release_manifest).is_file()) else {}
+    rel_tag = str(rel_manifest.get("tag") or f"draft-{ep_id}")
+    rel_assets = [a for a in (rel_manifest.get("assets") or []) if isinstance(a, dict)]
+    by_name = {str(a.get("name")): a for a in rel_assets if a.get("name")}
+
+    def _asset_info(name: str) -> Dict[str, Any]:
+        hit = by_name.get(name) or {}
+        return {
+            "name": name,
+            "tag": rel_tag,
+            "download_url": hit.get("download_url") or "",
+            "proxy_url": hit.get("proxy_url") or (
+                f"/api/download-asset?tag={urllib.parse.quote(rel_tag, safe='')}&asset={urllib.parse.quote(name, safe='')}"
+            ),
+            "size_bytes": hit.get("size_bytes") or 0,
+        }
+
+    cover_a = _asset_info("cover_a.png") if "cover_a.png" in by_name else None
+    cover_b = _asset_info("cover_b.png") if "cover_b.png" in by_name else None
+    cover_c = _asset_info("cover_c.png") if "cover_c.png" in by_name else None
+    audio_info = _asset_info("voice.mp3") if "voice.mp3" in by_name else None
+    wt_info = _asset_info("word_timings.json") if "word_timings.json" in by_name else None
+
+    draft_manifest: Dict[str, Any] = {
+        "release_tag": rel_tag,
+        "slug": slug,
+        "hook": str(
+            (script_obj.get("hunter_brief") or {}).get("contrarian_hook_seed")
+            or (script_obj.get("scenes") or [{}])[0].get("displayText")
+            or script_obj.get("title")
+            or ""
+        ),
+        "angle": str((script_obj.get("hunter_brief") or {}).get("hidden_mechanism") or script_obj.get("subtitle") or ""),
+        "audio_preview": audio_info,
+        "word_timings_asset": wt_info,
+        "covers": {
+            **({"A": cover_a} if cover_a else {}),
+            **({"B": cover_b} if cover_b else {}),
+            **({"C": cover_c} if cover_c else {}),
+        },
+        "scene_thumbnails": list(script_obj.get("scene_preview_thumbnails") or [])[:12],
+        "saved_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }
+
+    script_obj["workflow_stage"] = "awaiting_approval"
+    script_obj["draft_manifest"] = draft_manifest
+    covers_meta = script_obj.get("covers") if isinstance(script_obj.get("covers"), dict) else {}
+    if cover_a and cover_a["download_url"]:
+        covers_meta["coverAUrl"] = cover_a["download_url"]
+    if cover_b and cover_b["download_url"]:
+        covers_meta["coverBUrl"] = cover_b["download_url"]
+    if cover_c and cover_c["download_url"]:
+        covers_meta["coverCUrl"] = cover_c["download_url"]
+    script_obj["covers"] = covers_meta
+
+    core_payload: Dict[str, Any] = {
+        "status": "awaiting_approval",
+        "title": str(script_obj.get("title") or slug),
+        "cover_headline": str(script_obj.get("cover_a_headline") or script_obj.get("coverHeadline") or script_obj.get("title") or slug),
+        "script_json": script_obj,
+        "error_log": None,
+    }
+    if cover_a and cover_a["download_url"]:
+        core_payload["cover_url"] = cover_a["download_url"]
+
+    optional_fields: Dict[str, Any] = {
+        "draft_manifest": draft_manifest,
+        **({"cover_a_url": cover_a["download_url"]} if cover_a and cover_a["download_url"] else {}),
+        **({"cover_b_url": cover_b["download_url"]} if cover_b and cover_b["download_url"] else {}),
+        **({"cover_c_url": cover_c["download_url"]} if cover_c and cover_c["download_url"] else {}),
+    }
+
+    try:
+        _patch_episode_with_optional(supabase_url, service_key, ep_id, core_payload, optional_fields)
+    except RuntimeError as exc:
+        if "status" in str(exc).lower() or "check" in str(exc).lower():
+            print("[supabase-sync] status='awaiting_approval' rejected by CHECK constraint; falling back to 'script_ready'.", flush=True)
+            core_payload["status"] = "script_ready"
+            _patch_episode_with_optional(supabase_url, service_key, ep_id, core_payload, optional_fields)
+        else:
+            raise
+    print(f"[supabase-sync] Saved draft awaiting_approval for episode {ep_id} (tag={rel_tag})", flush=True)
+
+
 def cmd_backfill_meta(args: argparse.Namespace) -> None:
     ep_file = Path(args.episode_file)
     if not ep_file.is_file():
@@ -905,6 +1113,10 @@ def parse_args() -> argparse.Namespace:
     p_upload.add_argument("--cover", default="")
     p_upload.add_argument("--cover-a", default="")
     p_upload.add_argument("--cover-b", default="")
+    p_upload.add_argument("--cover-c", default="")
+    p_upload.add_argument("--qa-report", default="")
+    p_upload.add_argument("--release-manifest", default="")
+    p_upload.add_argument("--spinoffs-manifest", default="")
     p_upload.add_argument("--cover-url", default="")
     p_upload.add_argument("--fallback-cover-url", default="")
     p_upload.add_argument("--script", default="")
@@ -931,6 +1143,14 @@ def parse_args() -> argparse.Namespace:
     p_backfill.add_argument("--episode-file", required=True)
     p_backfill.add_argument("--out-meta", required=True)
 
+    p_draft = sub.add_parser("save-draft", help="Persist Stage 1 draft manifest & preview assets awaiting_approval")
+    p_draft.add_argument("--episode-id", required=True)
+    p_draft.add_argument("--slug", required=True)
+    p_draft.add_argument("--script", required=True)
+    p_draft.add_argument("--release-manifest", default="")
+    p_draft.add_argument("--word-timings", default="")
+    p_draft.add_argument("--timings", default="")
+
     return parser.parse_args()
 
 
@@ -952,6 +1172,8 @@ def main() -> None:
         cmd_resolve_latest_ready(args)
     elif args.command == "backfill-meta":
         cmd_backfill_meta(args)
+    elif args.command == "save-draft":
+        cmd_save_draft(args)
 
 
 if __name__ == "__main__":

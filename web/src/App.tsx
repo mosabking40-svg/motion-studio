@@ -14,6 +14,7 @@ import {
   requestEditorialPitchOrTopic,
   retryEditorialEpisode,
 } from "./lib/editorialApi";
+import { isAwaitingApprovalDraft } from "./lib/archiveHelpers";
 import {
   addDismissedRunIds,
   clearStuckPipelineRuns,
@@ -685,6 +686,87 @@ export const App: React.FC = () => {
     }
   };
 
+  const awaitingDraft = useMemo(
+    () => (dashboard?.episodes || []).find((ep) => isAwaitingApprovalDraft(ep)) || null,
+    [dashboard?.episodes],
+  );
+
+  const handleApproveDraftRender = async (
+    draft: AtharEpisode,
+    tweaks: { title_override?: string; cover_url_override?: string },
+  ) => {
+    setSubmittingAction("approve");
+    setActionNotice(null);
+    setActionError(null);
+    try {
+      const gh = loadGitHubSettings();
+      const res = await fetch("/api/factory-gate", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(gh.pat ? { "X-GitHub-Token": gh.pat } : {}),
+          ...(gh.owner ? { "X-GitHub-Owner": gh.owner } : {}),
+          ...(gh.repo ? { "X-GitHub-Repo": gh.repo } : {}),
+          ...(gh.branch ? { "X-GitHub-Branch": gh.branch } : {}),
+        },
+        body: JSON.stringify({
+          action: "approve_render",
+          episode_id: draft.id,
+          ...tweaks,
+        }),
+      });
+      const json = await safeReadJsonResponse<{ ok?: boolean; error?: string }>(res, "/api/factory-gate");
+      if (!res.ok || !json.ok) {
+        throw new Error(json.error || "تعذر إطلاق الرندر النهائي.");
+      }
+      setActionNotice(`تم اعتماد المسودة وإطلاق الرندر النهائي (1 → 4) ✓`);
+      await loadDashboard(true);
+    } catch (err) {
+      setActionError(formatNetworkErrorAr(err, "تعذر اعتماد المسودة للرندر."));
+    } finally {
+      setSubmittingAction(null);
+    }
+  };
+
+  const handleKillDraftRegenerate = async (draft: AtharEpisode) => {
+    setSubmittingAction("reject");
+    setActionNotice(null);
+    setActionError(null);
+    try {
+      const gh = loadGitHubSettings();
+      const res = await fetch("/api/factory-gate", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(gh.pat ? { "X-GitHub-Token": gh.pat } : {}),
+          ...(gh.owner ? { "X-GitHub-Owner": gh.owner } : {}),
+          ...(gh.repo ? { "X-GitHub-Repo": gh.repo } : {}),
+          ...(gh.branch ? { "X-GitHub-Branch": gh.branch } : {}),
+        },
+        body: JSON.stringify({
+          action: "kill_and_regenerate",
+          episode_id: draft.id,
+          blueprint: draft.blueprint_id || draft.script_json?.blueprint_id,
+          rejected_angle:
+            draft.draft_manifest?.hook ||
+            draft.script_json?.hunter_brief?.contrarian_hook_seed ||
+            draft.title ||
+            "",
+        }),
+      });
+      const json = await safeReadJsonResponse<{ ok?: boolean; error?: string }>(res, "/api/factory-gate");
+      if (!res.ok || !json.ok) {
+        throw new Error(json.error || "تعذر إعدام المسودة وتوليد فكرة بديلة.");
+      }
+      setActionNotice(`تم حفظ الزاوية في ذاكرة منع التكرار وإطلاق مسودة جديدة ✓`);
+      await loadDashboard(true);
+    } catch (err) {
+      setActionError(formatNetworkErrorAr(err, "تعذر إعدام المسودة وتوليد بديل."));
+    } finally {
+      setSubmittingAction(null);
+    }
+  };
+
   const handleDeleteArchiveEpisode = async (ep: AtharEpisode) => {
     setActionError(null);
     try {
@@ -1210,6 +1292,7 @@ export const App: React.FC = () => {
           ) : (
             <DecisionRoomPage
               pendingPitch={dashboard?.pending_pitch || null}
+              awaitingDraft={awaitingDraft}
               loading={dashboardLoading}
               error={dashboardError}
               submittingAction={submittingAction}
@@ -1223,6 +1306,8 @@ export const App: React.FC = () => {
               onRefresh={() => loadDashboard(false)}
               onApprovePitch={handleApprovePitch}
               onRejectPitch={handleRejectPitch}
+              onApproveDraftRender={handleApproveDraftRender}
+              onKillAndRegenerate={handleKillDraftRegenerate}
               onRequestNewPitch={handleRequestNewPitch}
               onDispatchManualTopic={handleDispatchManualTopic}
             />

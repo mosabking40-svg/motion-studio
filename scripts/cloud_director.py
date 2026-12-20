@@ -66,6 +66,8 @@ from engine.editorial import (  # noqa: E402
     validate_athar_tiktok_script,
     validate_pillar_tag,
 )
+from engine.audio.word_aligner import align_audio_to_manifest  # noqa: E402
+from engine.media.asset_guard import source_episode_visual_assets  # noqa: E402
 
 DEFAULT_CHANNEL_HANDLE = "@.athar953"
 DEFAULT_ELEVENLABS_VOICE_ID = "pNInz6obpgDQGcFmaJgB"  # Adam — locked primary documentary voice
@@ -2444,7 +2446,7 @@ def postprocess_director_output(
     )
 
     raw_fps = raw.get("fps")
-    resolved_fps = int(raw_fps) if raw_fps in (30, 60) else 60
+    resolved_fps = int(raw_fps) if raw_fps in (30, 60) else (30 if platform == "youtube" else 60)
 
     voice_mp3_candidate = Path("public") / "assets" / slug / "voice.mp3"
     raw_audio_sec = raw.get("probedAudioDurationSec")
@@ -3486,13 +3488,299 @@ def _sync_final_captions_and_punctuation(script: Dict[str, Any]) -> None:
                 ]
 
 
+def _extract_scene_media_pool(script: Dict[str, Any]) -> List[str]:
+    """Collect unique vetted image URLs/paths across scenes and motion_beats for covers & preview strip."""
+    pool: List[str] = []
+    seen: Set[str] = set()
+    for sc in script.get("scenes") or []:
+        if not isinstance(sc, dict):
+            continue
+        candidates: List[Any] = [
+            sc.get("mediaPath"),
+            sc.get("imageUrl"),
+            sc.get("mediaUrl"),
+            sc.get("photoUrl"),
+            sc.get("backgroundImage"),
+        ]
+        for beat in sc.get("motion_beats") or []:
+            if isinstance(beat, dict) and isinstance(beat.get("visual_payload"), dict):
+                vp = beat["visual_payload"]
+                candidates.extend([vp.get("media_url"), vp.get("mediaUrl"), vp.get("image_url")])
+        for raw in candidates:
+            s = str(raw or "").strip()
+            if not s or s.startswith("data:") or s in seen:
+                continue
+            if re.search(r"avatar[-_ ]?placeholder|fallback[-_ ]?motif|procedural[-_ ]?svg", s, re.I):
+                continue
+            seen.add(s)
+            pool.append(s)
+    return pool
+
+
+def ensure_test_and_compare_concepts(script: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """
+    Guarantee all 3 distinct `Test & Compare` cover payloads (A/B/C) are populated
+    with exact props expected by `CoverPoster.tsx` (`ThumbnailA`, `ThumbnailB`, `ThumbnailC`).
+    """
+    media_pool = _extract_scene_media_pool(script)
+    raw_concepts = script.get("test_and_compare_concepts")
+    existing = [dict(c) for c in raw_concepts if isinstance(c, dict)] if isinstance(raw_concepts, list) else []
+
+    title = clean_label(script.get("title") or "حلقة أثر")
+    hook_a = clean_label(script.get("cover_a_headline") or script.get("thumbnail_hook") or script.get("coverHeadline") or title)
+    hook_b = clean_label(script.get("cover_b_headline") or script.get("subtitle") or "خطأ صامت")
+    hook_c = clean_label(script.get("cover_c_headline") or "الحقيقة المخفية")
+
+    defaults = [
+        {
+            "variant": "A",
+            "angle_type": "paradox_number_shock",
+            "title": title,
+            "thumbnail_hook": " ".join(hook_a.split()[:3]) or "الصدمة الخفية",
+            "accent_tone": "gold",
+        },
+        {
+            "variant": "B",
+            "angle_type": "personal_social_provocation",
+            "title": title,
+            "thumbnail_hook": " ".join(hook_b.split()[:3]) or "قرار يكلفك",
+            "accent_tone": "red",
+        },
+        {
+            "variant": "C",
+            "angle_type": "hidden_mechanism_mystery",
+            "title": title,
+            "thumbnail_hook": " ".join(hook_c.split()[:3]) or "الملف السري",
+            "accent_tone": "gold",
+        },
+    ]
+
+    out: List[Dict[str, Any]] = []
+    for idx, base in enumerate(defaults):
+        src = existing[idx] if idx < len(existing) else {}
+        variant = str(src.get("variant") or base["variant"]).upper()
+        if variant not in ("A", "B", "C"):
+            variant = base["variant"]
+        raw_hook = clean_label(src.get("thumbnail_hook") or base["thumbnail_hook"])
+        hook_words = raw_hook.split()[:3]
+        hero_path = str(src.get("hero_image_path") or "").strip()
+        if not hero_path and media_pool:
+            hero_path = media_pool[idx % len(media_pool)]
+        sec_path = str(src.get("secondary_image_path") or "").strip()
+        if not sec_path and len(media_pool) >= 2:
+            sec_path = media_pool[(idx + 1) % len(media_pool)]
+
+        concept = {
+            **base,
+            **src,
+            "variant": variant,
+            "thumbnail_hook": " ".join(hook_words) or base["thumbnail_hook"],
+            "accent_tone": "red" if str(src.get("accent_tone") or base["accent_tone"]).lower() == "red" else "gold",
+            **({"hero_image_path": hero_path} if hero_path else {}),
+            **({"secondary_image_path": sec_path} if sec_path else {}),
+        }
+        out.append(concept)
+
+    script["test_and_compare_concepts"] = out
+    script["cover_a_headline"] = out[0]["thumbnail_hook"]
+    script["cover_b_headline"] = out[1]["thumbnail_hook"]
+    script["cover_c_headline"] = out[2]["thumbnail_hook"]
+    if media_pool and not script.get("coverAHeroPath"):
+        script["coverAHeroPath"] = media_pool[0]
+    return out
+
+
+def source_and_wire_episode_assets(
+    script: Dict[str, Any],
+    *,
+    word_timings_manifest: Optional[Dict[str, Any]] = None,
+    output_dir: Optional[Path] = None,
+    pexels_api_key: Optional[str] = None,
+    pixabay_api_key: Optional[str] = None,
+    gemini_api_key: Optional[str] = None,
+    http_get_json: Any = None,
+    http_get_bytes: Any = None,
+    vision_caller: Any = None,
+    style_image_generator: Any = None,
+) -> Dict[str, Any]:
+    """
+    Explicit end-to-end wiring from `cloud_director.py` into Prompt 3's
+    `engine/media/asset_guard.py` (3-tier B-roll + Wikimedia archival + Gemini Vision gate).
+    Ensures every scene and `motion_beat.visual_payload` populates the EXACT keys expected by
+    `LivingCanvas.tsx`, `MotionBeatStage.tsx`, `AudioRig.tsx`, and `CoverPoster.tsx`.
+    """
+    scenes = script.get("scenes") if isinstance(script.get("scenes"), list) else []
+    for idx, sc in enumerate(scenes):
+        if not isinstance(sc, dict):
+            continue
+        sc.setdefault("id", f"Scene{idx + 1:02d}")
+        if not sc.get("motion_beats"):
+            try:
+                sc["motion_beats"] = synthesize_scene_motion_beats(sc)
+            except Exception:
+                pass
+        focal = sc.get("focal_point") or sc.get("focalPoint")
+        if not isinstance(focal, dict) or "x" not in focal or "y" not in focal:
+            focal = {"x": 50, "y": 38}
+        sc["focal_point"] = focal
+        sc["focalPoint"] = focal
+
+    audit = source_episode_visual_assets(
+        script,
+        word_timings_manifest=word_timings_manifest,
+        output_dir=output_dir,
+        pexels_api_key=pexels_api_key if pexels_api_key is not None else os.environ.get("PEXELS_API_KEY", ""),
+        pixabay_api_key=pixabay_api_key if pixabay_api_key is not None else os.environ.get("PIXABAY_API_KEY", ""),
+        gemini_api_key=gemini_api_key if gemini_api_key is not None else os.environ.get("GEMINI_API_KEY", ""),
+        http_get_json=http_get_json,
+        http_get_bytes=http_get_bytes,
+        vision_caller=vision_caller,
+        style_image_generator=style_image_generator,
+    )
+
+    # Mirror canonical media/video/focal keys cleanly across scene & motion_beat payloads
+    preview_thumbs: List[Dict[str, str]] = []
+    for sc in scenes:
+        if not isinstance(sc, dict):
+            continue
+        sc_focal = sc.get("focal_point") or {"x": 50, "y": 38}
+        for beat in sc.get("motion_beats") or []:
+            if not isinstance(beat, dict):
+                continue
+            payload = beat.setdefault("visual_payload", {})
+            if not isinstance(payload, dict):
+                payload = {}
+                beat["visual_payload"] = payload
+            v_url = str(payload.get("video_url") or payload.get("videoUrl") or sc.get("video_url") or "").strip()
+            m_url = str(payload.get("media_url") or payload.get("mediaUrl") or sc.get("mediaPath") or sc.get("imageUrl") or "").strip()
+            if v_url:
+                payload["video_url"] = v_url
+                payload["videoUrl"] = v_url
+                sc.setdefault("video_url", v_url)
+                sc.setdefault("brollUrl", v_url)
+            if m_url:
+                payload["media_url"] = m_url
+                payload["mediaUrl"] = m_url
+                sc.setdefault("media_url", m_url)
+                sc.setdefault("mediaPath", m_url)
+                sc.setdefault("imageUrl", m_url)
+            bf = payload.get("focal_point") or payload.get("focalPoint") or sc_focal
+            payload["focal_point"] = bf
+            payload["focalPoint"] = bf
+
+        thumb_url = str(sc.get("media_url") or sc.get("mediaPath") or sc.get("imageUrl") or "").strip()
+        if thumb_url and len(preview_thumbs) < 12:
+            preview_thumbs.append(
+                {
+                    "scene_id": str(sc.get("id") or ""),
+                    "url": thumb_url,
+                    "tier": "tier1_broll" if sc.get("video_url") else "tier2_archival",
+                    "video_url": str(sc.get("video_url") or ""),
+                }
+            )
+
+    script["scene_preview_thumbnails"] = preview_thumbs
+    ensure_test_and_compare_concepts(script)
+    return audit
+
+
+def _build_word_timings_fallback_from_timings(
+    slug: str,
+    script: Dict[str, Any],
+    timings: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Synthesize a clean WordTimingsManifest from timings.json when faster-whisper file is absent."""
+    scenes = script.get("scenes") if isinstance(script.get("scenes"), list) else []
+    words_out: List[Dict[str, Any]] = []
+    for w in (timings.get("words") or []):
+        if not isinstance(w, dict):
+            continue
+        s_ms = int(round(float(w.get("startMs") or 0)))
+        e_ms = int(round(max(s_ms + 40, float(w.get("endMs") or s_ms + 80))))
+        words_out.append(
+            {
+                "word": str(w.get("word") or ""),
+                "scene_id": str(w.get("sceneId") or ""),
+                "start": round(s_ms / 1000.0, 3),
+                "end": round(e_ms / 1000.0, 3),
+                "start_ms": s_ms,
+                "end_ms": e_ms,
+            }
+        )
+
+    timing_by_id = {
+        str(st.get("sceneId")): st
+        for st in (timings.get("scenes") or [])
+        if isinstance(st, dict) and st.get("sceneId")
+    }
+    manifest_scenes: List[Dict[str, Any]] = []
+    for idx, sc in enumerate(scenes):
+        if not isinstance(sc, dict):
+            continue
+        sid = str(sc.get("id") or f"Scene{idx + 1:02d}")
+        st = timing_by_id.get(sid) or {}
+        s_sec = round(float(st.get("startMs") or 0) / 1000.0, 3)
+        e_sec = round(float(st.get("endMs") or (s_sec + float(sc.get("estimatedDurationSec") or 4.0)) * 1000) / 1000.0, 3)
+        beats = sc.get("motion_beats") if isinstance(sc.get("motion_beats"), list) else []
+        bound_beats: List[Dict[str, Any]] = []
+        for b_idx, beat in enumerate(beats):
+            if not isinstance(beat, dict):
+                continue
+            trig = beat.get("trigger_sec")
+            if not isinstance(trig, (int, float)):
+                trig = round(min(e_sec, s_sec + float(beat.get("offset_sec") or b_idx * 2.2)), 3)
+            b_copy = {**beat, "trigger_sec": float(trig), "trigger_ms": int(round(float(trig) * 1000))}
+            beat["trigger_sec"] = b_copy["trigger_sec"]
+            beat["trigger_ms"] = b_copy["trigger_ms"]
+            bound_beats.append(b_copy)
+        manifest_scenes.append(
+            {
+                "scene_id": sid,
+                "start_sec": s_sec,
+                "end_sec": e_sec,
+                "start_ms": int(round(s_sec * 1000)),
+                "end_ms": int(round(e_sec * 1000)),
+                "silence_intro": bool(sc.get("silence_intro", idx == 0)),
+                "re_hook": bool(sc.get("re_hook", False)),
+                "word_count": int(st.get("wordCount") or len(str(sc.get("displayText") or "").split())),
+                "motion_beats": bound_beats,
+            }
+        )
+
+    music_drop_sec = float(script.get("music_drop_sec") or 0.0)
+    if music_drop_sec <= 0 and manifest_scenes:
+        first_scene = manifest_scenes[0]
+        if first_scene.get("silence_intro"):
+            music_drop_sec = round(min(8.5, max(1.8, float(first_scene.get("end_sec") or 3.0))), 3)
+
+    dur_sec = round(
+        float(timings.get("audioDurationMs") or timings.get("totalMs") or 0) / 1000.0
+        or sum(float(sc.get("estimatedDurationSec") or 4.0) for sc in scenes if isinstance(sc, dict)),
+        3,
+    )
+    return {
+        "slug": slug,
+        "duration_sec": dur_sec,
+        "alignment_mode": "timings_derived",
+        "music_drop_sec": music_drop_sec,
+        "music_drop_ms": int(round(music_drop_sec * 1000)),
+        "words": words_out,
+        "scenes": manifest_scenes,
+        "viral_spinoffs": list(script.get("viral_spinoffs") or []),
+    }
+
+
 def write_remotion_props(
     slug: str,
     script_path: Path,
     timings_path: Path,
     out_props_path: Path,
     episode_id: str = "",
-) -> None:
+    *,
+    word_timings_path: Optional[Path] = None,
+    skip_asset_sourcing: bool = False,
+    skip_critic_council: bool = False,
+) -> Dict[str, Any]:
     try:
         from media_fetcher import verify_and_sanitize_script_assets  # type: ignore
 
@@ -3508,7 +3796,7 @@ def write_remotion_props(
 
     platform_val = str(script.get("platform") or "tiktok").strip().lower()
     raw_fps = script.get("fps") or timings.get("fps")
-    resolved_fps = int(raw_fps) if raw_fps in (30, 60) else 60
+    resolved_fps = int(raw_fps) if raw_fps in (30, 60) else (30 if platform_val == "youtube" else 60)
     script["fps"] = resolved_fps
 
     # Read-only audio duration probe -> enforce Zero-Cutoff Lock: ceil(audioSec * fps) + 15
@@ -3536,29 +3824,105 @@ def write_remotion_props(
     if probed_audio_sec is not None:
         script["probedAudioDurationSec"] = round(probed_audio_sec, 4)
 
+    # Load or build millisecond WordTimingsManifest (`word_timings.json`)
+    wt_candidates = [
+        word_timings_path,
+        script_path.parent / "word_timings.json",
+        Path("public") / "assets" / slug / "word_timings.json",
+    ]
+    word_manifest: Optional[Dict[str, Any]] = None
+    for cand in wt_candidates:
+        if cand is not None and Path(cand).is_file():
+            try:
+                loaded = json.loads(Path(cand).read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    word_manifest = loaded
+                    break
+            except Exception:
+                pass
+    if word_manifest is None:
+        if voice_mp3_path.is_file():
+            try:
+                word_manifest = align_audio_to_manifest(
+                    script,
+                    audio_path=voice_mp3_path,
+                    duration_sec=probed_audio_sec,
+                    out_manifest_path=script_path.parent / "word_timings.json",
+                )
+            except Exception as exc:
+                print(f"[cloud-director] word_aligner fallback ({exc})", flush=True)
+        if word_manifest is None:
+            word_manifest = _build_word_timings_fallback_from_timings(slug, script, timings)
+
+    music_drop_sec = float(
+        word_manifest.get("music_drop_sec")
+        or script.get("music_drop_sec")
+        or 0.0
+    )
+    script["music_drop_sec"] = round(music_drop_sec, 3)
+    script["music_drop_ms"] = int(round(music_drop_sec * 1000))
+    if isinstance(word_manifest.get("viral_spinoffs"), list) and word_manifest["viral_spinoffs"]:
+        script["viral_spinoffs"] = word_manifest["viral_spinoffs"]
+    script["wordTimingsManifest"] = word_manifest
+
+    # Hydrate motion_beats `trigger_sec` directly onto script scenes
+    manifest_scene_map = {
+        str(ms.get("scene_id")): ms
+        for ms in (word_manifest.get("scenes") or [])
+        if isinstance(ms, dict) and ms.get("scene_id")
+    }
+    for sc in script.get("scenes") or []:
+        if not isinstance(sc, dict):
+            continue
+        ms_hit = manifest_scene_map.get(str(sc.get("id") or ""))
+        if ms_hit and isinstance(ms_hit.get("motion_beats"), list) and ms_hit["motion_beats"]:
+            sc["motion_beats"] = ms_hit["motion_beats"]
+
+    # Wire Prompt 3 `engine/media/asset_guard.py` (3-tier B-roll + Wikimedia archival + Vision gate)
+    if not skip_asset_sourcing and not script.get("episode_asset_audit"):
+        try:
+            asset_audit = source_and_wire_episode_assets(
+                script,
+                word_timings_manifest=word_manifest,
+            )
+            print(
+                f"[cloud-director] asset_guard wired: unique={asset_audit['unique_count']} "
+                f"(tier1_broll={asset_audit['tier1_broll_count']}, "
+                f"tier2_archival={asset_audit['tier2_archival_count']}, "
+                f"tier3_gen={asset_audit['tier3_generated_count']}, "
+                f"rejected={asset_audit['rejected_count']})",
+                flush=True,
+            )
+        except Exception as exc:
+            print(f"[cloud-director] asset_guard sourcing note (non-fatal): {exc}", flush=True)
+
+    # Guarantee all 3 Test & Compare cover concepts (A/B/C) exist with hero media paths
+    concepts = ensure_test_and_compare_concepts(script)
+
     # Execute 3-Tier Critic Council pre-final-render (Tiers 1 -> 2 -> 3 Contact Sheet 3x3)
-    gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
-    council = CriticCouncil(use_script_llm=bool(gemini_key))
-    council_report, script = council.run(
-        script,
-        timings=timings if isinstance(timings, dict) and timings else None,
-        audio_path=voice_mp3_path if voice_mp3_path.is_file() else None,
-        audio_duration_sec=probed_audio_sec,
-        out_dir=Path("out"),
-        episode_id=episode_id or slug,
-        persist_to_supabase=True,
-    )
-    _sync_final_captions_and_punctuation(script)
-    script["critic_council_report"] = council_report.to_dict()
-    if council_report.contact_sheet_url:
-        script["contact_sheet_url"] = council_report.contact_sheet_url
-    locked_total_frames = int(script.get("lockedTotalFrames") or locked_total_frames)
-    print(
-        f"[cloud-director] CriticCouncil pre-render verdict: passed={council_report.passed}, "
-        f"retries={council_report.retries_used}, repairs={len(council_report.applied_repairs)}, "
-        f"vision_fallback={council_report.vision_fallback_used}",
-        flush=True,
-    )
+    if not skip_critic_council:
+        gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
+        council = CriticCouncil(use_script_llm=bool(gemini_key))
+        council_report, script = council.run(
+            script,
+            timings=timings if isinstance(timings, dict) and timings else None,
+            audio_path=voice_mp3_path if voice_mp3_path.is_file() else None,
+            audio_duration_sec=probed_audio_sec,
+            out_dir=Path("out"),
+            episode_id=episode_id or slug,
+            persist_to_supabase=True,
+        )
+        _sync_final_captions_and_punctuation(script)
+        script["critic_council_report"] = council_report.to_dict()
+        if council_report.contact_sheet_url:
+            script["contact_sheet_url"] = council_report.contact_sheet_url
+        locked_total_frames = int(script.get("lockedTotalFrames") or locked_total_frames)
+        print(
+            f"[cloud-director] CriticCouncil pre-render verdict: passed={council_report.passed}, "
+            f"retries={council_report.retries_used}, repairs={len(council_report.applied_repairs)}, "
+            f"vision_fallback={council_report.vision_fallback_used}",
+            flush=True,
+        )
 
     # Refresh exact millisecond-synced timeline_map + actual_duration_sec before rendering
     write_episode_workspace(script, episode_id=episode_id or slug, timings=timings)
@@ -3573,12 +3937,19 @@ def write_remotion_props(
         "fps": resolved_fps,
         "lockedTotalFrames": locked_total_frames,
         **({"probedAudioDurationSec": round(probed_audio_sec, 4)} if probed_audio_sec is not None else {}),
+        "music_drop_sec": round(music_drop_sec, 3),
+        "musicDropSec": round(music_drop_sec, 3),
+        "wordTimingsManifest": word_manifest,
+        "viral_spinoffs": list(script.get("viral_spinoffs") or []),
+        "test_and_compare_concepts": concepts,
         "theme": theme,
         "channel_handle": normalize_channel_handle(script.get("channel_handle") or fetch_studio_settings_from_supabase().get("channel_handle")),
         "targetDurationSec": script.get("targetDurationSec", 30),
         "coverHeadline": script.get("coverHeadline") or script.get("thumbnail_hook") or script.get("title") or "",
-        "coverHeadlineA": script.get("thumbnail_hook") or script.get("cover_a_headline") or script.get("coverHeadline") or script.get("title") or "",
-        "coverHeadlineB": script.get("cover_b_headline") or script.get("subtitle") or script.get("coverHeadline") or script.get("title") or "",
+        "coverHeadlineA": script.get("cover_a_headline") or concepts[0]["thumbnail_hook"],
+        "coverHeadlineB": script.get("cover_b_headline") or concepts[1]["thumbnail_hook"],
+        "coverHeadlineC": script.get("cover_c_headline") or concepts[2]["thumbnail_hook"],
+        **({"coverAHeroPath": script["coverAHeroPath"]} if script.get("coverAHeroPath") else {}),
         **({"thumbnail_hook": script["thumbnail_hook"]} if script.get("thumbnail_hook") else {}),
         **({"thumbnail_concept": script["thumbnail_concept"]} if script.get("thumbnail_concept") else {}),
         "bookCoverPath": script.get("bookCoverPath") or "",
@@ -3590,6 +3961,7 @@ def write_remotion_props(
     }
     out_props_path.parent.mkdir(parents=True, exist_ok=True)
     out_props_path.write_text(json.dumps(props, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return props
 
 
 def parse_args() -> argparse.Namespace:
@@ -3601,6 +3973,11 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--write-props", default="", help="Write combined Remotion input props JSON from script.json + timings.json")
     p.add_argument("--episode-id", default="", help="Supabase episode UUID for isolated episodes/<book_slug>/<episode_id>/ workspace")
     p.add_argument("--timings", default="", help="Path to timings.json when using --write-props")
+    p.add_argument("--word-timings", default="", help="Path to word_timings.json when using --write-props")
+    p.add_argument("--skip-asset-sourcing", action="store_true", help="Skip asset_guard sourcing when reusing vetted draft manifest")
+    p.add_argument("--skip-critic-council", action="store_true", help="Skip CriticCouncil pre-render pass (used for fast unit/draft props)")
+    p.add_argument("--stage", default="", choices=["", "draft", "render"], help="Two-stage factory routing (draft | render)")
+    p.add_argument("--source-assets-only", action="store_true", help="Invoke Prompt 3 engine/media/asset_guard.py on --out-script and save updated manifest")
     p.add_argument("--autopilot", action="store_true", help="Autonomously pick next unrepeated topic & cadence via editorial brain + anti-cliche memory")
     p.add_argument("--editorial-brain", action="store_true", help="Run full Package 2 Editorial Brain (RareFactHunter + AntiClicheMemory + 5-to-1 Pitch Court + Approval Gate)")
     p.add_argument("--pillar", default="", help="Editorial pillar tag (brain_habits, decision_biases, rare_cases, money_psychology)")
@@ -3619,13 +3996,44 @@ def parse_args() -> argparse.Namespace:
 def main() -> None:
     args = parse_args()
 
+    if args.source_assets_only:
+        slug = args.slug.strip()
+        script_p = Path(args.out_script) if args.out_script else Path("src") / "videos" / slug / "script.json"
+        if not script_p.is_file():
+            raise FileNotFoundError(f"Script file not found: {script_p}")
+        script_data = json.loads(script_p.read_text(encoding="utf-8"))
+        wt_data = None
+        if args.word_timings and Path(args.word_timings).is_file():
+            wt_data = json.loads(Path(args.word_timings).read_text(encoding="utf-8"))
+        audit = source_and_wire_episode_assets(script_data, word_timings_manifest=wt_data)
+        script_p.write_text(json.dumps(script_data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        if args.out_meta:
+            mp = Path(args.out_meta)
+            mp.parent.mkdir(parents=True, exist_ok=True)
+            mp.write_text(
+                json.dumps({"asset_audit": audit, "script_json": script_data}, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+        print(f"[cloud-director] Sourced 3-tier assets -> {script_p} (unique={audit['unique_count']})", flush=True)
+        return
+
     if args.write_props:
         slug = args.slug.strip()
         if not slug:
             raise ValueError("--slug is required with --write-props")
         script_p = Path(args.out_script) if args.out_script else Path("src") / "videos" / slug / "script.json"
         timings_p = Path(args.timings) if args.timings else Path("src") / "videos" / slug / "timings.json"
-        write_remotion_props(slug, script_p, timings_p, Path(args.write_props), episode_id=args.episode_id.strip())
+        wt_p = Path(args.word_timings) if args.word_timings else None
+        write_remotion_props(
+            slug,
+            script_p,
+            timings_p,
+            Path(args.write_props),
+            episode_id=args.episode_id.strip(),
+            word_timings_path=wt_p,
+            skip_asset_sourcing=args.skip_asset_sourcing,
+            skip_critic_council=args.skip_critic_council,
+        )
         print(f"[cloud-director] Wrote Remotion props & synced timeline_map -> {args.write_props}", flush=True)
         return
 
@@ -3667,19 +4075,33 @@ def main() -> None:
             mode=args.viral_mode,
             auto_fill_motion_beats=True,
             auto_prepare_tts_track=True,
+            auto_source_assets=(not args.skip_asset_sourcing),
         )
         script_payload = res_dict["script"]
         script_payload.setdefault("slug", viral_slug)
         script_payload.setdefault("platform", "youtube" if args.viral_mode == "youtube_master" else "tiktok")
+        script_payload.setdefault("blueprint_id", "athar_youtube_ar" if args.viral_mode == "youtube_master" else "athar_tiktok_ar")
+        if args.stage:
+            script_payload["workflow_stage"] = "awaiting_approval" if args.stage == "draft" else "rendering"
+        ensure_test_and_compare_concepts(script_payload)
         out_script_path = Path(args.out_script) if args.out_script else Path("src") / "videos" / viral_slug / "script.json"
         out_script_path.parent.mkdir(parents=True, exist_ok=True)
         out_script_path.write_text(json.dumps(script_payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         if args.out_meta:
             meta_p = Path(args.out_meta)
             meta_p.parent.mkdir(parents=True, exist_ok=True)
-            meta_p.write_text(json.dumps(res_dict, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            meta_payload = {
+                **res_dict,
+                "slug": viral_slug,
+                "platform": script_payload["platform"],
+                "blueprint_id": script_payload["blueprint_id"],
+                "title": script_payload.get("title") or viral_topic,
+                "cover_headline": script_payload.get("cover_a_headline") or script_payload.get("coverHeadline") or viral_topic,
+                "script_json": script_payload,
+            }
+            meta_p.write_text(json.dumps(meta_payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         print(
-            f"[cloud-director] Viral brain ({args.viral_mode}) passed={res_dict['passed']} "
+            f"[cloud-director] Viral brain ({args.viral_mode}, stage={args.stage or 'full'}) passed={res_dict['passed']} "
             f"passes={res_dict['passes_used']}/{res_dict['max_passes']} -> {out_script_path}",
             flush=True,
         )
@@ -4105,6 +4527,27 @@ def main() -> None:
     meta["user_prompt"] = prompt_text
     meta["platform"] = platform
     meta["target_duration_sec"] = int(duration)
+    if args.stage:
+        meta["workflow_stage"] = "awaiting_approval" if args.stage == "draft" else "rendering"
+        meta["script_json"]["workflow_stage"] = meta["workflow_stage"]
+    if not args.skip_asset_sourcing and (args.stage == "draft" or not meta["script_json"].get("episode_asset_audit")):
+        try:
+            audit = source_and_wire_episode_assets(meta["script_json"])
+            meta["asset_audit"] = audit
+            print(
+                f"[cloud-director] asset_guard wired (stage={args.stage or 'default'}): "
+                f"unique={audit['unique_count']} tier1={audit['tier1_broll_count']} "
+                f"tier2={audit['tier2_archival_count']} tier3={audit['tier3_generated_count']}",
+                flush=True,
+            )
+        except Exception as exc:
+            print(f"[cloud-director] asset_guard note (non-fatal): {exc}", flush=True)
+    else:
+        ensure_test_and_compare_concepts(meta["script_json"])
+    if meta["script_json"].get("test_and_compare_concepts"):
+        meta["test_and_compare_concepts"] = meta["script_json"]["test_and_compare_concepts"]
+    if meta["script_json"].get("scene_preview_thumbnails"):
+        meta["scene_preview_thumbnails"] = meta["script_json"]["scene_preview_thumbnails"]
     telemetry.complete_stage("script_synced", flush=False)
     telemetry.bind_script_json(meta["script_json"])
     if meta["script_json"].get("pipeline_telemetry") is not None:
@@ -4164,13 +4607,20 @@ def run_viral_brain_pipeline(
     executioner: Any = None,
     auto_fill_motion_beats: bool = False,
     auto_prepare_tts_track: bool = False,
+    auto_source_assets: bool = False,
     strict: bool = False,
+    http_get_json: Any = None,
+    http_get_bytes: Any = None,
+    vision_caller: Any = None,
+    style_image_generator: Any = None,
 ) -> Dict[str, Any]:
     """
     End-to-end zero-manual Athar Viral Brain entrypoint:
     1) Fetches live primary-source `SourceDossier` (Wikipedia deep extracts + arXiv + PsycArXiv + Wikimedia)
     2) Applies persistent `AntiClicheMemory` (published topics + killed hooks/angles)
     3) Runs 3-agent adversarial loop (`HUNTER -> WRITER -> EXECUTIONER`, `max_passes <= 2`)
+    4) Optionally invokes Prompt 3 `engine/media/asset_guard.py` (3-tier B-roll + archival + Vision gate)
+       and populates all 3 `Test & Compare` cover payloads.
     """
     resolved_dossier = dossier or build_source_dossier(
         pillar_tag,
@@ -4190,7 +4640,16 @@ def run_viral_brain_pipeline(
         auto_prepare_tts_track=auto_prepare_tts_track,
         strict=strict,
     )
-    return loop_res.to_dict()
+    result = loop_res.to_dict()
+    if auto_source_assets and isinstance(result.get("script"), dict):
+        result["asset_audit"] = source_and_wire_episode_assets(
+            result["script"],
+            http_get_json=http_get_json,
+            http_get_bytes=http_get_bytes,
+            vision_caller=vision_caller,
+            style_image_generator=style_image_generator,
+        )
+    return result
 
 
 def _merge_repaired_tiktok_script(

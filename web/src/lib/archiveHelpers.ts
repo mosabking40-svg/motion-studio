@@ -227,6 +227,9 @@ export function resolveEpisodeStatusLabel(ep: AtharEpisode): {
   if (RENDERING_STATUSES.has(raw)) {
     return { label: "جاري الرندر", ledStatus: "thinking" };
   }
+  if (raw === "awaiting_approval" || ep.script_json?.workflow_stage === "awaiting_approval") {
+    return { label: "بانتظار القرار", ledStatus: "thinking" };
+  }
   if (raw === "script_ready") {
     return { label: "السكربت جاهز", ledStatus: "warning" };
   }
@@ -302,11 +305,171 @@ export async function triggerAssetDownload(url: string, filename: string): Promi
   document.body.removeChild(a);
 }
 
+export function buildEdgeAssetProxyUrl(params: {
+  url?: string | null;
+  tag?: string | null;
+  asset?: string | null;
+  name?: string | null;
+  inline?: boolean;
+}): string | null {
+  const qs = new URLSearchParams();
+  if (params.tag && params.asset) {
+    qs.set("tag", params.tag.trim());
+    qs.set("asset", params.asset.trim());
+  } else if (params.url) {
+    const clean = params.url.trim();
+    if (!clean) return null;
+    if (
+      !/^https:\/\/github\.com\/[^/]+\/[^/]+\/releases\/download\//i.test(clean) &&
+      !/\.supabase\.co\/storage\/v1\/object\/public\//i.test(clean)
+    ) {
+      return clean;
+    }
+    qs.set("url", clean);
+  } else {
+    return null;
+  }
+  if (params.name) qs.set("name", params.name.trim());
+  if (params.inline) qs.set("inline", "1");
+  return `/api/download-asset?${qs.toString()}`;
+}
+
+export function formatFileSizeMb(sizeBytes?: number | null, sizeMb?: number | null): string | null {
+  if (typeof sizeMb === "number" && Number.isFinite(sizeMb) && sizeMb > 0) {
+    return `${sizeMb.toFixed(1)} MB`;
+  }
+  if (typeof sizeBytes === "number" && Number.isFinite(sizeBytes) && sizeBytes > 0) {
+    return `${(sizeBytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+  return null;
+}
+
+export function resolveEpisodeQaScore(ep: AtharEpisode): { score: number; verdict: string } | null {
+  const rawScore =
+    ep.qa_score ??
+    ep.script_json?.qa_score ??
+    (ep.qa_verdict as { art_director_score?: number } | null | undefined)?.art_director_score ??
+    (ep.script_json?.qa_report as { art_director_score?: number } | null | undefined)?.art_director_score;
+  const num = Number(rawScore);
+  if (!Number.isFinite(num) || num <= 0) return null;
+  const verdict = String(
+    (ep.qa_verdict as { art_director_verdict?: string } | null | undefined)?.art_director_verdict ||
+      (ep.script_json?.qa_report as { art_director_verdict?: string } | null | undefined)?.art_director_verdict ||
+      "",
+  ).trim();
+  return { score: Math.min(10, Math.max(0, num)), verdict };
+}
+
+export interface EpisodeBundleView {
+  releaseTag: string | null;
+  mainVideoUrl: string | null;
+  mainPlayUrl: string | null;
+  mainDownloadUrl: string | null;
+  mainSizeLabel: string | null;
+  covers: Array<{ variant: "A" | "B" | "C"; url: string; downloadHref: string }>;
+  spinoffs: Array<{
+    id: string;
+    title: string;
+    durationSec: number | null;
+    sizeLabel: string | null;
+    playUrl: string;
+    downloadHref: string;
+  }>;
+}
+
+export function resolveEpisodeBundle(ep: AtharEpisode): EpisodeBundleView {
+  const bundle = ep.bundle_assets || ep.script_json?.bundle_assets || null;
+  const tag = bundle?.release_tag || null;
+  const resolvedTitle = resolveEpisodeTitle(ep);
+  const rawMainUrl = bundle?.main_video?.download_url || resolveEpisodeVideoUrl(ep);
+  const mainPlayUrl =
+    (tag && bundle?.main_video?.name
+      ? buildEdgeAssetProxyUrl({ tag, asset: bundle.main_video.name, name: resolvedTitle, inline: true })
+      : null) || (rawMainUrl ? buildEdgeAssetProxyUrl({ url: rawMainUrl, name: resolvedTitle, inline: true }) : null);
+  const mainDownloadUrl =
+    (tag && bundle?.main_video?.name
+      ? buildEdgeAssetProxyUrl({ tag, asset: bundle.main_video.name, name: resolvedTitle })
+      : null) || (rawMainUrl ? buildArchiveDownloadHref(rawMainUrl, resolvedTitle || ep.slug, "mp4") : null);
+
+  const coversRaw: Array<{ variant: "A" | "B" | "C"; raw?: string | null; assetName?: string }> = [
+    {
+      variant: "A",
+      raw: bundle?.covers?.A?.url || ep.cover_a_url || ep.script_json?.covers?.coverAUrl || ep.cover_url,
+      assetName: bundle?.covers?.A?.asset_name || "cover_a.png",
+    },
+    {
+      variant: "B",
+      raw: bundle?.covers?.B?.url || ep.cover_b_url || ep.script_json?.covers?.coverBUrl,
+      assetName: bundle?.covers?.B?.asset_name || "cover_b.png",
+    },
+    {
+      variant: "C",
+      raw: bundle?.covers?.C?.url || ep.cover_c_url || ep.script_json?.covers?.coverCUrl,
+      assetName: bundle?.covers?.C?.asset_name || "cover_c.png",
+    },
+  ];
+  const covers: EpisodeBundleView["covers"] = [];
+  for (const item of coversRaw) {
+    const u = normalizeImageUrl(item.raw);
+    if (!u) continue;
+    const dl =
+      (tag && item.assetName
+        ? buildEdgeAssetProxyUrl({ tag, asset: item.assetName, name: `${ep.slug}-cover-${item.variant}.png` })
+        : null) || buildArchiveCoverDownloadHref(u, `${ep.slug}-${item.variant}`);
+    const preview =
+      tag && item.assetName && /github\.com\/.*\/releases\/download\//i.test(u)
+        ? buildEdgeAssetProxyUrl({ tag, asset: item.assetName, inline: true }) || u
+        : u;
+    covers.push({ variant: item.variant, url: preview, downloadHref: dl });
+  }
+
+  const spinoffs: EpisodeBundleView["spinoffs"] = [];
+  for (const sp of bundle?.spinoffs || []) {
+    const assetName = sp.asset_name || "";
+    const playUrl =
+      (tag && assetName
+        ? buildEdgeAssetProxyUrl({ tag, asset: assetName, name: sp.title || assetName, inline: true })
+        : null) || (sp.download_url ? buildEdgeAssetProxyUrl({ url: sp.download_url, name: sp.title || assetName, inline: true }) : null);
+    const downloadHref =
+      (tag && assetName
+        ? buildEdgeAssetProxyUrl({ tag, asset: assetName, name: `${sp.slug || sp.spinoff_id || "clip"}.mp4` })
+        : null) || (sp.download_url ? buildArchiveDownloadHref(sp.download_url, sp.slug || "clip", "mp4") : null);
+    if (!playUrl || !downloadHref) continue;
+    spinoffs.push({
+      id: String(sp.spinoff_id || sp.slug || assetName),
+      title: String(sp.title || sp.spinoff_id || "مقطع رأسي 9:16"),
+      durationSec: typeof sp.duration_sec === "number" ? Math.round(sp.duration_sec) : null,
+      sizeLabel: formatFileSizeMb(sp.size_bytes, sp.size_mb),
+      playUrl,
+      downloadHref,
+    });
+  }
+
+  return {
+    releaseTag: tag,
+    mainVideoUrl: rawMainUrl,
+    mainPlayUrl,
+    mainDownloadUrl,
+    mainSizeLabel: formatFileSizeMb(bundle?.main_video?.size_bytes, bundle?.main_video?.size_mb),
+    covers,
+    spinoffs,
+  };
+}
+
+export function isAwaitingApprovalDraft(ep: AtharEpisode): boolean {
+  const raw = String(ep.raw_status || ep.status || "").trim().toLowerCase();
+  const stage = String(ep.script_json?.workflow_stage || "").trim().toLowerCase();
+  if (raw === "completed" || raw === "failed" || raw === "cancelled" || raw === "rendering") {
+    return false;
+  }
+  return raw === "awaiting_approval" || stage === "awaiting_approval";
+}
+
 export function buildArchiveInlinePlayUrl(rawUrl: string, filenameLabel: string): string {
   const clean = rawUrl.trim();
   const safeName = (filenameLabel || "athar-episode").trim();
   if (/^https:\/\/github\.com\/[^/]+\/[^/]+\/releases\/download\//i.test(clean)) {
-    return `/api/download?url=${encodeURIComponent(clean)}&name=${encodeURIComponent(safeName)}&ext=mp4&inline=1`;
+    return `/api/download-asset?url=${encodeURIComponent(clean)}&name=${encodeURIComponent(safeName)}&inline=1`;
   }
   return clean;
 }

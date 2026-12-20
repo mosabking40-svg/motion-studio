@@ -12,7 +12,7 @@ on:
         default: ""
         type: string
       mode:
-        description: "Pipeline execution mode"
+        description: "Pipeline execution mode (supports 2-stage draft/render routing)"
         required: true
         default: "full_auto"
         type: choice
@@ -20,6 +20,10 @@ on:
           - full_auto
           - generate_script_only
           - render_existing_script
+          - draft_youtube_master
+          - draft_tiktok_viral
+          - render_youtube_master
+          - render_tiktok_viral
           - extract_shorts
           - analyze_analytics
           - run_forensic
@@ -65,11 +69,181 @@ on:
         required: false
         default: "false"
         type: string
+
 env:
   PYTHONPATH: ${{ github.workspace }}
   GITHUB_RUN_ID: ${{ github.run_id }}
 
 jobs:
+  python-tests:
+    name: Automated Python Test Suite (Prompts 1, 3, 4)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      PYTHONPATH: ${{ github.workspace }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run pytest suite
+        run: python -m pytest tests/ -v
+
+  draft:
+    name: Stage Draft (<90s, No Video Render)
+    if: github.event_name == 'workflow_dispatch' && (inputs.mode == 'draft_youtube_master' || inputs.mode == 'draft_tiktok_viral')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PYTHONPATH: ${{ github.workspace }}
+      GITHUB_TOKEN: ${{ github.token }}
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
+      PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
+      ATHAR_BLUEPRINT: ${{ inputs.blueprint || '' }}
+      ATHAR_PILLAR_TAG: ${{ inputs.pillar_tag || '' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Cache Whisper and pip packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/huggingface
+            ~/.cache/pip
+          key: athar-voice-whisper-${{ runner.os }}-py311-v3
+          restore-keys: |
+            athar-voice-whisper-${{ runner.os }}-py311-
+
+      - name: Setup Python environment and editorial stack
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+
+      - name: Install Node dependencies
+        env:
+          npm_config_onnxruntime_node_install_cuda: skip
+        run: npm ci --onnxruntime-node-install-cuda=skip
+
+      - name: Ensure Remotion headless browser
+        run: npx remotion browser ensure
+
+      - name: Run Prompt 1 Draft + Gemini TTS + Word Alignment + Asset Guard + Preview Stills
+        id: draft_run
+        shell: bash
+        run: |
+          set -o pipefail
+          {
+            EP_ID="${{ inputs.episode_id }}"
+            VIRAL_MODE="youtube_master"
+            if [ "${{ inputs.mode }}" = "draft_tiktok_viral" ]; then VIRAL_MODE="tiktok_viral"; fi
+            TARGET_BP="athar_youtube_ar"
+            if [ "$VIRAL_MODE" = "tiktok_viral" ]; then TARGET_BP="athar_tiktok_ar"; fi
+
+            if [ -n "$EP_ID" ]; then
+              python scripts/supabase_sync.py fetch --episode-id "$EP_ID" --out /tmp/episode.json
+              SLUG="$(python -c "import json; print((json.load(open('/tmp/episode.json', encoding='utf-8')).get('slug') or '').strip())")"
+              python scripts/cloud_director.py \
+                --episode-file /tmp/episode.json \
+                --stage draft \
+                --approval-mode auto \
+                --out-script "src/videos/${SLUG}/script.json" \
+                --out-meta /tmp/draft-meta.json
+            else
+              SLUG="athar-draft-${{ github.run_id }}"
+              python scripts/cloud_director.py \
+                --autopilot \
+                --stage draft \
+                --slug "$SLUG" \
+                --approval-mode auto \
+                --out-script "src/videos/${SLUG}/script.json" \
+                --out-meta /tmp/draft-meta.json
+              python scripts/supabase_sync.py create-from-meta --meta-file /tmp/draft-meta.json --status awaiting_approval --out-json /tmp/created-draft.json
+              EP_ID="$(python -c "import json; print((json.load(open('/tmp/created-draft.json', encoding='utf-8')).get('id') or '').strip())")"
+            fi
+
+            # Generate mastered Gemini TTS narration + faster-whisper word_timings.json
+            node scripts/generate-voice.mjs "${SLUG}" --force
+
+            # Source 3-tier media & wire Remotion props (with exact wordTimingsManifest + 3 Test&Compare covers)
+            python scripts/cloud_director.py \
+              --slug "${SLUG}" \
+              --episode-id "${EP_ID}" \
+              --stage draft \
+              --skip-critic-council \
+              --out-script "src/videos/${SLUG}/script.json" \
+              --timings "src/videos/${SLUG}/timings.json" \
+              --write-props /tmp/draft-props.json
+
+            mkdir -p out/draft
+            if [ "$VIRAL_MODE" = "youtube_master" ]; then
+              npx remotion still ThumbnailA "out/draft/cover_a.png" --props="/tmp/draft-props.json"
+              npx remotion still ThumbnailB "out/draft/cover_b.png" --props="/tmp/draft-props.json"
+              npx remotion still ThumbnailC "out/draft/cover_c.png" --props="/tmp/draft-props.json"
+              PREVIEW_FILES="public/assets/${SLUG}/voice.mp3 out/draft/cover_a.png out/draft/cover_b.png out/draft/cover_c.png"
+            else
+              npx remotion still AtharCover "out/draft/cover_a.png" --props="/tmp/draft-props.json"
+              PREVIEW_FILES="public/assets/${SLUG}/voice.mp3 out/draft/cover_a.png"
+            fi
+            if [ -f "src/videos/${SLUG}/word_timings.json" ]; then
+              PREVIEW_FILES="${PREVIEW_FILES} src/videos/${SLUG}/word_timings.json"
+            fi
+
+            # Upload lightweight draft previews (<50MB) to GitHub Release tag draft-<id>
+            python scripts/publish_release.py \
+              --tag "draft-${EP_ID}" \
+              --title "Athar Draft Preview: ${SLUG}" \
+              --notes "Draft assets for ${EP_ID} (${VIRAL_MODE})" \
+              --out-json /tmp/draft-release.json \
+              ${PREVIEW_FILES}
+
+            # Save draft manifest + preview URLs to Supabase with status=awaiting_approval (safe fallback to script_ready)
+            python scripts/supabase_sync.py save-draft \
+              --episode-id "${EP_ID}" \
+              --slug "${SLUG}" \
+              --script "src/videos/${SLUG}/script.json" \
+              --release-manifest /tmp/draft-release.json \
+              --word-timings "src/videos/${SLUG}/word_timings.json" \
+              --timings "src/videos/${SLUG}/timings.json"
+
+            echo "episode_id=${EP_ID}" >> "$GITHUB_OUTPUT"
+            echo "slug=${SLUG}" >> "$GITHUB_OUTPUT"
+          } 2>&1 | tee /tmp/pipeline-error.log
+
+      - name: Mark draft episode failed on error
+        if: failure() && inputs.episode_id != ''
+        shell: bash
+        run: |
+          python scripts/supabase_sync.py update \
+            --episode-id "${{ inputs.episode_id }}" \
+            --status failed \
+            --error-log-file /tmp/pipeline-error.log
+
   generate-script:
     name: Generate Episode Script (Fast)
     if: github.event_name == 'workflow_dispatch' && (inputs.mode == 'generate_script_only' || inputs.mode == 'full_auto')
@@ -100,6 +274,7 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+          cache: "pip"
 
       - name: Setup Python environment and editorial stack
         run: |
@@ -220,6 +395,7 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+          cache: "pip"
 
       - name: Setup Python environment and editorial stack
         run: |
@@ -270,6 +446,7 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+          cache: "pip"
 
       - name: Setup Python environment and editorial stack
         run: |
@@ -315,13 +492,15 @@ jobs:
           fi
 
   render:
-    name: Render Video Artifact
+    name: Render 1->4 Production Bundle (OOM-Safe 2K Lanczos + 3x 9:16 60fps)
     needs: [generate-script]
     if: >-
       !cancelled() &&
       needs.generate-script.result != 'failure' &&
       needs.generate-script.result != 'cancelled' &&
       github.event_name == 'workflow_dispatch' &&
+      inputs.mode != 'draft_youtube_master' &&
+      inputs.mode != 'draft_tiktok_viral' &&
       inputs.mode != 'extract_shorts' &&
       inputs.mode != 'analyze_analytics' &&
       inputs.mode != 'run_forensic' &&
@@ -335,11 +514,10 @@ jobs:
     timeout-minutes: 60
     env:
       PYTHONPATH: ${{ github.workspace }}
+      GITHUB_TOKEN: ${{ github.token }}
       SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
       SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-      ELEVENLABS_API_KEY: ${{ secrets.ELEVENLABS_API_KEY }}
-      ELEVENLABS_VOICE_ID: ${{ secrets.ELEVENLABS_VOICE_ID }}
       PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
       UNSPLASH_ACCESS_KEY: ${{ secrets.UNSPLASH_ACCESS_KEY }}
       PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
@@ -361,11 +539,34 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+          cache: "pip"
+
+      - name: Cache Whisper and Python pip packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/huggingface
+            ~/.cache/pip
+          key: athar-voice-whisper-${{ runner.os }}-py311-v3
+          restore-keys: |
+            athar-voice-whisper-${{ runner.os }}-py311-
+
+      - name: Cache deduplicated media hash history across episodes
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/athar-media
+          key: athar-media-history-${{ github.run_id }}
+          restore-keys: |
+            athar-media-history-
 
       - name: Setup Python environment and editorial stack
         run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
+          set -o pipefail
+          {
+            python -m pip install --upgrade pip
+            pip install -r requirements.txt
+            python -c "import numpy, faster_whisper, PIL, cv2, httpx, pydantic, pytest; print('Python stack OK')"
+          } 2>&1 | tee -a /tmp/pipeline-error.log
 
       - name: Resolve target episode or slug
         id: detect
@@ -382,7 +583,7 @@ jobs:
               TARGET_EP_ID="$(python -c "import json; print((json.load(open('/tmp/resolved-latest.json', encoding='utf-8')).get('id') or '').strip())")"
             fi
             if [ -z "$TARGET_EP_ID" ]; then
-              echo "[render] Error: Could not resolve target episode_id from workflow outputs, inputs, or Supabase script_ready rows." >&2
+              echo "[render] Error: Could not resolve target episode_id." >&2
               exit 1
             fi
 
@@ -393,20 +594,19 @@ jobs:
             if [ -z "$SLUG" ]; then
               SLUG="${{ needs.generate-script.outputs.slug }}"
             fi
-            if [ -z "$SLUG" ]; then
-              echo "[render] Error: Resolved episode ${TARGET_EP_ID} has empty slug." >&2
-              exit 1
-            fi
             PLATFORM="$(python -c "import json; print(json.load(open('/tmp/episode.json', encoding='utf-8')).get('platform') or 'tiktok')")"
-            HAS_SCENES="$(python -c "import json; sj=json.load(open('/tmp/episode.json', encoding='utf-8')).get('script_json') or {}; print('true' if isinstance(sj, dict) and len(sj.get('scenes') or []) > 0 else 'false')")"
+            if [ "${{ inputs.mode }}" = "render_youtube_master" ]; then PLATFORM="youtube"; fi
+            if [ "${{ inputs.mode }}" = "render_tiktok_viral" ]; then PLATFORM="tiktok"; fi
+            VIRAL_MODE="youtube_master"
+            if [ "$PLATFORM" != "youtube" ]; then VIRAL_MODE="tiktok_viral"; fi
 
+            HAS_SCENES="$(python -c "import json; sj=json.load(open('/tmp/episode.json', encoding='utf-8')).get('script_json') or {}; print('true' if isinstance(sj, dict) and len(sj.get('scenes') or []) > 0 else 'false')")"
             if [ "$HAS_SCENES" = "false" ] || ([ "${{ inputs.mode }}" = "full_auto" ] && [ "${{ needs.generate-script.result }}" != "success" ]); then
               python scripts/cloud_director.py \
                 --episode-file /tmp/episode.json \
+                --stage render \
                 --out-script "src/videos/${SLUG}/script.json" \
                 --out-meta /tmp/director-meta.json
-              RESOLVED_PLAT="$(python -c "import json; sj=json.load(open('/tmp/director-meta.json', encoding='utf-8')).get('script_json') or {}; print(sj.get('platform') or 'tiktok')")"
-              if [ -n "$RESOLVED_PLAT" ]; then PLATFORM="$RESOLVED_PLAT"; fi
               python scripts/supabase_sync.py update \
                 --episode-id "$TARGET_EP_ID" \
                 --status rendering \
@@ -421,7 +621,7 @@ jobs:
             echo "episode_id=${TARGET_EP_ID}" >> "$GITHUB_OUTPUT"
             echo "slug=${SLUG}" >> "$GITHUB_OUTPUT"
             echo "platform=${PLATFORM}" >> "$GITHUB_OUTPUT"
-            echo "script_updated=true" >> "$GITHUB_OUTPUT"
+            echo "viral_mode=${VIRAL_MODE}" >> "$GITHUB_OUTPUT"
             echo "is_cloud=true" >> "$GITHUB_OUTPUT"
           } 2>&1 | tee -a /tmp/pipeline-error.log
 
@@ -436,38 +636,10 @@ jobs:
           npm_config_onnxruntime_node_install_cuda: skip
         run: npm ci --onnxruntime-node-install-cuda=skip 2>&1 | tee -a /tmp/pipeline-error.log
 
-      - name: Cache Whisper and Python pip packages
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cache/huggingface
-            ~/.cache/pip
-          key: athar-voice-whisper-${{ runner.os }}-py311-v2
-          restore-keys: |
-            athar-voice-whisper-${{ runner.os }}-py311-
-
-      - name: Cache deduplicated media hash history across episodes
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/athar-media
-          key: athar-media-history-${{ github.run_id }}
-          restore-keys: |
-            athar-media-history-
-
-      - name: Install Python faster-whisper & Editorial/Guard stack (Gemini TTS Engine)
-        run: |
-          set -o pipefail
-          {
-            python -m pip install --upgrade pip
-            pip install -r requirements.txt
-            pip install faster-whisper
-            python -c "import numpy, faster_whisper, PIL, cv2, httpx, pydantic; print('Python stack OK')"
-          } 2>&1 | tee -a /tmp/pipeline-error.log
-
       - name: Ensure Remotion headless browser
         run: npx remotion browser ensure 2>&1 | tee -a /tmp/pipeline-error.log
 
-      - name: Ensure 12-sound SFX library, dark ambient bed & documentary music bed exist
+      - name: Ensure SFX library & audio stems exist
         run: |
           set -o pipefail
           {
@@ -478,117 +650,138 @@ jobs:
             fi
           } 2>&1 | tee -a /tmp/pipeline-error.log
 
-      - name: Generate voiceover and timings (Gemini Native Documentary TTS + faster-whisper)
+      - name: Reuse approved draft audio/timings or generate Gemini TTS + faster-whisper
         run: |
           set -o pipefail
           {
             SLUG="${{ steps.detect.outputs.slug }}"
-            if [ "${{ steps.detect.outputs.is_cloud }}" = "true" ] || [ "${{ steps.detect.outputs.script_updated }}" = "true" ] || [ ! -f "public/assets/${SLUG}/voice.mp3" ] || [ ! -f "src/videos/${SLUG}/timings.json" ]; then
+            EP_ARG="${{ steps.detect.outputs.episode_id }}"
+            DRAFT_TAG="draft-${EP_ARG}"
+            mkdir -p "public/assets/${SLUG}" "src/videos/${SLUG}"
+            if gh release view "${DRAFT_TAG}" >/dev/null 2>&1; then
+              echo "[render] Reusing approved draft assets from ${DRAFT_TAG} (ZERO regeneration waste)..."
+              gh release download "${DRAFT_TAG}" -p "voice.mp3" -D "public/assets/${SLUG}" --clobber || true
+              gh release download "${DRAFT_TAG}" -p "word_timings.json" -D "src/videos/${SLUG}" --clobber || true
+            fi
+            if [ ! -f "public/assets/${SLUG}/voice.mp3" ] || [ ! -f "src/videos/${SLUG}/timings.json" ]; then
               node scripts/generate-voice.mjs "${SLUG}" --force
+            fi
+          } 2>&1 | tee -a /tmp/pipeline-error.log
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: Fetch vetted 3-tier visual assets (reusing approved manifest when present)
+        run: |
+          set -o pipefail
+          {
+            SLUG="${{ steps.detect.outputs.slug }}"
+            EP_ARG="${{ steps.detect.outputs.episode_id }}"
+            HAS_AUDIT="$(python -c "import json; s=json.load(open('src/videos/${SLUG}/script.json', encoding='utf-8')); print('true' if isinstance(s.get('episode_asset_audit'), dict) and (s['episode_asset_audit'].get('unique_count') or 0) > 0 else 'false')")"
+            if [ "$HAS_AUDIT" = "true" ]; then
+              echo "[render] Reusing approved asset_guard manifest for ${SLUG}."
             else
-              echo "Voiceover and timings up to date for ${SLUG}, skipping."
+              python scripts/media_fetcher.py --script "src/videos/${SLUG}/script.json" --episode-id "${EP_ARG}" || true
+              python scripts/cloud_director.py --source-assets-only --slug "${SLUG}" --out-script "src/videos/${SLUG}/script.json" --word-timings "src/videos/${SLUG}/word_timings.json"
             fi
           } 2>&1 | tee -a /tmp/pipeline-error.log
 
-      - name: Fetch real book covers & deduplicated scene cutouts
+      - name: Render OOM-safe video + 3 Test&Compare covers + 3 auto 9:16 60fps spinoffs
         run: |
           set -o pipefail
           {
+            mkdir -p out out/spinoffs
             SLUG="${{ steps.detect.outputs.slug }}"
-            if [ "${{ steps.detect.outputs.is_cloud }}" = "true" ]; then
-              EP_ARG="${{ steps.detect.outputs.episode_id || inputs.episode_id }}"
-              if [ -z "$EP_ARG" ]; then EP_ARG="$SLUG"; fi
-              python scripts/media_fetcher.py --script "src/videos/${SLUG}/script.json" --episode-id "${EP_ARG}"
-            else
-              HAS_MEDIA_QUERIES="$(python -c "import json; s=json.load(open('src/videos/${SLUG}/script.json', encoding='utf-8')); print('true' if (s.get('book_title_en') or any(sc.get('visual_search_query_en') or sc.get('template') for sc in s.get('scenes', []))) else 'false')")"
-              if [ "$HAS_MEDIA_QUERIES" = "true" ]; then
-                python scripts/media_fetcher.py --script "src/videos/${SLUG}/script.json" --episode-id "${SLUG}"
-              else
-                echo "Legacy script without visual_search_query_en; preserving existing assets."
-              fi
-            fi
-          } 2>&1 | tee -a /tmp/pipeline-error.log
+            EP_ARG="${{ steps.detect.outputs.episode_id }}"
+            PLATFORM="${{ steps.detect.outputs.platform }}"
+            VIRAL_MODE="${{ steps.detect.outputs.viral_mode }}"
+            FFMPEG_BIN="$(command -v ffmpeg || echo "./node_modules/ffmpeg-static/ffmpeg")"
+            FFPROBE_BIN="$(command -v ffprobe || echo "./node_modules/ffprobe-static/bin/linux/x64/ffprobe")"
 
-      - name: Generate missing fallback visual assets
-        run: |
-          set -o pipefail
-          {
-            SLUG="${{ steps.detect.outputs.slug }}"
-            if [ "${{ steps.detect.outputs.is_cloud }}" = "true" ]; then
-              python scripts/generate_scene_assets.py --slug "${SLUG}" --script "src/videos/${SLUG}/script.json" --remote
-            else
-              node scripts/generate-assets.mjs "${SLUG}"
-            fi
-          } 2>&1 | tee -a /tmp/pipeline-error.log
-
-      - name: Verify all media, cover & SFX files on disk before render
-        run: |
-          set -o pipefail
-          {
-            SLUG="${{ steps.detect.outputs.slug }}"
-            EP_ARG="${{ steps.detect.outputs.episode_id || inputs.episode_id }}"
-            if [ -z "$EP_ARG" ]; then EP_ARG="$SLUG"; fi
-            python scripts/media_fetcher.py --script "src/videos/${SLUG}/script.json" --episode-id "${EP_ARG}" --verify-only
-          } 2>&1 | tee -a /tmp/pipeline-error.log
-
-      - name: Render final MP4 video & dual A/B cover stills
-        run: |
-          set -o pipefail
-          {
-            mkdir -p out
-            SLUG="${{ steps.detect.outputs.slug }}"
-            EP_ARG="${{ steps.detect.outputs.episode_id || inputs.episode_id }}"
-            if [ -z "$EP_ARG" ]; then EP_ARG="$SLUG"; fi
             python scripts/cloud_director.py \
               --slug "${SLUG}" \
               --episode-id "${EP_ARG}" \
+              --stage render \
+              --skip-asset-sourcing \
               --out-script "src/videos/${SLUG}/script.json" \
               --timings "src/videos/${SLUG}/timings.json" \
               --write-props /tmp/remotion-props.json
 
-            if [ "${{ steps.detect.outputs.is_cloud }}" = "true" ]; then
-              npx remotion render AtharFactoryVideo "out/${SLUG}.mp4" --props="/tmp/remotion-props.json" --image-format=png --codec=h264 --crf=16 --pixel-format=yuv420p --concurrency=50%
-            else
-              npx remotion render "${SLUG}" "out/${SLUG}.mp4" --image-format=png --codec=h264 --crf=16 --pixel-format=yuv420p --concurrency=50%
-            fi
+            if [ "$VIRAL_MODE" = "youtube_master" ]; then
+              # 1) OOM-safe native 1920x1080 @ 30fps PNG render (NEVER raw 2560x1440 in Chromium!)
+              npx remotion render AtharFactoryVideo "out/${SLUG}-1080p-raw.mp4" \
+                --props="/tmp/remotion-props.json" \
+                --image-format=png \
+                --codec=h264 \
+                --pixel-format=yuv420p \
+                --concurrency=2 \
+                --gl=angle \
+                --disable-shared-memory
 
-            npx remotion still ThumbnailA "out/cover_a.png" --props="/tmp/remotion-props.json"
-            npx remotion still ThumbnailB "out/cover_b.png" --props="/tmp/remotion-props.json"
-            WIN_VAR="$(python -c "import json; s=json.load(open('src/videos/${SLUG}/script.json', encoding='utf-8')); j=s.get('jury_decision') or {}; print((j.get('winning_cover_variant') or 'A').upper())")"
-            if [ "$WIN_VAR" = "B" ] && [ -f "out/cover_b.png" ]; then
-              cp "out/cover_b.png" "out/${SLUG}-cover.png"
+              # 2) FFmpeg Lanczos 2K upscale (triggers YouTube VP9) + subtle anti-banding grain (NO <100MB cap!)
+              "$FFMPEG_BIN" -y -hide_banner -loglevel warning \
+                -i "out/${SLUG}-1080p-raw.mp4" \
+                -vf "scale=2560:1440:flags=lanczos,noise=alls=2:allf=t+u" \
+                -c:v libx264 -preset slow -crf 17 -profile:v high -pix_fmt yuv420p \
+                -c:a aac -b:a 192k -movflags +faststart \
+                "out/${SLUG}.mp4"
+              rm -f "out/${SLUG}-1080p-raw.mp4"
+
+              # 3) All 3 Test & Compare 1280x720 covers (A/B/C)
+              npx remotion still ThumbnailA "out/cover_a.png" --props="/tmp/remotion-props.json"
+              npx remotion still ThumbnailB "out/cover_b.png" --props="/tmp/remotion-props.json"
+              npx remotion still ThumbnailC "out/cover_c.png" --props="/tmp/remotion-props.json"
+              cp "out/cover_a.png" "out/${SLUG}-cover.png"
+
+              # 4) Auto 1->4: slice audio + word_timings for 3 standalone 9:16 60fps clips (25-45s, CRF 18, <45MB)
+              WT_PATH="src/videos/${SLUG}/word_timings.json"
+              if [ -f "$WT_PATH" ]; then
+                python scripts/spinoff_slicer.py \
+                  --slug "${SLUG}" \
+                  --script "src/videos/${SLUG}/script.json" \
+                  --word-timings "$WT_PATH" \
+                  --audio "public/assets/${SLUG}/voice.mp3" \
+                  --out-dir out/spinoffs
+                python scripts/render_spinoffs.py --manifest out/spinoffs/spinoffs_manifest.json --max-mb 42
+              fi
             else
+              # Standalone tiktok_viral: 1080x1920 @ 60fps PNG -> CRF 18 dynamic bitrate cap (<85MB)
+              npx remotion render AtharFactoryVideo "out/${SLUG}-raw.mp4" \
+                --props="/tmp/remotion-props.json" \
+                --image-format=png \
+                --codec=h264 \
+                --pixel-format=yuv420p \
+                --concurrency=2 \
+                --gl=angle \
+                --disable-shared-memory
+              FFMPEG_BIN="${FFMPEG_BIN}" FFPROBE_BIN="${FFPROBE_BIN}" node scripts/encode-final-mp4.mjs "out/${SLUG}-raw.mp4" "out/${SLUG}.mp4"
+              rm -f "out/${SLUG}-raw.mp4"
+              npx remotion still AtharCover "out/cover_a.png" --props="/tmp/remotion-props.json"
               cp "out/cover_a.png" "out/${SLUG}-cover.png"
             fi
+
+            ls -lh out/
           } 2>&1 | tee -a /tmp/pipeline-error.log
 
-      - name: Optimize MP4 for mobile playback (FFmpeg)
+      - name: Dual Pre-Upload QA Gate (Deterministic + Gemini Vision 3x2 Art Director)
         run: |
           set -o pipefail
           {
             SLUG="${{ steps.detect.outputs.slug }}"
-            FFMPEG_BIN="$(command -v ffmpeg || echo "./node_modules/ffmpeg-static/ffmpeg")"
-            FFPROBE_BIN="$(command -v ffprobe || echo "./node_modules/ffprobe-static/bin/linux/x64/ffprobe")"
-            mv "out/${SLUG}.mp4" "out/${SLUG}-raw.mp4"
-            FFMPEG_BIN="${FFMPEG_BIN}" FFPROBE_BIN="${FFPROBE_BIN}" node scripts/encode-final-mp4.mjs "out/${SLUG}-raw.mp4" "out/${SLUG}.mp4"
-            rm -f "out/${SLUG}-raw.mp4"
-            ls -lh "out/${SLUG}.mp4"
-            BOOK_SLUG="$(python -c "import sys; sys.path.insert(0, 'scripts'); import json, factory_paths; s=json.load(open('src/videos/${SLUG}/script.json', encoding='utf-8')); print(factory_paths.derive_book_slug(s))")"
-            EP_ARG="${{ steps.detect.outputs.episode_id || inputs.episode_id }}"
-            if [ -z "$EP_ARG" ]; then EP_ARG="$SLUG"; fi
-            RENDERS_DIR="episodes/${BOOK_SLUG}/${EP_ARG}/renders"
-            mkdir -p "$RENDERS_DIR"
-            cp "out/${SLUG}.mp4" "out/cover_a.png" "out/cover_b.png" "$RENDERS_DIR/"
-            if [ -f "out/${SLUG}-contact-sheet-3x3.png" ]; then cp "out/${SLUG}-contact-sheet-3x3.png" "$RENDERS_DIR/"; fi
-            if [ -f "out/${SLUG}-post.txt" ]; then cp "out/${SLUG}-post.txt" "$RENDERS_DIR/"; fi
+            VIRAL_MODE="${{ steps.detect.outputs.viral_mode }}"
+            OUTRO_SEC="2.5"
+            if [ "$VIRAL_MODE" != "youtube_master" ]; then OUTRO_SEC="0.0"; fi
+            python engine/guards/qa_gate.py \
+              --video "out/${SLUG}.mp4" \
+              --script "src/videos/${SLUG}/script.json" \
+              --mode "${VIRAL_MODE}" \
+              --outro-sec "${OUTRO_SEC}" \
+              --thumbnail "out/cover_a.png" \
+              --word-timings "src/videos/${SLUG}/word_timings.json" \
+              --contact-sheet-out "out/${SLUG}-qa-3x2.jpg" \
+              --report-out "out/${SLUG}-qa-report.json"
           } 2>&1 | tee -a /tmp/pipeline-error.log
 
-      - name: Verify output deliverables
-        run: |
-          set -o pipefail
-          node scripts/verify-output.mjs "${{ steps.detect.outputs.slug }}" --platform="${{ steps.detect.outputs.platform }}" --require-ab 2>&1 | tee -a /tmp/pipeline-error.log
-
-      - name: Publish MP4 & dual A/B covers to GitHub Release
+      - name: Publish complete bundle to GitHub Releases (up to 2GB free)
         if: github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -596,26 +789,34 @@ jobs:
           set -o pipefail
           {
             SLUG="${{ steps.detect.outputs.slug }}"
-            RELEASE_TAG="ep-${SLUG}"
-            if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
-              gh release upload "${RELEASE_TAG}" "out/${SLUG}.mp4" "out/cover_a.png" "out/cover_b.png" "out/${SLUG}-cover.png" --clobber
-            else
-              gh release create "${RELEASE_TAG}" "out/${SLUG}.mp4" "out/cover_a.png" "out/cover_b.png" "out/${SLUG}-cover.png" \
-                --target "${{ github.sha }}" \
-                --title "Athar Episode: ${SLUG}" \
-                --notes "Athar Studio cloud render output for ${SLUG}"
+            EP_ARG="${{ steps.detect.outputs.episode_id }}"
+            RELEASE_TAG="episode-${EP_ARG}"
+            FILES="out/${SLUG}.mp4 out/${SLUG}-cover.png out/cover_a.png"
+            if [ -f "out/cover_b.png" ]; then FILES="${FILES} out/cover_b.png"; fi
+            if [ -f "out/cover_c.png" ]; then FILES="${FILES} out/cover_c.png"; fi
+            if [ -f "out/${SLUG}-qa-3x2.jpg" ]; then FILES="${FILES} out/${SLUG}-qa-3x2.jpg"; fi
+            if [ -f "out/spinoffs/spinoffs_manifest.json" ]; then
+              SPINOFF_MP4S="$(python -c "import json, os; items=json.load(open('out/spinoffs/spinoffs_manifest.json', encoding='utf-8')); print(' '.join(i['output_mp4'] for i in items if os.path.isfile(i.get('output_mp4',''))))")"
+              FILES="${FILES} ${SPINOFF_MP4S}"
             fi
+            python scripts/publish_release.py \
+              --tag "${RELEASE_TAG}" \
+              --title "Athar Episode Bundle: ${SLUG}" \
+              --notes "Verified 1->4 production bundle for episode ${EP_ARG}" \
+              --out-json /tmp/release-manifest.json \
+              ${FILES}
           } 2>&1 | tee -a /tmp/pipeline-error.log
 
-      - name: Upload A/B covers to Supabase Storage & save GitHub Release video URL
+      - name: Sync complete bundle URLs, file sizes & QA score to Supabase
         if: github.event_name == 'workflow_dispatch'
         run: |
           set -o pipefail
           {
             SLUG="${{ steps.detect.outputs.slug }}"
-            EP_ARG="${{ steps.detect.outputs.episode_id || needs.generate-script.outputs.episode_id || inputs.episode_id }}"
-            VIDEO_URL="https://github.com/${{ github.repository }}/releases/download/ep-${SLUG}/${SLUG}.mp4"
-            FALLBACK_COVER_URL="https://github.com/${{ github.repository }}/releases/download/ep-${SLUG}/${SLUG}-cover.png"
+            EP_ARG="${{ steps.detect.outputs.episode_id }}"
+            RELEASE_TAG="episode-${EP_ARG}"
+            VIDEO_URL="https://github.com/${{ github.repository }}/releases/download/${RELEASE_TAG}/${SLUG}.mp4"
+            FALLBACK_COVER_URL="https://github.com/${{ github.repository }}/releases/download/${RELEASE_TAG}/${SLUG}-cover.png"
             ACTUAL_SEC="$(python -c "import json; t=json.load(open('src/videos/${SLUG}/timings.json', encoding='utf-8')); print(round((t.get('totalMs') or t.get('audioDurationMs') or 0)/1000, 2))")"
             python scripts/supabase_sync.py upload \
               --episode-id "${EP_ARG}" \
@@ -624,6 +825,10 @@ jobs:
               --cover "out/${SLUG}-cover.png" \
               --cover-a "out/cover_a.png" \
               --cover-b "out/cover_b.png" \
+              --cover-c "out/cover_c.png" \
+              --qa-report "out/${SLUG}-qa-report.json" \
+              --release-manifest /tmp/release-manifest.json \
+              --spinoffs-manifest "out/spinoffs/spinoffs_manifest.json" \
               --fallback-cover-url "${FALLBACK_COVER_URL}" \
               --script "src/videos/${SLUG}/script.json" \
               --actual-duration-sec "${ACTUAL_SEC}"
@@ -645,16 +850,19 @@ jobs:
             --status failed \
             --error-log-file /tmp/pipeline-error.log
 
-      - name: Upload video, dual A/B cover posters, and publishing kit
+      - name: Upload bundle artifacts summary
         uses: actions/upload-artifact@v4
         with:
-          name: athar-video-${{ steps.detect.outputs.slug }}
+          name: athar-bundle-${{ steps.detect.outputs.slug }}
           path: |
             out/${{ steps.detect.outputs.slug }}.mp4
             out/${{ steps.detect.outputs.slug }}-cover.png
             out/cover_a.png
             out/cover_b.png
-            out/${{ steps.detect.outputs.slug }}-post.txt
-            episodes/**
+            out/cover_c.png
+            out/${{ steps.detect.outputs.slug }}-qa-3x2.jpg
+            out/${{ steps.detect.outputs.slug }}-qa-report.json
+            out/spinoffs/**/*.mp4
+            out/spinoffs/spinoffs_manifest.json
           retention-days: 14
-          if-no-files-found: error
+          if-no-files-found: warn

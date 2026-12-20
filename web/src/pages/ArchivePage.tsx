@@ -25,8 +25,10 @@ import {
   copyToClipboard,
   isEpisodeRendering,
   isYoutubeEpisode,
+  resolveEpisodeBundle,
   resolveEpisodeDescription,
   resolveEpisodeFileNumber,
+  resolveEpisodeQaScore,
   resolveEpisodeStatusLabel,
   resolveEpisodeThumbnailUrl,
   resolveEpisodeTitle,
@@ -266,6 +268,8 @@ export const ArchivePage: React.FC<ArchivePageProps> = ({
     const coverDownloadHref = coverUrl
       ? buildArchiveCoverDownloadHref(coverUrl, resolvedTitle || ep.slug)
       : null;
+    const bundle = resolveEpisodeBundle(ep);
+    const qaInfo = resolveEpisodeQaScore(ep);
     const blueprintKey =
       ((ep.blueprint_id || ep.script_json?.blueprint_id) as
         | keyof typeof BLUEPRINT_LABELS_AR
@@ -298,6 +302,21 @@ export const ArchivePage: React.FC<ArchivePageProps> = ({
               {fileNum ? (
                 <span className="athar-mono text-[#8E939C]">
                   #{String(fileNum).padStart(3, "0")}
+                </span>
+              ) : null}
+              {qaInfo ? (
+                <span className="athar-mono px-1.5 py-0.5 rounded bg-[#34C77B]/12 border border-[#34C77B]/35 text-[#8CF0B7]">
+                  QA {qaInfo.score.toFixed(1)}
+                </span>
+              ) : null}
+              {bundle.mainSizeLabel ? (
+                <span className="athar-mono px-1.5 py-0.5 rounded bg-white/[0.04] text-[#F3F0E8]">
+                  {bundle.mainSizeLabel}
+                </span>
+              ) : null}
+              {bundle.spinoffs.length > 0 ? (
+                <span className="athar-mono px-1.5 py-0.5 rounded bg-[#E04F33]/12 border border-[#E04F33]/35 text-[#FFB4A5]">
+                  +{bundle.spinoffs.length} Shorts
                 </span>
               ) : null}
             </div>

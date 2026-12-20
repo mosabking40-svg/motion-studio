@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { RotateCcw, RefreshCw, X } from "lucide-react";
 import { ApprovalHeroCard } from "../components/ApprovalHeroCard";
+import { DraftVerdictCard } from "../components/DraftVerdictCard";
 import { EpisodeTiltedResultCard } from "../components/ui/EpisodeTiltedResultCard";
 import { LightRays } from "../components/ui/LightRays";
 import { PromptBar, type PromptComposerMode } from "../components/ui/PromptBar";
@@ -12,12 +13,14 @@ import {
 } from "../lib/studioThoughtTrace";
 import type {
   AtharBlueprint,
+  AtharEpisode,
   AtharPillarTag,
   EditorialPitch,
 } from "../types/atharStudio";
 
 interface DecisionRoomPageProps {
   pendingPitch: EditorialPitch | null;
+  awaitingDraft?: AtharEpisode | null;
   loading: boolean;
   error: string | null;
   submittingAction: "approve" | "reject" | "hunt" | "manual" | null;
@@ -31,6 +34,11 @@ interface DecisionRoomPageProps {
   onRefresh: () => Promise<void>;
   onApprovePitch: (pitch: EditorialPitch) => Promise<void>;
   onRejectPitch: (pitch: EditorialPitch, note: string) => Promise<void>;
+  onApproveDraftRender?: (
+    draft: AtharEpisode,
+    tweaks: { title_override?: string; cover_url_override?: string },
+  ) => Promise<void>;
+  onKillAndRegenerate?: (draft: AtharEpisode) => Promise<void>;
   onRequestNewPitch: (
     blueprint?: AtharBlueprint,
     pillarTag?: AtharPillarTag,
@@ -45,6 +53,7 @@ interface DecisionRoomPageProps {
 
 export const DecisionRoomPage: React.FC<DecisionRoomPageProps> = ({
   pendingPitch,
+  awaitingDraft = null,
   loading,
   error,
   submittingAction,
@@ -58,6 +67,8 @@ export const DecisionRoomPage: React.FC<DecisionRoomPageProps> = ({
   onRefresh,
   onApprovePitch,
   onRejectPitch,
+  onApproveDraftRender,
+  onKillAndRegenerate,
   onRequestNewPitch,
   onDispatchManualTopic,
 }) => {
@@ -268,6 +279,16 @@ export const DecisionRoomPage: React.FC<DecisionRoomPageProps> = ({
               إخفاء
             </button>
           </div>
+        ) : null}
+
+        {/* 2-Click Draft Verdict Card (`awaiting_approval` from stage="draft") */}
+        {awaitingDraft && onApproveDraftRender && onKillAndRegenerate ? (
+          <DraftVerdictCard
+            draft={awaitingDraft}
+            busy={Boolean(submittingAction)}
+            onApproveRender={onApproveDraftRender}
+            onKillAndRegenerate={onKillAndRegenerate}
+          />
         ) : null}
 
         {/* Editorial Approval Gate Card when a pending pitch awaits review */}

@@ -4,17 +4,23 @@ import {
   CheckCircle2,
   Copy,
   Download,
+  Film,
   Image as ImageIcon,
+  Play,
   RotateCcw,
+  ShieldCheck,
   Sparkles,
+  X,
 } from "lucide-react";
 import {
   buildArchiveCoverDownloadHref,
   buildArchiveDownloadHref,
   copyToClipboard,
   isYoutubeEpisode,
+  resolveEpisodeBundle,
   resolveEpisodeDescription,
   resolveEpisodeFileNumber,
+  resolveEpisodeQaScore,
   resolveEpisodeThumbnailUrl,
   resolveEpisodeTitle,
   resolveEpisodeVideoUrl,
@@ -42,6 +48,7 @@ export const EpisodeTiltedResultCard: React.FC<EpisodeTiltedResultCardProps> = (
 }) => {
   const [copiedKey, setCopiedKey] = useState<"title" | "desc" | "back-desc" | null>(null);
   const [flipped, setFlipped] = useState(false);
+  const [previewVideo, setPreviewVideo] = useState<{ title: string; url: string; portrait: boolean } | null>(null);
 
   const isYoutube = isYoutubeEpisode(episode);
   const aspectRatio: "9:16" | "16:9" = isYoutube ? "16:9" : "9:16";
@@ -54,10 +61,12 @@ export const EpisodeTiltedResultCard: React.FC<EpisodeTiltedResultCardProps> = (
   const resolvedDescription = resolveEpisodeDescription(episode);
   const videoUrl = resolveEpisodeVideoUrl(episode);
   const coverUrl = resolveEpisodeThumbnailUrl(episode, criticReport || episode.critic_report);
+  const bundle = resolveEpisodeBundle(episode);
+  const qaInfo = resolveEpisodeQaScore(episode);
 
-  const videoDownloadHref = videoUrl
-    ? buildArchiveDownloadHref(videoUrl, resolvedTitle || episode.slug, "mp4")
-    : null;
+  const videoDownloadHref =
+    bundle.mainDownloadUrl ||
+    (videoUrl ? buildArchiveDownloadHref(videoUrl, resolvedTitle || episode.slug, "mp4") : null);
   const coverDownloadHref = coverUrl
     ? buildArchiveCoverDownloadHref(coverUrl, resolvedTitle || episode.slug)
     : null;
@@ -164,6 +173,20 @@ export const EpisodeTiltedResultCard: React.FC<EpisodeTiltedResultCardProps> = (
                     {PILLAR_LABELS_AR[pillarKey]}
                   </span>
                 ) : null}
+                {qaInfo ? (
+                  <span
+                    className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-[#34C77B]/12 border border-[#34C77B]/35 text-[#8CF0B7] athar-mono font-semibold"
+                    title={qaInfo.verdict || "تقييم المخرج الفني (Gemini Vision 3x2)"}
+                  >
+                    <ShieldCheck className="w-3 h-3" />
+                    <span>QA {qaInfo.score.toFixed(1)}/10</span>
+                  </span>
+                ) : null}
+                {bundle.mainSizeLabel ? (
+                  <span className="athar-mono px-2 py-0.5 rounded-md bg-white/[0.05] border border-white/[0.1] text-[#F3F0E8]">
+                    {bundle.mainSizeLabel}
+                  </span>
+                ) : null}
               </div>
 
               <span className="athar-mono text-[11px] text-[#8E939C]">
@@ -183,7 +206,7 @@ export const EpisodeTiltedResultCard: React.FC<EpisodeTiltedResultCardProps> = (
             </div>
           </div>
 
-          {/* ONLY 4 Allowed Actions: تحميل الفيديو | تحميل صورة الغلاف | نسخ العنوان | نسخ الوصف */}
+          {/* Primary Bundle Actions */}
           <div className="flex flex-wrap items-center gap-2.5 pt-3 border-t border-white/[0.07]">
             {videoDownloadHref ? (
               <button
@@ -194,7 +217,24 @@ export const EpisodeTiltedResultCard: React.FC<EpisodeTiltedResultCardProps> = (
                 className="h-10 px-5 rounded-xl athar-btn-gold text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer"
               >
                 <Download className="w-4 h-4" />
-                <span>تحميل الفيديو</span>
+                <span>{isYoutube ? "تحميل حلقة 2K MP4" : "تحميل الفيديو"}</span>
+              </button>
+            ) : null}
+
+            {bundle.mainPlayUrl ? (
+              <button
+                type="button"
+                onClick={() =>
+                  setPreviewVideo({
+                    title: resolvedTitle,
+                    url: bundle.mainPlayUrl!,
+                    portrait: !isYoutube,
+                  })
+                }
+                className="h-10 px-4 rounded-xl athar-btn-hardware text-xs font-semibold text-[#F5E6C4] hover:border-[#C9A86A]/55 inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Play className="w-3.5 h-3.5 text-[#C9A86A]" />
+                <span>معاينة</span>
               </button>
             ) : null}
 
@@ -240,6 +280,125 @@ export const EpisodeTiltedResultCard: React.FC<EpisodeTiltedResultCardProps> = (
           </div>
         </div>
       </div>
+
+      {/* 1 -> 4 Complete Bundle Hub: 3 Test & Compare Covers (A/B/C) + 3 Auto 9:16 TikTok/Shorts Clips */}
+      {bundle.covers.length > 1 || bundle.spinoffs.length > 0 ? (
+        <div className="relative z-10 mt-6 pt-5 border-t border-white/[0.08] grid grid-cols-1 lg:grid-cols-2 gap-5">
+          {bundle.covers.length > 0 ? (
+            <div className="space-y-2.5">
+              <div className="text-xs font-bold text-[#C9A86A]">
+                أغلفة Test &amp; Compare ({bundle.covers.length})
+              </div>
+              <div className="grid grid-cols-3 gap-2.5">
+                {bundle.covers.map((c) => (
+                  <div
+                    key={c.variant}
+                    className="rounded-xl overflow-hidden border border-white/[0.1] bg-[#0B0C0F] flex flex-col"
+                  >
+                    <img
+                      src={c.url}
+                      alt={`Cover ${c.variant}`}
+                      loading="lazy"
+                      className="w-full aspect-video object-cover"
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void triggerAssetDownload(c.downloadHref, `${episode.slug}-cover-${c.variant}.png`)
+                      }
+                      className="h-8 text-[11px] font-semibold text-[#F5E6C4] hover:text-[#C9A86A] hover:bg-white/[0.03] inline-flex items-center justify-center gap-1 cursor-pointer"
+                    >
+                      <Download className="w-3 h-3 text-[#C9A86A]" />
+                      <span>غلاف {c.variant}</span>
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : null}
+
+          {bundle.spinoffs.length > 0 ? (
+            <div className="space-y-2.5">
+              <div className="text-xs font-bold text-[#C9A86A]">
+                مقاطع TikTok / Shorts التلقائية 9:16 ({bundle.spinoffs.length})
+              </div>
+              <div className="space-y-2">
+                {bundle.spinoffs.map((sp) => (
+                  <div
+                    key={sp.id}
+                    className="athar-recessed-well p-2.5 flex items-center justify-between gap-2.5"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <Film className="w-4 h-4 text-[#E04F33] shrink-0" />
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-[#F3F0E8] truncate">
+                          {sp.title}
+                        </div>
+                        <div className="athar-mono text-[10px] text-[#8E939C]">
+                          {sp.durationSec ? `${sp.durationSec}s • ` : ""}60fps{sp.sizeLabel ? ` • ${sp.sizeLabel}` : ""}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPreviewVideo({ title: sp.title, url: sp.playUrl, portrait: true })
+                        }
+                        className="h-7 px-2.5 rounded-lg athar-btn-hardware text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Play className="w-3 h-3 text-[#C9A86A]" />
+                        <span>تشغيل</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void triggerAssetDownload(sp.downloadHref, `${sp.id}.mp4`)}
+                        className="h-7 px-2.5 rounded-lg athar-btn-gold text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Download className="w-3 h-3" />
+                        <span>تحميل</span>
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {/* Inline Streaming Video Preview Modal */}
+      {previewVideo ? (
+        <div
+          className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setPreviewVideo(null)}
+        >
+          <div
+            className={`relative bg-[#121417] border border-[#C9A86A]/40 rounded-2xl p-4 space-y-3 w-full ${
+              previewVideo.portrait ? "max-w-sm" : "max-w-4xl"
+            }`}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-bold text-[#F3F0E8] truncate">{previewVideo.title}</span>
+              <button
+                type="button"
+                onClick={() => setPreviewVideo(null)}
+                className="h-8 w-8 rounded-lg athar-btn-hardware inline-flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-4 h-4 text-[#8E939C]" />
+              </button>
+            </div>
+            <video
+              controls
+              autoPlay
+              playsInline
+              src={previewVideo.url}
+              className={`w-full rounded-xl bg-black ${previewVideo.portrait ? "aspect-[9/16] max-h-[75vh]" : "aspect-video"}`}
+            />
+          </div>
+        </div>
+      ) : null}
     </section>
   );
 };

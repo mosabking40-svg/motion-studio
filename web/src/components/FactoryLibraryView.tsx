@@ -35,6 +35,10 @@ const STATUS_BADGE: Record<EpisodeStatus, { label: string; cls: string }> = {
     label: "جاهز للمراجعة",
     cls: "bg-[#C99A2E]/20 text-[#C99A2E] border-[#C99A2E]/50",
   },
+  awaiting_approval: {
+    label: "بانتظار القرار",
+    cls: "bg-[#D4A44C]/20 text-[#D4A44C] border-[#D4A44C]/55",
+  },
   rendering: {
     label: "جاري الرندر",
     cls: "bg-sky-950/70 text-sky-300 border-sky-500/40",
@@ -42,6 +46,10 @@ const STATUS_BADGE: Record<EpisodeStatus, { label: string; cls: string }> = {
   completed: {
     label: "مكتمل",
     cls: "bg-emerald-950/70 text-emerald-300 border-emerald-500/40",
+  },
+  cancelled: {
+    label: "ملغي",
+    cls: "bg-zinc-900/70 text-zinc-400 border-zinc-600/50",
   },
   failed: {
     label: "فشل",

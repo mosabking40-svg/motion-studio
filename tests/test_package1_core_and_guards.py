@@ -236,8 +236,8 @@ class TestPackage1CoreAndGuards(unittest.TestCase):
 
             # A. Black / very dark PNG on Frame 0 (luminance < 45)
             dark_path = root / "dark_frame0.png"
-            dark_arr = np.full((600, 600, 3), 14, dtype=np.uint8)
-            dark_arr[0:300, 0:300] = 35  # high enough contrast (~10) still dark luminance (~20 < 45)
+            dark_arr = np.full((1080, 1080, 3), 14, dtype=np.uint8)
+            dark_arr[0:540, 0:540] = 35  # high enough contrast (~10) still dark luminance (~20 < 45)
             Image.fromarray(dark_arr).save(dark_path)
             res_dark = inspect_image_asset(dark_path, is_frame_zero=True)
             self.assertFalse(res_dark.passed)
@@ -246,8 +246,8 @@ class TestPackage1CoreAndGuards(unittest.TestCase):
 
             # B. Flat low-contrast PNG on Frame 0 (luminance ~ 160 >= 45, contrast < 22)
             flat_path = root / "flat_frame0.png"
-            flat_arr = np.full((600, 600, 3), 160, dtype=np.uint8)
-            flat_arr[0:300, :] = 166
+            flat_arr = np.full((1080, 1080, 3), 160, dtype=np.uint8)
+            flat_arr[0:540, :] = 166
             Image.fromarray(flat_arr).save(flat_path)
             res_flat = inspect_image_asset(flat_path, is_frame_zero=True)
             self.assertFalse(res_flat.passed)
@@ -255,10 +255,10 @@ class TestPackage1CoreAndGuards(unittest.TestCase):
             self.assertLess(res_flat.contrast_std, 22.0)
             self.assertEqual(res_flat.fallback_technique_id, "clean_typography")
 
-            # C. Crisp high-contrast PNG passes luminance & contrast checks
+            # C. Crisp high-contrast PNG passes luminance & contrast checks (>= 1080px HD guard)
             good_path = root / "high_contrast.png"
-            good_arr = np.full((640, 640, 3), 30, dtype=np.uint8)
-            good_arr[:, 320:] = 220
+            good_arr = np.full((1080, 1080, 3), 30, dtype=np.uint8)
+            good_arr[:, 540:] = 220
             Image.fromarray(good_arr).save(good_path)
             res_good = inspect_image_asset(good_path, is_frame_zero=True, check_faces=False)
             self.assertTrue(res_good.passed)
@@ -304,7 +304,10 @@ class TestPackage1CoreAndGuards(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
             portrait_path = root / "real_portrait.png"
-            portrait_img = _generate_real_portrait_png(portrait_path, width=800, height=900, cx=240, cy=290)
+            portrait_img_base = _generate_real_portrait_png(portrait_path, width=800, height=900, cx=240, cy=290)
+            # Upscale to HD (>= 1080px) while preserving exact proportional face geometry
+            portrait_img = cv2.resize(portrait_img_base, (1080, 1215), interpolation=cv2.INTER_CUBIC)
+            cv2.imwrite(str(portrait_path), portrait_img)
 
             res_face = inspect_image_asset(portrait_path, is_frame_zero=True)
             self.assertTrue(res_face.passed, msg=res_face.reason)
@@ -327,7 +330,7 @@ class TestPackage1CoreAndGuards(unittest.TestCase):
 
             # Edge-clipped face crop -> rejected cleanly!
             clipped_path = root / "clipped_portrait.png"
-            clipped_crop = portrait_img[190:790, :]
+            clipped_crop = portrait_img[256:1066, :]
             cv2.imwrite(str(clipped_path), clipped_crop)
             res_clipped = inspect_image_asset(clipped_path, is_frame_zero=False)
             self.assertFalse(res_clipped.passed)
@@ -481,10 +484,11 @@ class TestPackage1CoreAndGuards(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
             sample_img = root / "tulip-hook.png"
-            _generate_real_portrait_png(sample_img, width=640, height=480, cx=320, cy=240)
+            sample_base = _generate_real_portrait_png(sample_img, width=640, height=480, cx=320, cy=240)
+            cv2.imwrite(str(sample_img), cv2.resize(sample_base, (1280, 960), interpolation=cv2.INTER_CUBIC))
             with mock.patch(
                 "engine.guards.asset_guard._detect_faces_and_eyes_cv2",
-                return_value=([(120, 60, 400, 340)], [], "opencv_haar"),
+                return_value=([(240, 120, 800, 680)], [], "opencv_haar"),
             ):
                 rejected = inspect_image_asset(
                     sample_img,
@@ -500,7 +504,7 @@ class TestPackage1CoreAndGuards(unittest.TestCase):
             # Same geometry passes when explicit portrait intent is requested
             with mock.patch(
                 "engine.guards.asset_guard._detect_faces_and_eyes_cv2",
-                return_value=([(120, 60, 400, 340)], [(210, 140, 40, 40), (350, 140, 40, 40)], "opencv_haar"),
+                return_value=([(240, 120, 800, 680)], [(420, 280, 80, 80), (700, 280, 80, 80)], "opencv_haar"),
             ):
                 portrait_ok = inspect_image_asset(
                     sample_img,

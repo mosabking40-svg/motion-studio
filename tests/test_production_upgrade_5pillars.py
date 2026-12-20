@@ -62,10 +62,10 @@ class TestPillar2VoiceAndAudio(unittest.TestCase):
         self.assertIn("loudnorm=I=-14", voice_js)
 
         audio_rig = (REPO_ROOT / "src" / "shared" / "collage" / "AudioRig.tsx").read_text(encoding="utf-8")
-        self.assertIn("MUSIC_BED_DUCKED_MIN", audio_rig)
-        self.assertIn("MUSIC_BED_PAUSE_SWELL", audio_rig)
-        self.assertIn('"camera-click": "dossier_flip"', audio_rig)
-        self.assertIn("VARIED_PULSE_CUES", audio_rig)
+        self.assertIn("UNDERSCORE_DUCKED_GAIN", audio_rig)
+        self.assertIn("UNDERSCORE_PAUSE_GAIN", audio_rig)
+        self.assertIn("SAFE_SFX_FALLBACK", audio_rig)
+        self.assertIn("FOLEY_VOLUMES", audio_rig)
 
     def test_strict_dual_track_tts_vs_display_text_and_taa_marbuta_protection(self) -> None:
         raw = "عام 1995 خسر بنك بارينجز 827 مليون جنيه في الحساب السري 88888، بسبب هذه الحيلة."
