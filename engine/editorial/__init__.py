@@ -64,9 +64,12 @@ from engine.editorial.fact_hunter import (
     sanitize_markup_text,
 )
 from engine.editorial.motion_choreography import (
+    MAX_FLYING_DOCUMENTS_PER_EPISODE,
     VALID_MOTION_VISUAL_MODES,
     MotionBeat,
     MotionVisualMode,
+    choreograph_episode_motion_beats,
+    is_leaked_english_style_string,
     synthesize_scene_motion_beats,
     trigger_word_in_display_text,
     validate_motion_beats_density,
@@ -125,6 +128,7 @@ from engine.editorial.tts_preprocessor import (
     prepare_dual_track_scene_texts,
     preprocess_script_dual_track,
     protect_taa_marbuta_before_pauses,
+    restore_spelled_years_to_digits,
     verify_dual_track_hygiene,
     verify_tts_homograph_diacritics,
 )
@@ -219,6 +223,9 @@ __all__ = [
     "run_pitch_court_and_gate",
     "sanitize_markup_text",
     "strip_author_from_narration",
+    "choreograph_episode_motion_beats",
+    "is_leaked_english_style_string",
+    "MAX_FLYING_DOCUMENTS_PER_EPISODE",
     "synthesize_scene_motion_beats",
     "trigger_word_in_display_text",
     "validate_athar_tiktok_script",
@@ -240,4 +247,5 @@ __all__ = [
     "prepare_dual_track_scene_texts",
     "preprocess_script_dual_track",
     "protect_taa_marbuta_before_pauses",
+    "restore_spelled_years_to_digits",
 ]

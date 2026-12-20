@@ -23,6 +23,7 @@ from engine.editorial.anti_cliche_memory import AntiClicheMemory, is_blacklisted
 from engine.editorial.fact_hunter import SourceDossier
 from engine.editorial.motion_choreography import (
     VALID_MOTION_VISUAL_MODES,
+    choreograph_episode_motion_beats,
     synthesize_scene_motion_beats,
     validate_motion_beats_density,
 )
@@ -136,7 +137,7 @@ VIRAL_MODE_PROFILES: dict[ViralMode, ViralModeProfile] = {
         duration_min_sec=240,
         duration_max_sec=360,
         word_min=650,
-        word_max=950,
+        word_max=900,
         silence_intro_min_sec=7.0,
         silence_intro_max_sec=12.0,
         require_chapters=True,
@@ -599,7 +600,7 @@ class WriterAgent:
 
         if mode == "youtube_master":
             structure_block = (
-                "MODE: `youtube_master` (16:9, 4-6 min, 650-950 Arabic words in `display_text`).\n"
+                "MODE: `youtube_master` (16:9, 4-6 min, 650-900 Arabic words in `display_text`).\n"
                 "5-CHAPTER ARCHITECTURE:\n"
                 "1) Chapter 1 (`chapter_number: 1`, 0:00-0:25): Cold-Open Contrarian Hook. Opening 8-10s scene(s) MUST have `silence_intro: true`, ZERO greetings.\n"
                 "2) Chapter 2 (`chapter_number: 2`): Concrete high-stakes relatable setup (NO chronological Wikipedia bio).\n"
@@ -646,7 +647,14 @@ class WriterAgent:
             f"BANNED AI CLICHÉS: {banned_str}\n"
             f"BANNED PLACEHOLDERS: {' | '.join(BANNED_PLACEHOLDER_STRINGS)}\n"
             f"MOTION BEATS: Every scene MUST include `motion_beats` (1 beat every 2-3s) using ONLY visual_mode in [{modes_str}], "
-            "exact `trigger_word` copied from `display_text`, non-empty data-rich `visual_payload`, and English `visual_search_query`.\n"
+            "exact `trigger_word` copied from `display_text`, non-empty data-rich SEMANTIC `visual_payload`, and concrete topic-specific English `visual_search_query`.\n"
+            "SEMANTIC PAYLOAD RULES (ZERO sentence-chopping, ZERO stop-words like لكن/في/من/و, ZERO English mood/style strings rendered on screen):\n"
+            "- `animated_scale`: `left_label` (2-4 words e.g. 'منزل كامل'), `right_label` (2-4 words e.g. 'بصلة زهرة واحدة'), `counter_label` (e.g. '1634'), plus `left_side`/`right_side` with weights & polarity.\n"
+            "- `crash_curve`: concise 2-4 word `title` (e.g. 'انهيار سوق التوليب'), `peak_label` (e.g. '1637'), `drop_percent` (e.g. 95), plus numeric `points`.\n"
+            "- `flow_arrows`: 3 complete conceptual stages (2-4 words each e.g. ['شراء الورق','تضخم الوهم','انهيار فوري']).\n"
+            "- `focus_callout`: concise 2-5 word analytical `label` + `note` + `target_coords: {x, y}`.\n"
+            "- `flying_documents`: HARD CAP MAX 2 per ENTIRE episode (ONLY when narration mentions contracts, papers, books, or official records), contextual `stamp_label` (e.g. 'عقد ورق', 'وثيقة تاريخية', 'انهيار', 'صفقة' — NEVER spam 'باطل').\n"
+            "- `classical_broll`: concise Arabic `subject` + optional Arabic `era` (NEVER emit English `mood` like 'dark chiaroscuro tension').\n"
             "DATA HYGIENE: Never repeat a card title verbatim as item #1 in a list; every comparison item MUST declare "
             '`polarity: "positive" | "negative"` verified semantically (crash/trap/zero-value MUST be `"negative"`).\n'
             f"WORD COUNT HARD RANGE: {profile.word_min}-{profile.word_max} Arabic words."
@@ -1123,9 +1131,7 @@ def run_adversarial_viral_loop(
                     sc["tts_text"] = sc["spokenText"] = sc["narration_tashkeel"] = t_clean
 
         if auto_fill_motion_beats:
-            for sc in current_draft.get("scenes") or []:
-                if isinstance(sc, dict) and not sc.get("motion_beats"):
-                    sc["motion_beats"] = synthesize_scene_motion_beats(sc)
+            choreograph_episode_motion_beats(current_draft.get("scenes") or [])
 
         current_draft["viral_mode"] = mode
         current_draft["source_dossier"] = dossier.model_dump()

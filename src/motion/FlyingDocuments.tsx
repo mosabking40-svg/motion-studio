@@ -15,7 +15,9 @@ import {
   CENTER_CROP_BAND_16X9,
   cleanArabicMotionText,
   renderMotionBidiText,
+  sanitizeSemanticLabel,
   seededUnitMotion,
+  truncateArabicWords,
   type MotionDocumentItem,
 } from "./palette";
 
@@ -30,16 +32,17 @@ export interface FlyingDocumentsProps {
 /**
  * Motion Primitive #5: `FlyingDocuments`
  * Layered archival paper/contract sheets gliding in with subtle 3D perspective tilt,
- * animated SVG ink lines, and a physical red/gold stamp slam (`باطل` / `صفقة` / custom label)
- * with deterministic dust burst particles on `triggerFrame`.
+ * animated SVG ink lines, and a contextual top-left corner stamp badge (`عقد ورق` / `وثيقة تاريخية` / `انهيار` / `صفقة`)
+ * placed in its own dedicated margin (`top: 14px, left: 16px`) so it NEVER overlaps body text.
  */
 export const FlyingDocuments: React.FC<FlyingDocumentsProps> = ({
   documents,
-  stampLabel = "باطل",
-  stampTone = "red",
+  stampLabel = "وثيقة تاريخية",
+  stampTone = "gold",
   triggerFrame = 24,
   clipSafe = false,
 }) => {
+  const safeStampLabel = sanitizeSemanticLabel(stampLabel, "وثيقة تاريخية", 3);
   const frame = useCurrentFrame();
   const { fps, width, height } = useVideoConfig();
   const safeFps = Math.max(1, fps);
@@ -102,13 +105,14 @@ export const FlyingDocuments: React.FC<FlyingDocumentsProps> = ({
     easing: Easing.out(Easing.cubic),
   });
 
-  const sheetW = isLandscape ? (clipSafe ? 540 : 610) : 700;
-  const sheetH = isLandscape ? 370 : 470;
+  const sheetW = isLandscape ? (clipSafe ? 560 : 640) : 720;
+  const sheetH = isLandscape ? 390 : 490;
 
   return (
     <AbsoluteFill
       data-component="FlyingDocuments"
-      data-stamp-label={stampLabel}
+      data-stamp-label={safeStampLabel}
+      data-stamp-position="top-left-margin"
       style={{
         display: "flex",
         alignItems: "center",
@@ -178,24 +182,36 @@ export const FlyingDocuments: React.FC<FlyingDocumentsProps> = ({
                   transform: `perspective(1200px) rotateX(${(4.5 + Math.cos(t * 0.8 + idx) * 1.2).toFixed(2)}deg) rotateY(${(-3.2 + Math.sin(t * 0.7 + idx) * 1.4).toFixed(2)}deg) rotate(${(restRot + (1 - glideSp) * 12).toFixed(2)}deg) translate3d(${(restX + entryX).toFixed(1)}px, ${(restY + entryY + driftY).toFixed(1)}px, 0px)`,
                 }}
               >
-                {/* Header */}
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
+                {/* Dedicated Header Row (right-aligned title/year; left margin reserved strictly for top-left stamp badge) */}
+                <div
+                  style={{
+                    display: "flex",
+                    flexDirection: "column",
+                    alignItems: "flex-start",
+                    gap: 6,
+                    paddingLeft: isFront ? (isLandscape ? 196 : 210) : 0,
+                    minHeight: isLandscape ? 72 : 80,
+                  }}
+                >
                   <span
                     style={{
                       ...ARABIC_SAFE_TEXT_STYLE,
                       fontFamily: ATHAR_MOTION_FONTS.display,
-                      fontSize: isLandscape ? 32 : 36,
+                      fontSize: isLandscape ? 30 : 34,
                       fontWeight: 900,
+                      lineHeight: 1.24,
                       color: ATHAR_MOTION_PALETTE.charcoal,
+                      wordBreak: "normal",
+                      overflowWrap: "break-word",
                     }}
                   >
-                    {renderMotionBidiText(cleanArabicMotionText(doc.title))}
+                    {renderMotionBidiText(truncateArabicWords(doc.title, 44, 6))}
                   </span>
                   {doc.year ? (
                     <BidiIsolate
                       style={{
                         fontFamily: ATHAR_MOTION_FONTS.mono,
-                        fontSize: 22,
+                        fontSize: 20,
                         fontWeight: 700,
                         color: ATHAR_MOTION_PALETTE.redDeep,
                         borderBottom: `2px solid ${ATHAR_MOTION_PALETTE.redDeep}`,
@@ -208,8 +224,8 @@ export const FlyingDocuments: React.FC<FlyingDocumentsProps> = ({
                 </div>
 
                 {/* Animated Ink Lines */}
-                <svg viewBox="0 0 460 110" style={{ width: "100%", height: "auto", overflow: "visible" }}>
-                  {[22, 54, 86].map((ly, li) => {
+                <svg viewBox="0 0 460 88" style={{ width: "100%", height: "auto", overflow: "visible", flexShrink: 0 }}>
+                  {[16, 44, 72].map((ly, li) => {
                     const segProg = Math.max(0, Math.min(1, inkDraw * 1.4 - li * 0.25));
                     const lineW = li === 2 ? 290 : 440;
                     return (
@@ -218,8 +234,8 @@ export const FlyingDocuments: React.FC<FlyingDocumentsProps> = ({
                         d={`M 450 ${ly} L ${450 - lineW} ${ly}`}
                         pathLength={1}
                         fill="none"
-                        stroke="rgba(18, 20, 23, 0.34)"
-                        strokeWidth={4.5}
+                        stroke="rgba(18, 20, 23, 0.28)"
+                        strokeWidth={4}
                         strokeLinecap="round"
                         strokeDasharray={segProg >= 0.995 ? undefined : "1 1"}
                         strokeDashoffset={segProg >= 0.995 ? undefined : 1 - segProg}
@@ -228,7 +244,7 @@ export const FlyingDocuments: React.FC<FlyingDocumentsProps> = ({
                   })}
                 </svg>
 
-                {/* Excerpt text */}
+                {/* Excerpt text — cleanly wrapped at word boundaries, max 2 short complete lines, ZERO stamp overlap */}
                 {doc.excerpt ? (
                   <div
                     style={{
@@ -237,20 +253,25 @@ export const FlyingDocuments: React.FC<FlyingDocumentsProps> = ({
                       fontSize: isLandscape ? 21 : 25,
                       fontWeight: 600,
                       lineHeight: 1.48,
-                      color: "rgba(18, 20, 23, 0.86)",
+                      color: "rgba(18, 20, 23, 0.88)",
+                      wordBreak: "normal",
+                      overflowWrap: "break-word",
+                      paddingInline: 4,
+                      minHeight: isLandscape ? 62 : 74,
                     }}
                   >
-                    {renderMotionBidiText(cleanArabicMotionText(doc.excerpt))}
+                    {renderMotionBidiText(truncateArabicWords(doc.excerpt, 88, 13))}
                   </div>
                 ) : null}
 
-                {/* Physical Slam Stamp on Front Sheet */}
+                {/* Contextual Stamp Badge — strictly locked inside dedicated top-left corner margin (NEVER overlapping text) */}
                 {isFront && stampElapsed >= -1 ? (
                   <div
+                    data-layer="document-stamp-badge"
                     style={{
                       position: "absolute",
-                      bottom: isLandscape ? 34 : 46,
-                      left: isLandscape ? 40 : 42,
+                      top: 14,
+                      left: 16,
                       pointerEvents: "none",
                       zIndex: 12,
                     }}
@@ -263,10 +284,10 @@ export const FlyingDocuments: React.FC<FlyingDocumentsProps> = ({
                           position: "absolute",
                           left: "50%",
                           top: "50%",
-                          width: 340,
-                          height: 340,
-                          marginLeft: -170,
-                          marginTop: -170,
+                          width: 260,
+                          height: 260,
+                          marginLeft: -130,
+                          marginTop: -130,
                           overflow: "visible",
                           pointerEvents: "none",
                         }}
@@ -284,33 +305,34 @@ export const FlyingDocuments: React.FC<FlyingDocumentsProps> = ({
                       </svg>
                     ) : null}
 
-                    {/* Rubber Ink Stamp Frame */}
+                    {/* Clean Corner Badge Stamp */}
                     <div
                       style={{
-                        padding: "10px 30px",
-                        borderRadius: 8,
-                        border: `4.5px solid ${stampColor}`,
-                        boxShadow: `inset 0 0 0 2px ${stampColor}55, 0 8px 20px rgba(10, 11, 13, 0.25)`,
+                        padding: "6px 16px",
+                        borderRadius: 6,
+                        border: `3px solid ${stampColor}`,
+                        boxShadow: `inset 0 0 0 1px ${stampColor}55, 0 6px 16px rgba(10, 11, 13, 0.22)`,
                         backgroundColor:
                           stampTone === "gold"
-                            ? "rgba(201, 168, 106, 0.14)"
-                            : "rgba(224, 79, 51, 0.13)",
-                        transform: `rotate(-11deg) scale(${stampImpactScale.toFixed(4)})`,
-                        opacity: Math.min(0.95, stampSp * 1.45),
+                            ? "rgba(245, 230, 196, 0.92)"
+                            : "rgba(255, 236, 232, 0.94)",
+                        transform: `rotate(-4deg) scale(${stampImpactScale.toFixed(4)})`,
+                        opacity: Math.min(0.98, stampSp * 1.45),
+                        maxWidth: isLandscape ? 178 : 194,
                       }}
                     >
                       <span
                         style={{
                           ...ARABIC_SAFE_TEXT_STYLE,
                           fontFamily: ATHAR_MOTION_FONTS.display,
-                          fontSize: isLandscape ? 42 : 46,
+                          fontSize: isLandscape ? 22 : 24,
                           fontWeight: 900,
                           color: stampColor,
-                          lineHeight: 1.15,
+                          lineHeight: 1.2,
                           whiteSpace: "nowrap",
                         }}
                       >
-                        {cleanArabicMotionText(stampLabel)}
+                        {cleanArabicMotionText(safeStampLabel)}
                       </span>
                     </div>
                   </div>

@@ -15,7 +15,10 @@ import {
   CENTER_CROP_BAND_16X9,
   cleanArabicMotionText,
   formatMetricNumber,
+  isEnglishStyleMetadata,
+  isStopWordOrFragment,
   renderMotionBidiText,
+  sanitizeSemanticLabel,
   type MotionChartPoint,
 } from "./palette";
 
@@ -26,6 +29,10 @@ export interface CrashCurveProps {
   title?: string;
   /** Peak or crash badge label synced to `triggerFrame` */
   accentLabel?: string;
+  /** Optional concise peak node label (e.g. `"1637"`) */
+  peakLabel?: string;
+  /** Optional explicit percentage drop override (e.g. `-95` or `95`) */
+  dropPercent?: number;
   /** Local frame (relative to Sequence) where the peak fractures downward */
   triggerFrame?: number;
   /** Total duration in frames for smooth pre-rise & post-crash settle */
@@ -46,12 +53,21 @@ export const CrashCurve: React.FC<CrashCurveProps> = ({
   points,
   title,
   accentLabel,
+  peakLabel,
+  dropPercent,
   triggerFrame = 28,
   durationFrames = 150,
   unit = "",
   prefix = "",
   clipSafe = false,
 }) => {
+  const safeTitle = sanitizeSemanticLabel(title, "انهيار السعر", 5);
+  const safeAccentLabel =
+    accentLabel && !isEnglishStyleMetadata(accentLabel) && !isStopWordOrFragment(accentLabel)
+      ? sanitizeSemanticLabel(accentLabel, "", 5)
+      : peakLabel && !isEnglishStyleMetadata(peakLabel) && !isStopWordOrFragment(peakLabel)
+        ? cleanArabicMotionText(peakLabel)
+        : "";
   const frame = useCurrentFrame();
   const { fps, width, height } = useVideoConfig();
   const safeFps = Math.max(1, fps);
@@ -150,7 +166,7 @@ export const CrashCurve: React.FC<CrashCurveProps> = ({
   const coords = safePoints.map((pt, idx) => ({
     x: padL + (idx / Math.max(1, safePoints.length - 1)) * plotW,
     y: padT + plotH - ((pt.value - minV) / rangeV) * plotH,
-    label: cleanArabicMotionText(pt.label),
+    label: sanitizeSemanticLabel(pt.label, idx === safePoints.length - 1 ? "الانهيار" : `مرحلة ${idx + 1}`, 3),
     value: pt.value,
     displayValue: pt.displayValue,
   }));
@@ -169,9 +185,11 @@ export const CrashCurve: React.FC<CrashCurveProps> = ({
   const crashArea = `${crashPath} L ${lastPt.x.toFixed(1)} ${(padT + plotH).toFixed(1)} L ${peakPt.x.toFixed(1)} ${(padT + plotH).toFixed(1)} Z`;
 
   const dropPct =
-    peakPt.value > 0
-      ? Math.round(((lastPt.value - peakPt.value) / peakPt.value) * 100)
-      : 0;
+    typeof dropPercent === "number" && Number.isFinite(dropPercent)
+      ? -Math.abs(Math.round(dropPercent))
+      : peakPt.value > 0
+        ? Math.round(((lastPt.value - peakPt.value) / peakPt.value) * 100)
+        : 0;
   const rollingDropPct = Math.round(dropPct * crashProgress);
   const currentValue =
     crashProgress > 0
@@ -239,21 +257,19 @@ export const CrashCurve: React.FC<CrashCurveProps> = ({
           }}
         >
           <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-            {title ? (
-              <div
-                style={{
-                  ...ARABIC_SAFE_TEXT_STYLE,
-                  fontFamily: ATHAR_MOTION_FONTS.display,
-                  fontSize: isLandscape ? 42 : 44,
-                  fontWeight: 800,
-                  color: ATHAR_MOTION_PALETTE.ivory,
-                  lineHeight: 1.28,
-                }}
-              >
-                {renderMotionBidiText(cleanArabicMotionText(title))}
-              </div>
-            ) : null}
-            {accentLabel ? (
+            <div
+              style={{
+                ...ARABIC_SAFE_TEXT_STYLE,
+                fontFamily: ATHAR_MOTION_FONTS.display,
+                fontSize: isLandscape ? 42 : 44,
+                fontWeight: 800,
+                color: ATHAR_MOTION_PALETTE.ivory,
+                lineHeight: 1.28,
+              }}
+            >
+              {renderMotionBidiText(safeTitle)}
+            </div>
+            {safeAccentLabel ? (
               <div
                 style={{
                   ...ARABIC_SAFE_TEXT_STYLE,
@@ -264,7 +280,7 @@ export const CrashCurve: React.FC<CrashCurveProps> = ({
                   opacity: Math.max(0.65, badgePop),
                 }}
               >
-                {renderMotionBidiText(cleanArabicMotionText(accentLabel))}
+                {renderMotionBidiText(safeAccentLabel)}
               </div>
             ) : null}
           </div>

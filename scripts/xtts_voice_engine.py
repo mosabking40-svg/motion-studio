@@ -56,9 +56,50 @@ FLAT_FALLBACK_VOICES_BLOCKLIST = {
 DEFAULT_GEMINI_TTS_VOICE = "Charon"
 
 GEMINI_DOC_PERFORMANCE_PROMPT = (
-    "اقرأ بصوت وثائقي رجالي عميق، هادئ، متزن وواثق بأسلوب الأفلام الوثائقية الرفيعة. "
-    "مخارج حروف قاطعة الوضوح بدون صراخ أو تكلّف أو نبرة إخبارية قديمة، مع وقفات دقيقة جزء من الثانية قبل الكلمات المفصلية."
+    "اقرأ بصوت راوٍ وثائقي عربي رجالي عميق وراسخ وواثق بأسلوب الأفلام الوثائقية الرفيعة — "
+    "نفس النبرة والطبقة الصوتية والقرب من الميكروفون طوال القراءة بالكامل، "
+    "بإيقاع إنساني متماسك ومخارج حروف حادة الوضوح ووقفات طبيعية مقتضبة عند الفواصل والنقاط."
 )
+
+
+def build_voice_chunks(
+    scene_texts: List[str],
+    scenes: List[Dict[str, Any]],
+    *,
+    max_words_per_chunk: int = 460,
+    max_chunks: int = 2,
+) -> List[Dict[str, Any]]:
+    """Group scenes into 1-2 large continuous chunks so Gemini TTS keeps identical vocal timbre."""
+    count = len(scene_texts)
+    if count == 0:
+        return []
+    word_counts = [max(1, len(strip_ssml(t).split())) for t in scene_texts]
+    total_words = sum(word_counts)
+    if count == 1 or total_words <= max_words_per_chunk or max_chunks <= 1:
+        return [{"start_idx": 0, "end_idx": count, "indices": list(range(count)), "text": "\n\n".join(scene_texts), "words": total_words}]
+
+    half = total_words / 2.0
+    best_split = 1
+    best_score = float("inf")
+    acc = 0
+    for i in range(1, count):
+        acc += word_counts[i - 1]
+        sc = scenes[i] if i < len(scenes) else {}
+        prev_sc = scenes[i - 1] if i > 0 and i - 1 < len(scenes) else {}
+        is_ch_edge = bool(sc.get("isChapterStart")) or (
+            sc.get("chapter_number") and prev_sc.get("chapter_number") and sc.get("chapter_number") != prev_sc.get("chapter_number")
+        )
+        score = abs(acc - half) - (60.0 if is_ch_edge else 0.0)
+        if score < best_score:
+            best_score = score
+            best_split = i
+
+    idx_a = list(range(0, best_split))
+    idx_b = list(range(best_split, count))
+    return [
+        {"start_idx": 0, "end_idx": best_split, "indices": idx_a, "text": "\n\n".join(scene_texts[i] for i in idx_a), "words": sum(word_counts[i] for i in idx_a)},
+        {"start_idx": best_split, "end_idx": count, "indices": idx_b, "text": "\n\n".join(scene_texts[i] for i in idx_b), "words": sum(word_counts[i] for i in idx_b)},
+    ]
 
 VERTICAL_SAFETY_TAIL_MS = 65  # 65ms safety decay tail & tight 50-70ms inter-scene pacing for 9:16
 VERTICAL_INTER_CLAUSE_TAIL_MS = 35
@@ -559,11 +600,8 @@ def resolve_voice_runtime_config(script: Dict[str, Any], args: argparse.Namespac
         is_youtube = False
     else:
         is_youtube = str(script.get("platform") or "").strip().lower() == "youtube"
-    voice_locked = (
-        False
-        if (script.get("voice_locked") is False or script_cfg.get("voice_locked") is False or is_youtube)
-        else True
-    )
+    # Always lock ONE explicit documentary voice across the ENTIRE episode (including youtube_master)
+    voice_locked = False if (script.get("voice_locked") is False or script_cfg.get("voice_locked") is False) else True
 
     pref = str(args.engine or merged.get("voice_engine") or "gemini").strip().lower()
     if pref not in ("auto", "elevenlabs", "gemini"):
@@ -716,13 +754,9 @@ def synthesize_gemini_scene(
     max_attempts = 4
     retryable_codes = {429, 500, 502, 503, 504}
     models = _discover_gemini_tts_models(api_key)
-    try:
-        sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-        from engine.editorial.tts_preprocessor import get_gemini_tone_directive
-
-        directive = get_gemini_tone_directive(tone_hint)
-    except Exception:
-        directive = GEMINI_DOC_PERFORMANCE_PROMPT
+    # Identical locked directive across EVERY chunk so timbre/register never shifts mid-episode
+    _ = tone_hint
+    directive = GEMINI_DOC_PERFORMANCE_PROMPT
     prompt_text = f"{directive}:\n\n{text}"
     last_err: Optional[Exception] = None
 
@@ -894,25 +928,94 @@ def synthesize_tiered_scenes(
             prev_chapter_title = ""
             resolved_label = tier_name
 
-            for idx, sc in enumerate(scenes):
-                scene_id = str(sc.get("id") or f"Scene{idx + 1:02d}")
-                is_first = idx == 0
-                is_last = idx == len(scenes) - 1
-                ch_title = str(sc.get("chapterTitle") or "").strip()
-                is_major_chapter_start = (
-                    is_youtube
-                    and idx > 0
-                    and (bool(sc.get("isChapterStart")) or (len(ch_title) > 0 and ch_title != prev_chapter_title))
+            if tier_name == "gemini":
+                chunks = build_voice_chunks(scene_texts, scenes, max_words_per_chunk=460, max_chunks=2)
+                print(
+                    f"[voice-engine] Synthesizing {len(scenes)} scenes in {len(chunks)} continuous chunk(s) with locked voice={runtime_cfg['gemini_tts_voice']}...",
+                    flush=True,
                 )
-                if ch_title:
-                    prev_chapter_title = ch_title
-                bumper_ms = CHAPTER_BUMPER_MS if is_major_chapter_start else 0
+                for c_idx, chunk in enumerate(chunks):
+                    is_first_chunk = c_idx == 0
+                    is_last_chunk = c_idx == len(chunks) - 1
+                    first_sc = scenes[chunk["start_idx"]]
+                    prev_sc = scenes[chunk["start_idx"] - 1] if chunk["start_idx"] > 0 else {}
+                    is_ch_break = (
+                        is_youtube
+                        and not is_first_chunk
+                        and (
+                            bool(first_sc.get("isChapterStart"))
+                            or bool(
+                                first_sc.get("chapter_number")
+                                and prev_sc.get("chapter_number")
+                                and first_sc.get("chapter_number") != prev_sc.get("chapter_number")
+                            )
+                        )
+                    )
+                    bumper_ms = CHAPTER_BUMPER_MS if is_ch_break else 0
+                    raw_wav = str(tier_dir / f"chunk-{c_idx + 1}-raw.wav")
+                    mastered_wav = str(tier_dir / f"chunk-{c_idx + 1}-mastered.wav")
+                    chunk_wc = sum(scene_word_counts[i] for i in chunk["indices"])
+                    resolved_label, _seg_words = synthesize_gemini_scene(
+                        strip_ssml(chunk["text"]),
+                        raw_wav,
+                        ffmpeg_bin,
+                        api_key=runtime_cfg["gemini_api_key"],
+                        voice_name=runtime_cfg["gemini_tts_voice"],
+                        tone_hint="narrative_steady",
+                    )
+                    mastered_dur_ms, _trim_lead_ms, _atempo = master_scene_with_ffmpeg(
+                        ffmpeg_bin,
+                        ffprobe_bin,
+                        raw_wav,
+                        mastered_wav,
+                        is_first=is_first_chunk,
+                        is_last=is_last_chunk,
+                        is_seamless_loop=is_seamless_loop,
+                        is_youtube=is_youtube,
+                        word_count=chunk_wc,
+                        scene_id=f"Chunk{c_idx + 1}",
+                    )
+                    if bumper_ms > 0:
+                        bumper_wav = str(tier_dir / f"chunk-{c_idx + 1}-bumper.wav")
+                        write_silence_wav(bumper_wav, bumper_ms, sr=44100)
+                        slot_wavs.append(bumper_wav)
+                    slot_wavs.append(mastered_wav)
+                    chunk_speech_start = cursor_ms + bumper_ms
+                    chunk_scenes = [scenes[i] for i in chunk["indices"]]
+                    local_wins = infer_scene_windows_from_audio(ffmpeg_bin, mastered_wav, mastered_dur_ms, chunk_scenes)
+                    for k, lw in enumerate(local_wins):
+                        sc_start = chunk_speech_start + int(lw["startMs"])
+                        sc_end = chunk_speech_start + int(lw["slotEndMs"])
+                        scene_windows.append(
+                            {
+                                "sceneId": lw["sceneId"],
+                                "startMs": cursor_ms if k == 0 else sc_start,
+                                "speechStartMs": sc_start,
+                                "speechEndMs": sc_end,
+                                "slotEndMs": sc_end,
+                                "bumperMs": bumper_ms if k == 0 else 0,
+                            }
+                        )
+                    cursor_ms = chunk_speech_start + mastered_dur_ms
+            else:
+                for idx, sc in enumerate(scenes):
+                    scene_id = str(sc.get("id") or f"Scene{idx + 1:02d}")
+                    is_first = idx == 0
+                    is_last = idx == len(scenes) - 1
+                    ch_title = str(sc.get("chapterTitle") or "").strip()
+                    is_major_chapter_start = (
+                        is_youtube
+                        and idx > 0
+                        and (bool(sc.get("isChapterStart")) or (len(ch_title) > 0 and ch_title != prev_chapter_title))
+                    )
+                    if ch_title:
+                        prev_chapter_title = ch_title
+                    bumper_ms = CHAPTER_BUMPER_MS if is_major_chapter_start else 0
 
-                raw_wav = str(tier_dir / f"{scene_id}-raw.wav")
-                mastered_wav = str(tier_dir / f"{scene_id}-mastered.wav")
-                tashkeel_txt = scene_texts[idx]
+                    raw_wav = str(tier_dir / f"{scene_id}-raw.wav")
+                    mastered_wav = str(tier_dir / f"{scene_id}-mastered.wav")
+                    tashkeel_txt = scene_texts[idx]
 
-                if tier_name == "elevenlabs":
                     resolved_label, seg_words = synthesize_elevenlabs_scene(
                         strip_ssml(tashkeel_txt),
                         raw_wav,
@@ -922,74 +1025,61 @@ def synthesize_tiered_scenes(
                         prev_text=strip_ssml(scene_texts[idx - 1]) if idx > 0 else "",
                         next_text=strip_ssml(scene_texts[idx + 1]) if not is_last else "",
                     )
-                else:
-                    sc_tone = str(sc.get("tone_hint") or "").strip() or (
-                        "hook_intriguing" if is_first else ("reflection_calm" if is_last else "narrative_steady")
-                    )
-                    resolved_label, seg_words = synthesize_gemini_scene(
-                        strip_ssml(tashkeel_txt),
-                        raw_wav,
+
+                    mastered_dur_ms, trim_lead_ms, atempo_factor = master_scene_with_ffmpeg(
                         ffmpeg_bin,
-                        api_key=runtime_cfg["gemini_api_key"],
-                        voice_name=runtime_cfg["gemini_tts_voice"],
-                        tone_hint=sc_tone,
+                        ffprobe_bin,
+                        raw_wav,
+                        mastered_wav,
+                        is_first=is_first,
+                        is_last=is_last,
+                        is_seamless_loop=is_seamless_loop,
+                        is_youtube=is_youtube,
+                        word_count=scene_word_counts[idx],
+                        scene_id=scene_id,
                     )
 
-                mastered_dur_ms, trim_lead_ms, atempo_factor = master_scene_with_ffmpeg(
-                    ffmpeg_bin,
-                    ffprobe_bin,
-                    raw_wav,
-                    mastered_wav,
-                    is_first=is_first,
-                    is_last=is_last,
-                    is_seamless_loop=is_seamless_loop,
-                    is_youtube=is_youtube,
-                    word_count=scene_word_counts[idx],
-                    scene_id=scene_id,
-                )
+                    if bumper_ms > 0:
+                        bumper_wav = str(tier_dir / f"{scene_id}-bumper.wav")
+                        write_silence_wav(bumper_wav, bumper_ms, sr=44100)
+                        slot_wavs.append(bumper_wav)
 
-                if bumper_ms > 0:
-                    bumper_wav = str(tier_dir / f"{scene_id}-bumper.wav")
-                    write_silence_wav(bumper_wav, bumper_ms, sr=44100)
-                    slot_wavs.append(bumper_wav)
+                    slot_wavs.append(mastered_wav)
+                    speech_start_ms = cursor_ms + bumper_ms
+                    tail_used_ms = (
+                        VERTICAL_SAFETY_TAIL_MS
+                        if not is_youtube
+                        else (FINAL_TAIL_BUFFER_MS if is_last else INTERMEDIATE_TAIL_BUFFER_MS)
+                    )
+                    tail_trim_offset = max(0, tail_used_ms - (15 if not is_youtube else 40))
+                    speech_end_ms = speech_start_ms + max(180, mastered_dur_ms - tail_trim_offset)
+                    slot_end_ms = speech_start_ms + mastered_dur_ms
 
-                slot_wavs.append(mastered_wav)
-                speech_start_ms = cursor_ms + bumper_ms
-                # Exclude trailing safety decay tail from active speechEndMs so Word-Pop stays locked to syllables
-                tail_used_ms = (
-                    VERTICAL_SAFETY_TAIL_MS
-                    if not is_youtube
-                    else (FINAL_TAIL_BUFFER_MS if is_last else INTERMEDIATE_TAIL_BUFFER_MS)
-                )
-                tail_trim_offset = max(0, tail_used_ms - (15 if not is_youtube else 40))
-                speech_end_ms = speech_start_ms + max(180, mastered_dur_ms - tail_trim_offset)
-                slot_end_ms = speech_start_ms + mastered_dur_ms
+                    for w in seg_words:
+                        adj_s = max(0, int(round((w["startMs"] - trim_lead_ms) / max(1.0, atempo_factor))))
+                        adj_e = max(adj_s + 35, int(round((w["endMs"] - trim_lead_ms) / max(1.0, atempo_factor))))
+                        ws = speech_start_ms + min(max(0, mastered_dur_ms - 45), adj_s)
+                        we = speech_start_ms + min(mastered_dur_ms, max(adj_s + 40, adj_e))
+                        all_raw_words.append(
+                            {
+                                "word": w["word"],
+                                "norm": normalize_arabic_token(w["word"]),
+                                "startMs": ws,
+                                "endMs": we,
+                            }
+                        )
 
-                for w in seg_words:
-                    adj_s = max(0, int(round((w["startMs"] - trim_lead_ms) / max(1.0, atempo_factor))))
-                    adj_e = max(adj_s + 35, int(round((w["endMs"] - trim_lead_ms) / max(1.0, atempo_factor))))
-                    ws = speech_start_ms + min(max(0, mastered_dur_ms - 45), adj_s)
-                    we = speech_start_ms + min(mastered_dur_ms, max(adj_s + 40, adj_e))
-                    all_raw_words.append(
+                    scene_windows.append(
                         {
-                            "word": w["word"],
-                            "norm": normalize_arabic_token(w["word"]),
-                            "startMs": ws,
-                            "endMs": we,
+                            "sceneId": scene_id,
+                            "startMs": cursor_ms,
+                            "speechStartMs": speech_start_ms,
+                            "speechEndMs": speech_end_ms,
+                            "slotEndMs": slot_end_ms,
+                            "bumperMs": bumper_ms,
                         }
                     )
-
-                scene_windows.append(
-                    {
-                        "sceneId": scene_id,
-                        "startMs": cursor_ms,
-                        "speechStartMs": speech_start_ms,
-                        "speechEndMs": speech_end_ms,
-                        "slotEndMs": slot_end_ms,
-                        "bumperMs": bumper_ms,
-                    }
-                )
-                cursor_ms = slot_end_ms
+                    cursor_ms = slot_end_ms
 
             stitched_wav = str(tmp_dir / "stitched_mastered.wav")
             if len(slot_wavs) == 1:
@@ -1354,7 +1444,7 @@ def build_timings_json(
         s_slot_end_ms = int(win["slotEndMs"])
         s_bumper_ms = int(win.get("bumperMs", 0))
 
-        display_text = strip_ssml(str(sc.get("narration") or sc.get("displayText") or sc.get("spokenText") or ""))
+        display_text = strip_ssml(str(sc.get("display_text") or sc.get("displayText") or sc.get("narration") or sc.get("spokenText") or ""))
         tashkeel_text = strip_ssml(str(sc.get("narration_tashkeel") or sc.get("spokenText") or display_text))
         display_tokens = [w for w in display_text.split() if is_word_token(w)]
         tashkeel_tokens = [w for w in tashkeel_text.split() if is_word_token(w)]
@@ -1523,7 +1613,7 @@ def main() -> None:
             audio_duration_ms = probe_duration_ms(ffprobe_bin, args.out_audio)
 
         full_display_prompt = " ".join(
-            strip_ssml(str(s.get("narration") or s.get("displayText") or s.get("spokenText") or ""))
+            strip_ssml(str(s.get("display_text") or s.get("displayText") or s.get("narration") or s.get("spokenText") or ""))
             for s in scenes
         ).strip()
         whisper_words = transcribe_whisper_words(args.out_audio, full_display_prompt)

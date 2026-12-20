@@ -57,26 +57,78 @@ _LOGGER = logging.getLogger(__name__)
 USER_AGENT = "AtharStudioBot/1.0 (https://github.com/mosabking40-svg/motion-studio)"
 
 TIER2_FALLBACK_QUERIES: tuple[str, ...] = (
-    "Rembrandt painting",
-    "Caravaggio chiaroscuro",
-    "classical oil painting portrait",
-    "historical library archive",
-    "antique pocket watch",
-    "marble bust sculpture museum",
-    "old manuscript parchment",
-    "vintage chess board",
-    "Amsterdam historical painting",
-    "archival black white photograph",
-    "classical architecture dark",
-    "19th century engraving portrait",
+    "Dutch Golden Age still life painting",
+    "17th century Amsterdam canal painting",
+    "antique gold coins historical",
+    "stock market crash newspaper archive",
+    "historical bank architecture engraving",
+    "antique pocket watch walnut desk",
+    "historical library reading room archive",
+    "Amsterdam stock exchange 17th century engraving",
 )
 
-_PILLAR_ENGLISH_QUERY_SEEDS: dict[str, tuple[str, ...]] = {
-    "money_psychology": ("Amsterdam stock exchange engraving", "antique gold coins ledger", "historical bank architecture"),
-    "decision_biases": ("vintage chess board shadow", "brass balance scale antique", "classical marble philosopher bust"),
-    "rare_cases": ("historical archive newspaper", "vintage laboratory apparatus", "old library reading room"),
-    "brain_habits": ("antique pocket watch desk", "vintage hourglass sand", "anatomical brain engraving"),
-}
+_VAGUE_SINGLE_WORDS: frozenset[str] = frozenset(
+    {
+        "greed", "crowd", "fear", "money", "panic", "wealth", "illusion", "power",
+        "mindset", "success", "bubble", "market", "crash", "history", "dark", "mood",
+        "tension", "drama", "abstract", "concept", "trap", "secret", "truth",
+    }
+)
+
+_TOPIC_ANCHOR_RULES: tuple[tuple[re.Pattern[str], tuple[str, ...]], ...] = (
+    (
+        re.compile(r"(?:tulip|توليب|haarlem|هارلم|amsterdam|أمستردام|dutch|هولند|1634|1637|semper\s+augustus)", re.IGNORECASE),
+        (
+            "Dutch Golden Age tulip still life painting",
+            "17th century Amsterdam canal painting",
+            "antique gold coins historical",
+            "Amsterdam stock exchange 17th century engraving",
+            "stock market crash newspaper archive",
+        ),
+    ),
+    (
+        re.compile(r"(?:barings|بارينج|leeson|ليسون|simex|سيمكس|singapore|سنغافور|1995|827|1\.3)", re.IGNORECASE),
+        (
+            "London financial district historic bank building",
+            "1990s stock trading floor archive",
+            "financial newspaper crash headline archive",
+            "antique gold coins ledger historical",
+        ),
+    ),
+    (
+        re.compile(r"(?:stoic|رواق|seneca|سينيكا|marcus\s+aurelius|أوريليوس|epictetus|plato|أفلاطون|greece|يونان)", re.IGNORECASE),
+        (
+            "ancient Greek marble architecture colonnade",
+            "classical Roman forum ruins dark sky",
+            "antique leather philosophy books library",
+        ),
+    ),
+    (
+        re.compile(r"(?:ponzi|بونزي|madoff|مادوف|lehman|ليمان|enron|إنرون|wall\s+street|وول\s+ستريت|crash|انهيار|bubble|فقاعة|debt|دين|bank|بنك)", re.IGNORECASE),
+        (
+            "stock market crash newspaper archive",
+            "antique gold coins historical",
+            "historical bank architecture engraving",
+            "vintage Wall Street exchange archive",
+        ),
+    ),
+)
+
+
+def derive_topic_anchor_queries(
+    topic_context: str = "",
+    *,
+    pillar_tag: str = "",
+) -> tuple[str, ...]:
+    """Return concrete, era- and topic-specific English archival queries for the episode."""
+    ctx = str(topic_context or "")
+    for pat, queries in _TOPIC_ANCHOR_RULES:
+        if pat.search(ctx):
+            return queries
+    pillar_seeds = _PILLAR_ENGLISH_QUERY_SEEDS.get(str(pillar_tag or "").strip().lower())
+    if pillar_seeds:
+        return pillar_seeds
+    return TIER2_FALLBACK_QUERIES
 
 
 def synthesize_english_visual_query(
@@ -85,24 +137,27 @@ def synthesize_english_visual_query(
     scene: Mapping[str, Any] | None = None,
     pillar_tag: str = "",
     scene_index: int = 0,
+    topic_context: str = "",
 ) -> str:
-    """Return a clean concrete English Wikimedia/B-roll query, never empty or Arabic-only."""
+    """Return a concrete, topic-anchored English Wikimedia/B-roll query, rejecting vague single words."""
+    anchors = derive_topic_anchor_queries(topic_context, pillar_tag=pillar_tag)
     cleaned = re.sub(r"[^A-Za-z0-9\s\-]", " ", str(raw_query or "")).strip()
     words = [w for w in cleaned.split() if len(w) >= 3]
-    if len(words) >= 2:
-        return " ".join(words[:5])
+    non_vague = [w for w in words if w.lower() not in _VAGUE_SINGLE_WORDS]
+    if len(words) >= 2 and len(non_vague) >= 2:
+        return " ".join(words[:7])
+    if len(words) == 1 or len(non_vague) < 2:
+        # Enrich vague queries like "greed" / "crowd" with the episode's actual historical anchor
+        return anchors[scene_index % len(anchors)]
 
     if scene is not None:
         for key in ("visual_search_query_en", "image_query", "entity_name", "topic_en"):
             val = re.sub(r"[^A-Za-z0-9\s\-]", " ", str(scene.get(key) or "")).strip()
-            val_words = [w for w in val.split() if len(w) >= 3]
+            val_words = [w for w in val.split() if len(w) >= 3 and w.lower() not in _VAGUE_SINGLE_WORDS]
             if len(val_words) >= 2:
-                return " ".join(val_words[:5])
+                return " ".join(val_words[:7])
 
-    pillar_seeds = _PILLAR_ENGLISH_QUERY_SEEDS.get(str(pillar_tag or "").strip().lower())
-    if pillar_seeds:
-        return pillar_seeds[scene_index % len(pillar_seeds)]
-    return TIER2_FALLBACK_QUERIES[scene_index % len(TIER2_FALLBACK_QUERIES)]
+    return anchors[scene_index % len(anchors)]
 
 TIER1_MIN_VIDEO_DURATION_SEC: float = 5.0
 TIER1_MAX_VIDEO_DURATION_SEC: float = 15.0
@@ -143,10 +198,65 @@ _GENERIC_CLICHE_RE = re.compile(
     re.IGNORECASE,
 )
 
+_PILLAR_ENGLISH_QUERY_SEEDS: dict[str, tuple[str, ...]] = {
+    "money_psychology": ("Amsterdam stock exchange engraving", "antique gold coins ledger", "historical bank architecture"),
+    "decision_biases": ("vintage chess board shadow", "brass balance scale antique", "historical library reading room"),
+    "rare_cases": ("historical archive newspaper", "vintage laboratory apparatus", "old library reading room"),
+    "brain_habits": ("antique pocket watch desk", "vintage hourglass sand", "anatomical brain engraving"),
+}
+
 _AWKWARD_CROP_HINT_RE = re.compile(
     r"\b(?:extreme\s+close[- ]?up\s+(?:mouth|chin|nose|lips|teeth)|macro\s+(?:mouth|chin|nose|lips))\b",
     re.IGNORECASE,
 )
+
+# Defect #5: Strict topic-aware rejection filters for inappropriate / off-topic archival images
+_NUDITY_MYTH_NUDE_RE = re.compile(
+    r"\b(?:nude|nudity|naked|semi[- ]?nude|topless|bare\s+chest|bare\s+torso|undressed|"
+    r"erotic|sensual|odalisque|bather|bathers|venus|aphrodite|bacchus|satyr|nymph|"
+    r"putti|cupid|adam\s+and\s+eve|michelangelo\s+david|apollo\s+belvedere|male\s+torso|"
+    r"female\s+nude|male\s+nude|akt|nu\s+couch)\b",
+    re.IGNORECASE,
+)
+
+_UNRELATED_RELIGION_SCRIPT_RE = re.compile(
+    r"\b(?:hebrew|torah|talmud|yiddish|synagogue|menorah|ethiopian\s+(?:icon|manuscript|art|church)|"
+    r"ethiopic|ge'?ez|coptic\s+icon|orthodox\s+icon|byzantine\s+icon|russian\s+icon|"
+    r"virgin\s+mary|madonna\s+and\s+child|crucifixion|altarpiece|saint\s+[a-z]+|saints|"
+    r"gospel\s+book|illuminated\s+bible|psalter|sanskrit|devanagari|tibetan\s+script|"
+    r"buddha|buddhist|hindu\s+temple|shiva|ganesha)\b",
+    re.IGNORECASE,
+)
+
+_MODERN_STOREFRONT_GRAFFITI_RE = re.compile(
+    r"\b(?:storefront|shopfront|graffiti|street\s+art|shopping\s+mall|supermarket|"
+    r"grocery\s+store|convenience\s+store|fast\s+food|retail\s+store|vending\s+machine|"
+    r"parking\s+lot|strip\s+mall|coffee\s+shop\s+exterior|modern\s+shop)\b",
+    re.IGNORECASE,
+)
+
+_WAR_EXPLOSION_RE = re.compile(
+    r"\b(?:battleship|warship|world\s+war|wwii|ww2|wwi|ww1|explosion|exploding|torpedo|"
+    r"aircraft\s+carrier|artillery|bomber|bombing|missile|nuclear\s+explosion|atomic\s+bomb|"
+    r"grenade|submarine|destroyer|pearl\s+harbor|bismarck|d[- ]day|battlefield|"
+    r"naval\s+battle|combat\s+photograph|tank\s+battle|air\s+raid)\b",
+    re.IGNORECASE,
+)
+
+_TOPIC_ALLOWS_RELIGION_RE = re.compile(
+    r"(?:religion|church|christian|jewish|hebrew|ethiop|coptic|icon|bible|torah|buddh|hindu|ديني|كنيسة|مسيحي|يهودي|إسلام|معبد|أيقونة)",
+    re.IGNORECASE,
+)
+_TOPIC_ALLOWS_WAR_RE = re.compile(
+    r"(?:war|military|battle|wwii|ww2|wwi|navy|ship\s+sunk|battleship|army|حرب|عسكري|معركة|جيش|سفينة\s+حربية|انفجار\s+نووي)",
+    re.IGNORECASE,
+)
+_TOPIC_ALLOWS_MODERN_RETAIL_RE = re.compile(
+    r"(?:storefront|supermarket|retail|graffiti|street\s+art|متجر|سوبرماركت|جرافيتي)",
+    re.IGNORECASE,
+)
+
+VISION_MIN_RELEVANCE_SCORE: float = 7.0
 
 _PEAK_DRAMA_AR_RE = re.compile(
     r"(?:انهار|انهيار|سقوط|إفلاس|فقاعة|ذروة|انفجار|صمت|خدعة|مفاجأة|كارثة|خسارة|تصفير|انقلاب|حسم)"
@@ -280,6 +390,7 @@ def check_metadata_rejection(
     is_video: bool = False,
     min_image_width: int = TIER2_MIN_ARCHIVAL_WIDTH_PX,
     min_video_height: int = TIER1_MIN_VIDEO_HEIGHT_PX,
+    topic_context: str = "",
 ) -> tuple[bool, list[str], str]:
     """
     Fast deterministic pre-gate mirroring Gemini Vision rejection criteria:
@@ -287,10 +398,15 @@ def check_metadata_rejection(
     - Watermarks, logos, or low-res blurry files
     - Generic clichés (skulls, mannequins, broken statues, smiling corporate handshakes)
     - Awkward tight chin/mouth/nose crop hints
+    - Nudity / bare torsos / mythological nudes
+    - Unrelated religious icons / non-matching foreign scripts (e.g. Hebrew/Ethiopic manuscripts)
+    - Modern graffiti / storefronts
+    - Unrelated war / military explosions
     """
     codes: list[str] = []
     reasons: list[str] = []
     blob = " ".join(s for s in (title, description, url) if s)
+    t_ctx = str(topic_context or "")
 
     banned = contains_banned_placeholder(blob)
     if banned is not None:
@@ -312,6 +428,22 @@ def check_metadata_rejection(
     if _AWKWARD_CROP_HINT_RE.search(blob):
         codes.append("awkward_tight_crop")
         reasons.append("awkward tight chin/mouth/nose crop hint")
+
+    if _NUDITY_MYTH_NUDE_RE.search(blob):
+        codes.append("nudity_or_myth_nude")
+        reasons.append("nudity / bare torso / mythological nude rejected")
+
+    if _UNRELATED_RELIGION_SCRIPT_RE.search(blob) and not _TOPIC_ALLOWS_RELIGION_RE.search(t_ctx):
+        codes.append("unrelated_religion_or_script")
+        reasons.append("unrelated religious icon or non-matching foreign script manuscript")
+
+    if _MODERN_STOREFRONT_GRAFFITI_RE.search(blob) and not _TOPIC_ALLOWS_MODERN_RETAIL_RE.search(t_ctx):
+        codes.append("unrelated_modern_storefront")
+        reasons.append("unrelated modern graffiti / storefront photo")
+
+    if _WAR_EXPLOSION_RE.search(blob) and not _TOPIC_ALLOWS_WAR_RE.search(t_ctx):
+        codes.append("unrelated_war_or_explosion")
+        reasons.append("unrelated war / military explosion imagery")
 
     if is_video:
         if width > 0 and height > 0:
@@ -715,13 +847,14 @@ def fetch_tier2_wikimedia_archival(
     min_width: int = TIER2_MIN_ARCHIVAL_WIDTH_PX,
     limit: int = 10,
     strict_bitmap_filter: bool = True,
+    topic_context: str = "",
     http_get_json: HttpJsonFn | None = None,
 ) -> list[ImageCandidate]:
     """
     Tier 2 authentic archival photos, documents & dark classical paintings via Wikimedia Commons.
-    Strictly enforces `width >= 1280px`, bitmap MIME types, and zero cliché/watermark/text junk.
+    Strictly enforces `width >= 1280px`, bitmap MIME types, and zero cliché/watermark/text/off-topic junk.
     """
-    clean_query = synthesize_english_visual_query(query)
+    clean_query = synthesize_english_visual_query(query, topic_context=topic_context)
     if not clean_query.strip():
         return []
     getter = http_get_json or _default_http_get_json
@@ -797,6 +930,7 @@ def fetch_tier2_wikimedia_archival(
             height=chosen_h,
             is_video=False,
             min_image_width=min_width,
+            topic_context=topic_context,
         )
         if rejected:
             continue
@@ -938,6 +1072,8 @@ def gemini_vision_quality_gate(
     is_hook_scene: bool = False,
     gemini_api_key: str = "",
     min_width: int = TIER2_MIN_ARCHIVAL_WIDTH_PX,
+    min_relevance_score: float = VISION_MIN_RELEVANCE_SCORE,
+    topic_context: str = "",
     vision_caller: VisionCallerFn | None = None,
 ) -> VisionGateDecision:
     """
@@ -947,10 +1083,11 @@ def gemini_vision_quality_gate(
     2) Watermarks, logos, or low-res blurry files (< 1280px)
     3) Unrelated generic clichés (skulls, mannequins, broken statues, smiling corporate handshakes)
     4) Awkward tight chin/mouth/nose crops
+    5) Nudity / bare torsos / mythological nudes
+    6) Unrelated religious icons or non-matching foreign script manuscripts
+    7) Unrelated modern graffiti / storefronts or war / military explosions
+    8) Any image whose `relevance_score` to the actual scene topic is < 7/10
     """
-    # Keep deterministic metadata checks crisp on Tier 1 video thumbnails too:
-    # check video resolution (>= 1080p) only when caller passed a non-zero min_width for images,
-    # OR reject low-res video stream dimensions directly.
     is_thumb_check = min_width == 0 and width > 0 and height > 0
     meta_rejected, meta_codes, meta_reason = check_metadata_rejection(
         title=title,
@@ -960,6 +1097,7 @@ def gemini_vision_quality_gate(
         height=height,
         is_video=is_thumb_check,
         min_image_width=min_width,
+        topic_context=topic_context,
     )
     if meta_rejected:
         return VisionGateDecision(
@@ -998,18 +1136,23 @@ def gemini_vision_quality_gate(
 
     prompt_txt = (
         "You are the ruthless Visual Asset Gate for Athar Studio, a prestigious Arabic dark documentary channel.\n"
+        f"Episode topic & historical era: {topic_context[:260] if topic_context else (query or 'historical documentary')}\n"
         f"Search query: {query or 'historical documentary visual'}\n"
         f"Arabic narration line: {scene_text[:200] if scene_text else 'N/A'}\n"
         f"Is opening hook scene: {'yes' if is_hook_scene else 'no'}\n"
         "Inspect this candidate image/video thumbnail and return ONLY strict JSON:\n"
-        '{"relevant": true|false, "has_text_overlay": true|false, "has_watermark_or_logo": true|false, '
-        '"is_blurry_or_lowres": true|false, "is_unrelated_cliche": true|false, '
-        '"has_awkward_tight_crop": true|false, "quality_score": 0-10, "reason": "short 8-word reason"}\n'
-        "REJECT IMMEDIATELY (set relevant=false or true on the matching flag) for:\n"
-        "- Motivational English text overlays ('DO MORE.', quotes, infographics, charts baked into image).\n"
-        "- Watermarks, stock logos, brand logos, or blurry low-resolution frames.\n"
-        "- Generic clichés: random skulls, mannequins, broken statues, smiling corporate handshakes.\n"
-        "- Awkward tight chin/mouth/nose macro crops or clipped faces.\n"
+        '{"relevant": true|false, "relevance_score": 0-10, "has_text_overlay": true|false, '
+        '"has_watermark_or_logo": true|false, "is_blurry_or_lowres": true|false, '
+        '"is_unrelated_cliche": true|false, "has_awkward_tight_crop": true|false, '
+        '"is_inappropriate_or_nude": true|false, "is_unrelated_religion_or_script": true|false, '
+        '"is_unrelated_modern_storefront": true|false, "is_unrelated_war_or_explosion": true|false, '
+        '"quality_score": 0-10, "reason": "short 8-word reason"}\n'
+        "REJECT IMMEDIATELY (set the matching flag true and relevance_score <= 2) for:\n"
+        "- Nudity, bare torsos, semi-nude statues, or mythological nudes.\n"
+        "- Unrelated religious icons (e.g. Ethiopian/Coptic/Orthodox icons) or non-matching foreign script manuscripts (e.g. Hebrew on European finance).\n"
+        "- Modern graffiti, retail storefronts, or unrelated war/military explosions (e.g. WWII battleships).\n"
+        "- Motivational English text overlays ('DO MORE.', quotes, infographics, baked charts).\n"
+        "- Watermarks, stock logos, brand logos, blurry low-res frames, generic clichés, or tight chin/mouth crops.\n"
     )
 
     parsed: dict[str, Any] | None = None
@@ -1081,11 +1224,23 @@ def gemini_vision_quality_gate(
         rejection_codes.append("unrelated_cliche")
     if parsed.get("has_awkward_tight_crop") is True:
         rejection_codes.append("awkward_tight_crop")
+    if parsed.get("is_inappropriate_or_nude") is True:
+        rejection_codes.append("nudity_or_myth_nude")
+    if parsed.get("is_unrelated_religion_or_script") is True:
+        rejection_codes.append("unrelated_religion_or_script")
+    if parsed.get("is_unrelated_modern_storefront") is True:
+        rejection_codes.append("unrelated_modern_storefront")
+    if parsed.get("is_unrelated_war_or_explosion") is True:
+        rejection_codes.append("unrelated_war_or_explosion")
     if parsed.get("relevant") is False and "irrelevant" not in rejection_codes:
         rejection_codes.append("irrelevant")
 
     q_score = float(parsed.get("quality_score") if parsed.get("quality_score") is not None else (8.0 if not rejection_codes else 2.0))
-    if not rejection_codes and q_score < 6.0:
+    raw_rel = parsed.get("relevance_score")
+    rel_score = float(raw_rel) if isinstance(raw_rel, (int, float)) else (q_score if parsed.get("relevant") is not False else 0.0)
+    if not rejection_codes and rel_score < min_relevance_score:
+        rejection_codes.append("low_relevance_score")
+    if not rejection_codes and q_score < min_relevance_score:
         rejection_codes.append("low_quality_score")
 
     reason = str(parsed.get("reason") or ("; ".join(rejection_codes) if rejection_codes else "approved")).strip()
@@ -1093,7 +1248,7 @@ def gemini_vision_quality_gate(
         accepted=(len(rejection_codes) == 0),
         reason=reason,
         rejection_codes=tuple(rejection_codes),
-        quality_score=round(q_score, 2),
+        quality_score=round(min(q_score, rel_score) if rejection_codes else max(q_score, rel_score), 2),
         provider=provider,
         raw=parsed,
     )
@@ -1188,10 +1343,25 @@ def source_episode_visual_assets(
     tier2_count = 0
     tier3_count = 0
     rejected_count = 0
+    abstract_stage_fallback_count = 0
     rejection_reasons: list[dict[str, str]] = []
     tier2_fallback_hits = 0
     tier_errors: list[str] = []
     pillar_tag = str(script.get("pillar_tag") or "").strip()
+    topic_context = " ".join(
+        str(x or "")
+        for x in (
+            script.get("title"),
+            script.get("slug"),
+            script.get("topic"),
+            " ".join(
+                str(sc.get("display_text") or sc.get("displayText") or sc.get("narration") or "")[:120]
+                for sc in scenes[:3]
+                if isinstance(sc, dict)
+            ),
+        )
+    ).strip()
+    topic_anchors = derive_topic_anchor_queries(topic_context, pillar_tag=pillar_tag)
     running_sec = 0.0
 
     for sc_idx, sc in enumerate(scenes):
@@ -1231,6 +1401,7 @@ def source_episode_visual_assets(
                 scene=sc,
                 pillar_tag=pillar_tag,
                 scene_index=sc_idx,
+                topic_context=topic_context,
             )
             if beat is not None and not str(beat.get("visual_search_query") or "").strip():
                 beat["visual_search_query"] = query
@@ -1274,6 +1445,7 @@ def source_episode_visual_assets(
                         # Video resolution (>=1080p) was already verified on the MP4/WebM stream;
                         # provider preview thumbnails are often 640px wide JPEGs.
                         min_width=0,
+                        topic_context=topic_context,
                         vision_caller=vision_caller,
                     )
                     if not decision.accepted:
@@ -1287,15 +1459,15 @@ def source_episode_visual_assets(
                         tier1_count += 1
                         break
 
-            # Tier 2: Authentic archival photos & dark classical paintings (Wikimedia Commons >= 1280px)
+            # Tier 2: Authentic topic-anchored archival photos & dark classical paintings (Wikimedia Commons >= 1280px)
             if chosen_video is None:
                 arch_queries: list[tuple[str, bool]] = [(query, True)]
-                # Broad fallback queries guarantee real Wikimedia archival recovery when specific queries miss
-                fb_start = sc_idx % len(TIER2_FALLBACK_QUERIES)
-                for fb_off in range(3):
-                    fb_q = TIER2_FALLBACK_QUERIES[(fb_start + fb_off) % len(TIER2_FALLBACK_QUERIES)]
+                # Only re-query with topic-anchored era queries (NEVER random marble busts / foreign manuscripts)
+                fb_start = sc_idx % len(topic_anchors)
+                for fb_off in range(min(3, len(topic_anchors))):
+                    fb_q = topic_anchors[(fb_start + fb_off) % len(topic_anchors)]
                     if fb_q.lower() != query.lower():
-                        arch_queries.append((fb_q, fb_off < 2))
+                        arch_queries.append((fb_q, True))
 
                 for q_idx, (arch_q, use_bitmap_filter) in enumerate(arch_queries):
                     arch_cands = fetch_tier2_wikimedia_archival(
@@ -1303,6 +1475,7 @@ def source_episode_visual_assets(
                         min_width=TIER2_MIN_ARCHIVAL_WIDTH_PX,
                         limit=10,
                         strict_bitmap_filter=use_bitmap_filter,
+                        topic_context=topic_context,
                         http_get_json=http_get_json,
                     )
                     for cand in arch_cands:
@@ -1324,6 +1497,8 @@ def source_episode_visual_assets(
                             is_hook_scene=is_hook,
                             gemini_api_key=gemini_api_key,
                             min_width=TIER2_MIN_ARCHIVAL_WIDTH_PX,
+                            min_relevance_score=VISION_MIN_RELEVANCE_SCORE,
+                            topic_context=topic_context,
                             vision_caller=vision_caller,
                         )
                         if not decision.accepted:
@@ -1360,6 +1535,9 @@ def source_episode_visual_assets(
                 if gen_cand is not None and reg.register(gen_cand.asset_id, url=gen_cand.image_url):
                     chosen_image = gen_cand
                     tier3_count += 1
+                else:
+                    # Fall back cleanly to abstract dark editorial LivingCanvas motion stage (ZERO off-topic images)
+                    abstract_stage_fallback_count += 1
 
             # Wire vetted asset directly into Prompt 2 MotionBeatStage / LivingCanvas props
             if beat is not None:
@@ -1406,6 +1584,7 @@ def source_episode_visual_assets(
         "tier2_archival_count": tier2_count,
         "tier2_fallback_hits": tier2_fallback_hits,
         "tier3_generated_count": tier3_count,
+        "abstract_stage_fallback_count": abstract_stage_fallback_count,
         "rejected_count": rejected_count,
         "rejection_reasons": rejection_reasons[:50],
         "tier_diagnostics": tier_errors[:20],
@@ -1449,12 +1628,14 @@ __all__ = [
     "TIER2_MIN_ARCHIVAL_HEIGHT_PX",
     "TIER2_MIN_ARCHIVAL_WIDTH_PX",
     "USER_AGENT",
+    "VISION_MIN_RELEVANCE_SCORE",
     "BrollVideoCandidate",
     "EpisodeAssetRegistry",
     "ImageCandidate",
     "VisionGateDecision",
     "build_athar_chiaroscuro_prompt",
     "check_metadata_rejection",
+    "derive_topic_anchor_queries",
     "fetch_tier1_broll_candidates",
     "fetch_tier2_wikimedia_archival",
     "gemini_vision_quality_gate",

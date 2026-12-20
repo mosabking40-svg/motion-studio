@@ -13,7 +13,10 @@ import {
   BidiIsolate,
   CENTER_CROP_BAND_16X9,
   cleanArabicMotionText,
+  isEnglishStyleMetadata,
+  isStopWordOrFragment,
   renderMotionBidiText,
+  sanitizeSemanticLabel,
   stripPolaritySymbols,
   type MotionScaleSide,
 } from "./palette";
@@ -95,6 +98,25 @@ export const AnimatedScale: React.FC<AnimatedScaleProps> = ({
   const { fps, width, height } = useVideoConfig();
   const safeFps = Math.max(1, fps);
   const isLandscape = width > height;
+
+  const leftLabel = sanitizeSemanticLabel(
+    stripPolaritySymbols(cleanArabicMotionText(leftSide.label)),
+    "القيمة الحقيقية",
+    4,
+  );
+  const rightLabel = sanitizeSemanticLabel(
+    stripPolaritySymbols(cleanArabicMotionText(rightSide.label)),
+    "السعر الوهمي",
+    4,
+  );
+  const safeNote =
+    note && !isEnglishStyleMetadata(note) && !isStopWordOrFragment(note)
+      ? cleanArabicMotionText(note)
+      : "";
+  const safeYear =
+    year !== undefined && String(year).trim() && !isEnglishStyleMetadata(String(year))
+      ? String(year).trim()
+      : "";
 
   const leftWeight = Math.max(0, Number(leftSide.weight ?? leftSide.value ?? 50));
   const rightWeight = Math.max(0, Number(rightSide.weight ?? rightSide.value ?? 50));
@@ -188,7 +210,7 @@ export const AnimatedScale: React.FC<AnimatedScaleProps> = ({
         }}
       >
         {/* Optional Year Counter Badge */}
-        {year !== undefined && String(year).trim() ? (
+        {safeYear ? (
           <div
             style={{
               padding: "6px 26px",
@@ -208,7 +230,7 @@ export const AnimatedScale: React.FC<AnimatedScaleProps> = ({
                 color: ATHAR_MOTION_PALETTE.goldLight,
               }}
             >
-              {String(year)}
+              {safeYear}
             </BidiIsolate>
           </div>
         ) : null}
@@ -275,17 +297,25 @@ export const AnimatedScale: React.FC<AnimatedScaleProps> = ({
                 <TokenGlyph icon={inferIconFromLabel(leftSide, "house")} color={leftColor} size={56} />
               </foreignObject>
             </g>
-            <text
-              x={leftHookX}
-              y={leftHookY + chainLen + 62}
-              textAnchor="middle"
-              fill={ATHAR_MOTION_PALETTE.ivory}
-              fontFamily={ATHAR_MOTION_FONTS.display}
-              fontSize={isLandscape ? 26 : 28}
-              fontWeight={800}
-            >
-              {stripPolaritySymbols(cleanArabicMotionText(leftSide.label))}
-            </text>
+            <foreignObject x={leftHookX - 150} y={leftHookY + chainLen + 36} width={300} height={68}>
+              <div
+                dir="rtl"
+                lang="ar"
+                style={{
+                  ...ARABIC_SAFE_TEXT_STYLE,
+                  width: "100%",
+                  textAlign: "center",
+                  fontFamily: ATHAR_MOTION_FONTS.display,
+                  fontSize: isLandscape ? 25 : 27,
+                  fontWeight: 800,
+                  lineHeight: 1.25,
+                  color: ATHAR_MOTION_PALETTE.ivory,
+                  wordBreak: "normal",
+                }}
+              >
+                {renderMotionBidiText(leftLabel)}
+              </div>
+            </foreignObject>
           </g>
 
           {/* Right Pan Chains & Dish */}
@@ -308,21 +338,29 @@ export const AnimatedScale: React.FC<AnimatedScaleProps> = ({
                 <TokenGlyph icon={inferIconFromLabel(rightSide, "tulip")} color={rightColor} size={56} />
               </foreignObject>
             </g>
-            <text
-              x={rightHookX}
-              y={rightHookY + chainLen + 62}
-              textAnchor="middle"
-              fill={ATHAR_MOTION_PALETTE.ivory}
-              fontFamily={ATHAR_MOTION_FONTS.display}
-              fontSize={isLandscape ? 26 : 28}
-              fontWeight={800}
-            >
-              {stripPolaritySymbols(cleanArabicMotionText(rightSide.label))}
-            </text>
+            <foreignObject x={rightHookX - 150} y={rightHookY + chainLen + 36} width={300} height={68}>
+              <div
+                dir="rtl"
+                lang="ar"
+                style={{
+                  ...ARABIC_SAFE_TEXT_STYLE,
+                  width: "100%",
+                  textAlign: "center",
+                  fontFamily: ATHAR_MOTION_FONTS.display,
+                  fontSize: isLandscape ? 25 : 27,
+                  fontWeight: 800,
+                  lineHeight: 1.25,
+                  color: ATHAR_MOTION_PALETTE.ivory,
+                  wordBreak: "normal",
+                }}
+              >
+                {renderMotionBidiText(rightLabel)}
+              </div>
+            </foreignObject>
           </g>
         </svg>
 
-        {note ? (
+        {safeNote ? (
           <div
             style={{
               ...ARABIC_SAFE_TEXT_STYLE,
@@ -333,7 +371,7 @@ export const AnimatedScale: React.FC<AnimatedScaleProps> = ({
               textAlign: "center",
             }}
           >
-            {renderMotionBidiText(cleanArabicMotionText(note))}
+            {renderMotionBidiText(safeNote)}
           </div>
         ) : null}
       </div>

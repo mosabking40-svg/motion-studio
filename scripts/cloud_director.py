@@ -55,6 +55,7 @@ from engine.editorial import (  # noqa: E402
     build_curiosity_gap_thumbnail_hook,
     build_source_dossier,
     build_thumbnail_concept_blueprint,
+    choreograph_episode_motion_beats,
     classify_comparison_polarity,
     count_script_narration_words,
     deduplicate_list_title_from_items,
@@ -64,6 +65,7 @@ from engine.editorial import (  # noqa: E402
     reframe_youtube_topic_to_documentary,
     repair_arabic_orthography,
     resolve_approval_mode,
+    restore_spelled_years_to_digits,
     run_adversarial_viral_loop,
     run_pitch_court_and_gate,
     synthesize_scene_motion_beats,
@@ -764,46 +766,39 @@ def enforce_pausal_sukoon(text: str) -> str:
 
 def enforce_word_parity(display_text: str, spoken_text: str) -> Tuple[str, str]:
     """
-    Guarantees exact 1-to-1 word count and word order parity between clean `narration` (`displayText`)
-    and fully diacritized `narration_tashkeel` (`spokenText`) while applying modern documentary
-    pausal sukoon (الوقوف على سكون) at pauses and preserving natural breathing punctuation (`،` `—` `…`).
-    Also expands stray numeric digits inside narration into spoken Arabic words while leaving
-    digits intact inside visual card fields (`statData`, `hookHeadline`, `kineticAccent`).
+    Strictly preserves dual-track separation between:
+    - `display_text` (`narration` / `displayText`): clean unvoweled Arabic keeping crisp Western digits
+      (`1634`, `1637`, `$1.3B`, `96%`) — NEVER converts digits into Arabic words and NEVER overwrites
+      `display_text` from `spoken_word_tokens`!
+    - `spoken_text` (`narration_tashkeel` / `spokenText` / `tts_text`): expands digits into spoken
+      Arabic words + applies modern documentary pausal sukoon (`الوقوف على سكون`) for Gemini TTS ONLY.
     """
+    raw_disp = str(display_text or "").strip()
+    raw_sp = str(spoken_text or "").strip()
+
+    # Restore unambiguous spelled-out 4-digit years back to crisp digits if leaked into display_text
+    disp_restored = restore_spelled_years_to_digits(raw_disp) if raw_disp else restore_spelled_years_to_digits(raw_sp)
+    disp_restored = disp_restored.translate(ARABIC_INDIC_TRANS)
+    clean_display = sanitize_arabic_text(disp_restored, strip_tashkeel=True)
+
+    # Expand numeric digits into spoken Arabic words EXCLUSIVELY inside the TTS track
+    tts_source = raw_sp or clean_display
     normalized_spoken = (
-        normalize_digits_for_tts(spoken_text)
-        if re.search(r"[\d\u0660-\u0669]", spoken_text or "")
-        else (spoken_text or "")
+        normalize_digits_for_tts(tts_source)
+        if re.search(r"[\d\u0660-\u0669]", tts_source or "")
+        else tts_source
     )
     clean_tashkeel = enforce_pausal_sukoon(sanitize_arabic_text(normalized_spoken, strip_tashkeel=False))
 
-    normalized_display = (
-        normalize_digits_for_tts(display_text)
-        if re.search(r"[\d\u0660-\u0669]", display_text or "")
-        else (display_text or "")
-    )
-    clean_display = sanitize_arabic_text(normalized_display, strip_tashkeel=True)
-
     if not clean_tashkeel and clean_display:
-        clean_tashkeel = clean_display
-    if not clean_display and clean_tashkeel:
-        clean_display = sanitize_arabic_text(clean_tashkeel, strip_tashkeel=True)
+        expanded_disp = (
+            normalize_digits_for_tts(clean_display)
+            if re.search(r"[\d\u0660-\u0669]", clean_display)
+            else clean_display
+        )
+        clean_tashkeel = enforce_pausal_sukoon(sanitize_arabic_text(expanded_disp, strip_tashkeel=False))
 
-    tashkeel_all_tokens = clean_tashkeel.split()
-    spoken_word_tokens = [tok for tok in tashkeel_all_tokens if _is_word_token(tok)]
-    display_word_tokens = [tok for tok in clean_display.split() if _is_word_token(tok)]
-
-    if len(spoken_word_tokens) == len(display_word_tokens) and len(spoken_word_tokens) > 0:
-        reconciled_display: List[str] = []
-        for d_tok, s_tok in zip(display_word_tokens, spoken_word_tokens):
-            if normalize_arabic(d_tok) == normalize_arabic(s_tok):
-                reconciled_display.append(_clean_caption_token(d_tok) or _clean_caption_token(s_tok))
-            else:
-                reconciled_display.append(_clean_caption_token(s_tok) or d_tok)
-        return " ".join(t for t in reconciled_display if t), " ".join(tashkeel_all_tokens)
-
-    reconciled = [_clean_caption_token(tok) for tok in spoken_word_tokens]
-    return " ".join(t for t in reconciled if t), " ".join(tashkeel_all_tokens)
+    return clean_display, clean_tashkeel
 
 
 def compute_scene_plan(
@@ -821,16 +816,27 @@ def compute_scene_plan(
     dur = max(28 if platform != "youtube" else 12, min(1800, int(target_duration_sec)))
 
     if platform != "youtube":
-        clamped_dur = max(26, min(33, dur))
-        scenes = 7 if clamped_dur <= 28 else (8 if clamped_dur <= 31 else 9)
-        target_words = max(70, min(90, 74 if clamped_dur <= 28 else (80 if clamped_dur <= 31 else 86)))
-    else:
-        words_per_sec = 135.0 / 60.0
-        target_words = max(36, int(round(dur * words_per_sec)))
-        if dur >= 150:
-            scenes = max(16, min(30, int(round(dur / 15))))
+        if production_mode == "tiktok_viral":
+            clamped_dur = max(45, min(60, dur))
+            scenes = 5 if clamped_dur <= 50 else 6
+            target_words = max(115, min(155, int(round(clamped_dur * 2.55))))
         else:
-            scenes = max(6, min(15, int(round(dur / 12))))
+            clamped_dur = max(26, min(33, dur))
+            scenes = 7 if clamped_dur <= 28 else (8 if clamped_dur <= 31 else 9)
+            target_words = max(70, min(90, 74 if clamped_dur <= 28 else (80 if clamped_dur <= 31 else 86)))
+    else:
+        if production_mode in ("youtube_master", "youtube_long"):
+            # Defect #7: enforce TRUE youtube_master length (4-6 min, 650-900 Arabic words across 5 chapters)
+            clamped_yt_dur = max(240, min(360, dur))
+            target_words = max(650, min(900, int(round(clamped_yt_dur * 2.5))))
+            scenes = max(16, min(24, int(round(clamped_yt_dur / 16))))
+        else:
+            words_per_sec = 135.0 / 60.0
+            target_words = max(36, int(round(dur * words_per_sec)))
+            if dur >= 150:
+                scenes = max(16, min(30, int(round(dur / 15))))
+            else:
+                scenes = max(6, min(15, int(round(dur / 12))))
 
     # Never silently truncate user-provided long scripts
     prompt_ar_words = len([w for w in (user_prompt or "").split() if ARABIC_CHAR_RE.search(w)])
@@ -882,7 +888,7 @@ ATHAR BEHAVIORAL SCIENCE DIRECTOR CONSTITUTION (8 NON-NEGOTIABLE PRINCIPLES):
    - Feature `"template": "peak_quote"` on the Final closing maxim plate in 9:16 vertical videos.
 8. ARABIC PRONUNCIATION SAFETY (SELECTIVE PHONETIC TASHKEEL & PAUSAL SUKOON `الوقوف على سكون`):
    - Add minimal phonetic diacritics (`tashkeel`) ONLY on foreign names and easily mispronounced Arabic words/homographs (e.g. `كْرِيس فُوس`, `اجتماعٍ حادّ`, passive verbs) plus clean Pausal Sukoon (`ْ`) before pauses (`،`, `—`, `.`, `؟`, `…`) so speech synthesis pronounces every name and word accurately without distorting natural flow.
-   - Spell out ALL numbers in Arabic words inside `narration` (`displayText`) AND `narration_tashkeel` (`spokenText`), while keeping crisp digits (`3 ثوان`, `48`, `1513`, `75%`) on visual card fields (`statData`, `hookHeadline`, `kineticAccent`, `steps`, `comparisonData`).
+   - STRICT DUAL-TRACK DIGITS RULE: Keep clean Western digits (`1634`, `1637`, `3 ثوان`, `48`, `96%`, `$1.3B`) inside ALL visual/display tracks (`display_text`, `displayText`, `narration`, subtitles, `statData`, `hookHeadline`, `kineticAccent`, `steps`, `comparisonData`), and spell out numbers in vowelled Arabic words EXCLUSIVELY inside `tts_text` / `narration_tashkeel` / `spokenText` (sent ONLY to Gemini TTS). NEVER write `"ألف وستمائة وأربعة وثلاثين"` on screen!
    - Do NOT summarize or silently drop sections if the user supplied a full script/text — honor the full word target cleanly.
 """
 
@@ -1204,7 +1210,7 @@ INTENTIONAL VISUAL FRICTION (`pause_dossier` PAUSE-BAIT CARD):
 
     chapter_instruction = (
         f"""
-- Because platform='youtube', build a Giant High-Retention Documentary (`2:30 – 4:00` arc at Vox / Johnny Harris / MagnatesMedia level) across {scene_count} scenes and {chapter_count} cohesive documentary chapters!
+- Because platform='youtube', build a Giant High-Retention Documentary (`4:00 – 6:00` arc, STRICTLY **650–900 Arabic words** across {scene_count} scenes and 5 structured documentary chapters, PLUS 3 distinct 25-45s `viral_spinoffs`) at Vox / Johnny Harris / MagnatesMedia level! NEVER output a short 2-minute (~200 word) summary.
 - FIRST 5-SECOND HOOK LAW: Scene01 MUST open immediately with a paradoxical high-stakes question or concrete numerical shock (ZERO slow greetings, ZERO generic wind-ups).
 - INVESTIGATIVE MECHANICS & SPECIFICS: Expose the hidden mechanism (*why* and *how* the event or psychological trap actually worked — cultural meanings of codes, structural loopholes, human cognitive pressure). Whenever quoting foreign currency/units, immediately clarify USD equivalence in clean Arabic (`827 مليون جنيه إسترليني، أي ما يعادل 1.3 مليار دولار`).
 - KINETIC VISUAL BEAT-SYNC (EVERY 2.5–5.0 SECONDS): Every YouTube scene MUST include `"visual_beats": [...]` listing 2-4 sub-beats (`startFraction`, `endFraction`, `triggerPhrase`, `module`, `headline`, `accentColor`) switching visual modules across `"archival_photo"`, `"animated_chart"` (`chartPoints`), `"map_route"` (`routeFrom`, `routeTo`, `routeDate`), `"rapid_counter"` (`counterFrom`, `counterTo`, `counterPrefix`, `counterSuffix`), `"decision_flow"` (`flowNodes`), `"vs_comparison"`, and `"newspaper_highlight"` (`calloutQuote`) so screen visuals evolve every 2.5–5 seconds in sync with the narrator!
@@ -1748,8 +1754,8 @@ def postprocess_director_output(
         if not isinstance(sc, dict):
             continue
         scene_id = f"Scene{idx + 1:02d}"
-        display_raw = str(sc.get("narration") or sc.get("displayText") or sc.get("spokenText") or sc.get("narration_tashkeel") or "").strip()
-        spoken_raw = str(sc.get("narration_tashkeel") or sc.get("spokenText") or sc.get("narration") or sc.get("displayText") or "").strip()
+        display_raw = str(sc.get("display_text") or sc.get("displayText") or sc.get("narration") or sc.get("spokenText") or sc.get("narration_tashkeel") or "").strip()
+        spoken_raw = str(sc.get("tts_text") or sc.get("narration_tashkeel") or sc.get("spokenText") or display_raw).strip()
         display_text, spoken_text = enforce_word_parity(display_raw, spoken_raw)
         if not display_text:
             continue
@@ -3514,13 +3520,15 @@ def _sync_final_captions_and_punctuation(script: Dict[str, Any]) -> None:
         if not isinstance(sc, dict):
             continue
         raw_final = str(
-            sc.get("narration_text")
-            or sc.get("narration")
+            sc.get("display_text")
             or sc.get("displayText")
+            or sc.get("narration_text")
+            or sc.get("narration")
             or ""
         ).strip()
         raw_spoken = str(
-            sc.get("spokenText")
+            sc.get("tts_text")
+            or sc.get("spokenText")
             or sc.get("narration_tashkeel")
             or raw_final
         ).strip()
@@ -3530,12 +3538,14 @@ def _sync_final_captions_and_punctuation(script: Dict[str, Any]) -> None:
             if ARABIC_CHAR_RE.search(raw_spoken):
                 raw_spoken = re.sub(r"\?+", "؟", raw_spoken)
             disp_clean, spoken_clean = enforce_word_parity(
-                sanitize_arabic_text(raw_final, strip_tashkeel=True),
+                sanitize_arabic_text(restore_spelled_years_to_digits(raw_final), strip_tashkeel=True),
                 sanitize_arabic_text(raw_spoken, strip_tashkeel=False) or raw_final,
             )
             sc["narration_text"] = disp_clean
             sc["narration"] = disp_clean
+            sc["display_text"] = disp_clean
             sc["displayText"] = disp_clean
+            sc["tts_text"] = spoken_clean
             sc["spokenText"] = spoken_clean
             sc["narration_tashkeel"] = spoken_clean
         for card_k in (
@@ -3697,24 +3707,17 @@ def source_and_wire_episode_assets(
             )
             sc["visual_search_query_en"] = synthesized_q
             sc.setdefault("image_query", synthesized_q)
-        if not sc.get("motion_beats"):
-            try:
-                sc["motion_beats"] = synthesize_scene_motion_beats(sc)
-            except Exception:
-                pass
-        for b_idx, beat in enumerate(sc.get("motion_beats") or []):
-            if isinstance(beat, dict) and not str(beat.get("visual_search_query") or "").strip():
-                beat["visual_search_query"] = synthesize_english_visual_query(
-                    str(sc.get("visual_search_query_en") or ""),
-                    scene=sc,
-                    pillar_tag=pillar_tag,
-                    scene_index=idx + b_idx,
-                )
         focal = sc.get("focal_point") or sc.get("focalPoint")
         if not isinstance(focal, dict) or "x" not in focal or "y" not in focal:
             focal = {"x": 50, "y": 38}
         sc["focal_point"] = focal
         sc["focalPoint"] = focal
+
+    # Episode-wide motion choreography enforcing MAX 2 flying_documents & rotated primitive diversity
+    try:
+        choreograph_episode_motion_beats(scenes)
+    except Exception:
+        pass
 
     audit = source_episode_visual_assets(
         script,
@@ -4262,9 +4265,11 @@ def main() -> None:
         raw_pm = str(ep.get("production_mode") or sj.get("production_mode") or "").strip()
         if platform == "youtube":
             production_mode = "youtube_master" if (args.stage == "draft" or raw_blueprint_from_ep == "athar_youtube_ar" or raw_pm == "youtube_master") else (raw_pm or "youtube_master")
+            if production_mode in ("youtube_master", "youtube_long"):
+                duration = max(240, min(360, int(duration or 300)))
         else:
             production_mode = "tiktok_viral" if args.stage == "draft" else "standard_30s"
-            duration = max(28, min(35, int(duration or 30)))
+            duration = max(45, min(60, int(duration or 50))) if production_mode == "tiktok_viral" else max(28, min(35, int(duration or 30)))
         explicit_loop = ep.get("seamless_loop") if ep.get("seamless_loop") is not None else sj.get("seamless_loop")
         seamless_loop = (platform != "youtube") if explicit_loop is None else (bool(explicit_loop) and platform != "youtube")
         raw_tone = str(ep.get("tone_intensity") or sj.get("tone_intensity") or "").strip().lower()
@@ -4431,6 +4436,8 @@ def main() -> None:
                     cliffhanger_ref_file = int(mfn)
                     break
 
+    if platform == "youtube" and production_mode in ("youtube_master", "youtube_long"):
+        duration = max(240, min(360, int(duration or 300)))
     telemetry.start_stage("script_drafting")
     director_prompt = build_prompt(
         prompt_text,
@@ -4458,7 +4465,54 @@ def main() -> None:
         api_key,
         max_output_tokens=(YOUTUBE_LONG_MAX_OUTPUT_TOKENS if platform == "youtube" else DEFAULT_JSON_MAX_OUTPUT_TOKENS),
     )
-    if platform != "youtube":
+    if platform == "youtube" and production_mode in ("youtube_master", "youtube_long"):
+        def _count_yt_stats(payload: Dict[str, Any]) -> Tuple[int, int, int]:
+            sc_list = payload.get("scenes") if isinstance(payload.get("scenes"), list) else []
+            wc_sum = sum(
+                len([t for t in str(s.get("display_text") or s.get("narration") or s.get("displayText") or "").split() if _is_word_token(t)])
+                for s in sc_list
+                if isinstance(s, dict)
+            )
+            chapters = {
+                int(s.get("chapter_number") or s.get("chapterNumber"))
+                for s in sc_list
+                if isinstance(s, dict) and str(s.get("chapter_number") or s.get("chapterNumber") or "").isdigit()
+            }
+            return len(sc_list), wc_sum, len(chapters)
+
+        best_raw = raw
+        best_sc, best_wc, best_ch = _count_yt_stats(raw)
+        for retry_i in range(2):
+            if 650 <= best_wc <= 900 and best_ch >= 5:
+                break
+            deficit_note = (
+                f"Only {best_wc} words ({best_sc} scenes, {best_ch} chapters) — WAY TOO SHORT! EXPAND richly with deep historical evidence, mechanisms, psychological proof, and vivid scenes to hit 650-900 Arabic words across 5 structured chapters + 3 distinct `viral_spinoffs`."
+                if best_wc < 650
+                else (
+                    f"{best_wc} words exceeds 900-word cap; tighten cleanly to 650-900 Arabic words across 5 chapters."
+                    if best_wc > 900
+                    else f"Missing chapters (got {best_ch}/5); structure cleanly into chapters 1..5."
+                )
+            )
+            yt_retry_prompt = (
+                director_prompt
+                + f"\n\nCRITICAL `youtube_master` LENGTH ENFORCEMENT (RETRY {retry_i + 1}/2): {deficit_note} "
+                "Keep clean Western digits (e.g. 1634, 1637, 96%, $1.3B) ONLY inside `display_text`/`narration`, "
+                "and vowelled spelled-out Arabic numbers ONLY inside `tts_text`/`narration_tashkeel`."
+            )
+            try:
+                cand_raw = call_gemini_flash(yt_retry_prompt, api_key, max_output_tokens=YOUTUBE_LONG_MAX_OUTPUT_TOKENS)
+                c_sc, c_wc, c_ch = _count_yt_stats(cand_raw)
+                cand_dist = 0 if 650 <= c_wc <= 900 else min(abs(c_wc - 650), abs(c_wc - 900))
+                best_dist = 0 if 650 <= best_wc <= 900 else min(abs(best_wc - 650), abs(best_wc - 900))
+                if (cand_dist < best_dist) or (cand_dist == best_dist and c_ch > best_ch):
+                    best_raw, best_sc, best_wc, best_ch = cand_raw, c_sc, c_wc, c_ch
+            except Exception as yt_err:
+                print(f"[cloud-director] youtube_master length retry {retry_i + 1} skipped: {yt_err}", flush=True)
+                break
+        raw = best_raw
+        print(f"[cloud-director] youtube_master length check: scenes={best_sc}, words={best_wc}, chapters={best_ch}", flush=True)
+    elif platform != "youtube":
         def _count_short_words(payload: Dict[str, Any]) -> Tuple[int, int]:
             sc_list = payload.get("scenes") if isinstance(payload.get("scenes"), list) else []
             wc_sum = sum(

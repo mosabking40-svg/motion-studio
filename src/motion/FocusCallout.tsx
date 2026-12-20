@@ -12,8 +12,10 @@ import {
   ATHAR_MOTION_FONTS,
   ATHAR_MOTION_PALETTE,
   clampFocal,
-  cleanArabicMotionText,
+  isEnglishStyleMetadata,
+  isStopWordOrFragment,
   renderMotionBidiText,
+  sanitizeSemanticLabel,
 } from "./palette";
 
 export interface FocusCalloutProps {
@@ -46,6 +48,11 @@ export const FocusCallout: React.FC<FocusCalloutProps> = ({
   const { fps, width, height } = useVideoConfig();
   const safeFps = Math.max(1, fps);
   const isLandscape = width > height;
+  const safeLabel = sanitizeSemanticLabel(label, "نقطة التحوّل", 5);
+  const safeNote =
+    note && !isEnglishStyleMetadata(note) && !isStopWordOrFragment(note)
+      ? sanitizeSemanticLabel(note, "", 7)
+      : "";
 
   const target = clampFocal(targetCoords ?? { x: 52, y: 42 });
   const tx = (target.x / 100) * width;
@@ -202,9 +209,9 @@ export const FocusCallout: React.FC<FocusCalloutProps> = ({
             lineHeight: 1.25,
           }}
         >
-          {renderMotionBidiText(cleanArabicMotionText(label))}
+          {renderMotionBidiText(safeLabel)}
         </span>
-        {note ? (
+        {safeNote ? (
           <span
             style={{
               ...ARABIC_SAFE_TEXT_STYLE,
@@ -215,7 +222,7 @@ export const FocusCallout: React.FC<FocusCalloutProps> = ({
               lineHeight: 1.4,
             }}
           >
-            {renderMotionBidiText(cleanArabicMotionText(note))}
+            {renderMotionBidiText(safeNote)}
           </span>
         ) : null}
       </div>

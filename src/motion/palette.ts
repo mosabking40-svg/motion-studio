@@ -338,3 +338,134 @@ export function clampFocal(
   const fy = typeof focal?.y === "number" && Number.isFinite(focal.y) ? focal.y : 38;
   return { x: clampNum(fx, 5, 95), y: clampNum(fy, 5, 95) };
 }
+
+const ARABIC_LETTER_RE = /[\u0621-\u064A]/;
+const LATIN_WORD_RE = /[A-Za-z]{2,}/;
+const PURE_YEAR_OR_METRIC_RE = /^[#+$€£¥\d.,:/\s%×xX–—-]+$/;
+
+const ENGLISH_STYLE_HINT_RE =
+  /\b(?:dark|chiaroscuro|tension|moody|cinematic|editorial|dramatic|lighting|framing|push[- ]?in|pull[- ]?back|slow|pan|zoom|archival|classical|oil\s+painting|candlelit|noir|obsidian|atmosphere|atmospheric|subtitle|style\s+hint|prompt|visual\s+style|mood\s+hint|spotlight|medium\s+frame|wide\s+shot|close[- ]?up)\b/i;
+
+/**
+ * Returns true when text looks like leaked English style/mood/prompt metadata
+ * (e.g. multi-word English mood descriptors or camera framing hints).
+ * NEVER render such strings on screen in Arabic documentary videos.
+ */
+export function isEnglishStyleMetadata(text: string | undefined | null): boolean {
+  const s = String(text ?? "").trim();
+  if (!s) return false;
+  if (ARABIC_LETTER_RE.test(s)) return false;
+  if (PURE_YEAR_OR_METRIC_RE.test(s)) return false;
+  if (ENGLISH_STYLE_HINT_RE.test(s)) return true;
+  // Reject any multi-word Latin-only string leaking from prompt/style fields
+  const latinWords = s.match(/[A-Za-z]{2,}/g) ?? [];
+  return latinWords.length >= 2 && LATIN_WORD_RE.test(s);
+}
+
+/**
+ * Arabic stop-words and stray number/connector fragments that must NEVER appear
+ * as standalone titles, callout labels, chart titles, or flow-diagram node labels.
+ */
+export const ARABIC_STOP_WORDS: ReadonlySet<string> = new Set([
+  "في", "من", "على", "إلى", "الى", "عن", "أن", "ان", "إن", "لكن", "ولكن", "لكنه", "لكنها",
+  "ففي", "وفي", "ومن", "وعلى", "ثم", "أو", "او", "بل", "قد", "لقد", "ما", "لا", "لم", "لن",
+  "و", "ف", "ب", "ك", "ل", "هو", "هي", "هم", "هن", "كان", "كانت", "هذا", "هذه", "ذلك", "تلك",
+  "التي", "الذي", "الذين", "حيث", "بينما", "عندما", "إذا", "اذا", "كما", "حتى", "مع", "كل",
+  "أي", "اي", "غير", "فقط", "لأن", "لان", "لذلك", "هنا", "هناك", "عام", "سنة", "الآن",
+  // Stray chopped numeric-word fragments seen in Defect #4
+  "ثلاثين", "وثلاثين", "أربعين", "واربعين", "عشرين", "وعشرين", "خمسين", "ستين", "سبعين", "ثمانين", "تسعين",
+  "العشرات", "المئات", "الألوف", "المقارنة",
+]);
+
+const ARABIC_DANGLING_TAIL_WORDS: ReadonlySet<string> = new Set([
+  "في", "من", "على", "إلى", "الى", "عن", "أن", "ان", "إن", "لكن", "ولكن", "ثم", "أو", "او",
+  "بل", "و", "ف", "مع", "بين", "عند", "عندما", "بينما", "لأن", "لان", "كي", "لكي", "حتى",
+  "عام", "سنة", "منذ", "لها", "له", "لهم", "إليها", "منها", "فيها", "عليها",
+]);
+
+function normalizeStopToken(tok: string): string {
+  return cleanArabicMotionText(tok)
+    .replace(/[.,،؛:!؟"'«»()—–…[\]{}]/g, "")
+    .replace(/[أإآ]/g, "ا")
+    .trim();
+}
+
+/**
+ * True when text is empty, English style metadata, a single stop-word,
+ * a lone numeric-word fragment (`وثلاثين` / `العشرات`), or a dangling chopped clause.
+ */
+export function isStopWordOrFragment(text: string | undefined | null): boolean {
+  const cleaned = cleanArabicMotionText(text).replace(/[.,،؛:!؟"'«»()—–…]+/g, " ").replace(/\s+/g, " ").trim();
+  if (!cleaned) return true;
+  if (isEnglishStyleMetadata(cleaned)) return true;
+  const tokens = cleaned.split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return true;
+  if (tokens.length === 1) {
+    const t = normalizeStopToken(tokens[0]);
+    if (ARABIC_STOP_WORDS.has(t) || ARABIC_STOP_WORDS.has(tokens[0])) return true;
+    // Also reject single stray Arabic conjunction/preposition letters
+    if (ARABIC_LETTER_RE.test(t) && t.length <= 2) return true;
+    return false;
+  }
+  const allStops = tokens.every((tok) => {
+    const norm = normalizeStopToken(tok);
+    return ARABIC_STOP_WORDS.has(norm) || ARABIC_STOP_WORDS.has(tok);
+  });
+  if (allStops) return true;
+  const lastNorm = normalizeStopToken(tokens[tokens.length - 1]);
+  if (ARABIC_DANGLING_TAIL_WORDS.has(lastNorm)) return true;
+  return false;
+}
+
+/**
+ * Truncates Arabic text strictly at complete word boundaries (NEVER mid-word).
+ */
+export function truncateArabicWords(
+  text: string | undefined | null,
+  maxChars = 90,
+  maxWords = 16,
+): string {
+  const cleaned = cleanArabicMotionText(text);
+  if (!cleaned) return "";
+  const rawWords = cleaned.split(/\s+/).filter(Boolean);
+  const kept: string[] = [];
+  let charCount = 0;
+  for (const w of rawWords) {
+    if (kept.length >= maxWords) break;
+    const nextLen = charCount + (kept.length > 0 ? 1 : 0) + w.length;
+    if (kept.length > 0 && nextLen > maxChars) break;
+    kept.push(w);
+    charCount = nextLen;
+  }
+  while (kept.length > 1 && ARABIC_DANGLING_TAIL_WORDS.has(normalizeStopToken(kept[kept.length - 1]))) {
+    kept.pop();
+  }
+  return kept.join(" ").replace(/[،؛,\s]+$/, "").trim();
+}
+
+/**
+ * Sanitizes a concise standalone semantic Arabic label for motion graphics:
+ * rejects leaked English style hints, stop-words, and dangling chopped fragments.
+ */
+export function sanitizeSemanticLabel(
+  text: string | undefined | null,
+  fallback: string,
+  maxWords = 5,
+): string {
+  const cleaned = cleanArabicMotionText(text);
+  if (!cleaned || isEnglishStyleMetadata(cleaned) || isStopWordOrFragment(cleaned)) {
+    return fallback;
+  }
+  const words = cleaned.split(/\s+/).filter(Boolean);
+  if (words.length <= maxWords) return cleaned;
+  // Never slice mid-sentence leaving a dangling connector at the end
+  const sliced = words.slice(0, maxWords);
+  while (sliced.length > 1 && ARABIC_DANGLING_TAIL_WORDS.has(normalizeStopToken(sliced[sliced.length - 1]))) {
+    sliced.pop();
+  }
+  const candidate = sliced.join(" ").replace(/[،؛,\s]+$/, "").trim();
+  if (!candidate || isStopWordOrFragment(candidate)) {
+    return fallback;
+  }
+  return candidate;
+}

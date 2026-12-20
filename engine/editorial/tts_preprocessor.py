@@ -122,11 +122,87 @@ LEXICAL_VOCALIZATION_MAP: List[Tuple[re.Pattern[str], str]] = [
 
 # Detects spelled-out multi-word years or large Arabic numerals leaked into `display_text`
 _SPELLED_OUT_BIG_NUMBER_RE = re.compile(
-    r"(?:ألف|الف|ألفان|الفان)\s+و\s*(?:مئة|مائة|مئتان|ثلاث\s*مئة|أربع\s*مئة|اربع\s*مئة|خمس\s*مئة|ست\s*مئة|سبع\s*مئة|ثمان\s*مئة|تسع\s*مئة)"
+    r"(?:ألف|الف|ألفان|الفان|ألفين|الفين)\s+و\s*"
+    r"(?:مئة|مائة|مئتان|مئتين|ثلاث\s*مئة|ثلاث\s*مائة|أربع\s*مئة|اربع\s*مئة|أربع\s*مائة|اربع\s*مائة|"
+    r"خمس\s*مئة|خمس\s*مائة|ست\s*مئة|ست\s*مائة|سبع\s*مئة|سبع\s*مائة|ثمان\s*مئة|ثمان\s*مائة|تسع\s*مئة|تسع\s*مائة)"
     r"(?:\s+و\s*(?:واحد|اثنان|اثنين|ثلاثة?|أربعة?|اربعة?|خمسة?|ستة?|سبعة?|ثمانية?|تسعة?|عشرة?|أحد\s+عشر|اثنا\s+عشر|عشرون|عشرين|ثلاثون|ثلاثين|أربعون|أربعين|خمسون|خمسين|ستون|ستين|سبعون|سبعين|ثمانون|ثمانين|تسعون|تسعين))?"
     r"(?:\s+و\s*(?:عشرون|عشرين|ثلاثون|ثلاثين|أربعون|أربعين|خمسون|خمسين|ستون|ستين|سبعون|سبعين|ثمانون|ثمانين|تسعون|تسعين))?",
     re.UNICODE,
 )
+
+_HUNDREDS_TOKEN_VAL: Dict[str, int] = {
+    "مئة": 100, "مائة": 100, "مئتان": 200, "مئتين": 200,
+    "ثلاثمئة": 300, "ثلاثمائة": 300, "أربعمئة": 400, "اربعمئة": 400, "أربعمائة": 400, "اربعمائة": 400,
+    "خمسمئة": 500, "خمسمائة": 500, "ستمئة": 600, "ستمائة": 600,
+    "سبعمئة": 700, "سبعمائة": 700, "ثمانمئة": 800, "ثمانمائة": 800,
+    "تسعمئة": 900, "تسعمائة": 900,
+}
+_ONES_TOKEN_VAL: Dict[str, int] = {
+    "واحد": 1, "واحدة": 1, "إحدى": 1, "احدى": 1, "أحد": 1, "احد": 1,
+    "اثنان": 2, "اثنين": 2, "اثنتان": 2, "اثنتين": 2, "اثنا": 2,
+    "ثلاث": 3, "ثلاثة": 3, "أربع": 4, "اربع": 4, "أربعة": 4, "اربعة": 4,
+    "خمس": 5, "خمسة": 5, "ست": 6, "ستة": 6, "سبع": 7, "سبعة": 7,
+    "ثمان": 8, "ثماني": 8, "ثمانية": 8, "تسع": 9, "تسعة": 9,
+    "عشر": 10, "عشرة": 10,
+}
+_TENS_TOKEN_VAL: Dict[str, int] = {
+    "عشرون": 20, "عشرين": 20, "ثلاثون": 30, "ثلاثين": 30,
+    "أربعون": 40, "أربعين": 40, "اربعون": 40, "اربعين": 40,
+    "خمسون": 50, "خمسين": 50, "ستون": 60, "ستين": 60,
+    "سبعون": 70, "سبعين": 70, "ثمانون": 80, "ثمانين": 80,
+    "تسعون": 90, "تسعين": 90,
+}
+
+
+def restore_spelled_years_to_digits(text: str) -> str:
+    """
+    Convert unambiguous spelled-out 4-digit historical years (`1400..2039`) back to crisp
+    Western numerals in `display_text` (e.g. `'ألف وستمائة وأربعة وثلاثين'` -> `'1634'`).
+    """
+    if not text:
+        return ""
+
+    def _parse_year_match(m: re.Match[str]) -> str:
+        phrase = ARABIC_DIACRITICS_RE.sub("", m.group(0))
+        phrase = re.sub(r"\s+", " ", phrase).strip()
+        # Normalize spaced hundreds like "ست مئة" -> "ستمئة"
+        phrase = re.sub(r"(ثلاث|أربع|اربع|خمس|ست|سبع|ثمان|تسع)\s+(مئة|مائة)", r"\1\2", phrase)
+        parts = [re.sub(r"^و", "", p.strip()) for p in re.split(r"\s+و\s*|\s+", phrase) if p.strip() and p.strip() != "و"]
+        if not parts:
+            return m.group(0)
+        if parts[0] in ("ألف", "الف"):
+            total = 1000
+        elif parts[0] in ("ألفان", "الفان", "ألفين", "الفين"):
+            total = 2000
+        else:
+            return m.group(0)
+        rem_parts = parts[1:]
+        i = 0
+        while i < len(rem_parts):
+            tok = rem_parts[i]
+            if tok in _HUNDREDS_TOKEN_VAL:
+                total += _HUNDREDS_TOKEN_VAL[tok]
+            elif tok in _ONES_TOKEN_VAL:
+                val = _ONES_TOKEN_VAL[tok]
+                if i + 1 < len(rem_parts) and rem_parts[i + 1] in ("عشر", "عشرة"):
+                    total += 10 + val
+                    i += 1
+                else:
+                    total += val
+            elif tok in _TENS_TOKEN_VAL:
+                total += _TENS_TOKEN_VAL[tok]
+            else:
+                return m.group(0)
+            i += 1
+        if 1400 <= total <= 2039:
+            return str(total)
+        return m.group(0)
+
+    # First handle spaced/diacritized years safely
+    unvoweled_for_match = ARABIC_DIACRITICS_RE.sub("", text)
+    if not _SPELLED_OUT_BIG_NUMBER_RE.search(unvoweled_for_match):
+        return text
+    return _SPELLED_OUT_BIG_NUMBER_RE.sub(_parse_year_match, unvoweled_for_match)
 
 _HAMZA_INITIAL_AL_RE = re.compile(
     r"(?<!\w)([وفبكل]?)(ال)(اسواق|اعذار|ارقام|اسباب|اصول|ازمة|ازمات|اخطاء|انهيار|ارباح|اموال|اسهم|استثمار|احتياط|ادارة|اعلام|اقتصاد|افلاس|انفجار)(?=\b|\s|[،.؟!؛:])"

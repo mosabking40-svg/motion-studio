@@ -470,3 +470,143 @@ test("Prompt 2: Guardrails — zero banned placeholders, zero taped boxes, zero 
   assert.equal(bundle.errors.length, 0);
   assert.equal(bundle.outputFiles.length, 2);
 });
+
+test("Video #1 defects regression: zero English prompt leaks, FlyingDocuments stamp margin, stop-word rejection & locked voice", async () => {
+  const mod = await import(pathToFileURL(path.join(REPO_ROOT, "src/motion/index.ts")).href);
+  const voiceMod = await import(pathToFileURL(path.join(REPO_ROOT, "scripts/generate-voice.mjs")).href);
+
+  // 1. ZERO "dark chiaroscuro tension" anywhere in src/ AND ClassicalBroll suppresses leaked payload.mood
+  const walkSrc = (dir) => {
+    const out = [];
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) out.push(...walkSrc(full));
+      else if (/\.(ts|tsx|js|jsx|json)$/.test(entry.name)) out.push(full);
+    }
+    return out;
+  };
+  for (const file of walkSrc(path.join(REPO_ROOT, "src"))) {
+    const txt = fs.readFileSync(file, "utf8");
+    assert.equal(
+      txt.toLowerCase().includes("dark chiaroscuro tension"),
+      false,
+      `Leaked "dark chiaroscuro tension" found in ${file}`,
+    );
+  }
+  const brollHtml = renderWithRemotionContext(
+    React.createElement(mod.MotionBeatStage, {
+      beats: [
+        {
+          beat_id: "b1",
+          visual_mode: "classical_broll",
+          trigger_word: "1634",
+          visual_payload: {
+            subject: "مزاد التوليب في هارلم",
+            mood: "dark chiaroscuro tension",
+            era: "dark chiaroscuro tension",
+          },
+        },
+      ],
+      sceneDurationFrames: 180,
+      displayText: "في عام 1634 بدأ جنون التوليب",
+    }),
+    { width: 1920, height: 1080, fps: 30, durationInFrames: 180, frame: 30 },
+  );
+  assert.equal(brollHtml.toLowerCase().includes("dark chiaroscuro tension"), false, "ClassicalBroll must suppress English mood/era hints");
+  assert.ok(brollHtml.includes("مزاد التوليب"), "ClassicalBroll must still render Arabic subject");
+
+  // 2. FlyingDocuments: stamp in dedicated top-left margin (top:14px;left:16px) & NEVER hardcodes باطل
+  const docHtml = renderWithRemotionContext(
+    React.createElement(mod.MotionBeatStage, {
+      beats: [
+        {
+          beat_id: "d1",
+          visual_mode: "flying_documents",
+          trigger_word: "عقد",
+          visual_payload: {
+            documents: [{ title: "عقد بيع آجل", year: "1637", excerpt: "ارتفع السعر بسرعة قياسية قبل سقوط المزاد تماما في هارلم" }],
+          },
+        },
+      ],
+      sceneDurationFrames: 180,
+      displayText: "عقد بيع آجل",
+    }),
+    { width: 1920, height: 1080, fps: 30, durationInFrames: 180, frame: 60 },
+  );
+  assert.ok(docHtml.includes('data-stamp-position="top-left-margin"'));
+  assert.ok(docHtml.includes("top:14px") && docHtml.includes("left:16px"), "Stamp must sit in top-left margin");
+  assert.equal(docHtml.includes("باطل"), false, "FlyingDocuments must NOT hardcode باطل when stamp_label is omitted");
+  assert.ok(docHtml.includes("وثيقة تاريخية"), "FlyingDocuments must use contextual default stamp label");
+
+  // 3. Semantic stop-word rejection on AnimatedScale, CrashCurve, FlowArrows & FocusCallout
+  const scaleHtml = renderWithRemotionContext(
+    React.createElement(mod.AnimatedScale, {
+      leftSide: { label: "المقارنة", weight: 40 },
+      rightSide: { label: "لكن", weight: 80 },
+      year: "1634",
+      note: "dark chiaroscuro tension",
+    }),
+    { width: 1920, height: 1080, fps: 30, durationInFrames: 120, frame: 30 },
+  );
+  assert.equal(scaleHtml.includes(">المقارنة<"), false, "AnimatedScale must reject 'المقارنة' placeholder");
+  assert.equal(scaleHtml.includes(">لكن<"), false, "AnimatedScale must reject stop-word 'لكن'");
+  assert.ok(scaleHtml.includes("القيمة الحقيقية") && scaleHtml.includes("السعر الوهمي"));
+
+  const crashHtml = renderWithRemotionContext(
+    React.createElement(mod.CrashCurve, {
+      title: "لكن",
+      accentLabel: "في",
+      points: [
+        { label: "1634", value: 15 },
+        { label: "1637", value: 100 },
+        { label: "و", value: 5 },
+      ],
+    }),
+    { width: 1920, height: 1080, fps: 30, durationInFrames: 120, frame: 60 },
+  );
+  assert.equal(crashHtml.includes(">لكن<"), false, "CrashCurve must reject stop-word title 'لكن'");
+  assert.ok(crashHtml.includes("انهيار السعر"), "CrashCurve must fall back to semantic title");
+
+  const flowHtml = renderWithRemotionContext(
+    React.createElement(mod.FlowArrows, {
+      title: "من",
+      nodes: ["لكن الألعاب الوهمية لها", "ففي فبراير من عام"],
+    }),
+    { width: 1920, height: 1080, fps: 30, durationInFrames: 120, frame: 50 },
+  );
+  assert.equal(flowHtml.includes("لكن الألعاب الوهمية لها"), false, "FlowArrows must reject dangling chopped fragments");
+  assert.equal(flowHtml.includes("ففي فبراير من عام"), false, "FlowArrows must reject dangling chopped fragments");
+  assert.ok(flowHtml.includes("شراء الورق") && flowHtml.includes("انهيار فوري"), "FlowArrows must render complete conceptual stages");
+
+  const calloutHtml = renderWithRemotionContext(
+    React.createElement(mod.FocusCallout, {
+      label: "وثلاثين",
+      note: "العشرات",
+      targetCoords: { x: 50, y: 40 },
+    }),
+    { width: 1920, height: 1080, fps: 30, durationInFrames: 120, frame: 45 },
+  );
+  assert.equal(calloutHtml.includes("وثلاثين"), false, "FocusCallout must reject stray number fragment 'وثلاثين'");
+  assert.equal(calloutHtml.includes("العشرات"), false, "FocusCallout must reject stray fragment 'العشرات'");
+  assert.ok(calloutHtml.includes("نقطة التحوّل"), "FocusCallout must fall back to concise semantic callout");
+
+  // 4. generate-voice.mjs locks ONE immutable voiceName & batches into 1-2 continuous chunks
+  const voiceSrc = fs.readFileSync(path.join(REPO_ROOT, "scripts/generate-voice.mjs"), "utf8");
+  assert.equal(voiceSrc.includes("GEMINI_VOICE_FALLBACK_POOL"), false, "Voice fallback rotation pool must be removed");
+  assert.equal(voiceMod.resolveLockedGeminiVoice("", {}), "Charon");
+  assert.equal(voiceMod.resolveLockedGeminiVoice("Orus", { gemini_tts_voice: "Charon" }), "Orus");
+
+  const shortScenes = Array.from({ length: 5 }, (_, i) => ({ id: `S${i + 1}`, chapter_number: 1 }));
+  const shortTts = shortScenes.map(() => "هذه جملة قصيرة من عشر كلمات فقط للتجربة الصوتية المستمرة.");
+  assert.equal(voiceMod.buildVoiceChunks(shortTts, shortScenes).length, 1, "Short/medium scripts must use 1 single continuous TTS call");
+
+  const longScenes = Array.from({ length: 16 }, (_, i) => ({
+    id: `S${i + 1}`,
+    chapter_number: Math.floor(i / 4) + 1,
+    isChapterStart: i % 4 === 0,
+  }));
+  const longTts = longScenes.map(() => "كلمة ".repeat(50).trim()); // 800 words total
+  const longChunks = voiceMod.buildVoiceChunks(longTts, longScenes);
+  assert.equal(longChunks.length, 2, "650-900 word youtube_master scripts must synthesize in at most 2 continuous chunks");
+  assert.equal(longChunks[0].indices.length + longChunks[1].indices.length, 16);
+});

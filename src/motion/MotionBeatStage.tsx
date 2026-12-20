@@ -17,8 +17,10 @@ import {
   ATHAR_MOTION_PALETTE,
   CENTER_CROP_BAND_16X9,
   cleanArabicMotionText,
+  isEnglishStyleMetadata,
   renderMotionBidiText,
   resolveBeatTriggerFrame,
+  sanitizeSemanticLabel,
   type MotionBeatSpec,
   type MotionChartPoint,
   type MotionDocumentItem,
@@ -203,8 +205,10 @@ export const MotionBeatStage: React.FC<MotionBeatStageProps> = ({
         return (
           <CrashCurve
             points={payload.points as MotionChartPoint[] | undefined}
-            title={asStr(payload.title || payload.label || beat.trigger_word)}
-            accentLabel={asStr(payload.accent_label || payload.note)}
+            title={asStr(payload.title || payload.label)}
+            accentLabel={asStr(payload.accent_label || payload.peak_label || payload.note)}
+            peakLabel={asStr(payload.peak_label) || undefined}
+            dropPercent={typeof payload.drop_percent === "number" ? payload.drop_percent : undefined}
             unit={asStr(payload.unit)}
             prefix={asStr(payload.prefix)}
             triggerFrame={Math.max(Math.round(0.55 * safeFps), effectiveTrigger)}
@@ -227,17 +231,26 @@ export const MotionBeatStage: React.FC<MotionBeatStageProps> = ({
             clipSafe={clipSafe}
           />
         );
-      case "animated_scale":
+      case "animated_scale": {
+        const leftLabelFlat = asStr(payload.left_label);
+        const rightLabelFlat = asStr(payload.right_label);
+        const leftSideObj =
+          (payload.left_side as MotionScaleSide | undefined) ??
+          (leftLabelFlat ? { label: leftLabelFlat, weight: asNum(payload.left_weight, 70), polarity: "positive" } : { label: "الطرف الأول", weight: 70 });
+        const rightSideObj =
+          (payload.right_side as MotionScaleSide | undefined) ??
+          (rightLabelFlat ? { label: rightLabelFlat, weight: asNum(payload.right_weight, 30), polarity: "negative" } : { label: "الطرف الثاني", weight: 30 });
         return (
           <AnimatedScale
-            leftSide={(payload.left_side as MotionScaleSide) ?? { label: "الطرف الأول", weight: 70 }}
-            rightSide={(payload.right_side as MotionScaleSide) ?? { label: "الطرف الثاني", weight: 30 }}
-            year={asStr(payload.year) || undefined}
+            leftSide={leftSideObj}
+            rightSide={rightSideObj}
+            year={asStr(payload.counter_label || payload.year) || undefined}
             note={asStr(payload.note || payload.label) || undefined}
             triggerFrame={effectiveTrigger}
             clipSafe={clipSafe}
           />
         );
+      }
       case "flow_arrows":
         return (
           <FlowArrows
@@ -248,16 +261,23 @@ export const MotionBeatStage: React.FC<MotionBeatStageProps> = ({
             clipSafe={clipSafe}
           />
         );
-      case "flying_documents":
+      case "flying_documents": {
+        const rawStamp = asStr(payload.stamp_label || payload.stampLabel || "وثيقة تاريخية");
+        const safeStamp = sanitizeSemanticLabel(rawStamp, "وثيقة تاريخية", 3);
+        const isNegativeStamp =
+          payload.stamp_color === "red" ||
+          payload.stamp_tone === "red" ||
+          /انهيار|باطل|ملغى|مرفوض/.test(safeStamp);
         return (
           <FlyingDocuments
             documents={payload.documents as MotionDocumentItem[] | undefined}
-            stampLabel={asStr(payload.stamp_label || payload.stampLabel || "باطل")}
-            stampTone={payload.stamp_color === "gold" || payload.stamp_tone === "gold" ? "gold" : "red"}
+            stampLabel={safeStamp}
+            stampTone={payload.stamp_color === "gold" || payload.stamp_tone === "gold" ? "gold" : isNegativeStamp ? "red" : "gold"}
             triggerFrame={Math.max(Math.round(0.4 * safeFps), effectiveTrigger)}
             clipSafe={clipSafe}
           />
         );
+      }
       case "kinetic_counter":
         return (
           <KineticCounter
@@ -326,8 +346,11 @@ export const MotionBeatStage: React.FC<MotionBeatStageProps> = ({
         );
       case "classical_broll":
       default: {
-        const subject = asStr(payload.subject, displayText);
-        const era = asStr(payload.era || payload.mood);
+        const rawSubject = asStr(payload.subject, displayText);
+        const subject = isEnglishStyleMetadata(rawSubject) ? displayText : rawSubject;
+        // NEVER render English style/mood/prompt metadata on screen.
+        const rawEra = asStr(payload.era);
+        const safeEra = rawEra && !isEnglishStyleMetadata(rawEra) ? cleanArabicMotionText(rawEra) : "";
         return (
           <AbsoluteFill
             data-component="ClassicalBroll"
@@ -363,7 +386,7 @@ export const MotionBeatStage: React.FC<MotionBeatStageProps> = ({
               >
                 {renderMotionBidiText(cleanArabicMotionText(subject))}
               </span>
-              {era ? (
+              {safeEra ? (
                 <span
                   style={{
                     ...ARABIC_SAFE_TEXT_STYLE,
@@ -374,7 +397,7 @@ export const MotionBeatStage: React.FC<MotionBeatStageProps> = ({
                     textShadow: "0 4px 16px rgba(10, 11, 13, 0.95)",
                   }}
                 >
-                  {cleanArabicMotionText(era)}
+                  {renderMotionBidiText(safeEra)}
                 </span>
               ) : null}
             </div>
