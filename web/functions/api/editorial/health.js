@@ -75,7 +75,7 @@ export async function handleHealthRequest(request, env, fetchImpl = fetch) {
           Accept: "application/vnd.github+json",
           Authorization: `Bearer ${gh.token}`,
           "X-GitHub-Api-Version": "2022-11-28",
-          "User-Agent": "Athar-Health-Check/1.0",
+          "User-Agent": "AtharStudio-Cloudflare/1.0",
         },
       });
       const latencyMs = Date.now() - start;

@@ -319,3 +319,190 @@ test("Hotfix #4: pitches/request, factory-gate & workflow default YouTube to dra
   assert.match(appText, /dispatchFactoryDraft\(/);
   assert.doesNotMatch(appText, /requestEditorialPitchOrTopic\(/);
 });
+
+function readHeaderValue(headers, name) {
+  if (!headers) return "";
+  if (headers instanceof Headers) return (headers.get(name) || "").trim();
+  const target = name.toLowerCase();
+  for (const [k, v] of Object.entries(headers)) {
+    if (k.toLowerCase() === target) return String(v || "").trim();
+  }
+  return "";
+}
+
+test("GitHub API compliance: every GitHub fetch() in web/functions/api/ sends a non-empty User-Agent header", async () => {
+  const apiRoot = path.join(REPO_ROOT, "web", "functions", "api");
+  const extraFiles = [path.join(REPO_ROOT, "web", "_shared", "editorial-helpers.js")];
+  const filesToScan = [...extraFiles];
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (/\.(js|ts|mjs)$/.test(entry.name)) filesToScan.push(full);
+    }
+  };
+  walk(apiRoot);
+
+  // Helper: check whether a source file assigns a non-empty User-Agent inside an object literal or Headers.set()
+  const collectUserAgentSymbols = (sf) => {
+    const symbols = new Set();
+    const visit = (node) => {
+      if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
+        const initText = node.initializer.getText(sf);
+        if (/["']?User-Agent["']?\s*:\s*["'][^"']+["']/i.test(initText)) {
+          symbols.add(node.name.text);
+        }
+        if (/\.set\(\s*["']User-Agent["']\s*,\s*["'][^"']+["']/i.test(initText)) {
+          symbols.add(node.name.text);
+        }
+      }
+      if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
+        if (
+          node.expression.name.text === "set" &&
+          ts.isIdentifier(node.expression.expression) &&
+          node.arguments.length >= 2 &&
+          /["']User-Agent["']/i.test(node.arguments[0].getText(sf)) &&
+          /["'][^"']+["']/.test(node.arguments[1].getText(sf))
+        ) {
+          symbols.add(node.expression.expression.text);
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(sf);
+    return symbols;
+  };
+
+  let verifiedCalls = 0;
+  for (const file of filesToScan) {
+    const text = fs.readFileSync(file, "utf8");
+    if (!text.includes("api.github.com")) continue;
+
+    const sf = ts.createSourceFile(file, text, ts.ScriptTarget.ES2022, true, ts.ScriptKind.JS);
+    const uaSymbols = collectUserAgentSymbols(sf);
+
+    const checkCall = (node) => {
+      if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
+        const fnName = node.expression.text;
+        if ((fnName === "fetch" || fnName === "fetchImpl") && node.arguments.length >= 1) {
+          const urlArg = node.arguments[0].getText(sf);
+          const initArg = node.arguments[1];
+          const relFile = path.relative(REPO_ROOT, file);
+
+          // Identify calls targeting GitHub REST API (directly or via known GitHub URL variables)
+          const isGhCall =
+            /api\.github\.com|baseRepoUrl|endpoint|varUrl|createUrl|runsUrl|jobsUrl|jobsEndpoint|ghHeaders/i.test(urlArg) ||
+            (initArg && /Accept["']?\s*:\s*["']application\/vnd\.github|GITHUB_API_HEADERS|ghHeaders/i.test(initArg.getText(sf)));
+
+          // Skip Supabase REST calls that happen to live in the same file
+          if (isGhCall && !/supabase|supa\.url/i.test(urlArg)) {
+            verifiedCalls += 1;
+            if (fnName === "fetchImpl" && relFile.endsWith("download-asset.js") && urlArg === "currentUrl") {
+              assert.ok(
+                /baseHeaders\.set\(\s*["']User-Agent["']\s*,\s*["'][^"']+["']\s*\)/i.test(text),
+                `${relFile}: download-asset.js must set a non-empty User-Agent on baseHeaders`,
+              );
+              return;
+            }
+            if (fnName === "fetchImpl" && relFile.endsWith("download.js") && urlArg === "currentUrl") {
+              assert.ok(
+                /reqHeaders\.set\(\s*["']User-Agent["']\s*,\s*["'][^"']+["']\s*\)/i.test(text),
+                `${relFile}: download.js must set a non-empty User-Agent on reqHeaders for GitHub hosts`,
+              );
+              return;
+            }
+            assert.ok(initArg && ts.isObjectLiteralExpression(initArg), `${relFile}: GitHub fetch() at line ${sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1} is missing init options`);
+            const headersProp = initArg.properties.find(
+              (p) =>
+                (ts.isPropertyAssignment(p) && p.name.getText(sf).replace(/["']/g, "") === "headers") ||
+                (ts.isShorthandPropertyAssignment(p) && p.name.text === "headers"),
+            );
+            assert.ok(headersProp, `${relFile}: GitHub fetch() at line ${sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1} is missing headers`);
+            const headerExpr = ts.isShorthandPropertyAssignment(headersProp) ? headersProp.name : headersProp.initializer;
+            const hText = headerExpr.getText(sf);
+            const hasInlineUa = /["']?User-Agent["']?\s*:\s*["'][^"']+["']/i.test(hText);
+            const hasSymbolUa =
+              (ts.isIdentifier(headerExpr) && uaSymbols.has(headerExpr.text)) ||
+              (ts.isCallExpression(headerExpr) &&
+                ts.isIdentifier(headerExpr.expression) &&
+                uaSymbols.has(headerExpr.expression.text));
+            assert.ok(
+              hasInlineUa || hasSymbolUa,
+              `${relFile}: GitHub fetch() at line ${sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1} is missing a non-empty User-Agent header`,
+            );
+          }
+        }
+      }
+      ts.forEachChild(node, checkCall);
+    };
+    checkCall(sf);
+  }
+  assert.ok(verifiedCalls >= 10, `Expected at least 10 GitHub fetch() call sites, verified ${verifiedCalls}`);
+
+  // Runtime verification: factory-gate.js & download-asset.js & download.js actually emit User-Agent on the wire
+  const { handleFactoryGateRequest } = await import(
+    pathToFileURL(path.join(REPO_ROOT, "web/functions/api/factory-gate.js")).href
+  );
+  const { handleDownloadAssetRequest } = await import(
+    pathToFileURL(path.join(REPO_ROOT, "web/functions/api/download-asset.js")).href
+  );
+  const { handleDownloadRequest } = await import(
+    pathToFileURL(path.join(REPO_ROOT, "web/functions/api/download.js")).href
+  );
+
+  const wireCalls = [];
+  const spyFetch = async (url, init = {}) => {
+    const u = String(url);
+    wireCalls.push({
+      url: u,
+      userAgent: readHeaderValue(init.headers, "User-Agent"),
+      accept: readHeaderValue(init.headers, "Accept"),
+      apiVersion: readHeaderValue(init.headers, "X-GitHub-Api-Version"),
+    });
+    if (u.includes("/rest/v1/episodes")) {
+      return new Response(JSON.stringify([{ id: "44444444-4444-4444-4444-444444444444" }]), { status: 201 });
+    }
+    if (u.includes("/actions/workflows/render-video.yml/dispatches")) {
+      return new Response(null, { status: 204 });
+    }
+    if (u.includes("/releases/tags/ep-ua")) {
+      return new Response(JSON.stringify({ assets: [{ id: 77, name: "clip.mp4", content_type: "video/mp4" }] }), { status: 200 });
+    }
+    if (u.includes("/releases/assets/77") || u.includes("/releases/download/ep-ua/clip.mp4")) {
+      return new Response(new Uint8Array([1, 2]), { status: 200, headers: { "Content-Length": "2" } });
+    }
+    return new Response("ok", { status: 200 });
+  };
+
+  const env = { SUPABASE_URL: "https://x.supabase.co", SUPABASE_SERVICE_ROLE_KEY: "svc", GITHUB_TOKEN: "ghp_tok" };
+  await handleFactoryGateRequest(
+    new Request("https://athar.pages.dev/api/factory-gate", {
+      method: "POST",
+      body: JSON.stringify({ action: "dispatch_draft", blueprint: "athar_youtube_ar", topic: "اختبار User-Agent" }),
+    }),
+    env,
+    spyFetch,
+  );
+  await handleDownloadAssetRequest(
+    new Request("https://athar.pages.dev/api/download-asset?tag=ep-ua&asset=clip.mp4"),
+    env,
+    spyFetch,
+  );
+  await handleDownloadRequest(
+    new Request("https://athar.pages.dev/api/download?url=" + encodeURIComponent("https://github.com/mosabking40-svg/motion-studio/releases/download/ep-ua/clip.mp4")),
+    env,
+    spyFetch,
+  );
+
+  const ghWireCalls = wireCalls.filter((c) => c.url.includes("api.github.com") || c.url.includes("github.com/"));
+  assert.ok(ghWireCalls.length >= 4, `Expected >= 4 GitHub wire calls, got ${ghWireCalls.length}`);
+  for (const call of ghWireCalls) {
+    assert.ok(call.userAgent.length > 0, `Missing User-Agent for ${call.url}`);
+    assert.equal(call.apiVersion, "2022-11-28", `Missing/invalid X-GitHub-Api-Version for ${call.url}`);
+    if (call.url.includes("/releases/assets/") || call.url.includes("/releases/download/")) {
+      assert.equal(call.accept, "application/octet-stream", `Expected octet-stream Accept for ${call.url}`);
+    } else {
+      assert.equal(call.accept, "application/vnd.github+json", `Expected vnd.github+json Accept for ${call.url}`);
+    }
+  }
+});

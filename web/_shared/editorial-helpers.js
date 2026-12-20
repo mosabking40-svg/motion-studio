@@ -172,7 +172,7 @@ export async function syncGithubRepoVariables(gh, flags, fetchImpl = fetch, extr
     Accept: "application/vnd.github+json",
     Authorization: `Bearer ${gh.token}`,
     "X-GitHub-Api-Version": "2022-11-28",
-    "User-Agent": "Athar-Editorial-Control/1.0",
+    "User-Agent": "AtharStudio-Cloudflare/1.0",
     "Content-Type": "application/json; charset=utf-8",
   };
 
@@ -342,7 +342,7 @@ export async function dispatchRenderWorkflow(
         Accept: "application/vnd.github+json",
         Authorization: `Bearer ${gh.token}`,
         "X-GitHub-Api-Version": "2022-11-28",
-        "User-Agent": "Athar-Editorial-Control/1.0",
+        "User-Agent": "AtharStudio-Cloudflare/1.0",
         "Content-Type": "application/json; charset=utf-8",
       },
       body: JSON.stringify({ ref, inputs }),

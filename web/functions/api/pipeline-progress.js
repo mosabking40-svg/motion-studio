@@ -249,7 +249,7 @@ async function fetchGithubRunAndJobs({ gh, runIdParam, dispatchedAtMs, fetchImpl
     Accept: "application/vnd.github+json",
     Authorization: `Bearer ${gh.token}`,
     "X-GitHub-Api-Version": "2022-11-28",
-    "User-Agent": "Athar-Pipeline-Progress/1.0",
+    "User-Agent": "AtharStudio-Cloudflare/1.0",
   };
   const baseRepoUrl = `https://api.github.com/repos/${encodeURIComponent(gh.owner)}/${encodeURIComponent(gh.repo)}/actions`;
 
@@ -361,7 +361,7 @@ async function clearStuckStudioRuns(request, env, body, fetchImpl) {
       Accept: "application/vnd.github+json",
       Authorization: `Bearer ${gh.token}`,
       "X-GitHub-Api-Version": "2022-11-28",
-      "User-Agent": "Athar-Pipeline-Progress/1.0",
+      "User-Agent": "AtharStudio-Cloudflare/1.0",
     };
     const baseRepoUrl = `https://api.github.com/repos/${encodeURIComponent(gh.owner)}/${encodeURIComponent(gh.repo)}/actions`;
     try {

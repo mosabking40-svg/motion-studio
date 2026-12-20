@@ -158,7 +158,7 @@ async function resolvePrivateAssetApiUrl({ owner, repo, tag, assetName, token, f
   const headers = {
     Accept: "application/vnd.github+json",
     "X-GitHub-Api-Version": "2022-11-28",
-    "User-Agent": "Athar-Edge-Asset-Proxy/4.0",
+    "User-Agent": "AtharStudio-Cloudflare/1.0",
   };
   if (token) headers.Authorization = `Bearer ${token}`;
 
@@ -339,7 +339,7 @@ export async function handleDownloadAssetRequest(request, env = {}, fetchImpl = 
 
   const baseHeaders = new Headers();
   baseHeaders.set("Accept", upstreamAccept);
-  baseHeaders.set("User-Agent", "Athar-Edge-Asset-Proxy/4.0");
+  baseHeaders.set("User-Agent", "AtharStudio-Cloudflare/1.0");
   baseHeaders.set("X-GitHub-Api-Version", "2022-11-28");
 
   const rangeHeader = request.headers.get("range");

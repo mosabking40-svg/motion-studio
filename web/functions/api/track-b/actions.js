@@ -67,7 +67,7 @@ async function dispatchGithubWorkflow(gh, workflowFile, inputs, fetchImpl, extra
         Accept: "application/vnd.github+json",
         Authorization: `Bearer ${gh.token}`,
         "X-GitHub-Api-Version": "2022-11-28",
-        "User-Agent": "Athar-TrackB-Studio/1.0",
+        "User-Agent": "AtharStudio-Cloudflare/1.0",
         "Content-Type": "application/json; charset=utf-8",
       },
       body: JSON.stringify({

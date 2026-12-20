@@ -222,7 +222,7 @@ async function fetchGithubQueueSnapshot(gh, fetchImpl, extraSecrets) {
         Accept: "application/vnd.github+json",
         Authorization: `Bearer ${gh.token}`,
         "X-GitHub-Api-Version": "2022-11-28",
-        "User-Agent": "Athar-Editorial-Dashboard/1.0",
+        "User-Agent": "AtharStudio-Cloudflare/1.0",
       },
     });
     if (!res.ok) {
@@ -263,7 +263,7 @@ async function fetchGithubQueueSnapshot(gh, fetchImpl, extraSecrets) {
             Accept: "application/vnd.github+json",
             Authorization: `Bearer ${gh.token}`,
             "X-GitHub-Api-Version": "2022-11-28",
-            "User-Agent": "Athar-Editorial-Dashboard/1.0",
+            "User-Agent": "AtharStudio-Cloudflare/1.0",
           },
         });
         if (jobsRes && jobsRes.ok) {

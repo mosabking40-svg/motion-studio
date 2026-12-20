@@ -11,7 +11,7 @@ const GITHUB_API_HEADERS = (token) => ({
   Accept: "application/vnd.github+json",
   Authorization: `Bearer ${token}`,
   "X-GitHub-Api-Version": "2022-11-28",
-  "User-Agent": "Athar-Studio-Diagnostics/1.0",
+  "User-Agent": "AtharStudio-Cloudflare/1.0",
 });
 
 function resolveDiagnosticsEnv(env, request) {

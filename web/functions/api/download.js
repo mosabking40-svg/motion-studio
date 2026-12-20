@@ -325,11 +325,18 @@ export async function handleDownloadRequest(request, env, fetchImpl = fetch) {
   let currentUrl = validation.href;
   let upstream = null;
   for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop += 1) {
+    const reqHeaders = new Headers(upstreamHeaders);
+    const curHost = new URL(currentUrl).hostname.toLowerCase();
+    if (curHost === "github.com" || curHost === "api.github.com") {
+      reqHeaders.set("User-Agent", "AtharStudio-Cloudflare/1.0");
+      reqHeaders.set("Accept", "application/octet-stream");
+      reqHeaders.set("X-GitHub-Api-Version", "2022-11-28");
+    }
     let res;
     try {
       res = await fetchImpl(currentUrl, {
         method: request.method,
-        headers: upstreamHeaders,
+        headers: reqHeaders,
         redirect: "manual",
       });
     } catch (err) {
