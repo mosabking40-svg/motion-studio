@@ -1,0 +1,1339 @@
+"""
+Athar Studio 3-Tier Visual & B-Roll Asset Engine + Gemini Vision Gate (`engine/media/asset_guard.py`).
+
+Re-exports all deterministic local CV/face guards from `engine.guards.asset_guard` AND adds:
+- Tier 1: Real moving royalty-free B-roll video clips (5-15s, >= 1080p) via Pexels Video API,
+  Pixabay Video API (when keys exist in env), and Wikimedia Commons public-domain video (zero key),
+  specifically targeted to the first 15-20s after `music_drop_sec` and peak dramatic beats.
+- Tier 2: Authentic archival photographs, historical documents, and dark classical paintings
+  (width >= 1280px) via Wikimedia Commons API, zero API key required.
+- Tier 3: Style-locked Athar dark chiaroscuro editorial art fallback (when enabled on Gemini key)
+  with strict Gemini Vision quality & relevance gating.
+- Episode-wide `EpisodeAssetRegistry` enforcing a strict `used_asset_ids` set so NO image or
+  video clip is EVER reused twice in the same episode.
+"""
+
+from __future__ import annotations
+
+import base64
+from dataclasses import asdict, dataclass, field
+import hashlib
+import io
+import json
+import logging
+import os
+from pathlib import Path
+import re
+from typing import Any, Callable, Mapping, Sequence
+import urllib.parse
+import urllib.request
+
+from engine.core.gemini_models import (
+    call_gemini_generate_content,
+    discover_gemini_models,
+)
+from engine.guards.asset_guard import (
+    BANNED_OFF_TOPIC_LIFESTYLE_RE,
+    BANNED_PLACEHOLDER_PATTERNS,
+    DEFAULT_FRAME_ZERO_MIN_CONTRAST,
+    DEFAULT_FRAME_ZERO_MIN_LUMINANCE,
+    DEFAULT_MIN_IMAGE_HEIGHT_PX,
+    DEFAULT_MIN_IMAGE_WIDTH_PX,
+    AssetGuardResult,
+    HAS_PIL,
+    Image,
+    _is_oversized_closeup_face_or_mouth,
+    _is_text_heavy_motivational_stock,
+    build_programmatic_visual_beat_fallback,
+    contains_banned_placeholder,
+    inspect_image_asset,
+    validate_remote_image_url,
+    validate_scene_asset,
+)
+
+_LOGGER = logging.getLogger(__name__)
+
+USER_AGENT = "AtharDocumentaryStudio/3.0 (https://github.com/mosabking40-svg/motion-studio; media-asset-guard)"
+
+TIER1_MIN_VIDEO_DURATION_SEC: float = 5.0
+TIER1_MAX_VIDEO_DURATION_SEC: float = 15.0
+TIER1_MIN_VIDEO_HEIGHT_PX: int = 1080
+TIER1_POST_DROP_BROLL_WINDOW_SEC: float = 20.0
+
+TIER2_MIN_ARCHIVAL_WIDTH_PX: int = 1280
+TIER2_MIN_ARCHIVAL_HEIGHT_PX: int = 720
+
+ATHAR_CHIAROSCURO_STYLE_PROMPT = (
+    "Museum-grade dark chiaroscuro oil painting, Rembrandt candlelit lighting, "
+    "deep obsidian charcoal (#0A0B0D) shadows, warm antique gold (#C9A86A) rim light, "
+    "subtle crimson (#E04F33) focal undertone where appropriate, authentic archival linen canvas texture, "
+    "cinematic documentary composition with clear negative space, NO text, NO English words, "
+    "NO letters, NO numbers overlay, NO watermarks, NO logos, NO modern corporate clichés. "
+    "Subject: {subject}"
+)
+
+# Deterministic metadata rejection rules (mirrors Gemini Vision gate)
+_TEXT_OVERLAY_RE = re.compile(
+    r"\b(?:do\s+more|never\s+give\s+up|work\s+hard|hustle|grind|believe\s+in\s+yourself|"
+    r"stay\s+positive|motivational|inspirational\s+quote|quote\s+poster|text\s+overlay|"
+    r"infographic|typography\s+poster|neon\s+sign|word\s+art|chalkboard\s+quote|meme)\b",
+    re.IGNORECASE,
+)
+
+_WATERMARK_LOGO_RE = re.compile(
+    r"\b(?:watermark|watermarked|shutterstock|getty\s*images|istock(?:photo)?|alamy|"
+    r"depositphotos|dreamstime|123rf|vecteezy|adobe\s*stock|stock\s*photo\s*preview|"
+    r"brand\s*logo|company\s*logo|corporate\s*logo|qr\s*code|barcode|screenshot)\b",
+    re.IGNORECASE,
+)
+
+_GENERIC_CLICHE_RE = re.compile(
+    r"\b(?:skull|skulls|skeleton|mannequin|mannequins|dummy|dummies|broken\s+statue|"
+    r"cracked\s+statue|smiling\s+(?:corporate\s+)?handshake|corporate\s+handshake|"
+    r"business\s+handshake|thumbs\s+up|clipart|cartoon|mascot|emoji|stick\s+figure)\b",
+    re.IGNORECASE,
+)
+
+_AWKWARD_CROP_HINT_RE = re.compile(
+    r"\b(?:extreme\s+close[- ]?up\s+(?:mouth|chin|nose|lips|teeth)|macro\s+(?:mouth|chin|nose|lips))\b",
+    re.IGNORECASE,
+)
+
+_PEAK_DRAMA_AR_RE = re.compile(
+    r"(?:انهار|انهيار|سقوط|إفلاس|فقاعة|ذروة|انفجار|صمت|خدعة|مفاجأة|كارثة|خسارة|تصفير|انقلاب|حسم)"
+)
+
+_ARCHIVAL_CLASSICAL_BOOST_RE = re.compile(
+    r"\b(?:painting|oil\s+on\s+canvas|chiaroscuro|rembrandt|vermeer|caravaggio|goya|"
+    r"engraving|etching|lithograph|archival|archive|manuscript|parchment|ledger|"
+    r"historical|historic|photograph|17th|18th|19th|century|museum|portrait|document)\b",
+    re.IGNORECASE,
+)
+
+_ALLOWED_IMAGE_MIMES = frozenset({"image/jpeg", "image/jpg", "image/png", "image/webp"})
+_ALLOWED_VIDEO_MIMES = frozenset({"video/mp4", "video/webm", "video/ogg", "application/ogg"})
+
+
+HttpJsonFn = Callable[[str, dict[str, str], float], Any]
+HttpBytesFn = Callable[[str, float], bytes | None]
+VisionCallerFn = Callable[[bytes, str, str, bool], dict[str, Any]]
+StyleImageGenFn = Callable[[str, Path], str | None]
+
+
+@dataclass(frozen=True)
+class BrollVideoCandidate:
+    asset_id: str
+    provider: str  # "pexels" | "pixabay" | "wikimedia"
+    video_url: str
+    thumbnail_url: str
+    width: int
+    height: int
+    duration_sec: float
+    title: str = ""
+    description: str = ""
+    license: str = "free"
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class ImageCandidate:
+    asset_id: str
+    provider: str  # "wikimedia" | "gemini_style_locked" | "local"
+    image_url: str
+    width: int
+    height: int
+    title: str = ""
+    description: str = ""
+    mime: str = "image/jpeg"
+    score: float = 0.0
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class VisionGateDecision:
+    accepted: bool
+    reason: str
+    rejection_codes: tuple[str, ...] = field(default_factory=tuple)
+    quality_score: float = 0.0
+    provider: str = "deterministic"  # "gemini_vision" | "deterministic" | "skipped_no_key"
+    raw: dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        payload = asdict(self)
+        payload["rejection_codes"] = list(self.rejection_codes)
+        return payload
+
+
+class EpisodeAssetRegistry:
+    """
+    Strict episode-wide deduplication registry.
+    Guarantees NO image or moving B-roll clip is EVER reused twice in the same episode.
+    """
+
+    def __init__(self, initial_ids: Sequence[str] | None = None) -> None:
+        self.used_asset_ids: set[str] = {str(x).strip().lower() for x in (initial_ids or ()) if str(x).strip()}
+        self.used_urls: set[str] = set()
+        self.used_hashes: set[str] = set()
+
+    @staticmethod
+    def _norm_id(asset_id: str) -> str:
+        return str(asset_id or "").strip().lower()
+
+    @staticmethod
+    def _norm_url(url: str) -> str:
+        return str(url or "").strip().split("#", 1)[0]
+
+    def has_asset(self, asset_id: str, url: str = "", content_hash: str = "") -> bool:
+        nid = self._norm_id(asset_id)
+        if nid and nid in self.used_asset_ids:
+            return True
+        nurl = self._norm_url(url)
+        if nurl and nurl in self.used_urls:
+            return True
+        nh = str(content_hash or "").strip().lower()
+        if nh and nh in self.used_hashes:
+            return True
+        return False
+
+    def register(self, asset_id: str, url: str = "", content_hash: str = "") -> bool:
+        """
+        Atomically register an asset if unused.
+        Returns True when newly claimed, False if already used in this episode.
+        """
+        if self.has_asset(asset_id, url=url, content_hash=content_hash):
+            return False
+        nid = self._norm_id(asset_id)
+        if nid:
+            self.used_asset_ids.add(nid)
+        nurl = self._norm_url(url)
+        if nurl:
+            self.used_urls.add(nurl)
+        nh = str(content_hash or "").strip().lower()
+        if nh:
+            self.used_hashes.add(nh)
+        return True
+
+    def snapshot_ids(self) -> list[str]:
+        return sorted(self.used_asset_ids)
+
+
+def check_metadata_rejection(
+    title: str = "",
+    description: str = "",
+    url: str = "",
+    *,
+    width: int = 0,
+    height: int = 0,
+    is_video: bool = False,
+    min_image_width: int = TIER2_MIN_ARCHIVAL_WIDTH_PX,
+    min_video_height: int = TIER1_MIN_VIDEO_HEIGHT_PX,
+) -> tuple[bool, list[str], str]:
+    """
+    Fast deterministic pre-gate mirroring Gemini Vision rejection criteria:
+    - Motivational English text overlays / quotes / infographics
+    - Watermarks, logos, or low-res blurry files
+    - Generic clichés (skulls, mannequins, broken statues, smiling corporate handshakes)
+    - Awkward tight chin/mouth/nose crop hints
+    """
+    codes: list[str] = []
+    reasons: list[str] = []
+    blob = " ".join(s for s in (title, description, url) if s)
+
+    banned = contains_banned_placeholder(blob)
+    if banned is not None:
+        codes.append("banned_placeholder")
+        reasons.append(f"placeholder token {banned!r}")
+
+    if _TEXT_OVERLAY_RE.search(blob):
+        codes.append("text_overlay")
+        reasons.append("motivational text overlay / quote / infographic detected in metadata")
+
+    if _WATERMARK_LOGO_RE.search(blob):
+        codes.append("watermark_or_logo")
+        reasons.append("watermark or stock/brand logo detected in metadata")
+
+    if _GENERIC_CLICHE_RE.search(blob):
+        codes.append("unrelated_cliche")
+        reasons.append("generic cliché (skull/mannequin/broken statue/corporate handshake)")
+
+    if _AWKWARD_CROP_HINT_RE.search(blob):
+        codes.append("awkward_tight_crop")
+        reasons.append("awkward tight chin/mouth/nose crop hint")
+
+    if is_video:
+        if width > 0 and height > 0:
+            short_side = min(width, height)
+            long_side = max(width, height)
+            if short_side < min_video_height and long_side < 1920:
+                codes.append("low_resolution")
+                reasons.append(f"video resolution {width}x{height} below {min_video_height}p")
+    else:
+        if width > 0 and width < min_image_width:
+            codes.append("low_resolution")
+            reasons.append(f"image width {width}px < required {min_image_width}px")
+
+    if codes:
+        return True, codes, "; ".join(reasons)
+    return False, [], ""
+
+
+def _default_http_get_json(url: str, headers: dict[str, str], timeout: float = 10.0) -> Any:
+    merged_headers = {"User-Agent": USER_AGENT, "Accept": "application/json", **headers}
+    req = urllib.request.Request(url, headers=merged_headers, method="GET")
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        raw = resp.read(6 * 1024 * 1024)
+    return json.loads(raw.decode("utf-8", errors="replace"))
+
+
+def _default_http_get_bytes(url: str, timeout: float = 12.0) -> bytes | None:
+    if not url or not url.startswith(("http://", "https://")):
+        return None
+    req = urllib.request.Request(
+        url,
+        headers={"User-Agent": USER_AGENT, "Accept": "image/*,*/*;q=0.8"},
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            if int(getattr(resp, "status", 200) or 200) != 200:
+                return None
+            return resp.read(16 * 1024 * 1024)
+    except Exception:
+        return None
+
+
+def _strip_html(text: str) -> str:
+    return re.sub(r"<[^>]+>", " ", str(text or "")).strip()
+
+
+def _extract_media_id_hash(url: str) -> str:
+    return hashlib.sha256(str(url or "").encode("utf-8")).hexdigest()[:16]
+
+
+def search_pexels_videos(
+    query: str,
+    api_key: str = "",
+    *,
+    min_duration: float = TIER1_MIN_VIDEO_DURATION_SEC,
+    max_duration: float = TIER1_MAX_VIDEO_DURATION_SEC,
+    orientation: str = "landscape",
+    limit: int = 6,
+    http_get_json: HttpJsonFn | None = None,
+) -> list[BrollVideoCandidate]:
+    """Fetch >= 1080p, 5-15s royalty-free moving B-roll from Pexels Video API (optional free key)."""
+    key = (api_key or os.environ.get("PEXELS_API_KEY", "")).strip()
+    if not key or not query.strip():
+        return []
+
+    getter = http_get_json or _default_http_get_json
+    params = urllib.parse.urlencode(
+        {
+            "query": query.strip(),
+            "per_page": max(5, min(20, limit * 2)),
+            "orientation": orientation,
+            "size": "large",
+        }
+    )
+    url = f"https://api.pexels.com/videos/search?{params}"
+    try:
+        data = getter(url, {"Authorization": key}, 10.0)
+    except Exception as exc:
+        _LOGGER.warning("[asset-guard][pexels-video] fetch failed cleanly: %s", exc)
+        return []
+
+    videos = data.get("videos") if isinstance(data, dict) else []
+    if not isinstance(videos, list):
+        return []
+
+    candidates: list[BrollVideoCandidate] = []
+    for item in videos:
+        if not isinstance(item, dict):
+            continue
+        dur = float(item.get("duration") or 0.0)
+        if dur < min_duration or dur > max_duration:
+            continue
+        files = item.get("video_files") or []
+        best_file: dict[str, Any] | None = None
+        for vf in files:
+            if not isinstance(vf, dict):
+                continue
+            if str(vf.get("file_type") or "").lower() not in ("video/mp4", ""):
+                continue
+            w = int(vf.get("width") or 0)
+            h = int(vf.get("height") or 0)
+            if min(w, h) < TIER1_MIN_VIDEO_HEIGHT_PX and max(w, h) < 1920:
+                continue
+            if not vf.get("link"):
+                continue
+            if best_file is None or (w * h) > (int(best_file.get("width") or 0) * int(best_file.get("height") or 0)):
+                best_file = vf
+        if best_file is None:
+            continue
+        vid_id = str(item.get("id") or _extract_media_id_hash(str(best_file["link"])))
+        thumb = str(item.get("image") or "")
+        if not thumb and isinstance(item.get("video_pictures"), list) and item["video_pictures"]:
+            first_pic = item["video_pictures"][0]
+            if isinstance(first_pic, dict):
+                thumb = str(first_pic.get("picture") or "")
+        title = str(item.get("url") or query)
+        rejected, _, _ = check_metadata_rejection(
+            title=title,
+            url=str(best_file["link"]),
+            width=int(best_file.get("width") or 0),
+            height=int(best_file.get("height") or 0),
+            is_video=True,
+        )
+        if rejected:
+            continue
+        candidates.append(
+            BrollVideoCandidate(
+                asset_id=f"pexels-video:{vid_id}",
+                provider="pexels",
+                video_url=str(best_file["link"]),
+                thumbnail_url=thumb,
+                width=int(best_file.get("width") or 0),
+                height=int(best_file.get("height") or 0),
+                duration_sec=round(dur, 2),
+                title=title,
+                description=f"Pexels B-roll for {query}",
+                license="pexels-free",
+            )
+        )
+        if len(candidates) >= limit:
+            break
+    return candidates
+
+
+def search_pixabay_videos(
+    query: str,
+    api_key: str = "",
+    *,
+    min_duration: float = TIER1_MIN_VIDEO_DURATION_SEC,
+    max_duration: float = TIER1_MAX_VIDEO_DURATION_SEC,
+    limit: int = 6,
+    http_get_json: HttpJsonFn | None = None,
+) -> list[BrollVideoCandidate]:
+    """Fetch >= 1080p, 5-15s royalty-free moving B-roll from Pixabay Video API (optional free key)."""
+    key = (api_key or os.environ.get("PIXABAY_API_KEY", "")).strip()
+    if not key or not query.strip():
+        return []
+
+    getter = http_get_json or _default_http_get_json
+    params = urllib.parse.urlencode(
+        {
+            "key": key,
+            "q": query.strip()[:96],
+            "video_type": "film",
+            "per_page": max(5, min(20, limit * 2)),
+            "safesearch": "true",
+        }
+    )
+    url = f"https://pixabay.com/api/videos/?{params}"
+    try:
+        data = getter(url, {}, 10.0)
+    except Exception as exc:
+        _LOGGER.warning("[asset-guard][pixabay-video] fetch failed cleanly: %s", exc)
+        return []
+
+    hits = data.get("hits") if isinstance(data, dict) else []
+    if not isinstance(hits, list):
+        return []
+
+    candidates: list[BrollVideoCandidate] = []
+    for item in hits:
+        if not isinstance(item, dict):
+            continue
+        dur = float(item.get("duration") or 0.0)
+        if dur < min_duration or dur > max_duration:
+            continue
+        videos_map = item.get("videos") if isinstance(item.get("videos"), dict) else {}
+        chosen: dict[str, Any] | None = None
+        for tier in ("large", "medium"):
+            cand = videos_map.get(tier)
+            if not isinstance(cand, dict) or not cand.get("url"):
+                continue
+            w = int(cand.get("width") or 0)
+            h = int(cand.get("height") or 0)
+            if min(w, h) >= TIER1_MIN_VIDEO_HEIGHT_PX or max(w, h) >= 1920:
+                chosen = cand
+                break
+        if chosen is None:
+            continue
+        vid_id = str(item.get("id") or _extract_media_id_hash(str(chosen["url"])))
+        thumb = str(chosen.get("thumbnail") or "")
+        tags = str(item.get("tags") or "")
+        rejected, _, _ = check_metadata_rejection(
+            title=tags,
+            description=tags,
+            url=str(chosen["url"]),
+            width=int(chosen.get("width") or 0),
+            height=int(chosen.get("height") or 0),
+            is_video=True,
+        )
+        if rejected:
+            continue
+        candidates.append(
+            BrollVideoCandidate(
+                asset_id=f"pixabay-video:{vid_id}",
+                provider="pixabay",
+                video_url=str(chosen["url"]),
+                thumbnail_url=thumb,
+                width=int(chosen.get("width") or 0),
+                height=int(chosen.get("height") or 0),
+                duration_sec=round(dur, 2),
+                title=tags or query,
+                description=f"Pixabay film B-roll: {tags}",
+                license="pixabay-free",
+            )
+        )
+        if len(candidates) >= limit:
+            break
+    return candidates
+
+
+def search_wikimedia_videos(
+    query: str,
+    *,
+    min_duration: float = TIER1_MIN_VIDEO_DURATION_SEC,
+    max_duration: float = TIER1_MAX_VIDEO_DURATION_SEC,
+    limit: int = 6,
+    http_get_json: HttpJsonFn | None = None,
+) -> list[BrollVideoCandidate]:
+    """Fetch public-domain >= 1080p, 5-15s video clips from Wikimedia Commons (zero API key required)."""
+    if not query.strip():
+        return []
+    getter = http_get_json or _default_http_get_json
+    params = urllib.parse.urlencode(
+        {
+            "action": "query",
+            "format": "json",
+            "generator": "search",
+            "gsrnamespace": "6",
+            "gsrlimit": str(max(6, min(20, limit * 3))),
+            "gsrsearch": f"{query.strip()} filetype:video",
+            "prop": "imageinfo",
+            "iiprop": "url|size|mime|extmetadata",
+            "iiurlwidth": "640",
+        }
+    )
+    url = f"https://commons.wikimedia.org/w/api.php?{params}"
+    try:
+        data = getter(url, {}, 10.0)
+    except Exception as exc:
+        _LOGGER.warning("[asset-guard][wikimedia-video] fetch failed cleanly: %s", exc)
+        return []
+
+    pages = ((data.get("query") or {}).get("pages") or {}) if isinstance(data, dict) else {}
+    if not isinstance(pages, dict):
+        return []
+
+    candidates: list[BrollVideoCandidate] = []
+    for page_id, page in pages.items():
+        if not isinstance(page, dict):
+            continue
+        infos = page.get("imageinfo") or []
+        if not infos or not isinstance(infos[0], dict):
+            continue
+        info = infos[0]
+        mime = str(info.get("mime") or "").lower()
+        if mime not in _ALLOWED_VIDEO_MIMES:
+            continue
+        v_url = str(info.get("url") or "")
+        if not v_url.startswith("http"):
+            continue
+        w = int(info.get("width") or 0)
+        h = int(info.get("height") or 0)
+        if min(w, h) < TIER1_MIN_VIDEO_HEIGHT_PX and max(w, h) < 1920:
+            continue
+        dur = float(info.get("duration") or 0.0)
+        if dur > 0 and (dur < min_duration or dur > max_duration):
+            continue
+        extmeta = info.get("extmetadata") if isinstance(info.get("extmetadata"), dict) else {}
+        desc = _strip_html(((extmeta.get("ImageDescription") or {}).get("value") or ""))
+        title = str(page.get("title") or "")
+        rejected, _, _ = check_metadata_rejection(
+            title=title,
+            description=desc,
+            url=v_url,
+            width=w,
+            height=h,
+            is_video=True,
+        )
+        if rejected:
+            continue
+        candidates.append(
+            BrollVideoCandidate(
+                asset_id=f"wikimedia-video:{page_id}",
+                provider="wikimedia",
+                video_url=v_url,
+                thumbnail_url=str(info.get("thumburl") or ""),
+                width=w,
+                height=h,
+                duration_sec=round(dur or 8.0, 2),
+                title=title,
+                description=desc[:240],
+                license="wikimedia-commons",
+            )
+        )
+        if len(candidates) >= limit:
+            break
+    return candidates
+
+
+def fetch_tier1_broll_candidates(
+    query: str,
+    *,
+    pexels_api_key: str = "",
+    pixabay_api_key: str = "",
+    min_duration: float = TIER1_MIN_VIDEO_DURATION_SEC,
+    max_duration: float = TIER1_MAX_VIDEO_DURATION_SEC,
+    orientation: str = "landscape",
+    limit: int = 6,
+    http_get_json: HttpJsonFn | None = None,
+) -> list[BrollVideoCandidate]:
+    """
+    Aggregate Tier 1 real moving B-roll clips from free APIs in priority order:
+    Pexels Video -> Pixabay Video -> Wikimedia Commons public-domain video.
+    Gracefully skips providers whose optional API keys are absent.
+    """
+    out: list[BrollVideoCandidate] = []
+    seen_ids: set[str] = set()
+    for fetcher in (
+        lambda: search_pexels_videos(
+            query,
+            api_key=pexels_api_key,
+            min_duration=min_duration,
+            max_duration=max_duration,
+            orientation=orientation,
+            limit=limit,
+            http_get_json=http_get_json,
+        ),
+        lambda: search_pixabay_videos(
+            query,
+            api_key=pixabay_api_key,
+            min_duration=min_duration,
+            max_duration=max_duration,
+            limit=limit,
+            http_get_json=http_get_json,
+        ),
+        lambda: search_wikimedia_videos(
+            query,
+            min_duration=min_duration,
+            max_duration=max_duration,
+            limit=limit,
+            http_get_json=http_get_json,
+        ),
+    ):
+        for cand in fetcher():
+            if cand.asset_id not in seen_ids:
+                seen_ids.add(cand.asset_id)
+                out.append(cand)
+        if len(out) >= limit:
+            break
+    return out[:limit]
+
+
+def fetch_tier2_wikimedia_archival(
+    query: str,
+    *,
+    min_width: int = TIER2_MIN_ARCHIVAL_WIDTH_PX,
+    limit: int = 10,
+    http_get_json: HttpJsonFn | None = None,
+) -> list[ImageCandidate]:
+    """
+    Tier 2 authentic archival photos, documents & dark classical paintings via Wikimedia Commons.
+    Strictly enforces `width >= 1280px`, bitmap MIME types, and zero cliché/watermark/text junk.
+    """
+    if not query.strip():
+        return []
+    getter = http_get_json or _default_http_get_json
+    params = urllib.parse.urlencode(
+        {
+            "action": "query",
+            "format": "json",
+            "generator": "search",
+            "gsrnamespace": "6",
+            "gsrlimit": str(max(10, min(30, limit * 3))),
+            "gsrsearch": f"{query.strip()} filetype:bitmap",
+            "prop": "imageinfo",
+            "iiprop": "url|size|mime|extmetadata",
+            "iiurlwidth": "1600",
+        }
+    )
+    url = f"https://commons.wikimedia.org/w/api.php?{params}"
+    try:
+        data = getter(url, {}, 10.0)
+    except Exception as exc:
+        _LOGGER.warning("[asset-guard][wikimedia-archival] fetch failed cleanly: %s", exc)
+        return []
+
+    pages = ((data.get("query") or {}).get("pages") or {}) if isinstance(data, dict) else {}
+    if not isinstance(pages, dict):
+        return []
+
+    query_terms = [t.lower() for t in re.findall(r"[A-Za-z0-9]{3,}", query)]
+    scored: list[ImageCandidate] = []
+    for page_id, page in pages.items():
+        if not isinstance(page, dict):
+            continue
+        infos = page.get("imageinfo") or []
+        if not infos or not isinstance(infos[0], dict):
+            continue
+        info = infos[0]
+        mime = str(info.get("mime") or "").lower()
+        if mime not in _ALLOWED_IMAGE_MIMES:
+            continue
+        orig_w = int(info.get("width") or 0)
+        orig_h = int(info.get("height") or 0)
+        if orig_w < min_width or orig_h < min(500, int(min_width * 0.45)):
+            continue
+        chosen_url = str(info.get("thumburl") or info.get("url") or "")
+        chosen_w = int(info.get("thumbwidth") or orig_w)
+        chosen_h = int(info.get("thumbheight") or orig_h)
+        if chosen_w < min_width:
+            chosen_url = str(info.get("url") or "")
+            chosen_w, chosen_h = orig_w, orig_h
+        if not chosen_url.startswith("http"):
+            continue
+        extmeta = info.get("extmetadata") if isinstance(info.get("extmetadata"), dict) else {}
+        title = str(page.get("title") or "")
+        desc = _strip_html(
+            " ".join(
+                str((extmeta.get(k) or {}).get("value") or "")
+                for k in ("ObjectName", "ImageDescription", "Categories")
+            )
+        )
+        rejected, _, _ = check_metadata_rejection(
+            title=title,
+            description=desc,
+            url=chosen_url,
+            width=chosen_w,
+            height=chosen_h,
+            is_video=False,
+            min_image_width=min_width,
+        )
+        if rejected:
+            continue
+
+        blob = f"{title} {desc}".lower()
+        score = 1.0
+        for term in query_terms:
+            if term in blob:
+                score += 1.4
+        if _ARCHIVAL_CLASSICAL_BOOST_RE.search(blob):
+            score += 2.2
+        if chosen_w >= 1600:
+            score += 0.6
+
+        scored.append(
+            ImageCandidate(
+                asset_id=f"wikimedia:{page_id}",
+                provider="wikimedia",
+                image_url=chosen_url,
+                width=chosen_w,
+                height=chosen_h,
+                title=title,
+                description=desc[:260],
+                mime=mime,
+                score=round(score, 3),
+            )
+        )
+
+    scored.sort(key=lambda c: c.score, reverse=True)
+    return scored[:limit]
+
+
+def build_athar_chiaroscuro_prompt(subject: str) -> str:
+    """Wrap any abstract psychological/historical concept in Athar's single locked chiaroscuro prompt."""
+    clean = re.sub(r"\s+", " ", str(subject or "").strip()) or "antique brass balance scale on dark walnut table"
+    return ATHAR_CHIAROSCURO_STYLE_PROMPT.format(subject=clean)
+
+
+def try_generate_style_locked_image(
+    concept_query: str,
+    out_path: str | Path,
+    *,
+    gemini_api_key: str = "",
+    image_generator: StyleImageGenFn | None = None,
+) -> ImageCandidate | None:
+    """
+    Tier 3 fallback: style-locked Athar dark chiaroscuro artwork generation.
+    Uses injectable `image_generator` in tests or gracefully attempts Gemini image endpoint
+    if available on the user's key (returns None cleanly if unsupported — zero crash, zero paid card).
+    """
+    prompt = build_athar_chiaroscuro_prompt(concept_query)
+    dest = Path(out_path)
+    if image_generator is not None:
+        try:
+            saved = image_generator(prompt, dest)
+            if not saved:
+                return None
+            saved_path = Path(saved)
+            digest = hashlib.sha256(saved.encode("utf-8")).hexdigest()[:16]
+            return ImageCandidate(
+                asset_id=f"gemini-style:{digest}",
+                provider="gemini_style_locked",
+                image_url=str(saved_path),
+                width=TIER2_MIN_ARCHIVAL_WIDTH_PX,
+                height=TIER2_MIN_ARCHIVAL_HEIGHT_PX,
+                title=concept_query,
+                description=prompt,
+                mime="image/png",
+                score=1.0,
+            )
+        except Exception as exc:
+            _LOGGER.warning("[asset-guard][tier3] custom style generator failed cleanly: %s", exc)
+            return None
+
+    key = (gemini_api_key or os.environ.get("GEMINI_API_KEY", "")).strip()
+    if not key:
+        return None
+
+    try:
+        discovered = discover_gemini_models(key, timeout_sec=8.0)
+        img_models = [m for m in discovered if "image" in m.lower() or "imagen" in m.lower()]
+        if not img_models:
+            return None
+        model_id = img_models[0]
+        endpoint = (
+            f"https://generativelanguage.googleapis.com/v1beta/models/"
+            f"{urllib.parse.quote(model_id, safe='')}:generateContent?key={urllib.parse.quote(key, safe='')}"
+        )
+        body = json.dumps(
+            {
+                "contents": [{"parts": [{"text": prompt}]}],
+                "generationConfig": {"responseModalities": ["IMAGE"]},
+            }
+        ).encode("utf-8")
+        req = urllib.request.Request(
+            endpoint,
+            data=body,
+            headers={"Content-Type": "application/json", "User-Agent": USER_AGENT},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=20.0) as resp:
+            payload = json.loads(resp.read().decode("utf-8", errors="replace"))
+        for cand in payload.get("candidates") or []:
+            parts = ((cand.get("content") or {}).get("parts") or [])
+            for part in parts:
+                inline = part.get("inlineData") or part.get("inline_data") or {}
+                b64_data = inline.get("data")
+                if b64_data:
+                    raw = base64.b64decode(b64_data)
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    dest.write_bytes(raw)
+                    digest = hashlib.sha256(raw).hexdigest()[:16]
+                    return ImageCandidate(
+                        asset_id=f"gemini-style:{digest}",
+                        provider="gemini_style_locked",
+                        image_url=str(dest),
+                        width=TIER2_MIN_ARCHIVAL_WIDTH_PX,
+                        height=TIER2_MIN_ARCHIVAL_HEIGHT_PX,
+                        title=concept_query,
+                        description=prompt,
+                        mime=str(inline.get("mimeType") or "image/png"),
+                        score=1.0,
+                    )
+    except Exception as exc:
+        _LOGGER.info("[asset-guard][tier3] Gemini style-locked image generation unavailable: %s", exc)
+    return None
+
+
+def gemini_vision_quality_gate(
+    image_bytes: bytes,
+    *,
+    query: str,
+    scene_text: str = "",
+    title: str = "",
+    description: str = "",
+    url: str = "",
+    width: int = 0,
+    height: int = 0,
+    is_hook_scene: bool = False,
+    gemini_api_key: str = "",
+    min_width: int = TIER2_MIN_ARCHIVAL_WIDTH_PX,
+    vision_caller: VisionCallerFn | None = None,
+) -> VisionGateDecision:
+    """
+    Ruthless Gemini Vision + deterministic quality & relevance gate.
+    Automatically REJECTS:
+    1) Motivational English text overlays ('DO MORE.', quotes, infographics)
+    2) Watermarks, logos, or low-res blurry files (< 1280px)
+    3) Unrelated generic clichés (skulls, mannequins, broken statues, smiling corporate handshakes)
+    4) Awkward tight chin/mouth/nose crops
+    """
+    # Keep deterministic metadata checks crisp on Tier 1 video thumbnails too:
+    # check video resolution (>= 1080p) only when caller passed a non-zero min_width for images,
+    # OR reject low-res video stream dimensions directly.
+    is_thumb_check = min_width == 0 and width > 0 and height > 0
+    meta_rejected, meta_codes, meta_reason = check_metadata_rejection(
+        title=title,
+        description=description,
+        url=url,
+        width=width,
+        height=height,
+        is_video=is_thumb_check,
+        min_image_width=min_width,
+    )
+    if meta_rejected:
+        return VisionGateDecision(
+            accepted=False,
+            reason=meta_reason,
+            rejection_codes=tuple(meta_codes),
+            quality_score=0.0,
+            provider="deterministic",
+        )
+
+    thumb_bytes = image_bytes or b""
+    mime = "image/jpeg"
+    actual_w = width
+    actual_h = height
+    if thumb_bytes and HAS_PIL and Image is not None:
+        try:
+            with Image.open(io.BytesIO(thumb_bytes)) as im:
+                actual_w, actual_h = im.size
+                if actual_w < min_width:
+                    return VisionGateDecision(
+                        accepted=False,
+                        reason=f"Decoded image width {actual_w}px < required {min_width}px.",
+                        rejection_codes=("low_resolution",),
+                        quality_score=0.0,
+                        provider="deterministic",
+                    )
+                rgb = im.convert("RGB")
+                rgb.thumbnail((640, 640), Image.Resampling.LANCZOS)
+                buf = io.BytesIO()
+                rgb.save(buf, format="JPEG", quality=78)
+                thumb_bytes = buf.getvalue()
+        except Exception:
+            pass
+    elif thumb_bytes.startswith(b"\x89PNG"):
+        mime = "image/png"
+
+    prompt_txt = (
+        "You are the ruthless Visual Asset Gate for Athar Studio, a prestigious Arabic dark documentary channel.\n"
+        f"Search query: {query or 'historical documentary visual'}\n"
+        f"Arabic narration line: {scene_text[:200] if scene_text else 'N/A'}\n"
+        f"Is opening hook scene: {'yes' if is_hook_scene else 'no'}\n"
+        "Inspect this candidate image/video thumbnail and return ONLY strict JSON:\n"
+        '{"relevant": true|false, "has_text_overlay": true|false, "has_watermark_or_logo": true|false, '
+        '"is_blurry_or_lowres": true|false, "is_unrelated_cliche": true|false, '
+        '"has_awkward_tight_crop": true|false, "quality_score": 0-10, "reason": "short 8-word reason"}\n'
+        "REJECT IMMEDIATELY (set relevant=false or true on the matching flag) for:\n"
+        "- Motivational English text overlays ('DO MORE.', quotes, infographics, charts baked into image).\n"
+        "- Watermarks, stock logos, brand logos, or blurry low-resolution frames.\n"
+        "- Generic clichés: random skulls, mannequins, broken statues, smiling corporate handshakes.\n"
+        "- Awkward tight chin/mouth/nose macro crops or clipped faces.\n"
+    )
+
+    parsed: dict[str, Any] | None = None
+    provider = "deterministic"
+
+    if vision_caller is not None:
+        try:
+            parsed = vision_caller(thumb_bytes, query, scene_text, is_hook_scene)
+            provider = "gemini_vision"
+        except Exception as exc:
+            _LOGGER.warning("[asset-guard][vision] injectable vision_caller failed: %s", exc)
+            parsed = None
+    else:
+        key = (gemini_api_key or os.environ.get("GEMINI_API_KEY", "")).strip()
+        if not key or not thumb_bytes:
+            return VisionGateDecision(
+                accepted=True,
+                reason="Passed deterministic quality rules (GEMINI_API_KEY absent; vision call skipped).",
+                rejection_codes=(),
+                quality_score=7.0,
+                provider="skipped_no_key",
+            )
+        try:
+            b64 = base64.b64encode(thumb_bytes).decode("ascii")
+            discovered = discover_gemini_models(key, timeout_sec=8.0)
+            vision_models = [m for m in discovered if "flash" in m.lower()] + [
+                m for m in discovered if "flash" not in m.lower()
+            ]
+            parsed = call_gemini_generate_content(
+                api_key=key,
+                parts=[
+                    {"text": prompt_txt},
+                    {"inline_data": {"mime_type": mime, "data": b64}},
+                ],
+                temperature=0.05,
+                timeout_sec=14.0,
+                models=vision_models[:6] or None,
+                response_mime_type="application/json",
+                log_prefix="[asset-guard-vision]",
+            )
+            provider = "gemini_vision"
+        except Exception as exc:
+            _LOGGER.warning("[asset-guard][vision] Gemini Vision check failed cleanly: %s", exc)
+            return VisionGateDecision(
+                accepted=True,
+                reason=f"Vision fallback after API error ({type(exc).__name__}); deterministic checks passed.",
+                rejection_codes=(),
+                quality_score=6.5,
+                provider="deterministic",
+            )
+
+    if not isinstance(parsed, dict):
+        return VisionGateDecision(
+            accepted=True,
+            reason="Passed deterministic checks (empty vision payload).",
+            rejection_codes=(),
+            quality_score=6.5,
+            provider="deterministic",
+        )
+
+    rejection_codes: list[str] = []
+    if parsed.get("has_text_overlay") is True:
+        rejection_codes.append("text_overlay")
+    if parsed.get("has_watermark_or_logo") is True:
+        rejection_codes.append("watermark_or_logo")
+    if parsed.get("is_blurry_or_lowres") is True:
+        rejection_codes.append("low_resolution")
+    if parsed.get("is_unrelated_cliche") is True:
+        rejection_codes.append("unrelated_cliche")
+    if parsed.get("has_awkward_tight_crop") is True:
+        rejection_codes.append("awkward_tight_crop")
+    if parsed.get("relevant") is False and "irrelevant" not in rejection_codes:
+        rejection_codes.append("irrelevant")
+
+    q_score = float(parsed.get("quality_score") if parsed.get("quality_score") is not None else (8.0 if not rejection_codes else 2.0))
+    if not rejection_codes and q_score < 6.0:
+        rejection_codes.append("low_quality_score")
+
+    reason = str(parsed.get("reason") or ("; ".join(rejection_codes) if rejection_codes else "approved")).strip()
+    return VisionGateDecision(
+        accepted=(len(rejection_codes) == 0),
+        reason=reason,
+        rejection_codes=tuple(rejection_codes),
+        quality_score=round(q_score, 2),
+        provider=provider,
+        raw=parsed,
+    )
+
+
+def is_broll_target_beat(
+    scene: Mapping[str, Any],
+    beat: Mapping[str, Any] | None = None,
+    *,
+    scene_start_sec: float = 0.0,
+    beat_trigger_sec: float | None = None,
+    music_drop_sec: float | None = None,
+) -> bool:
+    """
+    Decide if a scene/beat should prioritize Tier 1 real moving B-roll video clips:
+    - First 15-20s right after `music_drop_sec`
+    - Peak dramatic / tension beats (`tension`, `shock`, `twist`, `climax`, `re_hook`,
+      `crash_curve`, `classical_broll`, `focus_callout`, or dramatic Arabic cues).
+    """
+    t = beat_trigger_sec if beat_trigger_sec is not None else scene_start_sec
+    if isinstance(music_drop_sec, (int, float)) and music_drop_sec > 0:
+        if music_drop_sec <= t <= (music_drop_sec + TIER1_POST_DROP_BROLL_WINDOW_SEC):
+            return True
+
+    emotion = str(scene.get("emotion") or scene.get("emotion_tone") or "").lower()
+    if emotion in ("tension", "shock", "twist", "climax"):
+        return True
+    if scene.get("re_hook") is True or scene.get("is_story_moment") is True:
+        return True
+
+    if beat is not None:
+        mode = str(beat.get("visual_mode") or "").lower()
+        if mode in ("classical_broll", "crash_curve", "focus_callout"):
+            return True
+        trig = str(beat.get("trigger_word") or "")
+        if _PEAK_DRAMA_AR_RE.search(trig):
+            return True
+
+    disp = str(scene.get("display_text") or scene.get("displayText") or scene.get("narration") or "")
+    if _PEAK_DRAMA_AR_RE.search(disp) and scene.get("silence_intro") is not True:
+        return True
+    return False
+
+
+def source_episode_visual_assets(
+    script: dict[str, Any],
+    *,
+    word_timings_manifest: Mapping[str, Any] | None = None,
+    output_dir: str | Path | None = None,
+    pexels_api_key: str = "",
+    pixabay_api_key: str = "",
+    gemini_api_key: str = "",
+    orientation: str | None = None,
+    http_get_json: HttpJsonFn | None = None,
+    http_get_bytes: HttpBytesFn | None = None,
+    vision_caller: VisionCallerFn | None = None,
+    style_image_generator: StyleImageGenFn | None = None,
+    registry: EpisodeAssetRegistry | None = None,
+) -> dict[str, Any]:
+    """
+    End-to-end 3-tier episode asset sourcer enforcing:
+    1) Strict episode-wide `used_asset_ids` uniqueness (ZERO reused images or clips)
+    2) Tier 1 real moving B-roll clips (5-15s, >= 1080p) right after `music_drop_sec` & peak beats
+    3) Tier 2 authentic archival photos & dark classical paintings (width >= 1280px) via Wikimedia
+    4) Tier 3 style-locked Athar dark chiaroscuro fallback
+    5) Gemini Vision + deterministic rejection gate before accepting ANY candidate
+    6) Direct wiring into Prompt 2 `MotionBeatStage.tsx` / `LivingCanvas.tsx` payload keys:
+       `beat["visual_payload"]["video_url"]`, `beat["visual_payload"]["media_url"]`,
+       `scene["video_url"]`, `scene["brollUrl"]`, `scene["mediaPath"]`, `scene["imageUrl"]`.
+    """
+    scenes = script.get("scenes") if isinstance(script.get("scenes"), list) else []
+    slug = str(script.get("slug") or "episode").strip()
+    platform = str(script.get("platform") or "youtube").lower()
+    resolved_orient = orientation or ("portrait" if platform == "tiktok" else "landscape")
+    reg = registry or EpisodeAssetRegistry()
+    bytes_getter = http_get_bytes or _default_http_get_bytes
+
+    music_drop_sec = (
+        float(word_timings_manifest["music_drop_sec"])
+        if word_timings_manifest and isinstance(word_timings_manifest.get("music_drop_sec"), (int, float))
+        else float(script.get("music_drop_sec") or 0.0)
+    )
+    scene_start_map: dict[str, float] = {}
+    if word_timings_manifest and isinstance(word_timings_manifest.get("scenes"), list):
+        for ms in word_timings_manifest["scenes"]:
+            if isinstance(ms, dict) and ms.get("scene_id"):
+                scene_start_map[str(ms["scene_id"])] = float(ms.get("start_sec") or 0.0)
+
+    tier3_dir = Path(output_dir) if output_dir else Path("public") / "assets" / slug / "generated"
+
+    tier1_count = 0
+    tier2_count = 0
+    tier3_count = 0
+    rejected_count = 0
+    rejection_reasons: list[dict[str, str]] = []
+    running_sec = 0.0
+
+    for sc_idx, sc in enumerate(scenes):
+        if not isinstance(sc, dict):
+            continue
+        sid = str(sc.get("id") or f"Scene{sc_idx + 1:02d}")
+        sc_start = scene_start_map.get(sid, running_sec)
+        sc_dur = float(sc.get("estimatedDurationSec") or 6.0)
+        sc_text = str(sc.get("display_text") or sc.get("displayText") or sc.get("narration") or "")
+        is_hook = sc_idx == 0
+
+        beats = sc.get("motion_beats") if isinstance(sc.get("motion_beats"), list) else []
+        targets: list[tuple[dict[str, Any] | None, str, float]] = []
+        if beats:
+            for b_idx, beat in enumerate(beats):
+                if not isinstance(beat, dict):
+                    continue
+                b_query = str(
+                    beat.get("visual_search_query")
+                    or sc.get("visual_search_query_en")
+                    or sc.get("image_query")
+                    or ""
+                ).strip()
+                b_t = float(
+                    beat.get("trigger_sec")
+                    if isinstance(beat.get("trigger_sec"), (int, float))
+                    else sc_start + float(beat.get("offset_sec") or b_idx * 2.5)
+                )
+                targets.append((beat, b_query, b_t))
+        else:
+            q = str(sc.get("visual_search_query_en") or sc.get("image_query") or "").strip()
+            targets.append((None, q, sc_start))
+
+        for beat, raw_query, trig_sec in targets:
+            query = raw_query or "17th century dark chiaroscuro oil painting archive"
+            target_broll = is_broll_target_beat(
+                sc,
+                beat,
+                scene_start_sec=sc_start,
+                beat_trigger_sec=trig_sec,
+                music_drop_sec=music_drop_sec if music_drop_sec > 0 else None,
+            )
+            chosen_video: BrollVideoCandidate | None = None
+            chosen_image: ImageCandidate | None = None
+
+            # Tier 1: Real moving B-roll clip (first 15-20s after drop + peak tension beats)
+            if target_broll:
+                broll_cands = fetch_tier1_broll_candidates(
+                    query,
+                    pexels_api_key=pexels_api_key,
+                    pixabay_api_key=pixabay_api_key,
+                    orientation=resolved_orient,
+                    limit=6,
+                    http_get_json=http_get_json,
+                )
+                for cand in broll_cands:
+                    if reg.has_asset(cand.asset_id, url=cand.video_url):
+                        continue
+                    thumb_bytes = bytes_getter(cand.thumbnail_url, 10.0) if cand.thumbnail_url else b""
+                    decision = gemini_vision_quality_gate(
+                        thumb_bytes or b"",
+                        query=query,
+                        scene_text=sc_text,
+                        title=cand.title,
+                        description=cand.description,
+                        url=cand.video_url,
+                        width=cand.width,
+                        height=cand.height,
+                        is_hook_scene=is_hook,
+                        gemini_api_key=gemini_api_key,
+                        # Video resolution (>=1080p) was already verified on the MP4/WebM stream;
+                        # provider preview thumbnails are often 640px wide JPEGs.
+                        min_width=0,
+                        vision_caller=vision_caller,
+                    )
+                    if not decision.accepted:
+                        rejected_count += 1
+                        rejection_reasons.append(
+                            {"asset_id": cand.asset_id, "tier": "tier1_broll", "reason": decision.reason}
+                        )
+                        continue
+                    if reg.register(cand.asset_id, url=cand.video_url):
+                        chosen_video = cand
+                        tier1_count += 1
+                        break
+
+            # Tier 2: Authentic archival photos & dark classical paintings (Wikimedia Commons >= 1280px)
+            if chosen_video is None:
+                arch_cands = fetch_tier2_wikimedia_archival(
+                    query,
+                    min_width=TIER2_MIN_ARCHIVAL_WIDTH_PX,
+                    limit=10,
+                    http_get_json=http_get_json,
+                )
+                for cand in arch_cands:
+                    if reg.has_asset(cand.asset_id, url=cand.image_url):
+                        continue
+                    img_bytes = bytes_getter(cand.image_url, 12.0) or b""
+                    content_hash = hashlib.sha256(img_bytes).hexdigest() if img_bytes else ""
+                    if content_hash and reg.has_asset("", content_hash=content_hash):
+                        continue
+                    decision = gemini_vision_quality_gate(
+                        img_bytes,
+                        query=query,
+                        scene_text=sc_text,
+                        title=cand.title,
+                        description=cand.description,
+                        url=cand.image_url,
+                        width=cand.width,
+                        height=cand.height,
+                        is_hook_scene=is_hook,
+                        gemini_api_key=gemini_api_key,
+                        min_width=TIER2_MIN_ARCHIVAL_WIDTH_PX,
+                        vision_caller=vision_caller,
+                    )
+                    if not decision.accepted:
+                        rejected_count += 1
+                        rejection_reasons.append(
+                            {"asset_id": cand.asset_id, "tier": "tier2_archival", "reason": decision.reason}
+                        )
+                        continue
+                    if reg.register(cand.asset_id, url=cand.image_url, content_hash=content_hash):
+                        chosen_image = cand
+                        tier2_count += 1
+                        break
+
+            # Tier 3: Style-locked Athar dark chiaroscuro fallback (optional Gemini key / generator)
+            if chosen_video is None and chosen_image is None:
+                out_file = tier3_dir / f"{sid}-{(beat.get('beat_id') if beat else 'main')}.png"
+                gen_cand = try_generate_style_locked_image(
+                    query,
+                    out_file,
+                    gemini_api_key=gemini_api_key,
+                    image_generator=style_image_generator,
+                )
+                if gen_cand is not None and reg.register(gen_cand.asset_id, url=gen_cand.image_url):
+                    chosen_image = gen_cand
+                    tier3_count += 1
+
+            # Wire vetted asset directly into Prompt 2 MotionBeatStage / LivingCanvas props
+            if beat is not None:
+                payload = beat.setdefault("visual_payload", {})
+                if not isinstance(payload, dict):
+                    payload = {}
+                    beat["visual_payload"] = payload
+                if chosen_video is not None:
+                    payload["video_url"] = chosen_video.video_url
+                    payload["videoUrl"] = chosen_video.video_url
+                    payload["asset_id"] = chosen_video.asset_id
+                    payload["asset_tier"] = "tier1_broll"
+                    if chosen_video.thumbnail_url and not payload.get("media_url"):
+                        payload["media_url"] = chosen_video.thumbnail_url
+                    if not sc.get("video_url"):
+                        sc["video_url"] = chosen_video.video_url
+                        sc["brollUrl"] = chosen_video.video_url
+                elif chosen_image is not None:
+                    payload["media_url"] = chosen_image.image_url
+                    payload["mediaUrl"] = chosen_image.image_url
+                    payload["asset_id"] = chosen_image.asset_id
+                    payload["asset_tier"] = (
+                        "tier3_style_locked" if chosen_image.provider == "gemini_style_locked" else "tier2_archival"
+                    )
+                    if not sc.get("mediaPath"):
+                        sc["mediaPath"] = chosen_image.image_url
+                        sc["imageUrl"] = chosen_image.image_url
+            else:
+                if chosen_video is not None:
+                    sc["video_url"] = chosen_video.video_url
+                    sc["brollUrl"] = chosen_video.video_url
+                    sc["asset_id"] = chosen_video.asset_id
+                elif chosen_image is not None:
+                    sc["mediaPath"] = chosen_image.image_url
+                    sc["imageUrl"] = chosen_image.image_url
+                    sc["asset_id"] = chosen_image.asset_id
+
+        running_sec += sc_dur
+
+    audit = {
+        "used_asset_ids": reg.snapshot_ids(),
+        "unique_count": len(reg.used_asset_ids),
+        "tier1_broll_count": tier1_count,
+        "tier2_archival_count": tier2_count,
+        "tier3_generated_count": tier3_count,
+        "rejected_count": rejected_count,
+        "rejection_reasons": rejection_reasons[:50],
+    }
+    script["episode_asset_audit"] = audit
+    return audit
+
+
+__all__ = [
+    # Re-exported deterministic guards from engine.guards.asset_guard
+    "AssetGuardResult",
+    "BANNED_OFF_TOPIC_LIFESTYLE_RE",
+    "BANNED_PLACEHOLDER_PATTERNS",
+    "DEFAULT_FRAME_ZERO_MIN_CONTRAST",
+    "DEFAULT_FRAME_ZERO_MIN_LUMINANCE",
+    "DEFAULT_MIN_IMAGE_HEIGHT_PX",
+    "DEFAULT_MIN_IMAGE_WIDTH_PX",
+    "_is_oversized_closeup_face_or_mouth",
+    "_is_text_heavy_motivational_stock",
+    "build_programmatic_visual_beat_fallback",
+    "contains_banned_placeholder",
+    "inspect_image_asset",
+    "validate_remote_image_url",
+    "validate_scene_asset",
+    # Prompt 3 3-tier sourcing & Gemini Vision gate
+    "ATHAR_CHIAROSCURO_STYLE_PROMPT",
+    "TIER1_MAX_VIDEO_DURATION_SEC",
+    "TIER1_MIN_VIDEO_DURATION_SEC",
+    "TIER1_MIN_VIDEO_HEIGHT_PX",
+    "TIER1_POST_DROP_BROLL_WINDOW_SEC",
+    "TIER2_MIN_ARCHIVAL_HEIGHT_PX",
+    "TIER2_MIN_ARCHIVAL_WIDTH_PX",
+    "BrollVideoCandidate",
+    "EpisodeAssetRegistry",
+    "ImageCandidate",
+    "VisionGateDecision",
+    "build_athar_chiaroscuro_prompt",
+    "check_metadata_rejection",
+    "fetch_tier1_broll_candidates",
+    "fetch_tier2_wikimedia_archival",
+    "gemini_vision_quality_gate",
+    "is_broll_target_beat",
+    "search_pexels_videos",
+    "search_pixabay_videos",
+    "search_wikimedia_videos",
+    "source_episode_visual_assets",
+    "try_generate_style_locked_image",
+]

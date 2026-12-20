@@ -68,7 +68,15 @@ export type SfxCueName =
   | "dossier_flip"
   | "chime_revelation"
   | "riser_tension"
-  | "dark_ambient_bed";
+  | "dark_ambient_bed"
+  | "sfx_sub_hit"
+  | "sfx_paper"
+  | "sfx_marker"
+  | "sfx_stamp"
+  | "sfx_whoosh"
+  | "mood_mystery"
+  | "mood_tension"
+  | "mood_resolution";
 
 export type TransitionKind = "whip_pan" | "light_leak" | "paper_rip" | "punch_zoom";
 
@@ -278,6 +286,23 @@ export interface ThumbnailConceptBlueprint {
   emotional_contrast_cue: ThumbnailContrastCue;
   directional_trigger?: "arrow_red" | "arrow_gold" | "marker_circle" | "value_contrast";
   safe_zone_reserved?: "bottom_right";
+}
+
+export interface TestAndCompareConcept {
+  angle_type?:
+    | "paradox_number_shock"
+    | "personal_social_provocation"
+    | "hidden_mechanism_mystery"
+    | string;
+  title?: string;
+  thumbnail_hook: string;
+  thumbnail_visual_brief?: string;
+  highlight_word?: string;
+  numeric_cue?: string;
+  accent_tone?: "gold" | "red";
+  hero_image_path?: string;
+  secondary_image_path?: string;
+  variant?: "A" | "B" | "C";
 }
 
 export interface VideoSceneSpec {
@@ -513,6 +538,7 @@ export interface VideoScriptSpec {
   music_drop_sec?: number;
   music_drop_ms?: number;
   viral_spinoffs?: ViralSpinoffBound[];
+  test_and_compare_concepts?: TestAndCompareConcept[];
   wordTimingsManifest?: WordTimingsManifest;
   scenes: VideoSceneSpec[];
 }
@@ -582,13 +608,16 @@ export type CoverPosterProps = {
   platform?: PlatformType;
   theme?: ThemeId;
   channel_handle?: string;
-  variant?: "A" | "B";
+  variant?: "A" | "B" | "C";
   file_number?: number;
   coverHeadline?: string;
   coverHeadlineA?: string;
   coverHeadlineB?: string;
+  coverHeadlineC?: string;
   thumbnail_hook?: string;
   thumbnail_concept?: ThumbnailConceptBlueprint;
+  numericCue?: string;
+  secondaryImagePath?: string;
   bookCoverPath?: string;
   script: VideoScriptSpec;
   heroImagePath?: string;

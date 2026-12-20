@@ -390,8 +390,10 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
       >
         <AudioRig
           voiceSrc={voiceSrc}
-          scenes={script.scenes}
+          scenes={hydratedScenes}
           timings={effectiveTimings}
+          musicDropSec={effectiveMusicDropSec}
+          wordTimingsManifest={wordTimingsManifest}
           enableAmbientDrone
           seamlessLoop={isSeamlessLoop}
         />

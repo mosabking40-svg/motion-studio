@@ -169,8 +169,17 @@ export const MotionBeatStage: React.FC<MotionBeatStageProps> = ({
   const { beat, triggerFrame } = active;
   const payload = (beat.visual_payload || {}) as Record<string, unknown>;
   const mode = beat.visual_mode;
-  const beatImage = asStr(payload.media_url || payload.mediaUrl || "") || imageSrc;
-  const beatVideo = asStr(payload.video_url || payload.videoUrl || "") || videoSrc;
+  const beatImage =
+    asStr(payload.media_url || payload.mediaUrl || payload.image_url || payload.imageUrl || "") ||
+    imageSrc;
+  const beatVideo =
+    asStr(payload.video_url || payload.videoUrl || payload.broll_url || payload.brollUrl || "") ||
+    videoSrc;
+  const payloadFocalRaw = payload.focal_point as { x?: number; y?: number } | undefined;
+  const beatFocal =
+    payloadFocalRaw && typeof payloadFocalRaw.x === "number" && typeof payloadFocalRaw.y === "number"
+      ? { x: payloadFocalRaw.x, y: payloadFocalRaw.y }
+      : focalPoint;
   const localTriggerInBeat = Math.max(0, Math.min(active.durationFrames - 12, triggerFrame - active.startFrame));
   const effectiveTrigger = activeIdx === 0 && localTriggerInBeat === 0 ? Math.min(Math.round(0.35 * safeFps), Math.floor(active.durationFrames * 0.3)) : localTriggerInBeat;
 
@@ -388,7 +397,7 @@ export const MotionBeatStage: React.FC<MotionBeatStageProps> = ({
       <LivingCanvas
         imageSrc={beatImage}
         videoSrc={beatVideo}
-        focalPoint={focusTarget ?? focalPoint}
+        focalPoint={focusTarget ?? beatFocal}
         mood={mood}
         durationFrames={sceneDurationFrames}
         scrimOpacity={isFocusMode || mode === "classical_broll" ? 0.34 : 0.68}

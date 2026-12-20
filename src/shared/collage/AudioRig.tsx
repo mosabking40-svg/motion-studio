@@ -2,7 +2,20 @@ import React, { useMemo } from "react";
 import { Audio } from "@remotion/media";
 import { useAudioData, visualizeAudio } from "@remotion/media-utils";
 import type { MediaUtilsAudioData } from "@remotion/media-utils";
-import { Sequence, getStaticFiles, interpolate, staticFile, useCurrentFrame, useVideoConfig } from "remotion";
+import {
+  Sequence,
+  getStaticFiles,
+  interpolate,
+  staticFile,
+  useCurrentFrame,
+  useVideoConfig,
+} from "remotion";
+import {
+  resolveBeatTriggerFrame,
+  type MotionBeatSpec,
+  type WordTimingAlignedWord,
+  type WordTimingsManifest,
+} from "../../motion/palette";
 import { findPhraseFrameSpan } from "./ArabicKineticText";
 import { resolveSceneTransitionKind } from "./SceneTransitions";
 import type { SfxCueName, TransitionKind, VideoSceneSpec, VideoTimings } from "./types";
@@ -35,7 +48,6 @@ const computeFrameRms = (
     optimizeFor: "speed",
   });
 
-  // Focus on fundamental & vocal presence bands (first 16 bins)
   const vocalBins = bins.slice(0, 16);
   if (vocalBins.length === 0) return 0;
   const meanSquare =
@@ -44,10 +56,6 @@ const computeFrameRms = (
   return Math.max(0, Math.min(1, rms * 5.2));
 };
 
-/**
- * Precomputes O(1) lookup table of an 18-frame centered moving-average vocal RMS across the timeline.
- * Samples every 2 frames at 30fps and linearly interpolates for fast worker startup.
- */
 const buildSmoothedRmsTable = (
   audioData: MediaUtilsAudioData | null,
   totalFrames: number,
@@ -105,109 +113,505 @@ export const useVoiceEnergy = (voiceSrc?: string): number => {
   return rmsTable[frame];
 };
 
+// ============================================================================
+// 3-LAYER CINEMATIC SOUND CONSTANTS
+// ============================================================================
+export const UNDERSCORE_DUCKED_GAIN = 0.092; // ~-20.7dB under active narration (-18dB..-22dB band)
+export const UNDERSCORE_PAUSE_GAIN = 0.168; // ~-15.5dB gentle rise during breathing pauses
+export const UNDERSCORE_OUTRO_GAIN = 0.19; // ~-14.4dB warm outro sting lift
+export const UNDERSCORE_MAX_GAIN = 0.22;
+
+export const FOLEY_VOLUMES = {
+  subHitDrop: 0.16,
+  subHitBeat: 0.13,
+  paper: 0.095,
+  marker: 0.085,
+  stamp: 0.115,
+  whoosh: 0.075,
+} as const;
+
+const SFX_VOLUME_CAP = 0.28;
+const ATHAR_STAMP_VOLUME = 0.24;
+const MICRO_SFX_LOW_VOL = 0.085;
+const MICRO_SFX_MID_VOL = 0.105;
+const MICRO_SFX_MAX_VOL = 0.125;
+
+export type MoodStemName = "mood_mystery" | "mood_tension" | "mood_resolution";
+
+export interface MoodWeights {
+  mystery: number;
+  tension: number;
+  resolution: number;
+}
+
+export interface FoleyCue {
+  key: string;
+  cue: SfxCueName;
+  from: number;
+  durationFrames: number;
+  volume: number;
+  reason: string;
+}
+
 export interface AudioRigProps {
   voiceSrc: string;
   scenes: VideoSceneSpec[];
   timings: VideoTimings;
+  musicDropSec?: number | null;
+  wordTimingsManifest?: WordTimingsManifest;
   enableAmbientDrone?: boolean;
   seamlessLoop?: boolean;
 }
 
-const SFX_VOLUME_CAP = 0.28;
-const ATHAR_STAMP_VOLUME = 0.26; // Pavlovian signature stamp at frame 0
-const BASS_BOOM_VOLUME = 0.16;
-const MICRO_SFX_LOW_VOL = 0.085; // ~-21.4dB
-const MICRO_SFX_MID_VOL = 0.105; // ~-19.5dB
-const MICRO_SFX_MAX_VOL = 0.125; // ~-18.0dB
-// Documentary Underscore Ducking Curve:
-// - Active narration speech: ducked to -21dB .. -19dB (0.088 .. 0.112)
-// - Natural 0.3s-0.8s pauses & 2.5s outro sting: swell up to ~-15dB (0.175)
-const MUSIC_BED_DUCKED_MIN = 0.088; // ~-21.1dB under active narration
-const MUSIC_BED_PAUSE_SWELL = 0.168; // ~-15.5dB gentle swell in pauses & outro
+const AUDIO_DIR_FALLBACK: Partial<Record<SfxCueName, string>> = {
+  mood_mystery: "sfx/dark_ambient_bed.wav",
+  mood_tension: "sfx/music-bed.mp3",
+  mood_resolution: "sfx/music-bed.mp3",
+  sfx_sub_hit: "sfx/bass_impact.wav",
+  sfx_paper: "sfx/dossier_flip.wav",
+  sfx_marker: "sfx/highlighter_sweep.wav",
+  sfx_stamp: "sfx/punch_thud.wav",
+  sfx_whoosh: "sfx/whip_whoosh.wav",
+};
 
 const SAFE_SFX_FALLBACK: Partial<Record<SfxCueName, SfxCueName>> = {
-  "paper-slide": "dossier_flip",
-  "marker-swipe": "brush_slash",
+  "paper-slide": "sfx_paper",
+  "marker-swipe": "sfx_marker",
   "stat-tick": "stat_tick",
   "pen-scratch": "ink_scratch",
   "paper-tear": "paper_rip",
-  "page-flip": "dossier_flip",
-  "whoosh-soft": "whip_whoosh",
+  "page-flip": "sfx_paper",
+  "whoosh-soft": "sfx_whoosh",
   "chime-gold": "chime_revelation",
-  "bass-boom": "bass_impact",
-  "riser": "riser_tension",
-  "camera-click": "dossier_flip",
+  "bass-boom": "sfx_sub_hit",
+  riser: "riser_tension",
+  "camera-click": "sfx_paper",
+  sfx_sub_hit: "bass_impact",
+  sfx_paper: "dossier_flip",
+  sfx_marker: "highlighter_sweep",
+  sfx_stamp: "punch_thud",
+  sfx_whoosh: "whip_whoosh",
 };
 
 const TRANSITION_SFX_MAP: Record<TransitionKind, SfxCueName> = {
-  whip_pan: "whip_whoosh",
+  whip_pan: "sfx_whoosh",
   light_leak: "light_flare",
-  paper_rip: "paper_rip",
-  punch_zoom: "punch_thud",
+  paper_rip: "sfx_paper",
+  punch_zoom: "sfx_stamp",
 };
 
-const findAvailableAudioFile = (
-  files: ReturnType<typeof getStaticFiles>,
-  cue: SfxCueName,
-): string | null => {
-  const wavTarget = `sfx/${cue}.wav`;
-  if (files.some((f) => f.name.replace(/^\/+/, "") === wavTarget && f.sizeInBytes > 256)) {
-    return wavTarget;
+// ============================================================================
+// PURE DETERMINISTIC AUDIO HELPERS (unit-testable with zero browser/DOM)
+// ============================================================================
+
+/**
+ * Resolves exact frame index where silence ends and the music drop hits.
+ * Returns `0` when no silence-to-music cold open is configured.
+ */
+export function resolveMusicDropFrame(
+  musicDropSec: number | null | undefined,
+  fps: number,
+): number {
+  if (typeof musicDropSec !== "number" || !Number.isFinite(musicDropSec) || musicDropSec <= 0) {
+    return 0;
   }
-  const mp3Target = `sfx/${cue}.mp3`;
-  if (files.some((f) => f.name.replace(/^\/+/, "") === mp3Target && f.sizeInBytes > 256)) {
-    return mp3Target;
+  return Math.max(1, Math.round(musicDropSec * Math.max(1, fps)));
+}
+
+/**
+ * Returns 0..1 speaking factor at `frame` based on exact Prompt 1 `word_timings`
+ * (with smooth ±65ms attack/release cushion so audio ducking never pumps mid-syllable).
+ */
+export function computeWordSpeakingFactor(
+  frame: number,
+  fps: number,
+  alignedWords?: ReadonlyArray<WordTimingAlignedWord>,
+  timingWords?: ReadonlyArray<{ startFrame: number; endFrame: number }>,
+): number {
+  const safeFps = Math.max(1, fps);
+  const padFrames = Math.max(2, Math.round(0.065 * safeFps));
+  const rampFrames = Math.max(3, Math.round(0.14 * safeFps));
+
+  const checkSpans = (spans: Array<{ start: number; end: number }>): number | null => {
+    if (spans.length === 0) return null;
+    let best = 0;
+    for (let i = 0; i < spans.length; i += 1) {
+      const s = spans[i].start - padFrames;
+      const e = spans[i].end + padFrames;
+      if (frame >= s && frame <= e) {
+        return 1;
+      }
+      if (frame < s && s - frame < rampFrames) {
+        const val = 1 - (s - frame) / rampFrames;
+        if (val > best) best = val;
+      } else if (frame > e && frame - e < rampFrames) {
+        const val = 1 - (frame - e) / rampFrames;
+        if (val > best) best = val;
+      }
+    }
+    return best;
+  };
+
+  if (alignedWords && alignedWords.length > 0) {
+    const spans = alignedWords.map((w) => ({
+      start: (w.start_ms / 1000) * safeFps,
+      end: (w.end_ms / 1000) * safeFps,
+    }));
+    return checkSpans(spans) ?? 0;
+  }
+
+  if (timingWords && timingWords.length > 0) {
+    const spans = timingWords.map((w) => ({
+      start: w.startFrame,
+      end: w.endFrame,
+    }));
+    return checkSpans(spans) ?? 0;
+  }
+
+  return 0;
+}
+
+const smoothStep = (t: number): number => {
+  const c = Math.max(0, Math.min(1, t));
+  return 0.5 - 0.5 * Math.cos(Math.PI * c);
+};
+
+/**
+ * Computes normalized crossfaded weights across the 3 dark documentary mood stems:
+ * - YouTube 16:9 (`youtube_master`):
+ *     * Ch 1-2 (post-drop): `mood_mystery`
+ *     * Ch 3: `mood_tension`
+ *     * Ch 4-5: `mood_resolution`
+ *   Crossfades smoothly across chapter/act boundaries.
+ * - TikTok / vertical (`tiktok_viral` & spinoffs):
+ *     * Drops straight into intense `mood_tension` at `music_drop_sec`
+ *     * Blends warm `mood_resolution` lift on the final knockout line.
+ */
+export function computeMoodWeights(params: {
+  frame: number;
+  durationInFrames: number;
+  fps: number;
+  dropFrame: number;
+  isVertical: boolean;
+  scenes?: ReadonlyArray<Pick<VideoSceneSpec, "id" | "chapterNumber">>;
+  sceneTimings?: ReadonlyArray<{ sceneId: string; startFrame: number; endFrame: number }>;
+}): MoodWeights {
+  const { frame, durationInFrames, fps, dropFrame, isVertical, scenes, sceneTimings } = params;
+  if (dropFrame > 0 && frame < dropFrame) {
+    return { mystery: 0, tension: 0, resolution: 0 };
+  }
+
+  const safeFps = Math.max(1, fps);
+  const postDropStart = Math.max(0, dropFrame);
+  const postDropLen = Math.max(1, durationInFrames - postDropStart);
+  const progress = Math.max(0, Math.min(1, (frame - postDropStart) / postDropLen));
+
+  if (isVertical) {
+    const liftStart = 0.78;
+    const liftT = progress <= liftStart ? 0 : smoothStep((progress - liftStart) / (1 - liftStart));
+    const resolution = liftT * 0.38;
+    return {
+      mystery: 0,
+      tension: Number((1 - resolution).toFixed(4)),
+      resolution: Number(resolution.toFixed(4)),
+    };
+  }
+
+  // Derive YouTube chapter boundaries (Ch 1-2 -> mystery, Ch 3 -> tension, Ch 4-5 -> resolution)
+  let tensionBoundary = postDropStart + postDropLen * 0.4;
+  let resolutionBoundary = postDropStart + postDropLen * 0.68;
+
+  if (scenes && scenes.length > 0 && sceneTimings && sceneTimings.length > 0) {
+    const ch3Idx = scenes.findIndex((s) => (s.chapterNumber ?? 0) >= 3);
+    const ch4Idx = scenes.findIndex((s) => (s.chapterNumber ?? 0) >= 4);
+    if (ch3Idx >= 0 && sceneTimings[ch3Idx]) {
+      tensionBoundary = Math.max(postDropStart + safeFps, sceneTimings[ch3Idx].startFrame);
+    }
+    if (ch4Idx >= 0 && sceneTimings[ch4Idx]) {
+      resolutionBoundary = Math.max(tensionBoundary + safeFps, sceneTimings[ch4Idx].startFrame);
+    }
+  }
+
+  const xfade = Math.min(Math.round(2.4 * safeFps), Math.max(12, Math.round(postDropLen * 0.09)));
+
+  const toTension = smoothStep((frame - (tensionBoundary - xfade / 2)) / xfade);
+  const toResolution = smoothStep((frame - (resolutionBoundary - xfade / 2)) / xfade);
+
+  const mystery = (1 - toTension) * (1 - toResolution);
+  const tension = toTension * (1 - toResolution);
+  const resolution = toResolution;
+  const total = mystery + tension + resolution || 1;
+
+  return {
+    mystery: Number((mystery / total).toFixed(4)),
+    tension: Number((tension / total).toFixed(4)),
+    resolution: Number((resolution / total).toFixed(4)),
+  };
+}
+
+/**
+ * Computes exact underscore master gain at `frame`.
+ * STRICT CONTRACT: returns `0` (exact) for every frame `0 <= frame < dropFrame`.
+ */
+export function computeUnderscoreVolumeAtFrame(params: {
+  frame: number;
+  fps: number;
+  durationInFrames: number;
+  dropFrame: number;
+  speakingFactor: number;
+  isVertical: boolean;
+  isSeamlessLoop: boolean;
+  outroFadeFrames: number;
+}): number {
+  const {
+    frame,
+    fps,
+    durationInFrames,
+    dropFrame,
+    speakingFactor,
+    isVertical,
+    isSeamlessLoop,
+    outroFadeFrames,
+  } = params;
+
+  if (dropFrame > 0 && frame < dropFrame) {
+    return 0;
+  }
+
+  const safeFps = Math.max(1, fps);
+  // Crisp 2-3 frame anti-click drop-in right at `dropFrame`
+  const dropRampFrames = Math.max(2, Math.round(0.05 * safeFps));
+  const dropOnset =
+    dropFrame > 0
+      ? interpolate(frame, [dropFrame, dropFrame + dropRampFrames], [0.85, 1.0], {
+          extrapolateLeft: "clamp",
+          extrapolateRight: "clamp",
+        })
+      : 1.0;
+
+  const isSpeaking = Math.max(0, Math.min(1, speakingFactor));
+  const outroLiftWindow = Math.round(2.5 * safeFps);
+  const inOutroSting = !isSeamlessLoop && !isVertical && frame >= Math.max(0, durationInFrames - outroLiftWindow);
+  const pauseTarget = inOutroSting ? UNDERSCORE_OUTRO_GAIN : UNDERSCORE_PAUSE_GAIN;
+
+  // Voice-aware ducking: -20.7dB under spoken words, swelling smoothly in pauses & outro
+  let baseGain = pauseTarget - isSpeaking * (pauseTarget - UNDERSCORE_DUCKED_GAIN);
+
+  // Subtle emotional lift on TikTok final knockout line
+  if (isVertical && durationInFrames > 0 && frame / durationInFrames > 0.78) {
+    const liftT = smoothStep((frame / durationInFrames - 0.78) / 0.22);
+    baseGain += liftT * 0.024;
+  }
+
+  const outroFade =
+    !isSeamlessLoop && outroFadeFrames > 0
+      ? interpolate(
+          frame,
+          [Math.max(0, durationInFrames - outroFadeFrames), durationInFrames],
+          [1, 0],
+          { extrapolateLeft: "clamp", extrapolateRight: "clamp" },
+        )
+      : 1;
+
+  return Math.min(UNDERSCORE_MAX_GAIN, Math.max(0, baseGain * dropOnset * outroFade));
+}
+
+/**
+ * Maps Prompt 2 `motion_beats[]` (`beat.trigger_sec`), `music_drop_sec`, and `CameraRig`
+ * scene transitions onto exact subtle Foley cue frames.
+ */
+export function collectMotionBeatFoleyCues(params: {
+  scenes: ReadonlyArray<VideoSceneSpec>;
+  timings: Pick<VideoTimings, "scenes">;
+  fps: number;
+  musicDropSec?: number | null;
+  wordTimingsManifest?: WordTimingsManifest;
+}): FoleyCue[] {
+  const { scenes, timings, fps, musicDropSec, wordTimingsManifest } = params;
+  const safeFps = Math.max(1, fps);
+  const cues: FoleyCue[] = [];
+  const dropFrame = resolveMusicDropFrame(musicDropSec, safeFps);
+
+  // Deep sub-bass hit exactly on `music_drop_sec`
+  if (dropFrame > 0) {
+    cues.push({
+      key: "music-drop-sub-hit",
+      cue: "sfx_sub_hit",
+      from: dropFrame,
+      durationFrames: Math.max(24, Math.round(1.15 * safeFps)),
+      volume: FOLEY_VOLUMES.subHitDrop,
+      reason: "music_drop_sec",
+    });
+  }
+
+  const sceneTimingMap = new Map<string, VideoTimings["scenes"][number]>();
+  for (const s of timings.scenes) sceneTimingMap.set(s.sceneId, s);
+
+  const manifestSceneMap = new Map<string, MotionBeatSpec[]>();
+  if (wordTimingsManifest?.scenes) {
+    for (const ms of wordTimingsManifest.scenes) {
+      if (Array.isArray(ms.motion_beats) && ms.motion_beats.length > 0) {
+        manifestSceneMap.set(ms.scene_id, ms.motion_beats);
+      }
+    }
+  }
+
+  scenes.forEach((scene, idx) => {
+    const st = sceneTimingMap.get(scene.id);
+    const startFrame = st ? st.startFrame : idx * Math.round(8 * safeFps);
+    const sceneDuration = st ? st.durationFrames : Math.round(8 * safeFps);
+    const sceneStartSec = startFrame / safeFps;
+
+    // Subtle airy whoosh on CameraRig scene transitions
+    if (idx > 0) {
+      const transitionFrom = Math.max(0, startFrame - Math.round(0.06 * safeFps));
+      if (dropFrame === 0 || transitionFrom >= dropFrame) {
+        cues.push({
+          key: `${scene.id}-transition-whoosh`,
+          cue: "sfx_whoosh",
+          from: transitionFrom,
+          durationFrames: Math.max(10, Math.round(0.36 * safeFps)),
+          volume: FOLEY_VOLUMES.whoosh,
+          reason: "camera_rig_transition",
+        });
+      }
+    }
+
+    const tpl = (scene.template || "").trim().toLowerCase();
+    if (tpl === "document_highlighter") {
+      cues.push({
+        key: `${scene.id}-doc-paper`,
+        cue: "sfx_paper",
+        from: startFrame + Math.round(0.12 * safeFps),
+        durationFrames: Math.max(10, Math.round(0.45 * safeFps)),
+        volume: FOLEY_VOLUMES.paper,
+        reason: "document_highlighter",
+      });
+    }
+
+    const beats = manifestSceneMap.get(scene.id) ?? (scene.motion_beats as MotionBeatSpec[] | undefined);
+    if (!beats || beats.length === 0) return;
+
+    const perBeatFallback = Math.max(Math.round(1.8 * safeFps), Math.round(sceneDuration / beats.length));
+    beats.forEach((beat, bIdx) => {
+      const localTrig = resolveBeatTriggerFrame(beat, sceneStartSec, safeFps, bIdx * perBeatFallback);
+      const absFrame = Math.max(0, startFrame + Math.min(Math.max(0, sceneDuration - 1), localTrig));
+      const payload = (beat.visual_payload || {}) as Record<string, unknown>;
+
+      // Keep pre-drop cold-open strictly silent of Foley (narration only)
+      if (dropFrame > 0 && absFrame < dropFrame && beat.visual_mode !== "crash_curve") {
+        return;
+      }
+
+      switch (beat.visual_mode) {
+        case "crash_curve":
+          cues.push({
+            key: `${scene.id}-${beat.beat_id}-crash-sub`,
+            cue: "sfx_sub_hit",
+            from: absFrame,
+            durationFrames: Math.max(22, Math.round(1.05 * safeFps)),
+            volume: FOLEY_VOLUMES.subHitBeat,
+            reason: "crash_curve",
+          });
+          break;
+        case "kinetic_counter": {
+          const isShock =
+            payload.polarity === "negative" ||
+            payload.shock === true ||
+            (typeof payload.to_value === "number" &&
+              typeof payload.from_value === "number" &&
+              payload.to_value < payload.from_value &&
+              payload.polarity !== "positive");
+          if (isShock) {
+            cues.push({
+              key: `${scene.id}-${beat.beat_id}-counter-sub`,
+              cue: "sfx_sub_hit",
+              from: absFrame,
+              durationFrames: Math.max(20, Math.round(0.95 * safeFps)),
+              volume: FOLEY_VOLUMES.subHitBeat,
+              reason: "kinetic_counter_shock",
+            });
+          }
+          break;
+        }
+        case "flying_documents":
+          cues.push({
+            key: `${scene.id}-${beat.beat_id}-docs-paper`,
+            cue: "sfx_paper",
+            from: absFrame,
+            durationFrames: Math.max(10, Math.round(0.45 * safeFps)),
+            volume: FOLEY_VOLUMES.paper,
+            reason: "flying_documents",
+          });
+          cues.push({
+            key: `${scene.id}-${beat.beat_id}-docs-stamp`,
+            cue: "sfx_stamp",
+            from: absFrame + Math.round(0.4 * safeFps),
+            durationFrames: Math.max(10, Math.round(0.4 * safeFps)),
+            volume: FOLEY_VOLUMES.stamp,
+            reason: "flying_documents_stamp_slam",
+          });
+          break;
+        case "marker_highlight":
+          cues.push({
+            key: `${scene.id}-${beat.beat_id}-marker`,
+            cue: "sfx_marker",
+            from: absFrame,
+            durationFrames: Math.max(8, Math.round(0.42 * safeFps)),
+            volume: FOLEY_VOLUMES.marker,
+            reason: "marker_highlight",
+          });
+          break;
+        case "animated_scale":
+          cues.push({
+            key: `${scene.id}-${beat.beat_id}-scale-stamp`,
+            cue: "sfx_stamp",
+            from: absFrame,
+            durationFrames: Math.max(10, Math.round(0.38 * safeFps)),
+            volume: FOLEY_VOLUMES.stamp,
+            reason: "animated_scale_tip",
+          });
+          break;
+        default:
+          break;
+      }
+    });
+  });
+
+  return cues;
+}
+
+const findAvailableRelativeFile = (
+  files: ReturnType<typeof getStaticFiles>,
+  candidates: string[],
+): string | null => {
+  for (const rel of candidates) {
+    if (files.some((f) => f.name.replace(/^\/+/, "") === rel && f.sizeInBytes > 256)) {
+      return rel;
+    }
   }
   return null;
 };
 
-const resolveSfxCueSrc = (cue: SfxCueName): string => {
-  if (typeof document !== "undefined") {
-    const files = getStaticFiles();
-    if (files.length > 0) {
-      const direct = findAvailableAudioFile(files, cue);
-      if (direct) {
-        return staticFile(direct);
-      }
-      const fb = SAFE_SFX_FALLBACK[cue];
-      if (fb) {
-        const fallbackHit = findAvailableAudioFile(files, fb);
-        if (fallbackHit) {
-          return staticFile(fallbackHit);
-        }
-        return staticFile(`sfx/${fb}.wav`);
-      }
-    }
-  }
-  return staticFile(cue.includes("_") ? `sfx/${cue}.wav` : `sfx/${cue}.mp3`);
-};
+const resolveAudioOrSfxSrc = (cue: SfxCueName): string => {
+  const isAudioStem =
+    cue.startsWith("sfx_") || cue.startsWith("mood_");
+  const primaryRel = isAudioStem ? `audio/${cue}.wav` : `sfx/${cue}.wav`;
+  const fbPath = AUDIO_DIR_FALLBACK[cue];
+  const fbCue = SAFE_SFX_FALLBACK[cue];
 
-const resolveMusicBedSrc = (): string => {
   if (typeof document !== "undefined") {
     const files = getStaticFiles();
     if (files.length > 0) {
-      // Prefer warm documentary felt-piano + cello score (`sfx/music-bed.mp3`) over dark synth drone
-      const hasMusicBed = files.some(
-        (f) => f.name.replace(/^\/+/, "") === "sfx/music-bed.mp3" && f.sizeInBytes > 1024,
-      );
-      if (hasMusicBed) {
-        return staticFile("sfx/music-bed.mp3");
-      }
-      const hasDarkAmbientBed = files.some(
-        (f) => f.name.replace(/^\/+/, "") === "sfx/dark_ambient_bed.wav" && f.sizeInBytes > 1024,
-      );
-      if (hasDarkAmbientBed) {
-        return staticFile("sfx/dark_ambient_bed.wav");
-      }
-      const hasAmbient = files.some(
-        (f) => f.name.replace(/^\/+/, "") === "sfx/ambient-drone.mp3" && f.sizeInBytes > 0,
-      );
-      if (hasAmbient) {
-        return staticFile("sfx/ambient-drone.mp3");
-      }
+      const candidates = [primaryRel];
+      if (!isAudioStem) candidates.push(`sfx/${cue}.mp3`);
+      if (fbPath) candidates.push(fbPath);
+      if (fbCue) candidates.push(`sfx/${fbCue}.wav`, `sfx/${fbCue}.mp3`, `audio/${fbCue}.wav`);
+      const hit = findAvailableRelativeFile(files, candidates);
+      if (hit) return staticFile(hit);
     }
   }
-  return staticFile("sfx/music-bed.mp3");
+  return staticFile(primaryRel);
 };
 
 const SfxTrigger: React.FC<{
@@ -215,43 +619,131 @@ const SfxTrigger: React.FC<{
   from: number;
   durationFrames?: number;
   volume?: number;
-}> = ({ cue, from, durationFrames, volume = MICRO_SFX_MID_VOL }) => {
+  label?: string;
+}> = ({ cue, from, durationFrames, volume = MICRO_SFX_MID_VOL, label }) => {
   const { fps } = useVideoConfig();
   const clampedVol = Math.min(SFX_VOLUME_CAP, Math.max(0, volume));
-  const cueSrc = useMemo(() => resolveSfxCueSrc(cue), [cue]);
-  const resolvedDuration = durationFrames ?? Math.max(18, Math.round(1.6 * fps));
+  const cueSrc = useMemo(() => resolveAudioOrSfxSrc(cue), [cue]);
+  const resolvedDuration = durationFrames ?? Math.max(18, Math.round(1.2 * fps));
   return (
-    <Sequence from={Math.max(0, from)} durationInFrames={resolvedDuration} name={`SFX-${cue}`}>
+    <Sequence
+      from={Math.max(0, from)}
+      durationInFrames={resolvedDuration}
+      name={label || `SFX-${cue}`}
+    >
       <Audio src={cueSrc} volume={clampedVol} />
     </Sequence>
   );
 };
 
 /**
- * Studio Podcast Audio Rig:
- * - Mastered voiceover at 1.0
- * - 18-frame moving-average RMS-ducked warm documentary music bed (0.11 under speech, swelling to 0.22 in pauses/settle, fading out over final 0.5s)
- * - Clean muffled bass-boom (0.25) ONLY at 0.0s hook & final revelation
- * - Ultra-subtle tactile pen-on-paper tick (0.12) on annotations (zero harsh whooshes)
+ * 3-Layer Cinematic Sound Rig for Athar Studio:
+ * - Layer 1: Mastered Gemini TTS Narration (`volume = 1.0`, zero-drift sync with `word_timings`)
+ * - Layer 2: Signature Silence-to-Music Hook Drop (strict `volume = 0` from frame `0` until `music_drop_sec`)
+ *            + 3-mood crossfaded dark documentary underscore (`mood_mystery`, `mood_tension`, `mood_resolution`)
+ *            + voice-aware ducking (`-18dB .. -22dB` under active spoken words, swelling in pauses & 2.5s outro)
+ * - Layer 3: Subtle word-synced Foley accents aligned strictly to `beat.trigger_sec` & `CameraRig` transitions.
  */
 export const AudioRig: React.FC<AudioRigProps> = ({
   voiceSrc,
   scenes,
   timings,
+  musicDropSec = null,
+  wordTimingsManifest,
   enableAmbientDrone = true,
   seamlessLoop = false,
 }) => {
   const frame = useCurrentFrame();
   const { fps, durationInFrames, width, height } = useVideoConfig();
+  const safeFps = Math.max(1, fps);
   const isLandscape = width > height;
-  const resolvedVoice = resolveMediaSrc(voiceSrc);
-  const musicBedSrc = useMemo(() => resolveMusicBedSrc(), []);
-  const audioData = useAudioData(resolvedVoice);
+  const isVertical = !isLandscape;
 
-  // Smooth RMS speech loudness over a ~0.6s centered moving average
+  const resolvedVoice = resolveMediaSrc(voiceSrc);
+  const audioData = useAudioData(resolvedVoice);
+  const resolvedDropSec = musicDropSec ?? wordTimingsManifest?.music_drop_sec ?? null;
+  const dropFrame = resolveMusicDropFrame(resolvedDropSec, safeFps);
+  const hasColdOpenSilence = dropFrame > 0;
+
+  // Fallback RMS speech envelope when word_timings are absent
   const smoothedRmsTable = useMemo(
-    () => buildSmoothedRmsTable(audioData, durationInFrames, fps, Math.max(6, Math.round(0.6 * fps))),
-    [audioData, durationInFrames, fps],
+    () => buildSmoothedRmsTable(audioData, durationInFrames, safeFps, Math.max(6, Math.round(0.6 * safeFps))),
+    [audioData, durationInFrames, safeFps],
+  );
+  const rmsActivity =
+    smoothedRmsTable && frame >= 0 && frame < smoothedRmsTable.length
+      ? smoothedRmsTable[frame]
+      : 0;
+
+  const wordSpeakingFactor = useMemo(
+    () =>
+      computeWordSpeakingFactor(
+        frame,
+        safeFps,
+        wordTimingsManifest?.words,
+        timings.words,
+      ),
+    [frame, safeFps, wordTimingsManifest?.words, timings.words],
+  );
+
+  const hasWordTimings =
+    (wordTimingsManifest?.words?.length ?? 0) > 0 || (timings.words?.length ?? 0) > 0;
+  const rmsSpeakingFactor = Math.min(1, Math.max(0, (rmsActivity - 0.02) / 0.16));
+  const speakingFactor = hasWordTimings
+    ? Math.max(wordSpeakingFactor, rmsSpeakingFactor * 0.4)
+    : rmsSpeakingFactor;
+
+  const isSeamlessLoop = Boolean(seamlessLoop || timings.seamlessLoop);
+  const outroFadeFrames = isSeamlessLoop
+    ? 0
+    : Math.max(Math.round(0.45 * safeFps), timings.outroFadeFrames ?? Math.round(0.35 * safeFps));
+
+  const masterUnderscoreVol = computeUnderscoreVolumeAtFrame({
+    frame,
+    fps: safeFps,
+    durationInFrames,
+    dropFrame,
+    speakingFactor,
+    isVertical,
+    isSeamlessLoop,
+    outroFadeFrames,
+  });
+
+  const moodWeights = useMemo(
+    () =>
+      computeMoodWeights({
+        frame,
+        durationInFrames,
+        fps: safeFps,
+        dropFrame,
+        isVertical,
+        scenes,
+        sceneTimings: timings.scenes,
+      }),
+    [frame, durationInFrames, safeFps, dropFrame, isVertical, scenes, timings.scenes],
+  );
+
+  const mysterySrc = useMemo(() => resolveAudioOrSfxSrc("mood_mystery"), []);
+  const tensionSrc = useMemo(() => resolveAudioOrSfxSrc("mood_tension"), []);
+  const resolutionSrc = useMemo(() => resolveAudioOrSfxSrc("mood_resolution"), []);
+
+  const hasMotionBeats = useMemo(
+    () =>
+      scenes.some((sc) => Array.isArray(sc.motion_beats) && sc.motion_beats.length > 0) ||
+      Boolean(wordTimingsManifest?.scenes?.some((ms) => (ms.motion_beats?.length ?? 0) > 0)),
+    [scenes, wordTimingsManifest],
+  );
+
+  const beatFoleyCues = useMemo(
+    () =>
+      collectMotionBeatFoleyCues({
+        scenes,
+        timings,
+        fps: safeFps,
+        musicDropSec: resolvedDropSec,
+        wordTimingsManifest,
+      }),
+    [scenes, timings, safeFps, resolvedDropSec, wordTimingsManifest],
   );
 
   const sceneTransitions = useMemo(() => {
@@ -262,433 +754,194 @@ export const AudioRig: React.FC<AudioRigProps> = ({
     }
     return list;
   }, [scenes]);
-  const speechActivity =
-    smoothedRmsTable && frame >= 0 && frame < smoothedRmsTable.length
-      ? smoothedRmsTable[frame]
-      : 0;
-
-  // Compute gentle 0.3-0.6s transition lift envelope around scene boundaries
-  const transitionHalfWindow = Math.max(5, Math.round(0.24 * fps));
-  const transitionLift = useMemo(() => {
-    let peak = 0;
-    for (let i = 1; i < timings.scenes.length; i++) {
-      const dist = Math.abs(frame - timings.scenes[i].startFrame);
-      if (dist <= transitionHalfWindow) {
-        const w = Math.cos((dist / transitionHalfWindow) * (Math.PI / 2));
-        if (w > peak) peak = w;
-      }
-    }
-    return peak;
-  }, [timings.scenes, frame, transitionHalfWindow]);
-
-  // Dynamic Documentary Underscore Progression & Automatic Audio Ducking:
-  // Scales subtle underscore tension (intro calm -> investigative pulse -> climax rise -> outro swell)
-  // while automatically ducking to -21dB..-19dB under speech and swelling during 0.3s-0.8s pauses & 2.5s outro.
-  const timelineRatio = durationInFrames > 0 ? frame / durationInFrames : 0;
-  const actIntensityScale =
-    timelineRatio < 0.14
-      ? interpolate(timelineRatio, [0, 0.14], [0.85, 0.96], { extrapolateLeft: "clamp", extrapolateRight: "clamp" })
-      : timelineRatio < 0.62
-        ? 1.0
-        : timelineRatio < 0.88
-          ? interpolate(timelineRatio, [0.62, 0.85], [1.0, 1.18], { extrapolateLeft: "clamp", extrapolateRight: "clamp" })
-          : 0.96;
-
-  const isSeamlessLoop = Boolean(seamlessLoop || timings.seamlessLoop);
-  const isSpeakingFactor = Math.min(1, Math.max(0, (speechActivity - 0.02) / 0.16)) * (1 - 0.55 * transitionLift);
-  const outroFadeFrames = isSeamlessLoop ? 0 : Math.max(Math.round(0.45 * fps), timings.outroFadeFrames ?? Math.round(0.35 * fps));
-  const outroAudioFade =
-    outroFadeFrames > 0
-      ? interpolate(
-        frame,
-        [Math.max(0, durationInFrames - outroFadeFrames), durationInFrames],
-        [1, 0],
-        { extrapolateLeft: "clamp", extrapolateRight: "clamp" },
-      )
-      : 1;
-  const baseDuckedBed =
-    (MUSIC_BED_PAUSE_SWELL - isSpeakingFactor * (MUSIC_BED_PAUSE_SWELL - MUSIC_BED_DUCKED_MIN)) *
-    actIntensityScale;
-  const musicBedVolume = Math.min(0.22, baseDuckedBed) * outroAudioFade;
 
   const sceneTimingMap = useMemo(() => {
     const map = new Map<string, (typeof timings.scenes)[number]>();
-    for (const s of timings.scenes) {
-      map.set(s.sceneId, s);
-    }
+    for (const s of timings.scenes) map.set(s.sceneId, s);
     return map;
   }, [timings]);
 
+  const underscoreDuration = Math.max(1, durationInFrames - dropFrame);
+
   return (
     <>
+      {/* Layer 1: Mastered Gemini TTS Narration (-14 LUFS centered, zero-drift sync) */}
       <Audio src={resolvedVoice} volume={1.0} />
 
-      {enableAmbientDrone ? (
-        <Audio
-          src={musicBedSrc}
-          loop
-          volume={musicBedVolume}
-        />
+      {/* Layer 2: Strict Silence-to-Music Hook Drop + 3-Mood Crossfaded Underscore */}
+      {enableAmbientDrone && underscoreDuration > 0 ? (
+        <Sequence
+          from={dropFrame}
+          durationInFrames={underscoreDuration}
+          name="Underscore-3Mood-PostDrop"
+        >
+          <Audio
+            src={mysterySrc}
+            loop
+            volume={masterUnderscoreVol * moodWeights.mystery}
+          />
+          <Audio
+            src={tensionSrc}
+            loop
+            volume={masterUnderscoreVol * moodWeights.tension}
+          />
+          <Audio
+            src={resolutionSrc}
+            loop
+            volume={masterUnderscoreVol * moodWeights.resolution}
+          />
+        </Sequence>
       ) : null}
 
-      {/* Pavlovian 0.40s Signature Stamp at frame 0 + subtle opening sub-bass impact */}
-      <Sequence from={0} durationInFrames={Math.max(13, Math.round(0.45 * fps))} name="Pavlovian-Athar-Stamp">
-        <Audio src={staticFile("sfx/athar_stamp.wav")} volume={ATHAR_STAMP_VOLUME} />
-      </Sequence>
+      {/* Legacy frame-0 signature stamp ONLY when no cold-open silence_intro drop is set */}
+      {!hasColdOpenSilence ? (
+        <>
+          <Sequence
+            from={0}
+            durationInFrames={Math.max(13, Math.round(0.45 * safeFps))}
+            name="Pavlovian-Athar-Stamp"
+          >
+            <Audio src={staticFile("sfx/athar_stamp.wav")} volume={ATHAR_STAMP_VOLUME} />
+          </Sequence>
+          <SfxTrigger
+            cue="sfx_sub_hit"
+            from={0}
+            durationFrames={Math.max(24, Math.round(1.15 * safeFps))}
+            volume={FOLEY_VOLUMES.subHitBeat}
+          />
+        </>
+      ) : null}
 
-      <SfxTrigger
-        cue="bass_impact"
-        from={0}
-        durationFrames={Math.max(24, Math.round(1.6 * fps))}
-        volume={BASS_BOOM_VOLUME}
-      />
+      {/* Layer 3: Word-Synced Understated Foley Accents (`beat.trigger_sec` + `music_drop_sec` + transitions) */}
+      {beatFoleyCues.map((fc) => (
+        <SfxTrigger
+          key={fc.key}
+          cue={fc.cue}
+          from={fc.from}
+          durationFrames={fc.durationFrames}
+          volume={fc.volume}
+          label={`Foley-${fc.reason}`}
+        />
+      ))}
 
-      {scenes.map((scene, idx) => {
-        const timing = sceneTimingMap.get(scene.id);
-        const startFrame = timing ? timing.startFrame : idx * Math.round(8 * fps);
-        const sceneDuration = timing ? timing.durationFrames : Math.round(8 * fps);
-        const isFirst = idx === 0;
-        const isFinal = idx === scenes.length - 1;
-        const transitionKind = sceneTransitions[idx] ?? "whip_pan";
-        const transitionSfx = TRANSITION_SFX_MAP[transitionKind];
-        const hasChapterBumper =
-          isLandscape &&
-          idx > 0 &&
-          ((timing?.bumperFrames ?? 0) > 0 || Boolean(scene.isChapterStart));
-        const speechStartOffset = timing?.bumperFrames ?? 0;
+      {/* Legacy scene-level SFX preserved cleanly for episodes without Prompt 1 `motion_beats[]` */}
+      {!hasMotionBeats
+        ? scenes.map((scene, idx) => {
+            const timing = sceneTimingMap.get(scene.id);
+            const startFrame = timing ? timing.startFrame : idx * Math.round(8 * safeFps);
+            const sceneDuration = timing ? timing.durationFrames : Math.round(8 * safeFps);
+            const isFirst = idx === 0;
+            const isFinal = idx === scenes.length - 1;
+            const transitionKind = sceneTransitions[idx] ?? "whip_pan";
+            const transitionSfx = TRANSITION_SFX_MAP[transitionKind];
+            const hasAnnotations = (scene.annotations?.length ?? 0) > 0;
+            const speechStartOffset = timing?.bumperFrames ?? 0;
+            const firstAnnotationOffset =
+              speechStartOffset +
+              Math.round(
+                (scene.annotations?.[0]?.atProgress ?? 0.24) *
+                  Math.max(1, sceneDuration - speechStartOffset),
+              );
+            const sceneWords = timings.words.filter((w) => w.sceneId === scene.id);
+            let resolvedSceneCue = scene.sfxCue;
+            if (isFirst && (resolvedSceneCue === "bass-boom" || resolvedSceneCue === "bass_impact")) {
+              resolvedSceneCue = undefined;
+            } else if (!isFinal && (resolvedSceneCue === "bass-boom" || resolvedSceneCue === "bass_impact")) {
+              resolvedSceneCue = "chime_revelation";
+            }
+            const tpl = (scene.template || "").trim().toLowerCase();
+            const microBeatCues: Array<{ key: string; cue: SfxCueName; from: number; vol: number; dur?: number }> = [];
 
-        const hasAnnotations = (scene.annotations?.length ?? 0) > 0;
-        const firstAnnotationOffset =
-          speechStartOffset +
-          Math.round((scene.annotations?.[0]?.atProgress ?? 0.24) * Math.max(1, sceneDuration - speechStartOffset));
-        const archetype = scene.archetype ?? scene.type;
-        const sceneWords = timings.words.filter((w) => w.sceneId === scene.id);
+            if (scene.microBeats && scene.microBeats.length > 0) {
+              scene.microBeats.forEach((beat, bIdx) => {
+                if (!beat.sfx) return;
+                const offset =
+                  beat.atSec !== undefined
+                    ? Math.round(beat.atSec * safeFps)
+                    : Math.round((beat.atProgress ?? 0.35) * sceneDuration);
+                microBeatCues.push({
+                  key: `mb-${bIdx}`,
+                  cue: beat.sfx,
+                  from: startFrame + Math.max(0, offset),
+                  vol: Math.min(MICRO_SFX_MAX_VOL, beat.volume ?? MICRO_SFX_MID_VOL),
+                  dur: Math.max(10, Math.round(0.45 * safeFps)),
+                });
+              });
+            } else if (tpl === "stat_timeline" || scene.kineticAccent?.type === "counter") {
+              const rollStart = startFrame + Math.round(sceneDuration * 0.14);
+              [0, 0.22, 0.45].forEach((tickSec, tIdx) => {
+                microBeatCues.push({
+                  key: `stat-tick-${tIdx}`,
+                  cue: "stat_tick",
+                  from: rollStart + Math.round(tickSec * safeFps),
+                  vol: tIdx === 2 ? MICRO_SFX_MID_VOL : MICRO_SFX_LOW_VOL,
+                  dur: Math.max(6, Math.round(0.25 * safeFps)),
+                });
+              });
+            }
 
-        // Enforce psychoacoustic discipline: bass impact ONLY at 0.0s hook & final revelation
-        let resolvedSceneCue = scene.sfxCue;
-        if (isFirst && (resolvedSceneCue === "bass-boom" || resolvedSceneCue === "bass_impact")) {
-          resolvedSceneCue = undefined; // Already triggered at exact frame 0
-        } else if (!isFinal && (resolvedSceneCue === "bass-boom" || resolvedSceneCue === "bass_impact")) {
-          resolvedSceneCue = "chime_revelation";
-        }
-        const sceneCueVol =
-          resolvedSceneCue === "bass-boom" || resolvedSceneCue === "bass_impact"
-            ? BASS_BOOM_VOLUME
-            : MICRO_SFX_MAX_VOL;
-        const tpl = (scene.template || "").trim().toLowerCase();
+            const redPhrase = scene.highlightPhrase || scene.highlightWords?.[0];
+            if (redPhrase && !microBeatCues.some((mb) => mb.cue === "sfx_marker")) {
+              const hlSpan = findPhraseFrameSpan(
+                redPhrase,
+                sceneWords,
+                startFrame,
+                sceneDuration,
+                0.4,
+                undefined,
+                safeFps,
+              );
+              microBeatCues.push({
+                key: "legacy-hl-marker",
+                cue: "sfx_marker",
+                from: Math.max(startFrame + Math.round(0.14 * safeFps), hlSpan.startFrame),
+                vol: FOLEY_VOLUMES.marker,
+                dur: Math.max(8, Math.round(0.42 * safeFps)),
+              });
+            }
 
-        // Synchronized low-volume micro-SFX (-18dB to -22dB: 0.08..0.125) scaled by actual fps
-        const microBeatCues: Array<{ key: string; cue: SfxCueName; from: number; vol: number; dur?: number }> = [];
-        if (scene.microBeats && scene.microBeats.length > 0) {
-          scene.microBeats.forEach((beat, bIdx) => {
-            if (!beat.sfx) return;
-            const offset =
-              beat.atSec !== undefined
-                ? Math.round(beat.atSec * fps)
-                : Math.round((beat.atProgress ?? 0.35) * sceneDuration);
-            microBeatCues.push({
-              key: `mb-${bIdx}`,
-              cue: beat.sfx,
-              from: startFrame + Math.max(0, offset),
-              vol: Math.min(MICRO_SFX_MAX_VOL, beat.volume ?? MICRO_SFX_MID_VOL),
-              dur: Math.max(10, Math.round(0.45 * fps)),
-            });
-          });
-        } else if (isFirst || archetype === "hook-card" || archetype === "HookCardScene" || tpl === "hook_impact") {
-          microBeatCues.push(
-            { key: "hook-whoosh", cue: "whip_whoosh", from: startFrame + 1, vol: MICRO_SFX_MID_VOL, dur: Math.max(8, Math.round(0.42 * fps)) },
-            { key: "hook-brush-slash", cue: "brush_slash", from: startFrame + Math.max(2, Math.round(0.08 * fps)), vol: MICRO_SFX_MAX_VOL, dur: Math.max(10, Math.round(0.48 * fps)) },
-          );
-        } else if (archetype === "twist-card" || archetype === "TwistCardScene") {
-          const strikeSpan = findPhraseFrameSpan(
-            scene.strikeWord || scene.displayText.split(/\s+/)[0] || "",
-            sceneWords,
-            startFrame,
-            sceneDuration,
-            0.32,
-            undefined,
-            fps,
-          );
-          microBeatCues.push(
-            { key: "twist-slide", cue: "dossier_flip", from: startFrame + Math.max(1, Math.round(0.07 * fps)), vol: MICRO_SFX_MID_VOL, dur: Math.max(8, Math.round(0.45 * fps)) },
-            {
-              key: "twist-slash",
-              cue: "brush_slash",
-              from: Math.max(startFrame + Math.round(0.24 * fps), strikeSpan.startFrame),
-              vol: MICRO_SFX_MID_VOL,
-              dur: Math.max(8, Math.round(0.42 * fps)),
-            },
-          );
-        } else if (archetype === "book-card" || archetype === "BookCardScene" || tpl === "book_reveal") {
-          const titleSpan = findPhraseFrameSpan(
-            scene.bookTitle || scene.displayText,
-            sceneWords,
-            startFrame,
-            sceneDuration,
-            0.45,
-            undefined,
-            fps,
-          );
-          microBeatCues.push(
-            { key: "book-slide", cue: "dossier_flip", from: startFrame + Math.max(1, Math.round(0.07 * fps)), vol: MICRO_SFX_MID_VOL, dur: Math.max(10, Math.round(0.5 * fps)) },
-            {
-              key: "book-stamp",
-              cue: "ink_scratch",
-              from: startFrame + Math.min(Math.round(0.32 * fps), Math.round(sceneDuration * 0.16)),
-              vol: MICRO_SFX_LOW_VOL,
-              dur: Math.max(8, Math.round(0.35 * fps)),
-            },
-          );
-          if (!hasAnnotations) {
-            microBeatCues.push({
-              key: "book-ink",
-              cue: "highlighter_sweep",
-              from: Math.max(startFrame + Math.round(0.3 * fps), titleSpan.startFrame),
-              vol: MICRO_SFX_LOW_VOL,
-              dur: Math.max(8, Math.round(0.42 * fps)),
-            });
-          }
-        } else if (archetype === "author-quote" || archetype === "AuthorQuoteScene") {
-          const phraseSpan = findPhraseFrameSpan(
-            scene.highlightCuePhrase || scene.highlightPhrase,
-            sceneWords,
-            startFrame,
-            sceneDuration,
-            0.66,
-            undefined,
-            fps,
-          );
-          microBeatCues.push(
-            {
-              key: "author-ink",
-              cue: "ink_scratch",
-              from: startFrame + Math.round(0.26 * fps),
-              vol: MICRO_SFX_LOW_VOL,
-              dur: Math.max(8, Math.round(0.36 * fps)),
-            },
-            {
-              key: "quote-highlight",
-              cue: "highlighter_sweep",
-              from: Math.max(startFrame + Math.round(0.5 * fps), phraseSpan.startFrame),
-              vol: MICRO_SFX_MID_VOL,
-              dur: Math.max(8, Math.round(0.44 * fps)),
-            },
-          );
-        } else if (archetype === "real-world-card" || archetype === "RealWorldCardScene") {
-          const stampSpan = findPhraseFrameSpan(
-            scene.stampText || "على أرض الواقع",
-            sceneWords,
-            startFrame,
-            sceneDuration,
-            0.05,
-            undefined,
-            fps,
-          );
-          const finalClauseWords = scene.displayText
-            .split(/[،؛]/)
-            .map((p) => p.trim())
-            .filter(Boolean);
-          const pinTrigger =
-            scene.checkmarkCuePhrase?.trim() ||
-            (finalClauseWords.length > 1
-              ? finalClauseWords[finalClauseWords.length - 1].split(/\s+/).slice(0, 3).join(" ")
-              : scene.displayText.split(/\s+/).slice(-3).join(" "));
-          const pinSpan = findPhraseFrameSpan(
-            pinTrigger,
-            sceneWords,
-            startFrame,
-            sceneDuration,
-            0.58,
-            undefined,
-            fps,
-          );
-          microBeatCues.push(
-            { key: "field-flip", cue: "dossier_flip", from: startFrame + 1, vol: MICRO_SFX_MID_VOL, dur: Math.max(8, Math.round(0.45 * fps)) },
-            {
-              key: "field-stamp",
-              cue: "paper_rip",
-              from: startFrame + Math.max(2, Math.min(Math.round(0.34 * fps), stampSpan.startFrame - startFrame)),
-              vol: MICRO_SFX_MID_VOL,
-              dur: Math.max(8, Math.round(0.36 * fps)),
-            },
-            {
-              key: "field-pin",
-              cue: "ink_scratch",
-              from: Math.max(startFrame + Math.round(0.45 * fps), pinSpan.startFrame),
-              vol: MICRO_SFX_LOW_VOL,
-              dur: Math.max(8, Math.round(0.36 * fps)),
-            },
-          );
-        } else if (archetype === "signature-outro" || archetype === "SignatureOutroScene") {
-          const brushSpan = findPhraseFrameSpan(
-            scene.highlightPhrase || scene.displayText.split(/\s+/).slice(-3).join(" "),
-            sceneWords,
-            startFrame,
-            sceneDuration,
-            0.45,
-            undefined,
-            fps,
-          );
-          const brushStart = Math.max(startFrame + Math.round(0.2 * fps), brushSpan.startFrame);
-          const stampSettle = startFrame + Math.max(Math.round(0.2 * fps), Math.round(sceneDuration * 0.18));
-          microBeatCues.push(
-            {
-              key: "outro-brush",
-              cue: "brush_slash",
-              from: brushStart,
-              vol: MICRO_SFX_MID_VOL,
-              dur: Math.max(10, Math.round(0.48 * fps)),
-            },
-            {
-              key: "outro-stamp",
-              cue: "chime_revelation",
-              from: stampSettle,
-              vol: MICRO_SFX_MAX_VOL,
-              dur: Math.max(12, Math.round(0.75 * fps)),
-            },
-          );
-        }
+            return (
+              <React.Fragment key={scene.id}>
+                {idx > 0 && transitionSfx !== "sfx_whoosh" ? (
+                  <SfxTrigger
+                    cue={transitionSfx}
+                    from={Math.max(0, startFrame - Math.round(0.06 * safeFps))}
+                    durationFrames={Math.max(10, Math.round(0.38 * safeFps))}
+                    volume={MICRO_SFX_LOW_VOL}
+                  />
+                ) : null}
 
-        // Kinetic visual-beat mapped subtle SFX (charts/counters -> data tick, maps -> silky light_flare, collapses -> muted low-end sub-boom)
-        if (
-          tpl === "stat_timeline" ||
-          archetype === "stat_timeline" ||
-          scene.kineticAccent?.type === "counter" ||
-          (scene.visual_beats || []).some((vb) => vb.module === "animated_chart" || vb.module === "rapid_counter")
-        ) {
-          const rollStart = startFrame + Math.round(sceneDuration * 0.14);
-          [0, 0.22, 0.45].forEach((tickSec, tIdx) => {
-            microBeatCues.push({
-              key: `stat-tick-${tIdx}`,
-              cue: "stat_tick",
-              from: rollStart + Math.round(tickSec * fps),
-              vol: tIdx === 2 ? MICRO_SFX_MID_VOL : MICRO_SFX_LOW_VOL,
-              dur: Math.max(6, Math.round(0.25 * fps)),
-            });
-          });
-        } else if ((scene.visual_beats || []).some((vb) => vb.module === "map_route")) {
-          microBeatCues.push({
-            key: "map-route-flare",
-            cue: "light_flare",
-            from: startFrame + Math.round(sceneDuration * 0.22),
-            vol: MICRO_SFX_LOW_VOL,
-            dur: Math.max(10, Math.round(0.45 * fps)),
-          });
-        } else if (
-          String(scene.emotion) === "shock" ||
-          String(scene.emotion) === "twist" ||
-          (scene.visual_beats || []).some((vb) => vb.module === "decision_flow")
-        ) {
-          microBeatCues.push({
-            key: "tension-riser",
-            cue: String(scene.emotion) === "shock" ? "bass_impact" : "riser_tension",
-            from: startFrame + Math.max(2, Math.round(sceneDuration * 0.18)),
-            vol: String(scene.emotion) === "shock" ? BASS_BOOM_VOLUME : MICRO_SFX_LOW_VOL,
-            dur: Math.max(12, Math.round(0.65 * fps)),
-          });
-        }
+                {resolvedSceneCue && resolvedSceneCue !== "ambient-drone" ? (
+                  <SfxTrigger
+                    cue={resolvedSceneCue}
+                    from={isFinal ? startFrame : startFrame + 1}
+                    durationFrames={Math.min(Math.round(2.0 * safeFps), sceneDuration)}
+                    volume={resolvedSceneCue === "bass-boom" || resolvedSceneCue === "bass_impact" ? FOLEY_VOLUMES.subHitBeat : MICRO_SFX_MAX_VOL}
+                  />
+                ) : null}
 
-        // Highlighter swipe synced to red-highlighted key phrase when not already queued
-        const redPhrase = scene.highlightPhrase || scene.highlightWords?.[0];
-        if (
-          (tpl === "peak_quote" || tpl === "pause_dossier" || redPhrase) &&
-          !microBeatCues.some((mb) => mb.cue === "highlighter_sweep" || mb.cue === "brush_slash" || mb.cue === "marker-swipe")
-        ) {
-          const hlSpan = findPhraseFrameSpan(
-            redPhrase || scene.displayText.split(/\s+/).slice(0, 3).join(" "),
-            sceneWords,
-            startFrame,
-            sceneDuration,
-            0.4,
-            undefined,
-            fps,
-          );
-          microBeatCues.push({
-            key: "red-hl-swipe",
-            cue: tpl === "pause_dossier" ? "highlighter_sweep" : "brush_slash",
-            from: Math.max(startFrame + Math.round(0.14 * fps), hlSpan.startFrame),
-            vol: MICRO_SFX_LOW_VOL,
-            dur: Math.max(8, Math.round(0.42 * fps)),
-          });
-        }
+                {hasAnnotations ? (
+                  <SfxTrigger
+                    cue="ink_scratch"
+                    from={startFrame + firstAnnotationOffset}
+                    durationFrames={Math.max(8, Math.round(0.28 * safeFps))}
+                    volume={MICRO_SFX_LOW_VOL}
+                  />
+                ) : null}
 
-        // Varied documentary micro-pulse beat on longer scenes (soft paper/dossier rustle or ink sweep — zero repetitive click/thud)
-        const pulseFrameOffset = Math.round(2.4 * fps);
-        if (sceneDuration > Math.round(3.2 * fps)) {
-          const pulseAbs = startFrame + pulseFrameOffset;
-          const nearbyExists = microBeatCues.some(
-            (mb) => Math.abs(mb.from - pulseAbs) < Math.round(0.6 * fps),
-          );
-          if (!nearbyExists) {
-            const VARIED_PULSE_CUES: SfxCueName[] = ["dossier_flip", "highlighter_sweep", "paper_rip", "ink_scratch"];
-            microBeatCues.push({
-              key: "micro-pulse-beat",
-              cue: VARIED_PULSE_CUES[idx % VARIED_PULSE_CUES.length],
-              from: pulseAbs,
-              vol: MICRO_SFX_LOW_VOL,
-              dur: Math.max(8, Math.round(0.36 * fps)),
-            });
-          }
-        }
-
-        return (
-          <React.Fragment key={scene.id}>
-            {idx > 0 ? (
-              <SfxTrigger
-                cue={transitionSfx}
-                from={Math.max(0, startFrame - Math.round(0.06 * fps))}
-                durationFrames={Math.max(10, Math.round(0.38 * fps))}
-                volume={MICRO_SFX_MID_VOL}
-              />
-            ) : null}
-
-            {hasChapterBumper ? (
-              <>
-                <SfxTrigger
-                  cue="whip_whoosh"
-                  from={startFrame}
-                  durationFrames={Math.max(12, Math.round(0.55 * fps))}
-                  volume={MICRO_SFX_LOW_VOL}
-                />
-                <SfxTrigger
-                  cue="chime_revelation"
-                  from={startFrame + Math.max(1, Math.round(0.07 * fps))}
-                  durationFrames={Math.max(18, Math.round(0.9 * fps))}
-                  volume={MICRO_SFX_MID_VOL}
-                />
-              </>
-            ) : null}
-
-            {resolvedSceneCue && resolvedSceneCue !== "ambient-drone" ? (
-              <SfxTrigger
-                cue={resolvedSceneCue}
-                from={isFinal ? startFrame : startFrame + 1}
-                durationFrames={Math.min(Math.round(2.5 * fps), sceneDuration)}
-                volume={sceneCueVol}
-              />
-            ) : null}
-
-            {hasAnnotations ? (
-              <SfxTrigger
-                cue="ink_scratch"
-                from={startFrame + firstAnnotationOffset}
-                durationFrames={Math.max(8, Math.round(0.28 * fps))}
-                volume={MICRO_SFX_LOW_VOL}
-              />
-            ) : null}
-
-            {microBeatCues.map((mb) => (
-              <SfxTrigger
-                key={`${scene.id}-${mb.key}`}
-                cue={mb.cue}
-                from={mb.from}
-                durationFrames={mb.dur}
-                volume={mb.vol}
-              />
-            ))}
-          </React.Fragment>
-        );
-      })}
+                {microBeatCues.map((mb) => (
+                  <SfxTrigger
+                    key={`${scene.id}-${mb.key}`}
+                    cue={mb.cue}
+                    from={mb.from}
+                    durationFrames={mb.dur}
+                    volume={mb.vol}
+                  />
+                ))}
+              </React.Fragment>
+            );
+          })
+        : null}
     </>
   );
 };

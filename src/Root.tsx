@@ -7,6 +7,7 @@ import {
   CoverPoster,
   ThumbnailA,
   ThumbnailB,
+  ThumbnailC,
   UniversalVideo,
   calculateCoverMetadata,
   calculateThumbnailMetadata,
@@ -204,6 +205,20 @@ export const RemotionRoot: React.FC = () => {
           slug: "ben-franklin-effect",
           platform: "youtube",
           variant: "B",
+          coverHeadline: benFranklinScript.title,
+          script: benFranklinScript as VideoScriptSpec,
+        }}
+      />
+      <Still
+        id="ThumbnailC"
+        component={ThumbnailC}
+        width={1280}
+        height={720}
+        calculateMetadata={calculateThumbnailMetadata}
+        defaultProps={{
+          slug: "ben-franklin-effect",
+          platform: "youtube",
+          variant: "C",
           coverHeadline: benFranklinScript.title,
           script: benFranklinScript as VideoScriptSpec,
         }}

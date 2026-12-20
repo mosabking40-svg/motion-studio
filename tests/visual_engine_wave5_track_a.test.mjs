@@ -586,7 +586,7 @@ test("Wave 5 Part 4c: TrackAVerticalCover (1080x1920 RTL), TrackBThumbnail (1280
   );
   assertCleanRtlMarkup(verticalCoverHtml, "TrackAVerticalCover(1080x1920 RTL)");
   assert.ok(verticalCoverHtml.includes("width:1080px;height:1920px"));
-  assert.ok(verticalCoverHtml.includes("مكشوف"), "Expected RTL Arabic stamp on vertical cover");
+  assert.equal(/ملف\s*#?\d+/i.test(verticalCoverHtml), false, "Vertical cover must remain free of ملف #XX clutter stamps");
 
   // 2. TrackBThumbnail 1280x720 LTR remains 100% unaffected
   const trackBThumbHtml = renderWithRemotionContext(
@@ -600,7 +600,8 @@ test("Wave 5 Part 4c: TrackAVerticalCover (1080x1920 RTL), TrackBThumbnail (1280
   );
   assert.ok(trackBThumbHtml.includes('dir="ltr"'));
   assert.ok(trackBThumbHtml.includes("width:1280px;height:720px"));
-  assert.ok(trackBThumbHtml.includes("EXPOSED"));
+  const trackBPlain = trackBThumbHtml.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+  assert.ok(trackBPlain.includes("2X LOSS PAIN"), "Expected TrackB headline rendered cleanly without clutter stamp");
 
   // 3. Track-A SceneRenderer supports BOTH retention T001-T200, breather, AND legacy Track-A scenes
   const benScript = JSON.parse(
