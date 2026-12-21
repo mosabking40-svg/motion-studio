@@ -1,4 +1,4 @@
-import React, { useId, useMemo } from "react";
+import React, { useMemo } from "react";
 import { Easing, interpolate, spring, useCurrentFrame, useVideoConfig } from "remotion";
 import rough from "roughjs";
 import { BRAND_CONFIG } from "../../config/brand";
@@ -83,10 +83,9 @@ export const RoughAnnotation: React.FC<RoughAnnotationProps> = ({
 }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
-  const filterId = useId().replace(/:/g, "");
   const { strokeColor, inkOpacity } = resolveEditorialInk(color, opacity);
   const brushWidth = Math.max(6, Math.min(8, strokeWidth));
-  const clampedDisp = Math.max(1.5, Math.min(2.2, inkDisplacementScale));
+  void inkDisplacementScale;
 
   const pathInfos = useMemo(() => {
     const minDim = Math.max(12, Math.min(width, height));
@@ -233,54 +232,34 @@ export const RoughAnnotation: React.FC<RoughAnnotationProps> = ({
   }
 
   return (
-    <>
-      <defs>
-        <filter id={`ink-edge-${filterId}`} x="-12%" y="-12%" width="124%" height="124%">
-          <feTurbulence
-            type="fractalNoise"
-            baseFrequency="0.065"
-            numOctaves="2"
-            seed={seed}
-            result="paperNoise"
-          />
-          <feDisplacementMap
-            in="SourceGraphic"
-            in2="paperNoise"
-            scale={clampedDisp}
-            xChannelSelector="R"
-            yChannelSelector="G"
-          />
-        </filter>
-      </defs>
-      <g opacity={inkOpacity} filter={`url(#ink-edge-${filterId})`}>
-        {pathInfos.map((info, idx) => {
-          const count = pathInfos.length;
-          const segStart = idx / count;
-          const segEnd = (idx + 1) / count;
-          const localProgress = Math.max(
-            0,
-            Math.min(1, (rawProgress - segStart) / Math.max(0.01, segEnd - segStart)),
-          );
-          if (localProgress <= 0.001) return null;
-          const isComplete = localProgress >= 0.995;
+    <g opacity={inkOpacity}>
+      {pathInfos.map((info, idx) => {
+        const count = pathInfos.length;
+        const segStart = idx / count;
+        const segEnd = (idx + 1) / count;
+        const localProgress = Math.max(
+          0,
+          Math.min(1, (rawProgress - segStart) / Math.max(0.01, segEnd - segStart)),
+        );
+        if (localProgress <= 0.001) return null;
+        const isComplete = localProgress >= 0.995;
 
-          return (
-            <path
-              key={`${type}-${seed}-${idx}`}
-              d={info.d}
-              pathLength={1}
-              fill="none"
-              stroke={info.stroke || strokeColor}
-              strokeWidth={brushWidth}
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              vectorEffect={nonScalingStroke ? "non-scaling-stroke" : undefined}
-              strokeDasharray={isComplete ? undefined : "1 1"}
-              strokeDashoffset={isComplete ? undefined : 1 - localProgress}
-            />
-          );
-        })}
-      </g>
-    </>
+        return (
+          <path
+            key={`${type}-${seed}-${idx}`}
+            d={info.d}
+            pathLength={1}
+            fill="none"
+            stroke={info.stroke || strokeColor}
+            strokeWidth={brushWidth}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            vectorEffect={nonScalingStroke ? "non-scaling-stroke" : undefined}
+            strokeDasharray={isComplete ? undefined : "1 1"}
+            strokeDashoffset={isComplete ? undefined : 1 - localProgress}
+          />
+        );
+      })}
+    </g>
   );
 };

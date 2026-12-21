@@ -3,8 +3,8 @@
 Athar Studio Batch Vertical Spinoff Renderer (`scripts/render_spinoffs.py`).
 
 Takes `out/spinoffs/spinoffs_manifest.json` produced by `scripts/spinoff_slicer.py`,
-renders each 25-45s vertical clip natively via Remotion at `1080x1920 @ 60fps` (`PNG`, `--concurrency=2`),
-masters via FFmpeg (`CRF 18`, anti-banding grain, strictly `<45MB` per clip), and writes
+renders each 25-45s vertical clip natively via Remotion at `1080x1920 @ 60fps` (`JPEG 92`, `--concurrency=3`),
+masters via FFmpeg (`-preset medium`, `CRF 18`, anti-banding grain, strictly `<45MB` per clip), and writes
 updated file sizes back into `spinoffs_manifest.json`.
 """
 
@@ -15,6 +15,7 @@ import json
 import os
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 
@@ -34,13 +35,19 @@ def render_spinoffs_manifest(manifest_path: Path, max_mb: float = 42.0) -> list[
     ffmpeg_bin = _resolve_ffmpeg()
     npx_bin = "npx.cmd" if os.name == "nt" else "npx"
 
+    total_items = sum(1 for it in items if isinstance(it, dict))
+    idx = 0
     for item in items:
         if not isinstance(item, dict):
             continue
+        idx += 1
         final_mp4 = Path(str(item["output_mp4"]))
         raw_mp4 = final_mp4.with_name(f"{final_mp4.stem}-raw.mp4")
         props_path = str(item["props_path"])
 
+        t_clip = time.monotonic()
+        print(f"[timing] START spinoff {idx}/{total_items} {final_mp4.name} (1080x1920@60fps jpeg=92 concurrency=3)", flush=True)
+        t_remotion = time.monotonic()
         subprocess.run(
             [
                 npx_bin,
@@ -49,18 +56,21 @@ def render_spinoffs_manifest(manifest_path: Path, max_mb: float = 42.0) -> list[
                 "AtharFactoryVideo",
                 str(raw_mp4),
                 f"--props={props_path}",
-                "--image-format=png",
+                "--image-format=jpeg",
+                "--jpeg-quality=92",
                 "--codec=h264",
                 "--pixel-format=yuv420p",
-                "--concurrency=2",
+                "--concurrency=3",
                 "--gl=angle",
                 "--disable-shared-memory",
             ],
             check=True,
         )
+        remotion_sec = time.monotonic() - t_remotion
 
         dur_sec = max(1.0, float(item.get("total_duration_sec") or item.get("duration_sec") or 30.0))
         max_kbps = max(800, min(6500, int((max_mb * 8 * 1000) / dur_sec) - 192))
+        t_ffmpeg = time.monotonic()
         subprocess.run(
             [
                 ffmpeg_bin,
@@ -75,7 +85,7 @@ def render_spinoffs_manifest(manifest_path: Path, max_mb: float = 42.0) -> list[
                 "-c:v",
                 "libx264",
                 "-preset",
-                "slow",
+                "medium",
                 "-crf",
                 "18",
                 "-profile:v",
@@ -96,12 +106,19 @@ def render_spinoffs_manifest(manifest_path: Path, max_mb: float = 42.0) -> list[
             ],
             check=True,
         )
+        ffmpeg_sec = time.monotonic() - t_ffmpeg
         if raw_mp4.is_file():
             raw_mp4.unlink()
 
         size_bytes = final_mp4.stat().st_size
         item["size_bytes"] = size_bytes
         item["size_mb"] = round(size_bytes / (1024 * 1024), 2)
+        total_sec = time.monotonic() - t_clip
+        print(
+            f"[timing] END spinoff {idx}/{total_items} {final_mp4.name} "
+            f"remotion={remotion_sec:.1f}s ffmpeg={ffmpeg_sec:.1f}s total={total_sec:.1f}s",
+            flush=True,
+        )
         print(
             f"[render-spinoffs] Rendered {final_mp4.name} ({item['size_mb']} MB, {dur_sec:.1f}s @ 60fps)",
             flush=True,

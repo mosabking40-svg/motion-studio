@@ -97,7 +97,7 @@ function main() {
     "-c:v",
     "libx264",
     "-preset",
-    "slow",
+    "medium",
     "-profile:v",
     "high",
     "-pix_fmt",

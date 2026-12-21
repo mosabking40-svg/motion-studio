@@ -33,7 +33,7 @@ export interface LivingCanvasProps {
   zoomBoost?: number;
   /** Warm light bloom intensity (0..1) on music drop */
   bloomIntensity?: number;
-  /** Grain strength multiplier */
+  /** Grain strength multiplier (default 0: FFmpeg applies cinema grain at near-zero cost) */
   grainStrength?: number;
   /** Children rendered crisply over the living canvas */
   children?: React.ReactNode;
@@ -77,7 +77,7 @@ export const LivingCanvas: React.FC<LivingCanvasProps> = ({
   seedKey = "athar-world",
   zoomBoost = 1,
   bloomIntensity = 0,
-  grainStrength = 1,
+  grainStrength = 0,
   children,
 }) => {
   const frame = useCurrentFrame();
@@ -107,12 +107,8 @@ export const LivingCanvas: React.FC<LivingCanvasProps> = ({
   const gridShiftX = (t * 6.5) % gridSpacing;
   const gridShiftY = (t * 4.2) % gridSpacing;
 
-  // Subtle 35mm film grain cadence (~15fps stepped deterministic offset)
-  const grainStep = Math.max(1, Math.round(safeFps / 15));
-  const grainTick = Math.floor(frame / grainStep);
-  const grainX = ((grainTick * 43) % 128) - 64;
-  const grainY = ((grainTick * 61) % 128) - 64;
-  const grainAlpha = (0.048 + Math.sin(grainTick * 1.3) * 0.012) * grainStrength;
+  // Subtle static 35mm film grain (only painted when explicitly requested; FFmpeg handles grain in cloud render)
+  const grainAlpha = 0.045 * grainStrength;
 
   const dustMotes = useMemo<DustMote[]>(() => {
     const count = 26;
@@ -311,19 +307,18 @@ export const LivingCanvas: React.FC<LivingCanvasProps> = ({
         <AbsoluteFill style={{ zIndex: 2 }}>{children}</AbsoluteFill>
       ) : null}
 
-      {/* 8. Subtle 35mm Procedural Film Grain */}
+      {/* 8. Optional static 35mm film grain (zero per-frame layer shift / zero SVG feTurbulence) */}
       {grainStrength > 0.01 ? (
         <div
           aria-hidden
           style={{
             position: "absolute",
-            inset: -80,
+            inset: 0,
             pointerEvents: "none",
             zIndex: 3,
             backgroundImage: PAPER_GRAIN_PNG_DATA_URI,
             backgroundRepeat: "repeat",
             backgroundSize: "144px 144px",
-            transform: `translate3d(${grainX}px, ${grainY}px, 0px)`,
             opacity: Math.min(0.14, grainAlpha),
           }}
         />

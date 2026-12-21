@@ -159,16 +159,6 @@ export const FlowArrows: React.FC<FlowArrowsProps> = ({
         ) : null}
 
         <svg viewBox={`0 0 ${svgW} ${svgH}`} style={{ width: "100%", height: "auto", overflow: "visible" }}>
-          <defs>
-            <filter id="flowPulseGlow" x="-50%" y="-50%" width="200%" height="200%">
-              <feGaussianBlur stdDeviation="5" result="blur" />
-              <feMerge>
-                <feMergeNode in="blur" />
-                <feMergeNode in="SourceGraphic" />
-              </feMerge>
-            </filter>
-          </defs>
-
           {/* Curved Bezier Arrows & Traveling Light Pulses */}
           {positions.slice(0, -1).map((fromPt, idx) => {
             const toPt = positions[idx + 1];
@@ -227,13 +217,21 @@ export const FlowArrows: React.FC<FlowArrowsProps> = ({
                   </text>
                 ) : null}
                 {arrowDraw > 0.45 ? (
-                  <circle
-                    cx={pulseX}
-                    cy={pulseY}
-                    r={7}
-                    fill={isFinalEdge ? ATHAR_MOTION_PALETTE.red : ATHAR_MOTION_PALETTE.goldLight}
-                    filter="url(#flowPulseGlow)"
-                  />
+                  <>
+                    <circle
+                      cx={pulseX}
+                      cy={pulseY}
+                      r={14}
+                      fill={isFinalEdge ? ATHAR_MOTION_PALETTE.red : ATHAR_MOTION_PALETTE.goldLight}
+                      opacity={0.24}
+                    />
+                    <circle
+                      cx={pulseX}
+                      cy={pulseY}
+                      r={7}
+                      fill={isFinalEdge ? ATHAR_MOTION_PALETTE.red : ATHAR_MOTION_PALETTE.goldLight}
+                    />
+                  </>
                 ) : null}
               </g>
             );

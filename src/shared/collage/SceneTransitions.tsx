@@ -98,7 +98,6 @@ export const SceneTransitionWrapper: React.FC<{
   const inv = 1 - easeOut;
 
   let transform = "translate3d(0px, 0px, 0px)";
-  let filter: string | undefined;
   let clipPath: string | undefined;
   const opacity = interpolate(rawT, [0, 0.35, 1], [0.72, 0.96, 1], {
     extrapolateLeft: "clamp",
@@ -110,26 +109,18 @@ export const SceneTransitionWrapper: React.FC<{
     const dx = isHorizontal ? inv * (sceneIndex % 4 === 1 ? 150 : -150) : 0;
     const dy = !isHorizontal ? inv * 120 : 0;
     transform = `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0px) scale(${(1.03 - easeOut * 0.03).toFixed(4)})`;
-    const blurPx = inv * 5.8;
-    filter = blurPx > 0.25 ? `blur(${blurPx.toFixed(2)}px)` : undefined;
   } else if (transitionKind === "punch_zoom") {
     const sc = 0.88 + easeOut * 0.12;
     transform = `translate3d(0px, 0px, 0px) scale(${sc.toFixed(4)})`;
-    const blurPx = inv * 4.5;
-    filter = blurPx > 0.25 ? `blur(${blurPx.toFixed(2)}px)` : undefined;
   } else if (transitionKind === "paper_rip") {
     const sweep = (easeOut * 112).toFixed(1);
     const tooth1 = Math.max(0, easeOut * 112 - 5).toFixed(1);
     const tooth2 = Math.min(100, easeOut * 112 + 3).toFixed(1);
     clipPath = `polygon(0% 0%, ${sweep}% 0%, ${tooth1}% 24%, ${tooth2}% 52%, ${tooth1}% 78%, ${sweep}% 100%, 0% 100%)`;
     transform = `translate3d(${(inv * 28).toFixed(1)}px, 0px, 0px)`;
-    const blurPx = inv * 2.6;
-    filter = blurPx > 0.25 ? `blur(${blurPx.toFixed(2)}px)` : undefined;
   } else if (transitionKind === "light_leak") {
     const sc = 1.045 - easeOut * 0.045;
     transform = `translate3d(${(inv * -18).toFixed(1)}px, 0px, 0px) scale(${sc.toFixed(4)})`;
-    const blurPx = inv * 2.2;
-    filter = blurPx > 0.25 ? `blur(${blurPx.toFixed(2)}px)` : undefined;
   }
 
   return (
@@ -137,7 +128,6 @@ export const SceneTransitionWrapper: React.FC<{
       style={{
         opacity,
         transform,
-        filter,
         clipPath,
         willChange: "transform, opacity",
       }}

@@ -118,16 +118,6 @@ export const FocusCallout: React.FC<FocusCalloutProps> = ({
           overflow: "visible",
         }}
       >
-        <defs>
-          <filter id="calloutGlow" x="-40%" y="-40%" width="180%" height="180%">
-            <feGaussianBlur stdDeviation="5" result="blur" />
-            <feMerge>
-              <feMergeNode in="blur" />
-              <feMergeNode in="SourceGraphic" />
-            </feMerge>
-          </filter>
-        </defs>
-
         {/* Subtle Dark Spotlight Vignette Ring centered on target */}
         <circle
           cx={tx}
@@ -139,7 +129,19 @@ export const FocusCallout: React.FC<FocusCalloutProps> = ({
           opacity={(0.32 * ringSp).toFixed(3)}
         />
 
-        {/* Animated Drawn Target Circle */}
+        {/* Soft layered halo + crisp target circle (replaces CPU feGaussianBlur) */}
+        <circle
+          cx={tx}
+          cy={ty}
+          r={ringRadius}
+          pathLength={1}
+          fill="none"
+          stroke={accent}
+          strokeWidth={12}
+          strokeOpacity={0.2}
+          strokeDasharray={ringSp >= 0.995 ? undefined : "1 1"}
+          strokeDashoffset={ringSp >= 0.995 ? undefined : 1 - Math.min(1, ringSp)}
+        />
         <circle
           cx={tx}
           cy={ty}
@@ -150,7 +152,6 @@ export const FocusCallout: React.FC<FocusCalloutProps> = ({
           strokeWidth={4}
           strokeDasharray={ringSp >= 0.995 ? undefined : "1 1"}
           strokeDashoffset={ringSp >= 0.995 ? undefined : 1 - Math.min(1, ringSp)}
-          filter="url(#calloutGlow)"
         />
 
         {/* Center Reticle Dot + Crosshairs */}

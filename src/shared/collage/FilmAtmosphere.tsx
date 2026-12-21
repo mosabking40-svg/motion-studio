@@ -7,27 +7,24 @@ import { PAPER_GRAIN_PNG_DATA_URI } from "./paperGrain";
 export interface FilmAtmosphereProps {
   /** Normalized 0..1 voice energy driving subtle ambient warm halation */
   voiceEnergy?: number;
-  /** Grain intensity multiplier */
+  /** Grain intensity multiplier (default 0: FFmpeg applies anti-banding cinema grain at near-zero cost) */
   grainStrength?: number;
 }
 
 /**
- * Refined 35mm film grain, subtle warm halation bloom, and optical vignette.
+ * Refined ambient warm halation bloom, optical vignette, and optional static film grain.
  * Brand watermark lives in the center-safe `AtharWatermark` component (ZERO corner box clutter).
  */
 export const FilmAtmosphere: React.FC<FilmAtmosphereProps> = ({
   voiceEnergy = 0,
-  grainStrength = 1,
+  grainStrength = 0,
 }) => {
   const frame = useCurrentFrame();
   const { width, fps } = useVideoConfig();
 
   const step = getStopMotionStep(fps);
   const steppedTick = Math.floor(frame / step);
-
-  const grainOffsetX = ((steppedTick * 37) % 140) - 70;
-  const grainOffsetY = ((steppedTick * 53) % 140) - 70;
-  const grainOpacity = (0.042 + Math.sin(steppedTick * 1.9) * 0.01) * grainStrength;
+  const grainOpacity = 0.042 * grainStrength;
 
   // Periodic subtle vertical celluloid glint
   const scratchMargin = Math.round(width * 0.14);
@@ -64,17 +61,18 @@ export const FilmAtmosphere: React.FC<FilmAtmosphereProps> = ({
         />
       ) : null}
 
-      <div
-        style={{
-          position: "absolute",
-          inset: -80,
-          backgroundImage: PAPER_GRAIN_PNG_DATA_URI,
-          backgroundRepeat: "repeat",
-          backgroundSize: "128px 128px",
-          transform: `translate3d(${grainOffsetX}px, ${grainOffsetY}px, 0px)`,
-          opacity: grainOpacity,
-        }}
-      />
+      {grainStrength > 0.01 ? (
+        <div
+          style={{
+            position: "absolute",
+            inset: 0,
+            backgroundImage: PAPER_GRAIN_PNG_DATA_URI,
+            backgroundRepeat: "repeat",
+            backgroundSize: "128px 128px",
+            opacity: grainOpacity,
+          }}
+        />
+      ) : null}
     </AbsoluteFill>
   );
 };

@@ -172,7 +172,7 @@ export const ParallaxStage: React.FC<ParallaxStageProps> = ({
   foreground,
   driftX = 0,
   driftY = 0,
-  backgroundBlurPx = 3.5,
+  backgroundBlurPx = 0,
   sceneDurationFrames,
 }) => {
   const frame = useCurrentFrame();
@@ -208,8 +208,9 @@ export const ParallaxStage: React.FC<ParallaxStageProps> = ({
           <AbsoluteFill
             style={{
               transform: `translate3d(${(driftX * 0.35 + bgParallaxX).toFixed(1)}px, ${(driftY * 0.35 + bgParallaxY).toFixed(1)}px, -28px) scale(${(slowCameraDriftScale * 1.03).toFixed(4)})`,
-              filter: backgroundBlurPx > 0 ? `blur(${backgroundBlurPx}px)` : undefined,
-              opacity: 0.85,
+              // Fast lighting attenuation replaces CPU-heavy full-screen CSS blur() while preserving lifted luminance
+              filter: backgroundBlurPx > 0 ? "brightness(0.84) contrast(1.06)" : undefined,
+              opacity: backgroundBlurPx > 0 ? 0.78 : 0.85,
             }}
           >
             {background}

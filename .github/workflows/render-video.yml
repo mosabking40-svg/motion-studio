@@ -488,7 +488,7 @@ jobs:
         (needs.generate-script.result == 'skipped' && inputs.mode != 'generate_script_only')
       )
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 95
     env:
       PYTHONPATH: ${{ github.workspace }}
       GITHUB_TOKEN: ${{ github.token }}
@@ -684,34 +684,46 @@ jobs:
               --write-props /tmp/remotion-props.json
 
             if [ "$VIRAL_MODE" = "youtube_master" ]; then
-              # 1) OOM-safe native 1920x1080 @ 30fps PNG render (NEVER raw 2560x1440 in Chromium!)
+              # 1) OOM-safe native 1920x1080 @ 30fps JPEG-92 render (NEVER raw 2560x1440 in Chromium!)
+              T_PHASE=$(date +%s)
+              echo "[timing] START 1/4 main Remotion render (youtube_master 1080p@30fps jpeg=92 concurrency=3)"
               npx remotion render AtharFactoryVideo "out/${SLUG}-1080p-raw.mp4" \
                 --props="/tmp/remotion-props.json" \
-                --image-format=png \
+                --image-format=jpeg \
+                --jpeg-quality=92 \
                 --codec=h264 \
                 --pixel-format=yuv420p \
-                --concurrency=2 \
+                --concurrency=3 \
                 --gl=angle \
                 --disable-shared-memory
+              echo "[timing] END 1/4 main Remotion render elapsed=$(( $(date +%s) - T_PHASE ))s"
 
               # 2) FFmpeg Lanczos 2K upscale (triggers YouTube VP9) + subtle anti-banding grain (NO <100MB cap!)
+              T_PHASE=$(date +%s)
+              echo "[timing] START 2/4 FFmpeg 2K Lanczos upscale (preset=medium crf=17)"
               "$FFMPEG_BIN" -y -hide_banner -loglevel warning \
                 -i "out/${SLUG}-1080p-raw.mp4" \
                 -vf "scale=2560:1440:flags=lanczos,noise=alls=2:allf=t+u" \
-                -c:v libx264 -preset slow -crf 17 -profile:v high -pix_fmt yuv420p \
+                -c:v libx264 -preset medium -crf 17 -profile:v high -pix_fmt yuv420p \
                 -c:a aac -b:a 192k -movflags +faststart \
                 "out/${SLUG}.mp4"
               rm -f "out/${SLUG}-1080p-raw.mp4"
+              echo "[timing] END 2/4 FFmpeg 2K Lanczos upscale elapsed=$(( $(date +%s) - T_PHASE ))s"
 
-              # 3) All 3 Test & Compare 1280x720 covers (A/B/C)
+              # 3) All 3 Test & Compare 1280x720 PNG covers (A/B/C)
+              T_PHASE=$(date +%s)
+              echo "[timing] START 3/4 Test&Compare covers (ThumbnailA/B/C PNG)"
               npx remotion still ThumbnailA "out/cover_a.png" --props="/tmp/remotion-props.json"
               npx remotion still ThumbnailB "out/cover_b.png" --props="/tmp/remotion-props.json"
               npx remotion still ThumbnailC "out/cover_c.png" --props="/tmp/remotion-props.json"
               cp "out/cover_a.png" "out/${SLUG}-cover.png"
+              echo "[timing] END 3/4 Test&Compare covers elapsed=$(( $(date +%s) - T_PHASE ))s"
 
               # 4) Auto 1->4: slice audio + word_timings for 3 standalone 9:16 60fps clips (25-45s, CRF 18, <45MB)
               WT_PATH="src/videos/${SLUG}/word_timings.json"
               if [ -f "$WT_PATH" ]; then
+                T_PHASE=$(date +%s)
+                echo "[timing] START 4/4 slice + render 3x 9:16 60fps spinoffs"
                 python scripts/spinoff_slicer.py \
                   --slug "${SLUG}" \
                   --script "src/videos/${SLUG}/script.json" \
@@ -719,21 +731,34 @@ jobs:
                   --audio "public/assets/${SLUG}/voice.mp3" \
                   --out-dir out/spinoffs
                 python scripts/render_spinoffs.py --manifest out/spinoffs/spinoffs_manifest.json --max-mb 42
+                echo "[timing] END 4/4 slice + render 3x 9:16 60fps spinoffs elapsed=$(( $(date +%s) - T_PHASE ))s"
               fi
             else
-              # Standalone tiktok_viral: 1080x1920 @ 60fps PNG -> CRF 18 dynamic bitrate cap (<85MB)
+              # Standalone tiktok_viral: 1080x1920 @ 60fps JPEG-92 -> CRF 18 dynamic bitrate cap (<85MB)
+              T_PHASE=$(date +%s)
+              echo "[timing] START 1/3 main Remotion render (tiktok_viral 1080x1920@60fps jpeg=92 concurrency=3)"
               npx remotion render AtharFactoryVideo "out/${SLUG}-raw.mp4" \
                 --props="/tmp/remotion-props.json" \
-                --image-format=png \
+                --image-format=jpeg \
+                --jpeg-quality=92 \
                 --codec=h264 \
                 --pixel-format=yuv420p \
-                --concurrency=2 \
+                --concurrency=3 \
                 --gl=angle \
                 --disable-shared-memory
+              echo "[timing] END 1/3 main Remotion render elapsed=$(( $(date +%s) - T_PHASE ))s"
+
+              T_PHASE=$(date +%s)
+              echo "[timing] START 2/3 FFmpeg encode-final-mp4 (preset=medium)"
               FFMPEG_BIN="${FFMPEG_BIN}" FFPROBE_BIN="${FFPROBE_BIN}" node scripts/encode-final-mp4.mjs "out/${SLUG}-raw.mp4" "out/${SLUG}.mp4"
               rm -f "out/${SLUG}-raw.mp4"
+              echo "[timing] END 2/3 FFmpeg encode-final-mp4 elapsed=$(( $(date +%s) - T_PHASE ))s"
+
+              T_PHASE=$(date +%s)
+              echo "[timing] START 3/3 AtharCover PNG"
               npx remotion still AtharCover "out/cover_a.png" --props="/tmp/remotion-props.json"
               cp "out/cover_a.png" "out/${SLUG}-cover.png"
+              echo "[timing] END 3/3 AtharCover PNG elapsed=$(( $(date +%s) - T_PHASE ))s"
             fi
 
             ls -lh out/
@@ -823,14 +848,17 @@ jobs:
           } 2>&1 | tee -a /tmp/pipeline-error.log
 
       - name: Mark episode failed in Supabase on error
-        if: failure() && github.event_name == 'workflow_dispatch'
+        if: (failure() || cancelled()) && github.event_name == 'workflow_dispatch'
         run: |
           EP_ARG="${{ steps.detect.outputs.episode_id || needs.generate-script.outputs.episode_id || inputs.episode_id }}"
           if [ -z "$EP_ARG" ]; then
             echo "No episode_id available to mark failed in Supabase."
             exit 0
           fi
-          if [ ! -s /tmp/pipeline-error.log ]; then
+          JOB_STATUS="${{ job.status }}"
+          if [ "$JOB_STATUS" = "cancelled" ]; then
+            echo "Render workflow was cancelled or timed out before completion. Check Actions log: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" >> /tmp/pipeline-error.log
+          elif [ ! -s /tmp/pipeline-error.log ]; then
             echo "Render workflow failed. Check Actions log: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" > /tmp/pipeline-error.log
           fi
           python scripts/supabase_sync.py update \

@@ -1,4 +1,4 @@
-import React, { useId, useState } from "react";
+import React, { useState } from "react";
 import { interpolate, spring, useCurrentFrame, useVideoConfig } from "remotion";
 import { getStopMotionStep } from "../../config/brand";
 import { ATHAR_PALETTE } from "../../visual_engine/theme";
@@ -95,7 +95,7 @@ export interface PaperCutoutProps {
   scale?: number;
   /** Apply torn-paper clip path & SVG turbulence edge */
   tornPreset?: TornPreset;
-  /** Enable SVG feTurbulence organic edge roughening */
+  /** Optional organic torn-edge clip styling (uses fast clipPath polygon; SVG filter disabled for CPU speed) */
   roughEdge?: boolean;
   /** Subtle editorial paper backing frame */
   paperBacking?: boolean;
@@ -312,15 +312,15 @@ export const BookCoverFrame: React.FC<{
         ...style,
       }}
     >
-      {/* Realistic soft ambient book floor shadow */}
+      {/* Realistic soft ambient book floor shadow (pure radial gradient, zero CSS blur cost) */}
       <div
         aria-hidden
         style={{
           position: "absolute",
-          inset: "18px 8px -14px 18px",
-          borderRadius: 10,
-          background: "radial-gradient(ellipse at 50% 50%, rgba(0,0,0,0.72) 0%, rgba(0,0,0,0) 76%)",
-          filter: "blur(12px)",
+          inset: "12px -4px -22px 10px",
+          borderRadius: 16,
+          background:
+            "radial-gradient(ellipse at 50% 50%, rgba(0,0,0,0.68) 0%, rgba(0,0,0,0.32) 48%, rgba(0,0,0,0) 78%)",
           transform: "translateY(14px)",
           pointerEvents: "none",
         }}
@@ -506,7 +506,6 @@ export const PaperCutout: React.FC<PaperCutoutProps> = ({
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const theme = useTheme();
-  const filterId = useId().replace(/:/g, "");
   void motif;
   void showTape;
 
@@ -730,28 +729,6 @@ export const PaperCutout: React.FC<PaperCutoutProps> = ({
         ...(isCoverFill ? style : restStyle),
       }}
     >
-      {roughEdge && (
-        <svg width="0" height="0" style={{ position: "absolute" }} aria-hidden>
-          <defs>
-            <filter id={`torn-${filterId}`}>
-              <feTurbulence
-                type="fractalNoise"
-                baseFrequency="0.045"
-                numOctaves="3"
-                result="noise"
-              />
-              <feDisplacementMap
-                in="SourceGraphic"
-                in2="noise"
-                scale="6"
-                xChannelSelector="R"
-                yChannelSelector="G"
-              />
-            </filter>
-          </defs>
-        </svg>
-      )}
-
       {/* Subject-hugging position:relative wrapper shared by the cutout image and its annotation */}
       <div
         style={{
@@ -762,7 +739,6 @@ export const PaperCutout: React.FC<PaperCutoutProps> = ({
           width: isCoverFill ? "100%" : undefined,
           height: isCoverFill ? "100%" : undefined,
           clipPath,
-          filter: roughEdge ? `url(#torn-${filterId})` : undefined,
           backgroundColor: paperBacking ? "rgba(22, 20, 18, 0.92)" : "transparent",
           padding: paperBacking ? 14 : 0,
           boxSizing: "border-box",

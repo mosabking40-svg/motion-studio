@@ -253,16 +253,21 @@ class TestPrompt4ProductionFactory(unittest.TestCase):
         self.assertIn("pytest tests/ -v", "\n".join(s.get("run", "") for s in jobs["python-tests"]["steps"]))
         self.assertIn("draft", jobs)
         self.assertIn("render", jobs)
-        self.assertEqual(jobs["render"]["timeout-minutes"], 60)
+        self.assertEqual(jobs["render"]["timeout-minutes"], 95)
 
         render_text = "\n".join(str(s.get("run") or "") for s in jobs["render"]["steps"])
-        self.assertIn("--concurrency=2", render_text)
-        self.assertIn("--image-format=png", render_text)
+        self.assertIn("--concurrency=3", render_text)
+        self.assertIn("--image-format=jpeg", render_text)
+        self.assertIn("--jpeg-quality=92", render_text)
+        self.assertIn("-preset medium", render_text)
+        self.assertIn("[timing]", render_text)
         self.assertIn("scale=2560:1440:flags=lanczos", render_text)
         self.assertIn("ThumbnailC", render_text)
         self.assertIn("qa_gate.py", render_text)
         self.assertIn("publish_release.py", render_text)
         self.assertIn("spinoff_slicer.py", render_text)
+        fail_step = next(s for s in jobs["render"]["steps"] if "Mark episode failed" in s.get("name", ""))
+        self.assertIn("cancelled()", fail_step.get("if", ""))
 
     def test_spinoff_slicer_generates_3_vertical_60fps_bundles(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

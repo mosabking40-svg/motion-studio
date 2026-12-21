@@ -355,13 +355,6 @@ export const CrashCurve: React.FC<CrashCurveProps> = ({
               <stop offset="0%" stopColor={ATHAR_MOTION_PALETTE.red} stopOpacity={0.34} />
               <stop offset="100%" stopColor={ATHAR_MOTION_PALETTE.red} stopOpacity={0.02} />
             </linearGradient>
-            <filter id="crashGlow" x="-30%" y="-30%" width="160%" height="160%">
-              <feGaussianBlur stdDeviation="6" result="blur" />
-              <feMerge>
-                <feMergeNode in="blur" />
-                <feMergeNode in="SourceGraphic" />
-              </feMerge>
-            </filter>
           </defs>
 
           {/* Horizontal reference gridlines */}
@@ -416,6 +409,19 @@ export const CrashCurve: React.FC<CrashCurveProps> = ({
           ) : null}
 
           {/* Gold Rising Line (strokeDashoffset) */}
+          {/* Fast layered halo under Archival Gold rise line (replaces CPU feGaussianBlur) */}
+          <path
+            d={risePath}
+            pathLength={1}
+            fill="none"
+            stroke={ATHAR_MOTION_PALETTE.gold}
+            strokeWidth={14}
+            strokeOpacity={0.2}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            strokeDasharray={riseProgress >= 0.995 ? undefined : "1 1"}
+            strokeDashoffset={riseProgress >= 0.995 ? undefined : 1 - riseProgress}
+          />
           <path
             d={risePath}
             pathLength={1}
@@ -426,23 +432,35 @@ export const CrashCurve: React.FC<CrashCurveProps> = ({
             strokeLinejoin="round"
             strokeDasharray={riseProgress >= 0.995 ? undefined : "1 1"}
             strokeDashoffset={riseProgress >= 0.995 ? undefined : 1 - riseProgress}
-            filter="url(#crashGlow)"
           />
 
-          {/* Signal Red Fracture Drop Line */}
+          {/* Signal Red Fracture Drop Line (layered halo replaces CPU feGaussianBlur) */}
           {crashProgress > 0.01 ? (
-            <path
-              d={crashPath}
-              pathLength={1}
-              fill="none"
-              stroke={ATHAR_MOTION_PALETTE.red}
-              strokeWidth={6.5}
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              strokeDasharray={crashProgress >= 0.995 ? undefined : "1 1"}
-              strokeDashoffset={crashProgress >= 0.995 ? undefined : 1 - crashProgress}
-              filter="url(#crashGlow)"
-            />
+            <>
+              <path
+                d={crashPath}
+                pathLength={1}
+                fill="none"
+                stroke={ATHAR_MOTION_PALETTE.red}
+                strokeWidth={16}
+                strokeOpacity={0.24}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                strokeDasharray={crashProgress >= 0.995 ? undefined : "1 1"}
+                strokeDashoffset={crashProgress >= 0.995 ? undefined : 1 - crashProgress}
+              />
+              <path
+                d={crashPath}
+                pathLength={1}
+                fill="none"
+                stroke={ATHAR_MOTION_PALETTE.red}
+                strokeWidth={6.5}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                strokeDasharray={crashProgress >= 0.995 ? undefined : "1 1"}
+                strokeDashoffset={crashProgress >= 0.995 ? undefined : 1 - crashProgress}
+              />
+            </>
           ) : null}
 
           {/* Vertical Peak Fracture Reference Line */}
