@@ -746,3 +746,68 @@ test("Autopilot psychology regression: clean Gemini TTS payload, zero financial 
   assert.ok(psychScale.includes("الاستجابة السريعة") && psychScale.includes("التمهيل الواعي"));
   assert.equal(psychScale.includes("M10 30 L32 12 L54 30"), false, "Must NOT render house icon on psychology scale");
 });
+
+test("Run #135 lighting & vertical void fix: LivingCanvas full-bleed cover/non-blackout scrim, 9:16 SilenceToReveal glow & MotionBeatStage hierarchy", async () => {
+  const mod = await import(pathToFileURL(path.join(REPO_ROOT, "src/motion/index.ts")).href);
+
+  // 1. LivingCanvas uses rich charcoal #12151B base (never #000/#0A0B0D) and clamps heavy scrimOpacity <= 0.52
+  assert.equal(mod.ATHAR_MOTION_PALETTE.obsidian.toUpperCase(), "#12151B");
+  const canvasHtml = renderWithRemotionContext(
+    React.createElement(mod.LivingCanvas, {
+      imageSrc: "https://upload.wikimedia.org/wikipedia/commons/test-art.jpg",
+      scrimOpacity: 0.86, // caller attempting blackout veil must be clamped
+      mood: "gold",
+      durationFrames: 180,
+    }),
+    { width: 1080, height: 1920, fps: 60, durationInFrames: 180, frame: 30 },
+  );
+  assert.ok(canvasHtml.includes('data-scrim-opacity="0.52"'), "LivingCanvas must cap media scrim <= 0.52");
+  assert.ok(canvasHtml.includes("object-fit:cover"), "LivingCanvas must render full-bleed objectFit: cover");
+  assert.ok(canvasHtml.includes("width:100%") && canvasHtml.includes("height:100%"), "LivingCanvas media must span 100% width/height");
+  assert.ok(canvasHtml.includes("position:absolute") && canvasHtml.includes("inset:0"), "LivingCanvas media must fill container with absolute inset:0");
+  assert.equal(canvasHtml.toUpperCase().includes("#0A0B0D"), false, "LivingCanvas must not use dead #0A0B0D base");
+
+  // 2. SilenceToRevealIntro in 9:16 has volumetric warm glow, 88-116px typography, and balanced non-blackout scrim
+  const intro9x16 = renderWithRemotionContext(
+    React.createElement(mod.SilenceToRevealIntro, {
+      displayText: "في 1634 باع تاجر منزله ثم انهار السوق",
+      musicDropSec: 2.8,
+      shockWords: ["انهار"],
+    }),
+    { width: 1080, height: 1920, fps: 60, durationInFrames: 300, frame: 90 },
+  );
+  assert.ok(intro9x16.includes('data-layer="hook-volumetric-glow"'), "SilenceToRevealIntro must include warm volumetric glow");
+  const scrimMatch = intro9x16.match(/data-scrim-opacity="([0-9.]+)"/);
+  assert.ok(scrimMatch && Number(scrimMatch[1]) <= 0.52, `SilenceToRevealIntro scrim too dark: ${scrimMatch?.[1]}`);
+  assert.ok(/font-size:(8[89]|9\d|10\d|11[0-6])px/.test(intro9x16), "9:16 hook typography must scale within 88-116px");
+
+  // 3. MotionBeatStage in 9:16 applies tiered vertical hierarchy occupying ~54% center band with balanced scrim
+  const stage9x16 = renderWithRemotionContext(
+    React.createElement(mod.MotionBeatStage, {
+      beats: [
+        {
+          beat_id: "vert-b1",
+          visual_mode: "crash_curve",
+          trigger_word: "انهار",
+          visual_payload: {
+            title: "انهيار السوق",
+            year: "1637",
+            points: [
+              { label: "1634", value: 120 },
+              { label: "1636", value: 4800 },
+              { label: "1637", value: 240 },
+            ],
+          },
+        },
+      ],
+      sceneDurationFrames: 240,
+      imageSrc: "https://upload.wikimedia.org/wikipedia/commons/test-art.jpg",
+      displayText: "انهيار السوق عام 1637",
+    }),
+    { width: 1080, height: 1920, fps: 60, durationInFrames: 240, frame: 100 },
+  );
+  assert.ok(stage9x16.includes('data-vertical-layout="tiered-9x16"'), "9:16 MotionBeatStage must use tiered vertical layout");
+  assert.ok(stage9x16.includes('data-primitive-zone="vertical-center-54pct"'), "9:16 MotionBeatStage must define center 54% primitive zone");
+  const stageScrim = stage9x16.match(/data-scrim-opacity="([0-9.]+)"/);
+  assert.ok(stageScrim && Number(stageScrim[1]) <= 0.48, `MotionBeatStage scrim too dark: ${stageScrim?.[1]}`);
+});

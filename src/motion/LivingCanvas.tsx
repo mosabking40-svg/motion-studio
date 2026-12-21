@@ -52,9 +52,9 @@ interface DustMote {
 }
 
 const ATHAR_BROLL_LUT_FILTER =
-  "contrast(1.16) saturate(0.42) sepia(0.28) brightness(0.56)";
+  "contrast(1.08) saturate(0.54) sepia(0.20) brightness(0.84)";
 const ATHAR_PAINTING_LUT_FILTER =
-  "contrast(1.12) saturate(0.58) sepia(0.18) brightness(0.62)";
+  "contrast(1.06) saturate(0.68) sepia(0.16) brightness(0.86)";
 
 /**
  * Always-active Living Documentary World Canvas (ZERO dead #000000 voids).
@@ -73,7 +73,7 @@ export const LivingCanvas: React.FC<LivingCanvasProps> = ({
   durationFrames,
   dustStrength = 1,
   gridStrength = 1,
-  scrimOpacity = 0.62,
+  scrimOpacity = 0.44,
   seedKey = "athar-world",
   zoomBoost = 1,
   bloomIntensity = 0,
@@ -126,8 +126,8 @@ export const LivingCanvas: React.FC<LivingCanvasProps> = ({
         speedX: (seededUnitMotion(`${s}-vx`) - 0.5) * 2.2,
         speedY: -0.9 - seededUnitMotion(`${s}-vy`) * 1.9,
         phase: seededUnitMotion(`${s}-ph`) * Math.PI * 2,
-        baseAlpha: 0.14 + seededUnitMotion(`${s}-al`) * 0.32,
-        isGold: seededUnitMotion(`${s}-col`) > 0.35,
+        baseAlpha: 0.18 + seededUnitMotion(`${s}-al`) * 0.36,
+        isGold: seededUnitMotion(`${s}-col`) > 0.3,
       };
     });
   }, [seedKey]);
@@ -139,33 +139,36 @@ export const LivingCanvas: React.FC<LivingCanvasProps> = ({
   const hasImage = Boolean(imageSrc && resolvePublicStaticFile(imageSrc));
   const focal = clampFocal(focalPoint);
 
+  const effectiveScrim = Math.min(0.52, Math.max(0.18, scrimOpacity));
   const primaryGlow =
     mood === "tension"
-      ? `rgba(224, 79, 51, ${(0.18 * breathe).toFixed(3)})`
+      ? `rgba(224, 96, 62, ${(0.28 * breathe).toFixed(3)})`
       : mood === "gold"
-        ? `rgba(201, 168, 106, ${(0.22 * breathe).toFixed(3)})`
-        : `rgba(201, 168, 106, ${(0.13 * breathe).toFixed(3)})`;
+        ? `rgba(218, 184, 118, ${(0.34 * breathe).toFixed(3)})`
+        : `rgba(209, 174, 108, ${(0.28 * breathe).toFixed(3)})`;
   const secondaryGlow =
     mood === "tension"
-      ? `rgba(201, 168, 106, ${(0.12 * breathe).toFixed(3)})`
-      : `rgba(200, 62, 55, ${(0.09 * breathe).toFixed(3)})`;
+      ? `rgba(214, 178, 112, ${(0.20 * breathe).toFixed(3)})`
+      : `rgba(196, 128, 86, ${(0.18 * breathe).toFixed(3)})`;
 
   return (
     <AbsoluteFill
       data-component="LivingCanvas"
       data-mood={mood}
+      data-scrim-opacity={effectiveScrim.toFixed(2)}
       style={{
         backgroundColor: ATHAR_MOTION_PALETTE.obsidian,
         overflow: "hidden",
       }}
     >
-      {/* 1. Living Obsidian-to-Charcoal Ambient Base (never dead flat black) */}
+      {/* 1. Living Charcoal-Obsidian Ambient Studio Base (warm key-light + rim light, zero pitch-black voids) */}
       <AbsoluteFill
         style={{
           backgroundImage: [
-            `radial-gradient(circle 58% at ${lightAX.toFixed(1)}% ${lightAY.toFixed(1)}%, ${primaryGlow} 0%, rgba(18, 20, 23, 0.25) 42%, transparent 74%)`,
-            `radial-gradient(circle 52% at ${lightBX.toFixed(1)}% ${lightBY.toFixed(1)}%, ${secondaryGlow} 0%, rgba(10, 11, 13, 0) 70%)`,
-            `linear-gradient(145deg, ${ATHAR_MOTION_PALETTE.charcoal} 0%, ${ATHAR_MOTION_PALETTE.obsidian} 52%, ${ATHAR_MOTION_PALETTE.charcoalDeep} 100%)`,
+            `radial-gradient(circle 68% at ${lightAX.toFixed(1)}% ${lightAY.toFixed(1)}%, ${primaryGlow} 0%, rgba(27, 32, 41, 0.28) 44%, transparent 78%)`,
+            `radial-gradient(circle 58% at ${lightBX.toFixed(1)}% ${lightBY.toFixed(1)}%, ${secondaryGlow} 0%, rgba(18, 21, 27, 0) 74%)`,
+            `radial-gradient(ellipse 90% 80% at 50% 46%, rgba(56, 60, 72, 0.54) 0%, rgba(30, 34, 44, 0.34) 56%, rgba(18, 21, 27, 0) 100%)`,
+            `linear-gradient(155deg, ${ATHAR_MOTION_PALETTE.charcoal} 0%, ${ATHAR_MOTION_PALETTE.obsidian} 52%, ${ATHAR_MOTION_PALETTE.charcoalDeep} 100%)`,
           ].join(", "),
         }}
       />
@@ -184,6 +187,8 @@ export const LivingCanvas: React.FC<LivingCanvasProps> = ({
             src={resolvedVideoSrc}
             muted
             style={{
+              position: "absolute",
+              inset: 0,
               width: "100%",
               height: "100%",
               objectFit: "cover",
@@ -206,6 +211,8 @@ export const LivingCanvas: React.FC<LivingCanvasProps> = ({
             alt="Archival documentary artwork"
             fallback={null}
             style={{
+              position: "absolute",
+              inset: 0,
               width: "100%",
               height: "100%",
               objectFit: "cover",
@@ -216,14 +223,15 @@ export const LivingCanvas: React.FC<LivingCanvasProps> = ({
         </AbsoluteFill>
       ) : null}
 
-      {/* 3. Atmospheric Scrim (preserves crisp vector readability over paintings/B-roll) */}
+      {/* 3. Balanced Atmospheric Scrim (concentrated behind text zones; keeps art/B-roll vivid) */}
       {resolvedVideoSrc || hasImage ? (
         <AbsoluteFill
+          data-layer="media-scrim"
           style={{
             pointerEvents: "none",
             backgroundImage: [
-              `radial-gradient(ellipse 76% 68% at 50% 45%, rgba(10, 11, 13, ${(scrimOpacity * 0.42).toFixed(3)}) 0%, rgba(10, 11, 13, ${Math.min(0.92, scrimOpacity * 1.18).toFixed(3)}) 100%)`,
-              `linear-gradient(180deg, rgba(10, 11, 13, ${(scrimOpacity * 0.72).toFixed(3)}) 0%, rgba(10, 11, 13, ${(scrimOpacity * 0.34).toFixed(3)}) 45%, rgba(10, 11, 13, ${(Math.min(0.95, scrimOpacity * 1.24)).toFixed(3)}) 100%)`,
+              `radial-gradient(ellipse 84% 72% at 50% 48%, rgba(18, 21, 27, ${(effectiveScrim * 0.26).toFixed(3)}) 0%, rgba(18, 21, 27, ${(effectiveScrim * 0.72).toFixed(3)}) 100%)`,
+              `linear-gradient(180deg, rgba(18, 21, 27, ${(effectiveScrim * 0.78).toFixed(3)}) 0%, rgba(18, 21, 27, ${(effectiveScrim * 0.22).toFixed(3)}) 28%, rgba(18, 21, 27, ${(effectiveScrim * 0.20).toFixed(3)}) 66%, rgba(18, 21, 27, ${Math.min(0.64, effectiveScrim * 1.18).toFixed(3)}) 100%)`,
             ].join(", "),
           }}
         />
@@ -235,11 +243,11 @@ export const LivingCanvas: React.FC<LivingCanvasProps> = ({
           data-layer="dot-grid"
           style={{
             pointerEvents: "none",
-            opacity: Math.min(1, 0.42 * gridStrength),
+            opacity: Math.min(1, 0.58 * gridStrength),
             backgroundImage: [
-              `radial-gradient(circle, rgba(201, 168, 106, 0.34) 1.15px, transparent 1.45px)`,
-              `linear-gradient(to right, rgba(243, 240, 232, 0.032) 1px, transparent 1px)`,
-              `linear-gradient(to bottom, rgba(243, 240, 232, 0.032) 1px, transparent 1px)`,
+              `radial-gradient(circle, rgba(218, 186, 122, 0.42) 1.3px, transparent 1.6px)`,
+              `linear-gradient(to right, rgba(243, 240, 232, 0.055) 1px, transparent 1px)`,
+              `linear-gradient(to bottom, rgba(243, 240, 232, 0.055) 1px, transparent 1px)`,
             ].join(", "),
             backgroundSize: `${gridSpacing}px ${gridSpacing}px, ${gridSpacing * 3}px ${gridSpacing * 3}px, ${gridSpacing * 3}px ${gridSpacing * 3}px`,
             backgroundPosition: `${gridShiftX.toFixed(1)}px ${gridShiftY.toFixed(1)}px, ${(gridShiftX * 0.5).toFixed(1)}px ${(gridShiftY * 0.5).toFixed(1)}px, ${(gridShiftX * 0.5).toFixed(1)}px ${(gridShiftY * 0.5).toFixed(1)}px`,
@@ -321,15 +329,15 @@ export const LivingCanvas: React.FC<LivingCanvasProps> = ({
         />
       ) : null}
 
-      {/* 9. Refined Optical Corner Vignette */}
+      {/* 9. Refined Optical Corner Vignette (preserves rich midtone visibility) */}
       <AbsoluteFill
         aria-hidden
         style={{
           pointerEvents: "none",
           zIndex: 4,
           backgroundImage: [
-            "radial-gradient(ellipse 84% 78% at 50% 48%, rgba(10, 11, 13, 0) 48%, rgba(10, 11, 13, 0.52) 84%, rgba(10, 11, 13, 0.80) 100%)",
-            "linear-gradient(180deg, rgba(10, 11, 13, 0.32) 0%, rgba(10, 11, 13, 0) 18%, rgba(10, 11, 13, 0) 80%, rgba(10, 11, 13, 0.52) 100%)",
+            "radial-gradient(ellipse 90% 84% at 50% 48%, rgba(18, 21, 27, 0) 58%, rgba(18, 21, 27, 0.24) 86%, rgba(18, 21, 27, 0.42) 100%)",
+            "linear-gradient(180deg, rgba(18, 21, 27, 0.14) 0%, rgba(18, 21, 27, 0) 16%, rgba(18, 21, 27, 0) 82%, rgba(18, 21, 27, 0.26) 100%)",
           ].join(", "),
         }}
       />

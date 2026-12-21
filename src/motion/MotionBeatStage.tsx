@@ -275,6 +275,7 @@ export const MotionBeatStage: React.FC<MotionBeatStageProps> = ({
           videoSrc={videoSrc}
           focalPoint={focalPoint}
           durationFrames={sceneDurationFrames}
+          scrimOpacity={0.44}
           seedKey={seedKey}
         >
           {displayText ? (
@@ -599,6 +600,20 @@ export const MotionBeatStage: React.FC<MotionBeatStageProps> = ({
     }
   };
 
+  const shouldApplyVerticalHierarchy = !isLandscape && !isFocusMode && mode !== "classical_broll";
+  const stageScrimOpacity = isFocusMode || mode === "classical_broll" ? 0.32 : 0.44;
+  const rawContextYear = asStr(payload.year || payload.counter_label);
+  const rawContextEra = asStr(payload.era);
+  const contextYearOrEra =
+    rawContextYear && !isEnglishStyleMetadata(rawContextYear) && !isStopWordOrFragment(rawContextYear)
+      ? cleanArabicMotionText(rawContextYear)
+      : rawContextEra &&
+          !isEnglishStyleMetadata(rawContextEra) &&
+          !isStopWordOrFragment(rawContextEra) &&
+          !/^أرشيف تاريخي$/.test(cleanArabicMotionText(rawContextEra))
+        ? cleanArabicMotionText(rawContextEra)
+        : "";
+
   return (
     <CameraRig
       durationFrames={sceneDurationFrames}
@@ -615,10 +630,127 @@ export const MotionBeatStage: React.FC<MotionBeatStageProps> = ({
         focalPoint={focusTarget ?? beatFocal}
         mood={mood}
         durationFrames={sceneDurationFrames}
-        scrimOpacity={isFocusMode || mode === "classical_broll" ? 0.34 : 0.68}
+        scrimOpacity={stageScrimOpacity}
         seedKey={`${seedKey}-${beat.beat_id}`}
       >
-        {renderPrimitive()}
+        {shouldApplyVerticalHierarchy ? (
+          <AbsoluteFill data-vertical-layout="tiered-9x16">
+            {/* 1. Top Contextual Header / Accent Band (clear of top AtharWatermark) */}
+            <div
+              data-layer="vertical-top-accent"
+              dir="rtl"
+              lang="ar"
+              style={{
+                position: "absolute",
+                top: 178,
+                left: "8%",
+                right: "8%",
+                minHeight: 48,
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                gap: 18,
+                pointerEvents: "none",
+                zIndex: 3,
+              }}
+            >
+              <span
+                style={{
+                  flex: 1,
+                  height: 1.5,
+                  background: `linear-gradient(90deg, ${ATHAR_MOTION_PALETTE.gold}, transparent)`,
+                  opacity: 0.58,
+                }}
+              />
+              {contextYearOrEra ? (
+                <span
+                  style={{
+                    ...ARABIC_SAFE_TEXT_STYLE,
+                    fontFamily: ATHAR_MOTION_FONTS.body,
+                    fontSize: 22,
+                    fontWeight: 700,
+                    color: ATHAR_MOTION_PALETTE.goldLight,
+                    whiteSpace: "nowrap",
+                    textShadow: "0 2px 12px rgba(10, 11, 13, 0.72)",
+                  }}
+                >
+                  {renderMotionBidiText(contextYearOrEra)}
+                </span>
+              ) : (
+                <span
+                  style={{
+                    width: 10,
+                    height: 10,
+                    transform: "rotate(45deg)",
+                    border: `1.5px solid ${ATHAR_MOTION_PALETTE.goldLight}`,
+                    backgroundColor: "rgba(218, 184, 118, 0.28)",
+                    flexShrink: 0,
+                  }}
+                />
+              )}
+              <span
+                style={{
+                  flex: 1,
+                  height: 1.5,
+                  background: `linear-gradient(270deg, ${ATHAR_MOTION_PALETTE.gold}, transparent)`,
+                  opacity: 0.58,
+                }}
+              />
+            </div>
+
+            {/* 2. Ambient Backlit Vertical Stage Zone (~54% frame height) */}
+            <div
+              data-primitive-zone="vertical-center-54pct"
+              aria-hidden
+              style={{
+                position: "absolute",
+                left: "4%",
+                right: "4%",
+                top: "20%",
+                height: "54%",
+                pointerEvents: "none",
+                borderRadius: 28,
+                borderTop: `1px solid rgba(218, 184, 118, 0.16)`,
+                borderBottom: `1px solid rgba(218, 184, 118, 0.16)`,
+                backgroundImage:
+                  mood === "tension"
+                    ? "radial-gradient(ellipse 84% 72% at 50% 50%, rgba(224, 96, 62, 0.16) 0%, rgba(218, 184, 118, 0.10) 44%, rgba(18, 21, 27, 0) 78%)"
+                    : "radial-gradient(ellipse 84% 72% at 50% 50%, rgba(218, 184, 118, 0.18) 0%, rgba(56, 60, 72, 0.14) 46%, rgba(18, 21, 27, 0) 78%)",
+                zIndex: 1,
+              }}
+            />
+
+            {/* Full-width Scaled Motion Primitive Layer (preserves internal subtitle/watermark padding) */}
+            <AbsoluteFill
+              style={{
+                transform: "scale(1.04)",
+                transformOrigin: "50% 47%",
+                zIndex: 2,
+              }}
+            >
+              {renderPrimitive()}
+            </AbsoluteFill>
+
+            {/* 3. Bottom Subtitle Breathing Zone Anchor */}
+            <div
+              data-layer="vertical-bottom-anchor"
+              aria-hidden
+              style={{
+                position: "absolute",
+                bottom: 274,
+                left: "19%",
+                right: "19%",
+                height: 2,
+                background: `linear-gradient(90deg, transparent, ${ATHAR_MOTION_PALETTE.gold}, transparent)`,
+                opacity: 0.44,
+                pointerEvents: "none",
+                zIndex: 3,
+              }}
+            />
+          </AbsoluteFill>
+        ) : (
+          renderPrimitive()
+        )}
       </LivingCanvas>
     </CameraRig>
   );

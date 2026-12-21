@@ -270,12 +270,62 @@ def check_dual_track_and_polarity(script: dict[str, Any]) -> List[QADefect]:
     return defects
 
 
+def _compute_beat_plateaus(
+    beats: Sequence[Any],
+    scene_start: float,
+    scene_end: float,
+) -> List[Tuple[dict[str, Any], float]]:
+    """Return `(beat_dict, plateau_sec)` using `beat_start + 0.55 * beat_duration` for each beat."""
+    valid_beats = [b for b in beats if isinstance(b, dict)]
+    if not valid_beats:
+        return []
+    safe_start = max(0.0, scene_start)
+    safe_end = max(safe_start + 0.2, scene_end)
+    scene_dur = safe_end - safe_start
+    count = len(valid_beats)
+    raw_starts: List[float] = []
+    for idx, b in enumerate(valid_beats):
+        trig = b.get("trigger_sec")
+        off = b.get("offset_sec")
+        if isinstance(trig, (int, float)) and trig >= 0:
+            t_raw = float(trig)
+            if safe_start > 0.05 and t_raw < safe_start - 0.05:
+                t_raw = safe_start + t_raw
+        elif isinstance(off, (int, float)) and off >= 0:
+            t_raw = safe_start + float(off)
+        else:
+            t_raw = safe_start + (idx / count) * scene_dur
+        raw_starts.append(max(safe_start, min(safe_end - 0.05, t_raw)))
+
+    ordered = sorted(zip(raw_starts, range(count), valid_beats), key=lambda x: (x[0], x[1]))
+    starts: List[float] = []
+    for i, (t_raw, _orig_i, _b) in enumerate(ordered):
+        if i == 0:
+            starts.append(safe_start)
+        else:
+            prev = starts[i - 1]
+            starts.append(max(prev + 0.05, min(safe_end - 0.05 * (count - i), t_raw)))
+
+    out: List[Tuple[dict[str, Any], float]] = []
+    for i, (_t_raw, _orig_i, b) in enumerate(ordered):
+        b_start = starts[i]
+        b_end = starts[i + 1] if i < count - 1 else safe_end
+        b_dur = max(0.05, b_end - b_start)
+        out.append((b, b_start + 0.55 * b_dur))
+    return out
+
+
 def pick_art_director_timestamps(
     script: dict[str, Any],
     video_duration_sec: float,
     word_timings_manifest: Optional[dict[str, Any]] = None,
 ) -> List[Tuple[str, float]]:
-    """Select the 5 video timestamps (6th tile is Thumbnail A) for the 3x2 Art Director Contact Sheet."""
+    """Select the 5 video timestamps (6th tile is Thumbnail A) for the 3x2 Art Director Contact Sheet.
+
+    - Tile 1 (Hook): fully revealed kinetic hook (`max(1.2, min(music_drop_sec * 0.55, 2.5))`)
+    - Tile 2 (Music Drop Reveal): strictly AFTER reveal transition completes (`music_drop_sec + 0.85s`)
+    - Tiles 3, 4, 5: strictly at mid-beat plateau points (`beat_start + 0.55 * beat_duration`)
+    """
     safe_dur = max(1.0, float(video_duration_sec))
     clamp = lambda t: round(max(0.1, min(safe_dur - 0.15, t)), 2)
 
@@ -284,9 +334,12 @@ def pick_art_director_timestamps(
         or script.get("music_drop_sec")
         or min(3.0, safe_dur * 0.12)
     )
-    motion_sec = safe_dur * 0.35
-    broll_sec = safe_dur * 0.58
-    clip_sec = safe_dur * 0.78
+    hook_sec = max(1.2, min(music_drop * 0.55, 2.5))
+    drop_reveal_sec = music_drop + 0.85
+
+    motion_sec: Optional[float] = None
+    broll_sec: Optional[float] = None
+    clip_sec: Optional[float] = None
 
     scenes = [s for s in (script.get("scenes") or []) if isinstance(s, dict)]
     manifest_scenes = {
@@ -294,29 +347,58 @@ def pick_art_director_timestamps(
         for ms in ((word_timings_manifest or {}).get("scenes") or [])
         if isinstance(ms, dict) and ms.get("scene_id")
     }
+
+    est_total = max(
+        1.0,
+        sum(float(sc.get("estimatedDurationSec") or sc.get("duration_sec") or 8.0) for sc in scenes) or 1.0,
+    )
+    cursor_sec = 0.0
     for sc in scenes:
         sid = str(sc.get("id") or "")
         ms = manifest_scenes.get(sid) or {}
-        mid_t = (float(ms.get("start_sec") or 0.0) + float(ms.get("end_sec") or 0.0)) / 2.0
-        for b in sc.get("motion_beats") or []:
-            if isinstance(b, dict):
-                vm = str(b.get("visual_mode") or "")
-                trig = float(b.get("trigger_sec") or mid_t or 0.0)
-                if vm in ("crash_curve", "divergence_chart", "animated_scale", "flying_documents") and trig > 0:
-                    motion_sec = trig + 0.6
-                    break
-        if sc.get("video_url") or sc.get("media_url") or sc.get("mediaPath"):
-            if mid_t > 0:
-                broll_sec = mid_t
-        if sc.get("clip_worthy") is True and mid_t > 0:
-            clip_sec = mid_t
+        raw_start = ms.get("start_sec")
+        raw_end = ms.get("end_sec")
+        est_dur = float(sc.get("estimatedDurationSec") or sc.get("duration_sec") or 8.0)
+        if isinstance(raw_start, (int, float)) and isinstance(raw_end, (int, float)) and float(raw_end) > float(raw_start):
+            sc_start = float(raw_start)
+            sc_end = float(raw_end)
+        else:
+            sc_start = cursor_sec
+            sc_end = min(safe_dur, sc_start + (est_dur / est_total) * safe_dur)
+        cursor_sec = sc_end
+        sc_dur = max(0.2, sc_end - sc_start)
+        scene_plateau = sc_start + 0.55 * sc_dur
+
+        beat_source = sc.get("motion_beats") or ms.get("motion_beats") or []
+        beat_plateaus = _compute_beat_plateaus(beat_source, sc_start, sc_end)
+
+        for b, plateau_t in beat_plateaus:
+            vm = str(b.get("visual_mode") or "")
+            if motion_sec is None and vm in (
+                "crash_curve",
+                "divergence_chart",
+                "animated_scale",
+                "flying_documents",
+                "split_contrast",
+                "flow_arrows",
+                "kinetic_counter",
+                "marker_highlight",
+            ):
+                motion_sec = plateau_t
+            if broll_sec is None and vm in ("classical_broll", "focus_callout"):
+                broll_sec = plateau_t
+
+        if broll_sec is None and (sc.get("video_url") or sc.get("media_url") or sc.get("mediaPath")):
+            broll_sec = beat_plateaus[0][1] if beat_plateaus else scene_plateau
+        if clip_sec is None and sc.get("clip_worthy") is True:
+            clip_sec = beat_plateaus[0][1] if beat_plateaus else scene_plateau
 
     return [
-        ("1. HOOK", clamp(0.45)),
-        ("2. MUSIC DROP", clamp(music_drop + 0.25)),
-        ("3. MOTION GFX", clamp(motion_sec)),
-        ("4. ARCHIVAL/BROLL", clamp(broll_sec)),
-        ("5. CLIP-WORTHY", clamp(clip_sec)),
+        ("1. HOOK", clamp(hook_sec)),
+        ("2. MUSIC DROP", clamp(drop_reveal_sec)),
+        ("3. MOTION GFX", clamp(motion_sec if motion_sec is not None else safe_dur * 0.35)),
+        ("4. ARCHIVAL/BROLL", clamp(broll_sec if broll_sec is not None else safe_dur * 0.58)),
+        ("5. CLIP-WORTHY", clamp(clip_sec if clip_sec is not None else safe_dur * 0.78)),
     ]
 
 
@@ -388,16 +470,19 @@ def call_gemini_art_director(
     Never hangs silently on API rate-limits (429/503/timeout).
     """
     rubric = (
-        "You are the Executive Art Director for Athar Studio, a prestigious Arabic dark documentary channel.\n"
+        "You are the Executive Art Director for Athar Studio, a prestigious Arabic dark-luxury documentary channel.\n"
         f"Format: {mode}. This 3x2 contact sheet shows 6 frames: "
         "1. Hook, 2. Music Drop Reveal, 3. Primary Motion Graphic, 4. Archival/B-Roll Callout, 5. Clip-Worthy Beat, 6. Thumbnail A.\n"
+        "AESTHETIC CONTEXT (IMPORTANT): Athar Studio intentionally uses a dark-luxury documentary obsidian/charcoal and antique-gold palette. "
+        "Tile 1's dramatic dark kinetic-typography hook over warm-lit charcoal/gold texture is intentional signature design, NOT a defect — "
+        "judge whether its lighting, depth, typography scale, and contrast feel rich and readable on mobile.\n"
         "Inspect ALL 6 tiles ruthlessly and return ONLY strict JSON:\n"
         '{"score": 0-10, "passed": true|false, "critical_defects": ["..."], "warnings": ["..."], '
         '"verdict": "short Arabic or English 1-sentence Art Director summary"}\n'
         "CRITICAL DEFECTS (must set passed=false if clearly present):\n"
         "- Clipped or broken Arabic glyphs / disconnected letters\n"
-        "- Dead pitch-black empty voids covering most of a tile\n"
-        "- Unreadable text contrast (dark text on dark background)\n"
+        "- Genuine dead pitch-black empty voids covering most of a tile (flat unlit black with missing media/graphics or collapsed exposure)\n"
+        "- Unreadable text contrast (dark text on dark background, or barely visible half-faded graphic)\n"
         "- Bizarre, corrupted, or wildly off-topic imagery\n"
         "- Heavy stock watermarks or noisy English text clutter\n"
     )

@@ -41,7 +41,9 @@ import spinoff_slicer  # noqa: E402
 import supabase_sync  # noqa: E402
 from engine.guards.qa_gate import (  # noqa: E402
     build_3x2_contact_sheet,
+    call_gemini_art_director,
     check_dual_track_and_polarity,
+    pick_art_director_timestamps,
     run_qa_gate,
 )
 
@@ -450,6 +452,87 @@ class TestPrompt4ProductionFactory(unittest.TestCase):
             )
             self.assertFalse(blk_rep.passed)
             self.assertIn("black_frame_collapse", {d.code for d in blk_rep.defects})
+
+    def test_qa_gate_post_fade_sampling_and_dark_luxury_rubric(self) -> None:
+        music_drop = 3.2
+        script = {
+            "slug": "run135-sampling",
+            "music_drop_sec": music_drop,
+            "scenes": [
+                {
+                    "id": "Scene01",
+                    "estimatedDurationSec": 10.0,
+                    "motion_beats": [
+                        {"beat_id": "b1", "visual_mode": "crash_curve", "trigger_sec": 0.0},
+                        {"beat_id": "b2", "visual_mode": "kinetic_counter", "trigger_sec": 6.0},
+                    ],
+                },
+                {
+                    "id": "Scene02",
+                    "estimatedDurationSec": 10.0,
+                    "video_url": "https://cdn.example.com/broll.mp4",
+                    "motion_beats": [
+                        {"beat_id": "b3", "visual_mode": "classical_broll", "trigger_sec": 10.0},
+                    ],
+                },
+                {
+                    "id": "Scene03",
+                    "estimatedDurationSec": 10.0,
+                    "clip_worthy": True,
+                    "motion_beats": [
+                        {"beat_id": "b4", "visual_mode": "split_contrast", "trigger_sec": 20.0},
+                    ],
+                },
+            ],
+        }
+        manifest = {
+            "music_drop_sec": music_drop,
+            "scenes": [
+                {"scene_id": "Scene01", "start_sec": 0.0, "end_sec": 10.0},
+                {"scene_id": "Scene02", "start_sec": 10.0, "end_sec": 20.0},
+                {"scene_id": "Scene03", "start_sec": 20.0, "end_sec": 30.0},
+            ],
+        }
+        picks = dict(pick_art_director_timestamps(script, 30.0, manifest))
+        # Tile 1: Hook after fade-in: max(1.2, min(music_drop * 0.55, 2.5))
+        self.assertAlmostEqual(picks["1. HOOK"], max(1.2, min(music_drop * 0.55, 2.5)), places=2)
+        self.assertGreaterEqual(picks["1. HOOK"], 1.2)
+        # Tile 2: Music Drop strictly >= music_drop + 0.7s (0.85s)
+        self.assertAlmostEqual(picks["2. MUSIC DROP"], music_drop + 0.85, places=2)
+        self.assertGreaterEqual(picks["2. MUSIC DROP"], music_drop + 0.7)
+        # Tiles 3, 4, 5: strictly at mid-beat plateau (beat_start + 0.55 * beat_duration)
+        self.assertAlmostEqual(picks["3. MOTION GFX"], 0.0 + 0.55 * 6.0, places=2)
+        self.assertAlmostEqual(picks["4. ARCHIVAL/BROLL"], 10.0 + 0.55 * 10.0, places=2)
+        self.assertAlmostEqual(picks["5. CLIP-WORTHY"], 20.0 + 0.55 * 10.0, places=2)
+
+        # Rubric explicitly communicates intentional dark-luxury aesthetic while keeping strict defect checks
+        captured_rubrics: list[str] = []
+
+        def spy_vision(_path: Path, rubric: str) -> dict:
+            captured_rubrics.append(rubric)
+            return {"score": 8.5, "passed": True, "critical_defects": [], "warnings": [], "verdict": "ok"}
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            sheet = Path(tmpdir) / "s.jpg"
+            sheet.write_bytes(b"jpg")
+            call_gemini_art_director(sheet, "tiktok_viral", vision_caller=spy_vision)
+        self.assertEqual(len(captured_rubrics), 1)
+        rubric_low = captured_rubrics[0].lower()
+        self.assertIn("dark-luxury documentary", rubric_low)
+        self.assertIn("intentional", rubric_low)
+        self.assertIn("pitch-black empty voids", rubric_low)
+        self.assertIn("clipped or broken arabic glyphs", rubric_low)
+
+        # Workflow always uploads QA 3x2 contact sheet artifact right after QA Gate (even on failure)
+        wf = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "render-video.yml").read_text(encoding="utf-8"))
+        steps = wf["jobs"]["render"]["steps"]
+        qa_idx = next(i for i, s in enumerate(steps) if "qa_gate.py" in str(s.get("run") or ""))
+        self.assertLess(qa_idx + 1, len(steps))
+        art_step = steps[qa_idx + 1]
+        self.assertEqual(art_step.get("uses"), "actions/upload-artifact@v4")
+        self.assertEqual(str(art_step.get("if") or "").strip(), "always()")
+        self.assertIn("*-qa-3x2.jpg", str((art_step.get("with") or {}).get("path") or ""))
+        self.assertEqual((art_step.get("with") or {}).get("retention-days"), 7)
 
     def test_publish_release_and_save_draft_check_fallback(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

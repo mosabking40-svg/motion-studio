@@ -172,14 +172,14 @@ export const SilenceToRevealIntro: React.FC<SilenceToRevealIntroProps> = ({
         focalPoint={focalPoint}
         mood={afterDrop ? "gold" : "tension"}
         durationFrames={durationInFrames}
-        scrimOpacity={afterDrop ? 0.56 : 0.86}
-        dustStrength={afterDrop ? 1.0 : 0.58}
-        gridStrength={afterDrop ? 0.72 : 0.35}
+        scrimOpacity={afterDrop ? 0.42 : 0.44}
+        dustStrength={afterDrop ? 1.0 : 0.84}
+        gridStrength={afterDrop ? 0.88 : 0.78}
         zoomBoost={zoomBoost}
         bloomIntensity={bloomDecay}
         seedKey="silence-reveal-intro"
       >
-        {/* Phase 1: Kinetic Words over deep textured obsidian */}
+        {/* Phase 1: Commanding Kinetic Hook over warm volumetric golden/amber charcoal */}
         {coldOpenTextOpacity > 0.01 ? (
           <AbsoluteFill
             style={{
@@ -187,88 +187,143 @@ export const SilenceToRevealIntro: React.FC<SilenceToRevealIntroProps> = ({
               alignItems: "center",
               justifyContent: "center",
               opacity: coldOpenTextOpacity,
-              paddingInline: isLandscape ? 96 : 64,
+              paddingInline: isLandscape ? 96 : 56,
+              paddingBlock: isLandscape ? 64 : 180,
             }}
           >
+            {/* Warm golden/amber volumetric studio glow behind giant kinetic typography */}
             <div
-              dir="rtl"
-              lang="ar"
+              data-layer="hook-volumetric-glow"
+              aria-hidden
               style={{
+                position: "absolute",
+                inset: 0,
+                pointerEvents: "none",
+                backgroundImage: isLandscape
+                  ? "radial-gradient(ellipse 68% 62% at 50% 48%, rgba(218, 178, 104, 0.28) 0%, rgba(196, 126, 62, 0.13) 44%, rgba(18, 21, 27, 0) 76%)"
+                  : "radial-gradient(ellipse 88% 48% at 50% 48%, rgba(218, 178, 104, 0.32) 0%, rgba(196, 126, 62, 0.16) 44%, rgba(18, 21, 27, 0) 78%)",
+              }}
+            />
+
+            {/* Refined editorial framing lines & archival texture container */}
+            <div
+              style={{
+                position: "relative",
                 width: "100%",
-                maxWidth: isLandscape && clipSafe ? CENTER_CROP_BAND_16X9.contentMaxWidthPx : isLandscape ? 1380 : 920,
+                maxWidth: isLandscape && clipSafe ? CENTER_CROP_BAND_16X9.contentMaxWidthPx : isLandscape ? 1380 : 940,
+                paddingBlock: isLandscape ? 42 : 84,
+                paddingInline: isLandscape ? 28 : 26,
                 display: "flex",
-                flexWrap: "wrap",
+                flexDirection: "column",
+                alignItems: "center",
                 justifyContent: "center",
-                alignItems: "baseline",
-                gap: isLandscape ? "16px 24px" : "14px 18px",
-                textAlign: "center",
+                gap: isLandscape ? 24 : 34,
                 overflow: "visible",
               }}
             >
-              {scheduledWords.map((sw, idx) => {
-                const elapsed = frame - sw.startFrame;
-                if (idx > 0 && elapsed < -1) {
+              {/* Top antique-gold framing rule */}
+              <div
+                aria-hidden
+                style={{
+                  width: isLandscape ? "34%" : "58%",
+                  height: 2,
+                  background: `linear-gradient(90deg, transparent, ${ATHAR_MOTION_PALETTE.goldLight}, transparent)`,
+                  opacity: 0.72,
+                }}
+              />
+
+              <div
+                dir="rtl"
+                lang="ar"
+                style={{
+                  width: "100%",
+                  display: "flex",
+                  flexWrap: "wrap",
+                  justifyContent: "center",
+                  alignItems: "baseline",
+                  gap: isLandscape ? "16px 24px" : "20px 26px",
+                  textAlign: "center",
+                  overflow: "visible",
+                }}
+              >
+                {scheduledWords.map((sw, idx) => {
+                  const elapsed = frame - sw.startFrame;
+                  const verticalBaseSize = scheduledWords.length > 10 ? 88 : 92;
+                  const verticalAccentSize = scheduledWords.length > 10 ? 98 : 108;
+                  if (idx > 0 && elapsed < -1) {
+                    return (
+                      <span
+                        key={`${idx}-${sw.word}`}
+                        style={{
+                          ...ARABIC_SAFE_TEXT_STYLE,
+                          fontFamily: ATHAR_MOTION_FONTS.display,
+                          fontSize: isLandscape ? 72 : verticalBaseSize,
+                          fontWeight: 800,
+                          lineHeight: isLandscape ? 1.38 : 1.32,
+                          opacity: 0,
+                          display: "inline-block",
+                        }}
+                      >
+                        {renderMotionBidiText(sw.word)}
+                      </span>
+                    );
+                  }
+                  const wordSp = spring({
+                    frame: Math.max(0, elapsed + (idx === 0 ? 4 : 0)),
+                    fps: safeFps,
+                    config: { damping: 14, stiffness: 235, mass: 0.65 },
+                  });
+                  const wordColor =
+                    sw.tone === "red"
+                      ? ATHAR_MOTION_PALETTE.red
+                      : sw.tone === "gold"
+                        ? ATHAR_MOTION_PALETTE.goldLight
+                        : ATHAR_MOTION_PALETTE.ivory;
+                  const shadow =
+                    sw.tone === "red"
+                      ? "0 8px 34px rgba(224, 79, 51, 0.52), 0 4px 18px rgba(10, 11, 13, 0.90)"
+                      : sw.tone === "gold"
+                        ? "0 8px 34px rgba(218, 184, 118, 0.50), 0 4px 18px rgba(10, 11, 13, 0.90)"
+                        : "0 8px 30px rgba(10, 11, 13, 0.88), 0 0 22px rgba(218, 178, 104, 0.22)";
                   return (
                     <span
                       key={`${idx}-${sw.word}`}
                       style={{
                         ...ARABIC_SAFE_TEXT_STYLE,
-                        fontFamily: ATHAR_MOTION_FONTS.display,
-                        fontSize: isLandscape ? 72 : 66,
-                        fontWeight: 800,
-                        lineHeight: 1.38,
-                        opacity: 0,
                         display: "inline-block",
+                        fontFamily: ATHAR_MOTION_FONTS.display,
+                        fontSize: isLandscape
+                          ? sw.tone === "ivory"
+                            ? 72
+                            : 80
+                          : sw.tone === "ivory"
+                            ? verticalBaseSize
+                            : verticalAccentSize,
+                        fontWeight: sw.tone === "ivory" ? 800 : 900,
+                        lineHeight: isLandscape ? 1.38 : 1.32,
+                        color: wordColor,
+                        textShadow: shadow,
+                        opacity: Math.min(1, wordSp * 1.4),
+                        translate: `0px ${((1 - wordSp) * 28).toFixed(1)}px`,
+                        scale: `${(0.9 + wordSp * 0.1).toFixed(4)}`,
                       }}
                     >
                       {renderMotionBidiText(sw.word)}
                     </span>
                   );
-                }
-                const wordSp = spring({
-                  frame: Math.max(0, elapsed + (idx === 0 ? 4 : 0)),
-                  fps: safeFps,
-                  config: { damping: 14, stiffness: 235, mass: 0.65 },
-                });
-                const wordColor =
-                  sw.tone === "red"
-                    ? ATHAR_MOTION_PALETTE.red
-                    : sw.tone === "gold"
-                      ? ATHAR_MOTION_PALETTE.goldLight
-                      : ATHAR_MOTION_PALETTE.ivory;
-                const shadow =
-                  sw.tone === "red"
-                    ? "0 8px 34px rgba(224, 79, 51, 0.45), 0 4px 18px rgba(10, 11, 13, 0.95)"
-                    : sw.tone === "gold"
-                      ? "0 8px 30px rgba(201, 168, 106, 0.4), 0 4px 18px rgba(10, 11, 13, 0.95)"
-                      : "0 8px 28px rgba(10, 11, 13, 0.95)";
-                return (
-                  <span
-                    key={`${idx}-${sw.word}`}
-                    style={{
-                      ...ARABIC_SAFE_TEXT_STYLE,
-                      display: "inline-block",
-                      fontFamily: ATHAR_MOTION_FONTS.display,
-                      fontSize: isLandscape
-                        ? sw.tone === "ivory"
-                          ? 72
-                          : 80
-                        : sw.tone === "ivory"
-                          ? 64
-                          : 72,
-                      fontWeight: sw.tone === "ivory" ? 800 : 900,
-                      lineHeight: 1.38,
-                      color: wordColor,
-                      textShadow: shadow,
-                      opacity: Math.min(1, wordSp * 1.4),
-                      translate: `0px ${((1 - wordSp) * 28).toFixed(1)}px`,
-                      scale: `${(0.9 + wordSp * 0.1).toFixed(4)}`,
-                    }}
-                  >
-                    {renderMotionBidiText(sw.word)}
-                  </span>
-                );
-              })}
+                })}
+              </div>
+
+              {/* Bottom antique-gold framing rule */}
+              <div
+                aria-hidden
+                style={{
+                  width: isLandscape ? "24%" : "44%",
+                  height: 2,
+                  background: `linear-gradient(90deg, transparent, ${ATHAR_MOTION_PALETTE.gold}, transparent)`,
+                  opacity: 0.62,
+                }}
+              />
             </div>
           </AbsoluteFill>
         ) : null}

@@ -758,6 +758,17 @@ jobs:
               --report-out "out/${SLUG}-qa-report.json"
           } 2>&1 | tee -a /tmp/pipeline-error.log
 
+      - name: Upload QA 3x2 contact sheet artifact (always)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qa-contact-sheet-${{ steps.detect.outputs.slug || github.run_id }}
+          path: |
+            out/*-qa-3x2.jpg
+            out/*-qa-report.json
+          retention-days: 7
+          if-no-files-found: warn
+
       - name: Publish complete bundle to GitHub Releases (up to 2GB free)
         if: github.event_name == 'workflow_dispatch'
         env:

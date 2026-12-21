@@ -19,10 +19,10 @@ const ibmPlexArabic = loadIbmPlexSansArabic("normal", {
  * Zero dead #000000 voids, zero neon clutter.
  */
 export const ATHAR_MOTION_PALETTE = {
-  obsidian: "#0A0B0D",
-  charcoal: "#121417",
-  charcoalDeep: "#0D0F12",
-  charcoalGlass: "rgba(18, 20, 23, 0.78)",
+  obsidian: "#12151B",
+  charcoal: "#1B2029",
+  charcoalDeep: "#141820",
+  charcoalGlass: "rgba(24, 29, 38, 0.80)",
   gold: "#C9A86A",
   goldLight: "#F5E6C4",
   goldSoft: "rgba(201, 168, 106, 0.18)",
