@@ -35,10 +35,26 @@ export interface KineticCounterProps {
 }
 
 /**
+ * Return true strictly when a counter target value is a finite non-zero number.
+ * Blocks broken `0` or `NaN` counters from ever appearing on screen.
+ */
+export function isValidNonZeroCounterValue(value: unknown, displayOverride?: string): value is number {
+  if (typeof displayOverride === "string") {
+    const cleaned = displayOverride.replace(/[,٬\s%$€£¥+×xX]/g, "");
+    const overrideNums = cleaned.match(/\d+(?:\.\d+)?/g);
+    if (overrideNums && overrideNums.some((n) => Number.parseFloat(n) !== 0)) {
+      return typeof value === "number" ? Number.isFinite(value) : true;
+    }
+  }
+  return typeof value === "number" && Number.isFinite(value) && value !== 0;
+}
+
+/**
  * Motion Primitive #6: `KineticCounter`
- * High-impact rolling numbers & jumping years (`1634`, `1/1,000,000`, `$1.3B`)
+ * High-impact rolling numbers & jumping years (`11,000,000`, `93%`, `1/1,000,000`)
  * with automatic comma formatting, generous SVG ring/underline bounds (NEVER clipping digits),
  * strict LTR bidi isolation, and dynamic Arabic unit labels.
+ * Refuses `0` or `NaN` targets cleanly (returns `null` so stage routes to quote/highlight).
  */
 export const KineticCounter: React.FC<KineticCounterProps> = ({
   fromValue = 0,
@@ -59,10 +75,15 @@ export const KineticCounter: React.FC<KineticCounterProps> = ({
   const safeFps = Math.max(1, fps);
   const isLandscape = width > height;
 
+  if (!isValidNonZeroCounterValue(toValue, displayOverride)) {
+    return null;
+  }
+  const safeFromValue = Number.isFinite(fromValue) ? fromValue : 0;
+
   const detectedYear =
     isYear ??
-    (Math.min(fromValue, toValue) >= 1200 &&
-      Math.max(fromValue, toValue) <= 2150 &&
+    (Math.min(safeFromValue, toValue) >= 1200 &&
+      Math.max(safeFromValue, toValue) <= 2150 &&
       /سنة|عام|تاريخ|year/i.test(unit));
 
   const startF = Math.max(0, triggerFrame);
@@ -87,7 +108,7 @@ export const KineticCounter: React.FC<KineticCounterProps> = ({
     config: { damping: 15, stiffness: 175 },
   });
 
-  const currentVal = fromValue + (toValue - fromValue) * rollProg;
+  const currentVal = safeFromValue + (toValue - safeFromValue) * rollProg;
   const formattedRaw = formatMetricNumber(currentVal, { isYear: detectedYear });
 
   const displayText =

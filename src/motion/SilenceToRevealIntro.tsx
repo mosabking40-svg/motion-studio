@@ -89,24 +89,26 @@ export const SilenceToRevealIntro: React.FC<SilenceToRevealIntroProps> = ({
   const shockSet = useMemo(() => new Set(shockWords.map(normalizeMatch).filter(Boolean)), [shockWords]);
   const goldSet = useMemo(() => new Set(goldWords.map(normalizeMatch).filter(Boolean)), [goldWords]);
 
-  // Smooth word timing map (explicit or distributed strictly inside 0..music_drop_sec)
+  // Frame-0 hook visibility: ensure word 0 begins revealing right at frame 0 (never an empty void)
   const scheduledWords = useMemo(() => {
     const safeDrop = Math.max(0.4, musicDropSec);
     return tokens.map((tok, i) => {
       const explicit = wordTimings?.[i];
       const norm = normalizeMatch(tok);
-      const startSec = explicit ? explicit.startSec : (i / Math.max(1, tokens.length)) * (safeDrop * 0.88);
+      const startSec = explicit
+        ? Math.min(safeDrop, Math.max(0, explicit.startSec))
+        : (i / Math.max(1, tokens.length)) * (safeDrop * 0.88);
       const isShock =
         explicit?.emphasis === "red" ||
         shockSet.has(norm) ||
-        /^(انهار|انهيار|سقوط|إفلاس|فقاعة|وهم|خدعة|كارثة|خسارة|باطل)$/.test(norm);
+        /^(انهار|انهيار|سقوط|إفلاس|فقاعة|وهم|خدعة|كارثة|خسارة|باطل|خطأ|اندفاع|فخ)$/.test(norm);
       const isGold =
         explicit?.emphasis === "gold" ||
         goldSet.has(norm) ||
         /\d/.test(tok);
       return {
         word: tok,
-        startFrame: Math.max(0, Math.round(startSec * safeFps)),
+        startFrame: i === 0 ? 0 : Math.max(0, Math.round(startSec * safeFps)),
         tone: isShock ? "red" : isGold ? "gold" : "ivory",
       };
     });
@@ -205,7 +207,7 @@ export const SilenceToRevealIntro: React.FC<SilenceToRevealIntroProps> = ({
             >
               {scheduledWords.map((sw, idx) => {
                 const elapsed = frame - sw.startFrame;
-                if (elapsed < -1) {
+                if (idx > 0 && elapsed < -1) {
                   return (
                     <span
                       key={`${idx}-${sw.word}`}
@@ -224,7 +226,7 @@ export const SilenceToRevealIntro: React.FC<SilenceToRevealIntroProps> = ({
                   );
                 }
                 const wordSp = spring({
-                  frame: Math.max(0, elapsed),
+                  frame: Math.max(0, elapsed + (idx === 0 ? 4 : 0)),
                   fps: safeFps,
                   config: { damping: 14, stiffness: 235, mass: 0.65 },
                 });

@@ -41,13 +41,16 @@ export const AnimatedChartBeat: React.FC<{
 }) => {
   const { fps } = useVideoConfig();
   const safePoints: VisualBeatChartPoint[] = useMemo(() => {
-    if (points && points.length >= 2) return points.slice(0, 6);
-    return [
-      { label: "البداية", value: 12, displayValue: "20K£" },
-      { label: "المرحلة الثانية", value: 44, displayValue: "208M£" },
-      { label: "نقطة الكسر", value: 96, displayValue: "827M£", highlight: true },
-    ];
+    if (points && points.length >= 2) {
+      return points
+        .filter((p) => p && typeof p.value === "number" && Number.isFinite(p.value))
+        .slice(0, 6);
+    }
+    return [];
   }, [points]);
+  if (safePoints.length < 2) {
+    return null;
+  }
 
   const strokeDraw = interpolate(
     localFrame,

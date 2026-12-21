@@ -55,11 +55,39 @@ FLAT_FALLBACK_VOICES_BLOCKLIST = {
 }
 DEFAULT_GEMINI_TTS_VOICE = "Charon"
 
-GEMINI_DOC_PERFORMANCE_PROMPT = (
-    "اقرأ بصوت راوٍ وثائقي عربي رجالي عميق وراسخ وواثق بأسلوب الأفلام الوثائقية الرفيعة — "
-    "نفس النبرة والطبقة الصوتية والقرب من الميكروفون طوال القراءة بالكامل، "
-    "بإيقاع إنساني متماسك ومخارج حروف حادة الوضوح ووقفات طبيعية مقتضبة عند الفواصل والنقاط."
+# CRITICAL: Gemini TTS (`gemini-2.5-flash-preview-tts`) does NOT support `systemInstruction`
+# and speaks Arabic style instructions ALOUD if concatenated into `contents`.
+# Control voice identity EXCLUSIVELY via `speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName`.
+GEMINI_DOC_PERFORMANCE_PROMPT = ""
+
+_TTS_DIRECTIVE_LEAK_RE = re.compile(
+    r"(?:اقرأ\s+بصوت[^:\n]{0,260}:?\s*|نفس\s+النبرة\s+والطبقة\s+الصوتية[^:\n]{0,200}:?\s*)"
 )
+
+
+def strip_leaked_tts_directive(text: str) -> str:
+    """Remove any accidental Arabic voice instruction directive from narration text."""
+    return re.sub(r"\s+", " ", _TTS_DIRECTIVE_LEAK_RE.sub(" ", str(text or ""))).strip()
+
+
+def build_gemini_tts_request_body(text: str, voice_name: str = DEFAULT_GEMINI_TTS_VOICE) -> Dict[str, Any]:
+    """Build Gemini TTS payload sending ONLY clean narration in `contents`."""
+    clean_text = strip_leaked_tts_directive(strip_ssml(text))
+    if not clean_text:
+        raise ValueError("Cannot synthesize empty narration text via Gemini TTS.")
+    return {
+        "contents": [{"parts": [{"text": clean_text}]}],
+        "generationConfig": {
+            "responseModalities": ["AUDIO"],
+            "speechConfig": {
+                "voiceConfig": {
+                    "prebuiltVoiceConfig": {
+                        "voiceName": voice_name,
+                    }
+                }
+            },
+        },
+    }
 
 
 def build_voice_chunks(
@@ -754,10 +782,9 @@ def synthesize_gemini_scene(
     max_attempts = 4
     retryable_codes = {429, 500, 502, 503, 504}
     models = _discover_gemini_tts_models(api_key)
-    # Identical locked directive across EVERY chunk so timbre/register never shifts mid-episode
+    # NEVER prepend Arabic style instructions into `contents` — Gemini TTS reads them aloud!
     _ = tone_hint
-    directive = GEMINI_DOC_PERFORMANCE_PROMPT
-    prompt_text = f"{directive}:\n\n{text}"
+    body = build_gemini_tts_request_body(text, voice_name=voice_name)
     last_err: Optional[Exception] = None
 
     for model_name in models:
@@ -765,19 +792,6 @@ def synthesize_gemini_scene(
             f"https://generativelanguage.googleapis.com/v1beta/models/"
             f"{model_name}:generateContent?key={urllib.parse.quote(api_key)}"
         )
-        body = {
-            "contents": [{"parts": [{"text": prompt_text}]}],
-            "generationConfig": {
-                "responseModalities": ["AUDIO"],
-                "speechConfig": {
-                    "voiceConfig": {
-                        "prebuiltVoiceConfig": {
-                            "voiceName": voice_name,
-                        }
-                    }
-                },
-            },
-        }
         payload = json.dumps(body, ensure_ascii=False).encode("utf-8")
         for attempt in range(1, max_attempts + 1):
             req = urllib.request.Request(

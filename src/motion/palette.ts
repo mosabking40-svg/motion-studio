@@ -72,7 +72,21 @@ export interface MotionScaleSide {
   weight?: number;
   value?: number;
   polarity?: "positive" | "negative";
-  icon?: "house" | "tulip" | "coin" | "gold" | "document" | "crown" | "scale" | "clock" | string;
+  icon?:
+    | "brain"
+    | "clock"
+    | "compass"
+    | "book"
+    | "bolt"
+    | "eye"
+    | "scale"
+    | "coin"
+    | "document"
+    | "crown"
+    | "house"
+    | "tulip"
+    | "gold"
+    | string;
   subtitle?: string;
   badge?: string;
 }
@@ -381,6 +395,9 @@ const ARABIC_DANGLING_TAIL_WORDS: ReadonlySet<string> = new Set([
   "في", "من", "على", "إلى", "الى", "عن", "أن", "ان", "إن", "لكن", "ولكن", "ثم", "أو", "او",
   "بل", "و", "ف", "مع", "بين", "عند", "عندما", "بينما", "لأن", "لان", "كي", "لكي", "حتى",
   "عام", "سنة", "منذ", "لها", "له", "لهم", "إليها", "منها", "فيها", "عليها",
+  "هل", "أنت", "انت", "أنا", "انا", "نحن", "الذي", "التي", "الذين", "يجب", "أنه", "انه",
+  "أنها", "انها", "قد", "لم", "لن", "ما", "لا", "كل", "هذا", "هذه", "تلك", "ذلك",
+  "لماذا", "كيف", "متى", "أين", "اين", "كم", "أي", "اي", "إذا", "اذا",
 ]);
 
 function normalizeStopToken(tok: string): string {
@@ -441,6 +458,37 @@ export function truncateArabicWords(
     kept.pop();
   }
   return kept.join(" ").replace(/[،؛,\s]+$/, "").trim();
+}
+
+/**
+ * Format a concise Arabic headline (default 6-8 complete words) strictly at clause/word boundaries.
+ * NEVER cuts off mid-question or leaves dangling words like "هل أنت" / "الذي" / "في".
+ */
+export function formatCleanHeadline(
+  text: string | undefined | null,
+  maxWords = 8,
+  maxChars = 64,
+): string {
+  const cleaned = cleanArabicMotionText(text);
+  if (!cleaned) return "";
+  // Prefer a complete opening clause/sentence before colon/question/period if concise
+  const clauses = cleaned
+    .split(/(?<=[.؟!])\s+|:\s+|\s+—\s+/)
+    .map((c) => c.trim())
+    .filter((c) => c.length > 0);
+  const firstClause = clauses[0] ?? cleaned;
+  const firstWords = firstClause.split(/\s+/).filter(Boolean);
+  if (firstWords.length >= 2 && firstWords.length <= maxWords && firstClause.length <= maxChars) {
+    return firstClause.replace(/[،؛,:\s]+$/, "").trim();
+  }
+  const allWords = cleaned.split(/\s+/).filter(Boolean);
+  if (allWords.length <= maxWords && cleaned.length <= maxChars) {
+    return cleaned.replace(/[،؛,:\s]+$/, "").trim();
+  }
+  const candidate = truncateArabicWords(firstClause, maxChars, maxWords);
+  // If truncation stripped the colon-introduced question start, retry whole clause boundary cleanly
+  const cleanedCand = candidate.replace(/[،؛,:\s]+$/, "").trim();
+  return cleanedCand || truncateArabicWords(cleaned, maxChars, maxWords);
 }
 
 /**

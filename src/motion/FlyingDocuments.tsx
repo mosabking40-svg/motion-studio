@@ -37,12 +37,12 @@ export interface FlyingDocumentsProps {
  */
 export const FlyingDocuments: React.FC<FlyingDocumentsProps> = ({
   documents,
-  stampLabel = "وثيقة تاريخية",
+  stampLabel = "وثيقة مرجعية",
   stampTone = "gold",
   triggerFrame = 24,
   clipSafe = false,
 }) => {
-  const safeStampLabel = sanitizeSemanticLabel(stampLabel, "وثيقة تاريخية", 3);
+  const safeStampLabel = sanitizeSemanticLabel(stampLabel, "وثيقة مرجعية", 3);
   const frame = useCurrentFrame();
   const { fps, width, height } = useVideoConfig();
   const safeFps = Math.max(1, fps);
@@ -50,14 +50,17 @@ export const FlyingDocuments: React.FC<FlyingDocumentsProps> = ({
   const t = frame / safeFps;
 
   const docs = useMemo<MotionDocumentItem[]>(() => {
-    if (Array.isArray(documents) && documents.length > 0) {
-      return documents.slice(0, 3);
+    if (Array.isArray(documents)) {
+      return documents
+        .filter((d) => d && typeof d.title === "string" && d.title.trim().length > 0)
+        .slice(0, 3);
     }
-    return [
-      { title: "عقد بيع آجل", year: "1637", excerpt: "بصلة توليب نادرة مقابل قيمة عقار سكني" },
-      { title: "ملحق ضمان بنكي", year: "1637", excerpt: "التزام سداد مشروط بسعر السوق المستقبلي" },
-    ];
+    return [];
   }, [documents]);
+
+  if (docs.length === 0) {
+    return null;
+  }
 
   const stampColor = stampTone === "gold" ? ATHAR_MOTION_PALETTE.gold : ATHAR_MOTION_PALETTE.red;
   const stampElapsed = frame - triggerFrame;

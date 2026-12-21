@@ -47,10 +47,9 @@ export const FlowArrows: React.FC<FlowArrowsProps> = ({
   const isLandscape = width > height;
   const t = frame / safeFps;
 
-  const defaultStages = ["شراء الورق", "تضخم الوهم", "انهيار فوري"];
   const safeTitle =
     title && !isEnglishStyleMetadata(title) && !isStopWordOrFragment(title)
-      ? sanitizeSemanticLabel(title, "", 5)
+      ? sanitizeSemanticLabel(title, "", 6)
       : "";
 
   const normalizedNodes = useMemo<MotionFlowNode[]>(() => {
@@ -62,7 +61,7 @@ export const FlowArrows: React.FC<FlowArrowsProps> = ({
         if (!rawLabel || isEnglishStyleMetadata(rawLabel) || isStopWordOrFragment(rawLabel)) {
           return null;
         }
-        const safeLabel = sanitizeSemanticLabel(rawLabel, "", 4);
+        const safeLabel = sanitizeSemanticLabel(rawLabel, "", 5);
         if (!safeLabel) return null;
         if (typeof n === "string") {
           return {
@@ -72,7 +71,7 @@ export const FlowArrows: React.FC<FlowArrowsProps> = ({
         }
         const safeSub =
           n.sublabel && !isEnglishStyleMetadata(n.sublabel) && !isStopWordOrFragment(n.sublabel)
-            ? sanitizeSemanticLabel(n.sublabel, "", 4)
+            ? sanitizeSemanticLabel(n.sublabel, "", 5)
             : undefined;
         return {
           label: safeLabel,
@@ -82,17 +81,18 @@ export const FlowArrows: React.FC<FlowArrowsProps> = ({
       })
       .filter((x): x is MotionFlowNode => x !== null);
 
-    if (cleaned.length >= 2) {
-      return cleaned.map((node, i) => ({
-        ...node,
-        accent: i === cleaned.length - 1 ? "red" : node.accent ?? (i === 0 ? "gold" : "ivory"),
-      }));
+    if (cleaned.length < 2) {
+      return [];
     }
-    return defaultStages.map((lbl, idx) => ({
-      label: lbl,
-      accent: idx === defaultStages.length - 1 ? "red" : idx === 0 ? "gold" : "ivory",
+    return cleaned.map((node, i) => ({
+      ...node,
+      accent: i === cleaned.length - 1 ? "red" : node.accent ?? (i === 0 ? "gold" : "ivory"),
     }));
   }, [nodes]);
+
+  if (normalizedNodes.length < 2) {
+    return null;
+  }
 
   const count = normalizedNodes.length;
   const useHorizontal = isLandscape;

@@ -197,10 +197,16 @@ export const InfiniteDeskCamera: React.FC<InfiniteDeskCameraProps> = ({
 
         const renderSceneBody = () => {
           if (isSilenceColdOpen) {
+            const introWordTimings = sceneWords.map((w) => ({
+              word: w.word,
+              startSec: Math.max(0, w.startMs / 1000 - sceneStartSec),
+              endSec: Math.max(0, w.endMs / 1000 - sceneStartSec),
+            }));
             return (
               <SilenceToRevealIntro
                 displayText={scene.display_text || scene.displayText || scene.narration || ""}
                 musicDropSec={resolvedDropSec}
+                wordTimings={introWordTimings.length > 0 ? introWordTimings : undefined}
                 shockWords={scene.highlightWords}
                 revealImageSrc={imageSrc}
                 revealVideoSrc={videoSrc}

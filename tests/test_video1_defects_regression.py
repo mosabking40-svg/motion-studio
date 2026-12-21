@@ -13,9 +13,16 @@ if str(REPO_ROOT / "scripts") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 import cloud_director  # noqa: E402
+from engine.audio.word_aligner import (  # noqa: E402
+    TTSInstructionLeakError,
+    align_audio_to_manifest,
+    detect_tts_instruction_leak,
+)
 from engine.editorial.adversarial_loop import VIRAL_MODE_PROFILES  # noqa: E402
 from engine.editorial.motion_choreography import (  # noqa: E402
+    MAX_ANIMATED_SCALE_PER_EPISODE,
     MAX_FLYING_DOCUMENTS_PER_EPISODE,
+    _truncate_arabic_headline,
     choreograph_episode_motion_beats,
     is_leaked_english_style_string,
     synthesize_scene_motion_beats,
@@ -217,6 +224,115 @@ class TestVideo1DefectsRegression(unittest.TestCase):
         sc_tt, wc_tt = cloud_director.compute_scene_plan("tiktok", 50, production_mode="tiktok_viral")
         self.assertTrue(115 <= wc_tt <= 155, f"Expected 115-155 words for tiktok_viral, got {wc_tt}")
         self.assertTrue(5 <= sc_tt <= 6)
+
+    def test_8_tts_instruction_leak_guard_and_clean_payload(self) -> None:
+        import xtts_voice_engine  # type: ignore
+
+        body = xtts_voice_engine.build_gemini_tts_request_body(
+            "اقرأ بصوت راوٍ وثائقي عربي رجالي عميق: يعالج الدماغ 11 مليون إشارة.",
+            voice_name="Charon",
+        )
+        sent_text = body["contents"][0]["parts"][0]["text"]
+        for leaked in ("اقرأ بصوت", "وثائقي عربي", "الميكروفون", "طبقة صوتية"):
+            self.assertNotIn(leaked, sent_text)
+        self.assertEqual(
+            body["generationConfig"]["speechConfig"]["voiceConfig"]["prebuiltVoiceConfig"]["voiceName"],
+            "Charon",
+        )
+
+        # Post-TTS Whisper sanity check detects leaked instructions and refuses to align
+        leaked_words = [
+            {"word": "اقرأ", "start": 0.0, "end": 0.3},
+            {"word": "بصوت", "start": 0.35, "end": 0.7},
+            {"word": "راوٍ", "start": 0.75, "end": 1.1},
+            {"word": "وثائقي", "start": 1.15, "end": 1.6},
+            {"word": "عربي", "start": 1.65, "end": 2.0},
+            {"word": "عميق", "start": 2.05, "end": 2.4},
+        ]
+        self.assertTrue(detect_tts_instruction_leak(leaked_words, max_opening_words=6))
+        with self.assertRaises(TTSInstructionLeakError):
+            align_audio_to_manifest(
+                {"slug": "leak-test", "scenes": [{"id": "Scene01", "display_text": "يعالج الدماغ 11 مليون إشارة."}]},
+                audio_path="voice.mp3",
+                duration_sec=5.0,
+                whisper_transcriber=lambda _a, _m, _p: leaked_words,
+            )
+
+        clean_words = [
+            {"word": "يعالج", "start": 0.0, "end": 0.4},
+            {"word": "الدماغ", "start": 0.45, "end": 0.9},
+            {"word": "11", "start": 0.95, "end": 1.3},
+            {"word": "مليون", "start": 1.35, "end": 1.7},
+            {"word": "إشارة.", "start": 1.75, "end": 2.2},
+        ]
+        self.assertEqual(detect_tts_instruction_leak(clean_words, max_opening_words=6), [])
+
+    def test_9_psychology_autopilot_topic_bound_motion_and_assets(self) -> None:
+        psych_scenes = [
+            {
+                "id": f"Scene{i + 1:02d}",
+                "estimatedDurationSec": 9.0,
+                "display_text": (
+                    "يدخل الدماغ وضع الطيار الآلي بينما يعمل التمهيل الواعي مقابل الاستجابة السريعة في 93% من قراراتك."
+                    if i % 2 == 0
+                    else "التوقف 3 ثوان يقلل الاندفاع بنسبة 64% ويمنحك قرارا أهدأ وأوضح."
+                ),
+            }
+            for i in range(6)
+        ]
+        choreograph_episode_motion_beats(
+            psych_scenes,
+            pillar_tag="brain_habits",
+            topic_context="الطيار الآلي في العقل — تيموثي ويلسون",
+        )
+        all_beats = [b for sc in psych_scenes for b in sc["motion_beats"]]
+        blob = str(all_beats)
+        for bad in (
+            "وهم السوق",
+            "مضاربة بلا أصل ثابت",
+            "انفجار الفقاعة",
+            "انهيار الأسعار المفاجئ",
+            "فجوة الوهم -57%",
+            "8 وحدة",
+            "أرشيف تاريخي",
+        ):
+            self.assertNotIn(bad, blob, f"Forbidden fallback {bad!r} leaked on psychology episode")
+
+        scale_beats = [b for b in all_beats if b["visual_mode"] == "animated_scale"]
+        self.assertLessEqual(len(scale_beats), MAX_ANIMATED_SCALE_PER_EPISODE)
+        for sb in scale_beats:
+            for side_k in ("left_side", "right_side"):
+                side = sb["visual_payload"].get(side_k, {})
+                self.assertNotEqual(side.get("icon"), "house", "Psychology scale must never use house icon")
+
+        # Validator rejects 0 / NaN / generic 'وحدة' kinetic_counter
+        self.assertTrue(validate_visual_payload("kinetic_counter", {"to_value": 0, "unit": "%"}))
+        self.assertTrue(validate_visual_payload("kinetic_counter", {"to_value": float("nan"), "unit": "%"}))
+        self.assertTrue(validate_visual_payload("kinetic_counter", {"to_value": 8, "unit": "وحدة"}))
+
+        # Headline formatter never truncates mid-question
+        hl = _truncate_arabic_headline("السؤال الحقيقي الذي يجب أن تسأله لنفسك الليلة: هل أنت من يقود؟", max_words=8, max_chars=64)
+        self.assertFalse(hl.endswith("هل أنت"))
+        self.assertFalse(hl.endswith("الذي"))
+
+        # Psychology asset_guard fallback queries: ZERO Dutch fruit / stock / tax / banknote
+        psych_ctx = "الطيار الآلي في العقل الباطن — تيموثي ويلسون Strangers to Ourselves psychology brain habits"
+        anchors = derive_topic_anchor_queries(psych_ctx, pillar_tag="brain_habits")
+        anchors_blob = " ".join(anchors).lower()
+        self.assertTrue(any(k in anchors_blob for k in ("library", "chess", "watch", "thinker", "shadow", "eye")))
+        for bad_term in ("dutch", "tulip", "stock", "tax", "ruble", "banknote"):
+            self.assertNotIn(bad_term, anchors_blob)
+
+        for bad_title, exp_code in [
+            ("500 Russian rubles banknote 1997", "unrelated_finance_or_currency"),
+            ("1920s US income tax newspaper front page", "unrelated_finance_or_currency"),
+            ("Dutch Golden Age fruit still life painting", "unrelated_finance_or_currency"),
+        ]:
+            rej, codes, _ = check_metadata_rejection(
+                title=bad_title, width=1600, height=1000, topic_context=psych_ctx
+            )
+            self.assertTrue(rej, f"Expected rejection for {bad_title!r}")
+            self.assertIn(exp_code, codes)
 
 
 if __name__ == "__main__":

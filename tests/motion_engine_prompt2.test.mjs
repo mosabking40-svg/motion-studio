@@ -146,7 +146,10 @@ function renderWithRemotionContext(
     visualModePropStatusesRefContext: { current: {} },
     bufferManagerContext: { current: {} },
     logLevelContext: { logLevel: "info", mountTime: 0 },
-    effectPreviewContext: null,
+    effectPreviewContext: {
+      getSnapshot: () => null,
+      subscribe: () => () => {},
+    },
   };
 
   return renderToStaticMarkup(React.createElement(Provider, { contexts }, element));
@@ -190,9 +193,21 @@ test("Prompt 2: All 8 motion primitives + SplitContrast + KineticQuote render cl
       name: "DivergenceChart",
       el: React.createElement(mod.DivergenceChart, {
         title: "الانفصال بين القيمة والسعر",
-        labelA: "القيمة الحقيقية",
-        labelB: "السعر الوهمي",
-        gapLabel: "فجوة الوهم",
+        labelA: "القيمة الفعلية",
+        labelB: "السعر المتضخم",
+        gapLabel: "فجوة الانفصال",
+        seriesA: [
+          { label: "1634", value: 18 },
+          { label: "1635", value: 21 },
+          { label: "1636", value: 23 },
+          { label: "1637", value: 25 },
+        ],
+        seriesB: [
+          { label: "1634", value: 20 },
+          { label: "1635", value: 42 },
+          { label: "1636", value: 78 },
+          { label: "1637", value: 120 },
+        ],
         triggerFrame: 20,
         durationFrames: 180,
       }),
@@ -508,6 +523,7 @@ test("Video #1 defects regression: zero English prompt leaks, FlyingDocuments st
         },
       ],
       sceneDurationFrames: 180,
+      imageSrc: "https://upload.wikimedia.org/wikipedia/commons/test-tulip.jpg",
       displayText: "في عام 1634 بدأ جنون التوليب",
     }),
     { width: 1920, height: 1080, fps: 30, durationInFrames: 180, frame: 30 },
@@ -536,7 +552,7 @@ test("Video #1 defects regression: zero English prompt leaks, FlyingDocuments st
   assert.ok(docHtml.includes('data-stamp-position="top-left-margin"'));
   assert.ok(docHtml.includes("top:14px") && docHtml.includes("left:16px"), "Stamp must sit in top-left margin");
   assert.equal(docHtml.includes("باطل"), false, "FlyingDocuments must NOT hardcode باطل when stamp_label is omitted");
-  assert.ok(docHtml.includes("وثيقة تاريخية"), "FlyingDocuments must use contextual default stamp label");
+  assert.ok(docHtml.includes("وثيقة مرجعية"), "FlyingDocuments must use clean neutral default stamp label");
 
   // 3. Semantic stop-word rejection on AnimatedScale, CrashCurve, FlowArrows & FocusCallout
   const scaleHtml = renderWithRemotionContext(
@@ -548,9 +564,7 @@ test("Video #1 defects regression: zero English prompt leaks, FlyingDocuments st
     }),
     { width: 1920, height: 1080, fps: 30, durationInFrames: 120, frame: 30 },
   );
-  assert.equal(scaleHtml.includes(">المقارنة<"), false, "AnimatedScale must reject 'المقارنة' placeholder");
-  assert.equal(scaleHtml.includes(">لكن<"), false, "AnimatedScale must reject stop-word 'لكن'");
-  assert.ok(scaleHtml.includes("القيمة الحقيقية") && scaleHtml.includes("السعر الوهمي"));
+  assert.equal(scaleHtml, "", "AnimatedScale must refuse invalid stop-word labels instead of inventing financial fallbacks");
 
   const crashHtml = renderWithRemotionContext(
     React.createElement(mod.CrashCurve, {
@@ -565,7 +579,7 @@ test("Video #1 defects regression: zero English prompt leaks, FlyingDocuments st
     { width: 1920, height: 1080, fps: 30, durationInFrames: 120, frame: 60 },
   );
   assert.equal(crashHtml.includes(">لكن<"), false, "CrashCurve must reject stop-word title 'لكن'");
-  assert.ok(crashHtml.includes("انهيار السعر"), "CrashCurve must fall back to semantic title");
+  assert.equal(crashHtml.includes("انهيار السعر"), false, "CrashCurve must NOT invent hardcoded market title");
 
   const flowHtml = renderWithRemotionContext(
     React.createElement(mod.FlowArrows, {
@@ -574,9 +588,7 @@ test("Video #1 defects regression: zero English prompt leaks, FlyingDocuments st
     }),
     { width: 1920, height: 1080, fps: 30, durationInFrames: 120, frame: 50 },
   );
-  assert.equal(flowHtml.includes("لكن الألعاب الوهمية لها"), false, "FlowArrows must reject dangling chopped fragments");
-  assert.equal(flowHtml.includes("ففي فبراير من عام"), false, "FlowArrows must reject dangling chopped fragments");
-  assert.ok(flowHtml.includes("شراء الورق") && flowHtml.includes("انهيار فوري"), "FlowArrows must render complete conceptual stages");
+  assert.equal(flowHtml, "", "FlowArrows must refuse invalid fragments instead of inventing tulip bubble stages");
 
   const calloutHtml = renderWithRemotionContext(
     React.createElement(mod.FocusCallout, {
@@ -609,4 +621,128 @@ test("Video #1 defects regression: zero English prompt leaks, FlyingDocuments st
   const longChunks = voiceMod.buildVoiceChunks(longTts, longScenes);
   assert.equal(longChunks.length, 2, "650-900 word youtube_master scripts must synthesize in at most 2 continuous chunks");
   assert.equal(longChunks[0].indices.length + longChunks[1].indices.length, 16);
+});
+
+test("Autopilot psychology regression: clean Gemini TTS payload, zero financial fallbacks, zero 0-counters & zero dead gaps", async () => {
+  const mod = await import(pathToFileURL(path.join(REPO_ROOT, "src/motion/index.ts")).href);
+  const voiceMod = await import(pathToFileURL(path.join(REPO_ROOT, "scripts/generate-voice.mjs")).href);
+
+  // 1. Gemini TTS payload NEVER includes Arabic voice instructions in `contents`
+  const reqBody = voiceMod.buildGeminiTtsRequestBody(
+    "اقرأ بصوت راوٍ وثائقي عربي عميق: يعالج دماغك 11 مليون إشارة في الثانية.",
+    "Charon",
+  );
+  const sentText = reqBody.contents[0].parts[0].text;
+  for (const leaked of ["اقرأ بصوت", "وثائقي عربي", "الميكروفون", "طبقة صوتية"]) {
+    assert.equal(sentText.includes(leaked), false, `TTS contents leaked instruction: ${leaked}`);
+  }
+  assert.ok(sentText.includes("11 مليون إشارة"));
+  assert.equal(reqBody.generationConfig.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName, "Charon");
+  assert.equal(voiceMod.GEMINI_LOCKED_STYLE_DIRECTIVE, "");
+
+  // 2. ZERO hardcoded financial/market fallback strings anywhere in src/motion/ or motion_choreography.py
+  const forbidden = [
+    "وهم السوق",
+    "مضاربة بلا أصل ثابت",
+    "انفجار الفقاعة",
+    "انهيار الأسعار المفاجئ",
+    "فجوة الوهم -57%",
+    "8 وحدة",
+  ];
+  const filesToScan = [
+    ...fs.readdirSync(path.join(REPO_ROOT, "src/motion"))
+      .filter((f) => /\.(ts|tsx)$/.test(f))
+      .map((f) => path.join(REPO_ROOT, "src/motion", f)),
+    path.join(REPO_ROOT, "engine/editorial/motion_choreography.py"),
+  ];
+  for (const fp of filesToScan) {
+    const content = fs.readFileSync(fp, "utf8");
+    for (const bad of forbidden) {
+      assert.equal(content.includes(bad), false, `Hardcoded fallback "${bad}" found in ${fp}`);
+    }
+  }
+
+  // 3. KineticCounter refuses 0 and NaN; MotionBeatStage re-routes cleanly to KineticQuote
+  const zeroCnt = renderWithRemotionContext(
+    React.createElement(mod.KineticCounter, { toValue: 0, unit: "قرار" }),
+    { width: 1920, height: 1080, fps: 30, durationInFrames: 90, frame: 30 },
+  );
+  const nanCnt = renderWithRemotionContext(
+    React.createElement(mod.KineticCounter, { toValue: Number.NaN, unit: "قرار" }),
+    { width: 1920, height: 1080, fps: 30, durationInFrames: 90, frame: 30 },
+  );
+  assert.equal(zeroCnt, "", "KineticCounter must refuse 0");
+  assert.equal(nanCnt, "", "KineticCounter must refuse NaN");
+
+  const routedStage = renderWithRemotionContext(
+    React.createElement(mod.MotionBeatStage, {
+      beats: [
+        {
+          beat_id: "bad-cnt",
+          visual_mode: "kinetic_counter",
+          trigger_word: "93%",
+          visual_payload: { to_value: 0, unit: "%" },
+        },
+      ],
+      sceneDurationFrames: 180,
+      displayText: "يتحكم اللاوعي في 93% من قراراتنا اليومية",
+    }),
+    { width: 1920, height: 1080, fps: 30, durationInFrames: 180, frame: 30 },
+  );
+  assert.equal(routedStage.includes('data-component="KineticCounter"'), false, "MotionBeatStage must NOT render 0-counter");
+  assert.ok(routedStage.includes('data-component="KineticQuote"'), "MotionBeatStage must route invalid counter to KineticQuote");
+
+  // 4. ClassicalBroll without media renders centered KineticQuote (no lonely floating bottom title)
+  const noMediaBroll = renderWithRemotionContext(
+    React.createElement(mod.MotionBeatStage, {
+      beats: [
+        {
+          beat_id: "nb1",
+          visual_mode: "classical_broll",
+          trigger_word: "اللاوعي",
+          visual_payload: { subject: "اللاوعي يقود يومك بصمت", era: "أرشيف تاريخي" },
+        },
+      ],
+      sceneDurationFrames: 150,
+      displayText: "اللاوعي يقود يومك بصمت",
+    }),
+    { width: 1920, height: 1080, fps: 30, durationInFrames: 150, frame: 30 },
+  );
+  assert.ok(noMediaBroll.includes('data-component="KineticQuote"'));
+  assert.equal(noMediaBroll.includes("أرشيف تاريخي"), false);
+
+  // 5. Contiguous beat schedule has ZERO empty gaps across out-of-order multi-scene timeline
+  const schedule = mod.buildContiguousBeatSchedule(
+    [
+      { beat_id: "b2", visual_mode: "marker_highlight", trigger_sec: 8.0, visual_payload: { excerpt: "جملة ثانية" } },
+      { beat_id: "b1", visual_mode: "kinetic_quote", trigger_sec: 2.0, visual_payload: { quote_text: "جملة أولى" } },
+      { beat_id: "b3", visual_mode: "focus_callout", trigger_sec: 4.5, visual_payload: { label: "فاصل الوعي" } },
+    ],
+    0,
+    360,
+    30,
+  );
+  assert.equal(schedule[0].startFrame, 0);
+  assert.equal(schedule[schedule.length - 1].endFrame, 360);
+  for (let i = 1; i < schedule.length; i += 1) {
+    assert.equal(schedule[i].startFrame, schedule[i - 1].endFrame, "Schedule must have ZERO empty frame gaps");
+    assert.ok(schedule[i].startFrame > schedule[i - 1].startFrame, "Schedule must stay monotonically sorted");
+  }
+
+  // 6. Headline formatting never truncates mid-question
+  const hl = mod.formatCleanHeadline("السؤال الحقيقي الذي يجب أن تسأله لنفسك الليلة: هل أنت من يقود حياتك؟", 8, 64);
+  assert.equal(hl.endsWith("هل أنت"), false, `Headline cut off mid-question: ${hl}`);
+  assert.equal(hl.endsWith("الذي"), false);
+  assert.ok(hl.split(/\s+/).length <= 8);
+
+  // 7. AnimatedScale renders psychology icon glyphs cleanly without defaulting to house icon
+  const psychScale = renderWithRemotionContext(
+    React.createElement(mod.AnimatedScale, {
+      leftSide: { label: "الاستجابة السريعة", weight: 80, polarity: "negative" },
+      rightSide: { label: "التمهيل الواعي", weight: 35, polarity: "positive" },
+    }),
+    { width: 1920, height: 1080, fps: 30, durationInFrames: 120, frame: 30 },
+  );
+  assert.ok(psychScale.includes("الاستجابة السريعة") && psychScale.includes("التمهيل الواعي"));
+  assert.equal(psychScale.includes("M10 30 L32 12 L54 30"), false, "Must NOT render house icon on psychology scale");
 });

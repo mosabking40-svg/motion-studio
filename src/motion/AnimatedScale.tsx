@@ -31,12 +31,79 @@ export interface AnimatedScaleProps {
 }
 
 const TokenGlyph: React.FC<{ icon?: string; color: string; size?: number }> = ({
-  icon = "coin",
+  icon = "scale",
   color,
   size = 54,
 }) => {
-  const key = (icon || "coin").toLowerCase();
-  if (key.includes("house") || key.includes("home") || key.includes("منزل") || key.includes("بيت")) {
+  const key = (icon || "scale").toLowerCase();
+  if (key.includes("brain") || key.includes("mind") || key.includes("عقل") || key.includes("دماغ") || key.includes("وعي")) {
+    return (
+      <svg width={size} height={size} viewBox="0 0 64 64" fill="none">
+        <path
+          d="M32 14 C23 14 16 20 16 28 C12 31 12 39 17 42 C18 48 24 51 30 50 V14 Z"
+          fill="rgba(201,168,106,0.14)"
+          stroke={color}
+          strokeWidth={3.4}
+          strokeLinejoin="round"
+        />
+        <path
+          d="M32 14 C41 14 48 20 48 28 C52 31 52 39 47 42 C46 48 40 51 34 50 V14 Z"
+          fill="rgba(201,168,106,0.10)"
+          stroke={color}
+          strokeWidth={3.4}
+          strokeLinejoin="round"
+        />
+        <path d="M24 27 C27 27 27 33 24 35 M40 27 C37 27 37 33 40 35" stroke={color} strokeWidth={2.6} strokeLinecap="round" />
+      </svg>
+    );
+  }
+  if (key.includes("clock") || key.includes("time") || key.includes("ساعة") || key.includes("وقت") || key.includes("ثوان") || key.includes("تمهيل")) {
+    return (
+      <svg width={size} height={size} viewBox="0 0 64 64" fill="none">
+        <circle cx={32} cy={32} r={20} stroke={color} strokeWidth={3.6} fill="rgba(201,168,106,0.12)" />
+        <path d="M32 20 V32 L41 37" stroke={color} strokeWidth={3.8} strokeLinecap="round" strokeLinejoin="round" />
+        <circle cx={32} cy={32} r={2.5} fill={color} />
+      </svg>
+    );
+  }
+  if (key.includes("bolt") || key.includes("impulse") || key.includes("اندفاع") || key.includes("سريع") || key.includes("تلقائي")) {
+    return (
+      <svg width={size} height={size} viewBox="0 0 64 64" fill="none">
+        <path
+          d="M36 10 L16 36 H31 L27 54 L48 28 H33 L36 10 Z"
+          fill="rgba(224,79,51,0.18)"
+          stroke={color}
+          strokeWidth={3.4}
+          strokeLinejoin="round"
+        />
+      </svg>
+    );
+  }
+  if (key.includes("book") || key.includes("كتاب") || key.includes("علم") || key.includes("معرفة")) {
+    return (
+      <svg width={size} height={size} viewBox="0 0 64 64" fill="none">
+        <path d="M12 18 C20 14 26 16 32 20 V50 C26 46 20 44 12 48 Z" stroke={color} strokeWidth={3.2} strokeLinejoin="round" fill="rgba(201,168,106,0.12)" />
+        <path d="M52 18 C44 14 38 16 32 20 V50 C38 46 44 44 52 48 Z" stroke={color} strokeWidth={3.2} strokeLinejoin="round" fill="rgba(201,168,106,0.08)" />
+      </svg>
+    );
+  }
+  if (key.includes("compass") || key.includes("قرار") || key.includes("بوصلة") || key.includes("تحكم")) {
+    return (
+      <svg width={size} height={size} viewBox="0 0 64 64" fill="none">
+        <circle cx={32} cy={32} r={20} stroke={color} strokeWidth={3.5} fill="rgba(201,168,106,0.12)" />
+        <path d="M40 24 L35 35 L24 40 L29 29 Z" stroke={color} strokeWidth={3} strokeLinejoin="round" fill={color} fillOpacity={0.28} />
+      </svg>
+    );
+  }
+  if (key.includes("eye") || key.includes("انتباه") || key.includes("رؤية") || key.includes("عين")) {
+    return (
+      <svg width={size} height={size} viewBox="0 0 64 64" fill="none">
+        <path d="M10 32 C18 20 46 20 54 32 C46 44 18 44 10 32 Z" stroke={color} strokeWidth={3.5} fill="rgba(201,168,106,0.10)" />
+        <circle cx={32} cy={32} r={7.5} stroke={color} strokeWidth={3.2} fill={color} fillOpacity={0.24} />
+      </svg>
+    );
+  }
+  if (key.includes("house") || key.includes("home") || key.includes("منزل") || key.includes("بيت") || key.includes("عقار")) {
     return (
       <svg width={size} height={size} viewBox="0 0 64 64" fill="none">
         <path d="M10 30 L32 12 L54 30" stroke={color} strokeWidth={4} strokeLinecap="round" strokeLinejoin="round" />
@@ -65,10 +132,25 @@ const TokenGlyph: React.FC<{ icon?: string; color: string; size?: number }> = ({
       </svg>
     );
   }
+  if (key.includes("coin") || key.includes("gold") || key.includes("عملة") || key.includes("مال") || key.includes("فلورين")) {
+    return (
+      <svg width={size} height={size} viewBox="0 0 64 64" fill="none">
+        <circle cx={32} cy={32} r={20} stroke={color} strokeWidth={3.8} fill="rgba(201,168,106,0.14)" />
+        <circle cx={32} cy={32} r={12} stroke={color} strokeWidth={2} strokeDasharray="4 4" />
+      </svg>
+    );
+  }
+  // Default neutral balance/weight token (never a house or tulip on non-real-estate scenes!)
   return (
     <svg width={size} height={size} viewBox="0 0 64 64" fill="none">
-      <circle cx={32} cy={32} r={20} stroke={color} strokeWidth={3.8} fill="rgba(201,168,106,0.14)" />
-      <circle cx={32} cy={32} r={12} stroke={color} strokeWidth={2} strokeDasharray="4 4" />
+      <polygon
+        points="32,12 50,24 50,42 32,54 14,42 14,24"
+        fill="rgba(201,168,106,0.12)"
+        stroke={color}
+        strokeWidth={3.5}
+        strokeLinejoin="round"
+      />
+      <circle cx={32} cy={33} r={6} stroke={color} strokeWidth={2.8} />
     </svg>
   );
 };
@@ -76,15 +158,22 @@ const TokenGlyph: React.FC<{ icon?: string; color: string; size?: number }> = ({
 const inferIconFromLabel = (side: MotionScaleSide, fallback: string): string => {
   if (side.icon) return side.icon;
   const lbl = `${side.label} ${side.subtitle || ""}`;
-  if (/منزل|بيت|قصر|house|home/i.test(lbl)) return "house";
+  if (/عقل|دماغ|لاوعي|وعي|تفكير|ذهن|brain|mind/i.test(lbl)) return "brain";
+  if (/ساعة|وقت|ثوان|دقيقة|تمهيل|توقف|انتظار|clock|time/i.test(lbl)) return "clock";
+  if (/اندفاع|استجابة|سريعة|تلقائي|انفعال|رد فعل|bolt|impulse/i.test(lbl)) return "bolt";
+  if (/قرار|بوصلة|اتجاه|اختيار|تحكم|compass/i.test(lbl)) return "compass";
+  if (/انتباه|تركيز|بصر|رؤية|eye/i.test(lbl)) return "eye";
+  if (/كتاب|معرفة|علم|دراسة|book/i.test(lbl)) return "book";
+  if (/منزل|بيت|قصر|عقار|house|home/i.test(lbl)) return "house";
   if (/بصلة|توليب|زهرة|tulip|bulb/i.test(lbl)) return "tulip";
+  if (/عملة|مال|فلورين|دولار|جنيه|coin|money/i.test(lbl)) return "coin";
   return fallback;
 };
 
 /**
  * Motion Primitive #3: `AnimatedScale`
  * Clean geometric two-pan balance beam that physically tilts with realistic spring bounce
- * as visual tokens/labels drop onto each pan (e.g., house icon vs tulip bulb with `1634` counter).
+ * as topic-specific visual tokens/labels drop onto each pan.
  */
 export const AnimatedScale: React.FC<AnimatedScaleProps> = ({
   leftSide,
@@ -101,14 +190,17 @@ export const AnimatedScale: React.FC<AnimatedScaleProps> = ({
 
   const leftLabel = sanitizeSemanticLabel(
     stripPolaritySymbols(cleanArabicMotionText(leftSide.label)),
-    "القيمة الحقيقية",
+    "",
     4,
   );
   const rightLabel = sanitizeSemanticLabel(
     stripPolaritySymbols(cleanArabicMotionText(rightSide.label)),
-    "السعر الوهمي",
+    "",
     4,
   );
+  if (!leftLabel || !rightLabel) {
+    return null;
+  }
   const safeNote =
     note && !isEnglishStyleMetadata(note) && !isStopWordOrFragment(note)
       ? cleanArabicMotionText(note)
@@ -294,7 +386,7 @@ export const AnimatedScale: React.FC<AnimatedScaleProps> = ({
               opacity={Math.min(1, dropLeftSp * 1.3)}
             >
               <foreignObject width={60} height={60}>
-                <TokenGlyph icon={inferIconFromLabel(leftSide, "house")} color={leftColor} size={56} />
+                <TokenGlyph icon={inferIconFromLabel(leftSide, "compass")} color={leftColor} size={56} />
               </foreignObject>
             </g>
             <foreignObject x={leftHookX - 150} y={leftHookY + chainLen + 36} width={300} height={68}>
@@ -335,7 +427,7 @@ export const AnimatedScale: React.FC<AnimatedScaleProps> = ({
               opacity={Math.min(1, dropRightSp * 1.3)}
             >
               <foreignObject width={60} height={60}>
-                <TokenGlyph icon={inferIconFromLabel(rightSide, "tulip")} color={rightColor} size={56} />
+                <TokenGlyph icon={inferIconFromLabel(rightSide, "scale")} color={rightColor} size={56} />
               </foreignObject>
             </g>
             <foreignObject x={rightHookX - 150} y={rightHookY + chainLen + 36} width={300} height={68}>

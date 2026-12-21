@@ -61,7 +61,7 @@ export const CrashCurve: React.FC<CrashCurveProps> = ({
   prefix = "",
   clipSafe = false,
 }) => {
-  const safeTitle = sanitizeSemanticLabel(title, "انهيار السعر", 5);
+  const safeTitle = sanitizeSemanticLabel(title, "", 6);
   const safeAccentLabel =
     accentLabel && !isEnglishStyleMetadata(accentLabel) && !isStopWordOrFragment(accentLabel)
       ? sanitizeSemanticLabel(accentLabel, "", 5)
@@ -74,27 +74,29 @@ export const CrashCurve: React.FC<CrashCurveProps> = ({
   const isLandscape = width > height;
 
   const safePoints = useMemo<MotionChartPoint[]>(() => {
-    const raw = Array.isArray(points) && points.length >= 2 ? points : [
-      { label: "1634", value: 18 },
-      { label: "1636", value: 64 },
-      { label: "1637", value: 100 },
-      { label: "الانهيار", value: 5 },
-    ];
-    // Ensure there is an ascending buildup before peak so the rise->fracture drama always lands cleanly
+    const valid = Array.isArray(points)
+      ? points.filter((p) => p && typeof p.value === "number" && Number.isFinite(p.value))
+      : [];
+    if (valid.length < 2) return [];
+    // Ensure there is an ascending buildup before peak so the rise->drop arc always reads cleanly
     let peakIdx = 0;
-    for (let i = 1; i < raw.length; i += 1) {
-      if (raw[i].value > raw[peakIdx].value) peakIdx = i;
+    for (let i = 1; i < valid.length; i += 1) {
+      if (valid[i].value > valid[peakIdx].value) peakIdx = i;
     }
     if (peakIdx === 0) {
-      const peakV = Math.max(10, raw[0].value);
+      const peakV = Math.max(10, valid[0].value);
       return [
         { label: "البداية", value: Math.round(peakV * 0.14) },
         { label: "التصاعد", value: Math.round(peakV * 0.56) },
-        ...raw,
+        ...valid,
       ];
     }
-    return raw;
+    return valid;
   }, [points]);
+
+  if (safePoints.length < 2) {
+    return null;
+  }
 
   const peakIndex = useMemo(() => {
     let best = 0;
@@ -166,7 +168,7 @@ export const CrashCurve: React.FC<CrashCurveProps> = ({
   const coords = safePoints.map((pt, idx) => ({
     x: padL + (idx / Math.max(1, safePoints.length - 1)) * plotW,
     y: padT + plotH - ((pt.value - minV) / rangeV) * plotH,
-    label: sanitizeSemanticLabel(pt.label, idx === safePoints.length - 1 ? "الانهيار" : `مرحلة ${idx + 1}`, 3),
+    label: sanitizeSemanticLabel(pt.label, `مرحلة ${idx + 1}`, 3),
     value: pt.value,
     displayValue: pt.displayValue,
   }));
@@ -257,18 +259,20 @@ export const CrashCurve: React.FC<CrashCurveProps> = ({
           }}
         >
           <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-            <div
-              style={{
-                ...ARABIC_SAFE_TEXT_STYLE,
-                fontFamily: ATHAR_MOTION_FONTS.display,
-                fontSize: isLandscape ? 42 : 44,
-                fontWeight: 800,
-                color: ATHAR_MOTION_PALETTE.ivory,
-                lineHeight: 1.28,
-              }}
-            >
-              {renderMotionBidiText(safeTitle)}
-            </div>
+            {safeTitle ? (
+              <div
+                style={{
+                  ...ARABIC_SAFE_TEXT_STYLE,
+                  fontFamily: ATHAR_MOTION_FONTS.display,
+                  fontSize: isLandscape ? 42 : 44,
+                  fontWeight: 800,
+                  color: ATHAR_MOTION_PALETTE.ivory,
+                  lineHeight: 1.28,
+                }}
+              >
+                {renderMotionBidiText(safeTitle)}
+              </div>
+            ) : null}
             {safeAccentLabel ? (
               <div
                 style={{

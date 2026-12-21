@@ -7,7 +7,7 @@ import { DivergenceChart } from "./DivergenceChart";
 import { FlyingDocuments } from "./FlyingDocuments";
 import { FocusCallout } from "./FocusCallout";
 import { FlowArrows } from "./FlowArrows";
-import { KineticCounter } from "./KineticCounter";
+import { KineticCounter, isValidNonZeroCounterValue } from "./KineticCounter";
 import { KineticQuote } from "./KineticQuote";
 import { LivingCanvas } from "./LivingCanvas";
 import { MarkerHighlight } from "./MarkerHighlight";
@@ -17,7 +17,9 @@ import {
   ATHAR_MOTION_PALETTE,
   CENTER_CROP_BAND_16X9,
   cleanArabicMotionText,
+  formatCleanHeadline,
   isEnglishStyleMetadata,
+  isStopWordOrFragment,
   renderMotionBidiText,
   resolveBeatTriggerFrame,
   sanitizeSemanticLabel,
@@ -51,12 +53,151 @@ export interface MotionBeatStageProps {
 const asStr = (val: unknown, fallback = ""): string =>
   typeof val === "string" ? val : typeof val === "number" ? String(val) : fallback;
 
-const asNum = (val: unknown, fallback = 0): number =>
-  typeof val === "number" && Number.isFinite(val)
-    ? val
-    : typeof val === "string" && Number.isFinite(Number(val.replace(/[,٬]/g, "")))
-      ? Number(val.replace(/[,٬]/g, ""))
-      : fallback;
+const asFiniteNum = (val: unknown): number | null => {
+  if (typeof val === "number" && Number.isFinite(val)) return val;
+  if (typeof val === "string") {
+    const cleaned = val.replace(/[,٬\s%$€£¥+]/g, "");
+    if (!cleaned) return null;
+    const n = Number(cleaned);
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
+};
+
+const asNum = (val: unknown, fallback = 0): number => asFiniteNum(val) ?? fallback;
+
+const hasValidChartPoints = (raw: unknown): raw is MotionChartPoint[] =>
+  Array.isArray(raw) &&
+  raw.filter((p) => {
+    if (typeof p === "number") return Number.isFinite(p);
+    if (p && typeof p === "object") {
+      const v = (p as { value?: unknown }).value;
+      return typeof v === "number" && Number.isFinite(v);
+    }
+    return false;
+  }).length >= 2;
+
+const hasValidFlowNodes = (raw: unknown): raw is Array<string | MotionFlowNode> => {
+  if (!Array.isArray(raw)) return false;
+  const good = raw.filter((n) => {
+    const lbl = typeof n === "string" ? n : (n as MotionFlowNode | null)?.label;
+    return typeof lbl === "string" && !isEnglishStyleMetadata(lbl) && !isStopWordOrFragment(lbl);
+  });
+  return good.length >= 2;
+};
+
+/**
+ * Validate whether a motion beat holds real, non-zero topic-bound payload data for its mode.
+ * Prevents broken `0` counters, empty charts, or fabricated financial defaults from rendering.
+ */
+export function isRenderableBeatPayload(beat: MotionBeatSpec): boolean {
+  const payload = (beat.visual_payload || {}) as Record<string, unknown>;
+  switch (beat.visual_mode) {
+    case "kinetic_counter": {
+      const toNum = asFiniteNum(payload.to_value);
+      const dispOverride = asStr(payload.display_override) || undefined;
+      return isValidNonZeroCounterValue(toNum, dispOverride);
+    }
+    case "crash_curve":
+      return hasValidChartPoints(payload.points);
+    case "divergence_chart":
+      return (
+        hasValidChartPoints(payload.series_a) &&
+        hasValidChartPoints(payload.series_b) &&
+        Boolean(cleanArabicMotionText(asStr(payload.label_a)) && cleanArabicMotionText(asStr(payload.label_b)))
+      );
+    case "animated_scale": {
+      const leftObj = payload.left_side as MotionScaleSide | undefined;
+      const rightObj = payload.right_side as MotionScaleSide | undefined;
+      const leftLbl = asStr(leftObj?.label || payload.left_label);
+      const rightLbl = asStr(rightObj?.label || payload.right_label);
+      return Boolean(
+        leftLbl && rightLbl && !isStopWordOrFragment(leftLbl) && !isStopWordOrFragment(rightLbl),
+      );
+    }
+    case "flow_arrows":
+      return hasValidFlowNodes(payload.nodes);
+    case "flying_documents": {
+      const docs = Array.isArray(payload.documents) ? (payload.documents as MotionDocumentItem[]) : [];
+      return docs.some((d) => d && typeof d.title === "string" && d.title.trim().length > 0);
+    }
+    case "split_contrast": {
+      const items = Array.isArray(payload.items) ? (payload.items as MotionSplitContrastItem[]) : [];
+      return items.length === 2 && Boolean(items[0]?.label?.trim() && items[1]?.label?.trim());
+    }
+    case "marker_highlight":
+      return Boolean(cleanArabicMotionText(asStr(payload.excerpt)));
+    case "focus_callout": {
+      const lbl = asStr(payload.label);
+      return Boolean(lbl && !isEnglishStyleMetadata(lbl) && !isStopWordOrFragment(lbl));
+    }
+    case "kinetic_quote":
+      return Boolean(cleanArabicMotionText(asStr(payload.quote_text)));
+    case "classical_broll":
+    default:
+      return Boolean(cleanArabicMotionText(asStr(payload.subject)) && !isEnglishStyleMetadata(asStr(payload.subject)));
+  }
+}
+
+export interface ScheduledMotionBeat {
+  beat: MotionBeatSpec;
+  startFrame: number;
+  endFrame: number;
+  durationFrames: number;
+  triggerFrame: number;
+}
+
+/**
+ * Build a strictly sorted, gap-free contiguous beat schedule covering `[0, sceneDurationFrames)`.
+ * Guarantees ZERO unmapped empty dust screens across 100% of every scene's duration.
+ */
+export function buildContiguousBeatSchedule(
+  beats: MotionBeatSpec[],
+  sceneStartSec: number,
+  sceneDurationFrames: number,
+  fps: number,
+): ScheduledMotionBeat[] {
+  const safeDur = Math.max(1, Math.round(sceneDurationFrames));
+  if (!Array.isArray(beats) || beats.length === 0) return [];
+  const safeFps = Math.max(1, fps);
+  const perBeatFallback = Math.max(Math.round(1.6 * safeFps), Math.round(safeDur / beats.length));
+
+  const entries = beats
+    .map((beat, origIdx) => {
+      const rawStart = resolveBeatTriggerFrame(beat, sceneStartSec, safeFps, origIdx * perBeatFallback);
+      return {
+        beat,
+        origIdx,
+        rawStart: Math.min(Math.max(0, safeDur - 1), rawStart),
+      };
+    })
+    .sort((a, b) => a.rawStart - b.rawStart || a.origIdx - b.origIdx);
+
+  // Enforce strict monotonic non-overlapping start frames, anchored at frame 0
+  const starts: number[] = [];
+  for (let i = 0; i < entries.length; i += 1) {
+    if (i === 0) {
+      starts.push(0);
+    } else {
+      const prev = starts[i - 1];
+      const maxAllowed = Math.max(prev, safeDur - (entries.length - i));
+      const candidate = Math.max(prev + 1, entries[i].rawStart);
+      starts.push(Math.min(candidate, maxAllowed));
+    }
+  }
+
+  return entries.map((entry, idx) => {
+    const startFrame = starts[idx];
+    const endFrame = idx < entries.length - 1 ? Math.max(startFrame + 1, starts[idx + 1]) : safeDur;
+    return {
+      beat: entry.beat,
+      startFrame,
+      endFrame,
+      durationFrames: Math.max(1, endFrame - startFrame),
+      triggerFrame: entry.rawStart,
+    };
+  });
+}
 
 /**
  * Extracts local frames where micro-camera-shake shock impacts should trigger
@@ -103,34 +244,10 @@ export const MotionBeatStage: React.FC<MotionBeatStageProps> = ({
   const safeFps = Math.max(1, fps);
   const isLandscape = width > height;
 
-  const schedule = useMemo(() => {
-    if (!beats || beats.length === 0) return [];
-    const perBeatFallback = Math.max(Math.round(1.8 * safeFps), Math.round(sceneDurationFrames / beats.length));
-    const starts = beats.map((b, i) =>
-      Math.min(
-        Math.max(0, sceneDurationFrames - 1),
-        resolveBeatTriggerFrame(b, sceneStartSec, safeFps, i * perBeatFallback),
-      ),
-    );
-    // Guarantee beat 0 activates at frame 0 so frame 0 is never an empty void
-    starts[0] = 0;
-    return beats.map((beat, idx) => {
-      const startFrame = starts[idx];
-      const explicitDurFrames =
-        typeof beat.duration_sec === "number" && beat.duration_sec > 0
-          ? Math.round(beat.duration_sec * safeFps)
-          : perBeatFallback;
-      const nextStart = idx < beats.length - 1 ? Math.max(startFrame + 1, starts[idx + 1]) : sceneDurationFrames;
-      const endFrame = Math.min(sceneDurationFrames, Math.max(nextStart, startFrame + Math.min(explicitDurFrames, nextStart - startFrame)));
-      return {
-        beat,
-        startFrame,
-        endFrame,
-        durationFrames: Math.max(1, endFrame - startFrame),
-        triggerFrame: resolveBeatTriggerFrame(beat, sceneStartSec, safeFps, startFrame),
-      };
-    });
-  }, [beats, sceneStartSec, sceneDurationFrames, safeFps]);
+  const schedule = useMemo(
+    () => buildContiguousBeatSchedule(beats, sceneStartSec, sceneDurationFrames, safeFps),
+    [beats, sceneStartSec, sceneDurationFrames, safeFps],
+  );
 
   let activeIdx = 0;
   for (let i = 0; i < schedule.length; i += 1) {
@@ -182,8 +299,58 @@ export const MotionBeatStage: React.FC<MotionBeatStageProps> = ({
     payloadFocalRaw && typeof payloadFocalRaw.x === "number" && typeof payloadFocalRaw.y === "number"
       ? { x: payloadFocalRaw.x, y: payloadFocalRaw.y }
       : focalPoint;
-  const localTriggerInBeat = Math.max(0, Math.min(active.durationFrames - 12, triggerFrame - active.startFrame));
-  const effectiveTrigger = activeIdx === 0 && localTriggerInBeat === 0 ? Math.min(Math.round(0.35 * safeFps), Math.floor(active.durationFrames * 0.3)) : localTriggerInBeat;
+  const localTriggerInBeat = Math.max(0, Math.min(Math.max(0, active.durationFrames - 12), triggerFrame - active.startFrame));
+  const effectiveTrigger =
+    localTriggerInBeat === 0
+      ? Math.min(Math.round(0.28 * safeFps), Math.floor(active.durationFrames * 0.25))
+      : Math.min(localTriggerInBeat, Math.max(0, Math.floor(active.durationFrames * 0.4)));
+  const hasMediaAsset = Boolean(beatImage || beatVideo);
+
+  const renderFallbackInsight = (): React.ReactNode => {
+    const rawCandidate =
+      asStr(payload.quote_text) ||
+      asStr(payload.excerpt) ||
+      asStr(payload.subject) ||
+      asStr(payload.title) ||
+      asStr(payload.label) ||
+      displayText;
+    const safeInsight = isEnglishStyleMetadata(rawCandidate)
+      ? formatCleanHeadline(displayText, 12, 92)
+      : formatCleanHeadline(rawCandidate, 12, 92) || formatCleanHeadline(displayText, 12, 92);
+    if (safeInsight) {
+      const highlightCandidates = [beat.trigger_word]
+        .filter((w) => w && !isEnglishStyleMetadata(w) && !isStopWordOrFragment(w));
+      if (activeIdx % 2 === 1 && safeInsight.split(/\s+/).length >= 4 && highlightCandidates.length > 0) {
+        return (
+          <MarkerHighlight
+            excerpt={safeInsight}
+            highlightWords={highlightCandidates}
+            markerColor={payload.polarity === "negative" ? "red" : "gold"}
+            triggerFrame={effectiveTrigger}
+            clipSafe={clipSafe}
+          />
+        );
+      }
+      return (
+        <KineticQuote
+          quoteText={safeInsight}
+          accentWord={highlightCandidates[0] || undefined}
+          accentTone={payload.polarity === "negative" ? "red" : "gold"}
+          triggerFrame={0}
+          durationFrames={active.durationFrames}
+          clipSafe={clipSafe}
+        />
+      );
+    }
+    return (
+      <KineticQuote
+        quoteText={displayText || "تأمل في ما وراء القرار"}
+        triggerFrame={0}
+        durationFrames={active.durationFrames}
+        clipSafe={clipSafe}
+      />
+    );
+  };
 
   const isFocusMode = mode === "focus_callout";
   const targetCoordsRaw = payload.target_coords as { x?: number; y?: number } | undefined;
@@ -200,19 +367,22 @@ export const MotionBeatStage: React.FC<MotionBeatStageProps> = ({
         : "obsidian";
 
   const renderPrimitive = (): React.ReactNode => {
+    if (!isRenderableBeatPayload(beat)) {
+      return renderFallbackInsight();
+    }
     switch (mode) {
       case "crash_curve":
         return (
           <CrashCurve
             points={payload.points as MotionChartPoint[] | undefined}
-            title={asStr(payload.title || payload.label)}
+            title={formatCleanHeadline(asStr(payload.title || payload.label), 7, 56)}
             accentLabel={asStr(payload.accent_label || payload.peak_label || payload.note)}
             peakLabel={asStr(payload.peak_label) || undefined}
             dropPercent={typeof payload.drop_percent === "number" ? payload.drop_percent : undefined}
             unit={asStr(payload.unit)}
             prefix={asStr(payload.prefix)}
-            triggerFrame={Math.max(Math.round(0.55 * safeFps), effectiveTrigger)}
-            durationFrames={sceneDurationFrames}
+            triggerFrame={Math.max(Math.round(0.45 * safeFps), effectiveTrigger)}
+            durationFrames={active.durationFrames}
             clipSafe={clipSafe}
           />
         );
@@ -221,13 +391,13 @@ export const MotionBeatStage: React.FC<MotionBeatStageProps> = ({
           <DivergenceChart
             seriesA={payload.series_a as Array<MotionChartPoint | number> | undefined}
             seriesB={payload.series_b as Array<MotionChartPoint | number> | undefined}
-            labelA={asStr(payload.label_a, "القيمة الحقيقية")}
-            labelB={asStr(payload.label_b, "السعر الوهمي")}
-            gapLabel={asStr(payload.gap_label, "فجوة الوهم")}
+            labelA={asStr(payload.label_a)}
+            labelB={asStr(payload.label_b)}
+            gapLabel={asStr(payload.gap_label)}
             ratioLabel={asStr(payload.ratio_label) || undefined}
-            title={asStr(payload.title || payload.label) || undefined}
+            title={formatCleanHeadline(asStr(payload.title || payload.label), 7, 56) || undefined}
             triggerFrame={effectiveTrigger}
-            durationFrames={sceneDurationFrames}
+            durationFrames={active.durationFrames}
             clipSafe={clipSafe}
           />
         );
@@ -236,10 +406,10 @@ export const MotionBeatStage: React.FC<MotionBeatStageProps> = ({
         const rightLabelFlat = asStr(payload.right_label);
         const leftSideObj =
           (payload.left_side as MotionScaleSide | undefined) ??
-          (leftLabelFlat ? { label: leftLabelFlat, weight: asNum(payload.left_weight, 70), polarity: "positive" } : { label: "الطرف الأول", weight: 70 });
+          { label: leftLabelFlat, weight: asNum(payload.left_weight, 70), polarity: "positive" };
         const rightSideObj =
           (payload.right_side as MotionScaleSide | undefined) ??
-          (rightLabelFlat ? { label: rightLabelFlat, weight: asNum(payload.right_weight, 30), polarity: "negative" } : { label: "الطرف الثاني", weight: 30 });
+          { label: rightLabelFlat, weight: asNum(payload.right_weight, 30), polarity: "negative" };
         return (
           <AnimatedScale
             leftSide={leftSideObj}
@@ -256,14 +426,14 @@ export const MotionBeatStage: React.FC<MotionBeatStageProps> = ({
           <FlowArrows
             nodes={payload.nodes as Array<string | MotionFlowNode> | undefined}
             bidirectional={Boolean(payload.bidirectional)}
-            title={asStr(payload.title || payload.label) || undefined}
+            title={formatCleanHeadline(asStr(payload.title || payload.label), 7, 56) || undefined}
             triggerFrame={effectiveTrigger}
             clipSafe={clipSafe}
           />
         );
       case "flying_documents": {
-        const rawStamp = asStr(payload.stamp_label || payload.stampLabel || "وثيقة تاريخية");
-        const safeStamp = sanitizeSemanticLabel(rawStamp, "وثيقة تاريخية", 3);
+        const rawStamp = asStr(payload.stamp_label || payload.stampLabel || "وثيقة مرجعية");
+        const safeStamp = sanitizeSemanticLabel(rawStamp, "وثيقة مرجعية", 3);
         const isNegativeStamp =
           payload.stamp_color === "red" ||
           payload.stamp_tone === "red" ||
@@ -273,32 +443,38 @@ export const MotionBeatStage: React.FC<MotionBeatStageProps> = ({
             documents={payload.documents as MotionDocumentItem[] | undefined}
             stampLabel={safeStamp}
             stampTone={payload.stamp_color === "gold" || payload.stamp_tone === "gold" ? "gold" : isNegativeStamp ? "red" : "gold"}
-            triggerFrame={Math.max(Math.round(0.4 * safeFps), effectiveTrigger)}
+            triggerFrame={Math.max(Math.round(0.35 * safeFps), effectiveTrigger)}
             clipSafe={clipSafe}
           />
         );
       }
-      case "kinetic_counter":
+      case "kinetic_counter": {
+        const toNum = asFiniteNum(payload.to_value);
+        const dispOverride = asStr(payload.display_override) || undefined;
+        if (!isValidNonZeroCounterValue(toNum, dispOverride)) {
+          return renderFallbackInsight();
+        }
         return (
           <KineticCounter
             fromValue={asNum(payload.from_value, 0)}
-            toValue={asNum(payload.to_value, 0)}
+            toValue={toNum ?? 1}
             unit={asStr(payload.unit)}
             label={asStr(payload.label) || undefined}
             prefix={asStr(payload.prefix)}
             suffix={asStr(payload.suffix)}
-            displayOverride={asStr(payload.display_override) || undefined}
+            displayOverride={dispOverride}
             isYear={typeof payload.is_year === "boolean" ? payload.is_year : undefined}
             tone={payload.polarity === "negative" ? "red" : payload.polarity === "positive" ? "emerald" : "gold"}
             triggerFrame={effectiveTrigger}
-            durationFrames={sceneDurationFrames}
+            durationFrames={active.durationFrames}
             clipSafe={clipSafe}
           />
         );
+      }
       case "marker_highlight":
         return (
           <MarkerHighlight
-            excerpt={asStr(payload.excerpt, displayText)}
+            excerpt={formatCleanHeadline(asStr(payload.excerpt, displayText), 14, 110)}
             highlightWords={Array.isArray(payload.highlight_words) ? (payload.highlight_words as string[]) : [beat.trigger_word]}
             sourceLabel={asStr(payload.source_label) || undefined}
             year={asStr(payload.year) || undefined}
@@ -319,14 +495,12 @@ export const MotionBeatStage: React.FC<MotionBeatStageProps> = ({
         );
       case "split_contrast": {
         const rawItems = Array.isArray(payload.items) ? (payload.items as MotionSplitContrastItem[]) : [];
-        const pair: [MotionSplitContrastItem, MotionSplitContrastItem] = [
-          rawItems[0] ?? { label: "الوهم", polarity: "negative" },
-          rawItems[1] ?? { label: "الحقيقة", polarity: "positive" },
-        ];
+        if (rawItems.length !== 2) return renderFallbackInsight();
+        const pair: [MotionSplitContrastItem, MotionSplitContrastItem] = [rawItems[0], rawItems[1]];
         return (
           <SplitContrast
             items={pair}
-            title={asStr(payload.title) || undefined}
+            title={formatCleanHeadline(asStr(payload.title), 7, 56) || undefined}
             triggerFrame={effectiveTrigger}
             clipSafe={clipSafe}
           />
@@ -335,12 +509,12 @@ export const MotionBeatStage: React.FC<MotionBeatStageProps> = ({
       case "kinetic_quote":
         return (
           <KineticQuote
-            quoteText={asStr(payload.quote_text, displayText)}
+            quoteText={formatCleanHeadline(asStr(payload.quote_text, displayText), 14, 115)}
             accentWord={asStr(payload.accent_word || beat.trigger_word) || undefined}
             attribution={asStr(payload.attribution) || undefined}
             accentTone={payload.tone === "red" ? "red" : "gold"}
-            triggerFrame={effectiveTrigger}
-            durationFrames={sceneDurationFrames}
+            triggerFrame={0}
+            durationFrames={active.durationFrames}
             clipSafe={clipSafe}
           />
         );
@@ -348,9 +522,27 @@ export const MotionBeatStage: React.FC<MotionBeatStageProps> = ({
       default: {
         const rawSubject = asStr(payload.subject, displayText);
         const subject = isEnglishStyleMetadata(rawSubject) ? displayText : rawSubject;
-        // NEVER render English style/mood/prompt metadata on screen.
+        const cleanHeadline = formatCleanHeadline(subject, 8, 68);
+        // If no archival photo/video is attached, center the insight as a rich KineticQuote
+        // instead of floating a lonely title at the bottom over an empty dust canvas!
+        if (!hasMediaAsset) {
+          return (
+            <KineticQuote
+              quoteText={cleanHeadline || formatCleanHeadline(displayText, 12, 92)}
+              accentWord={!isStopWordOrFragment(beat.trigger_word) ? beat.trigger_word : undefined}
+              triggerFrame={0}
+              durationFrames={active.durationFrames}
+              clipSafe={clipSafe}
+            />
+          );
+        }
+        // NEVER render English style/mood/prompt metadata or generic "أرشيف تاريخي" tags on non-historical scenes.
         const rawEra = asStr(payload.era);
-        const safeEra = rawEra && !isEnglishStyleMetadata(rawEra) ? cleanArabicMotionText(rawEra) : "";
+        const isGenericArchiveTag = /^أرشيف تاريخي$/.test(cleanArabicMotionText(rawEra));
+        const safeEra =
+          rawEra && !isEnglishStyleMetadata(rawEra) && !isGenericArchiveTag
+            ? cleanArabicMotionText(rawEra)
+            : "";
         return (
           <AbsoluteFill
             data-component="ClassicalBroll"
@@ -384,7 +576,7 @@ export const MotionBeatStage: React.FC<MotionBeatStageProps> = ({
                   textShadow: "0 8px 30px rgba(10, 11, 13, 0.95)",
                 }}
               >
-                {renderMotionBidiText(cleanArabicMotionText(subject))}
+                {renderMotionBidiText(cleanHeadline)}
               </span>
               {safeEra ? (
                 <span

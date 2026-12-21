@@ -25,21 +25,44 @@ const INTERMEDIATE_TAIL_PAD_MS = 180;
 const FINAL_TAIL_PAD_MS = 200;
 const FINAL_FADE_OUT_MS = 120;
 const DEFAULT_GEMINI_TTS_VOICE = "Charon";
-// Single immutable documentary voice & locked style instruction across ALL chunks of an episode.
+// Single immutable documentary voice locked across ALL chunks of an episode.
 // NEVER rotate or fall back to a different speaker voice mid-episode!
+// CRITICAL: Gemini TTS (`gemini-2.5-flash-preview-tts`) does NOT support `systemInstruction`
+// and reads Arabic style instructions ALOUD if placed inside `contents`.
+// Control voice timbre EXCLUSIVELY via `speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName`.
 const ALLOWED_LOCKED_GEMINI_VOICES = new Set(["Charon", "Orus", "Gacrux", "Zubenelgenubi"]);
-const GEMINI_LOCKED_STYLE_DIRECTIVE =
-  "اقرأ بصوت راوٍ وثائقي عربي رجالي عميق وراسخ وواثق بأسلوب الأفلام الوثائقية الرفيعة — " +
-  "نفس النبرة والطبقة الصوتية والقرب من الميكروفون طوال القراءة بالكامل، " +
-  "بإيقاع إنساني متماسك ومخارج حروف حادة الوضوح ووقفات طبيعية مقتضبة عند الفواصل والنقاط.";
-const GEMINI_TONE_DIRECTIVES = {
-  hook_intriguing: GEMINI_LOCKED_STYLE_DIRECTIVE,
-  narrative_steady: GEMINI_LOCKED_STYLE_DIRECTIVE,
-  tension_rising: GEMINI_LOCKED_STYLE_DIRECTIVE,
-  climax_urgent: GEMINI_LOCKED_STYLE_DIRECTIVE,
-  reflection_calm: GEMINI_LOCKED_STYLE_DIRECTIVE,
-};
-const GEMINI_DOC_PERFORMANCE_PROMPT = GEMINI_LOCKED_STYLE_DIRECTIVE;
+const GEMINI_LOCKED_STYLE_DIRECTIVE = "";
+const TTS_INSTRUCTION_LEAK_RE =
+  /(?:اقرأ\s+بصوت(?:\s+راوٍ?\s+وثائقي\s+عربي)?[^:\n]{0,260}:?\s*|نفس\s+النبرة\s+والطبقة\s+الصوتية[^:\n]{0,200}:?\s*)/g;
+
+/**
+ * Strip any accidental Arabic style/performance instruction leaked before narration text.
+ */
+export function stripLeakedTtsDirective(text) {
+  return String(text || "")
+    .replace(TTS_INSTRUCTION_LEAK_RE, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/**
+ * Build the exact Gemini TTS request payload with ONLY clean narration inside `contents`
+ * and voice selection strictly inside `generationConfig.speechConfig`.
+ */
+export function buildGeminiTtsRequestBody(text, voiceName = DEFAULT_GEMINI_TTS_VOICE) {
+  const lockedVoice = resolveLockedGeminiVoice(voiceName);
+  const cleanNarration = stripLeakedTtsDirective(stripSsmlTags(text));
+  if (!cleanNarration) {
+    throw new Error("Cannot synthesize empty narration text via Gemini TTS.");
+  }
+  return {
+    contents: [{ parts: [{ text: cleanNarration }] }],
+    generationConfig: {
+      responseModalities: ["AUDIO"],
+      speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: lockedVoice } } },
+    },
+  };
+}
 
 /**
  * Lock ONE explicit Gemini TTS voiceName across the entire episode.
@@ -567,8 +590,6 @@ async function synthesizeGeminiTtsNode(
     throw new Error("GEMINI_API_KEY is required for human-sounding Gemini Documentary TTS.");
   }
   const lockedVoice = resolveLockedGeminiVoice(voiceName);
-  // Identical style instruction on EVERY chunk so vocal timbre, pitch floor, and mic proximity never drift.
-  const performancePrompt = GEMINI_LOCKED_STYLE_DIRECTIVE;
   const models = await discoverGeminiTtsModelsNode(keys[0]);
   const retryDelaysMs = [2000, 4500, 9000];
   const maxAttempts = 4;
@@ -578,13 +599,8 @@ async function synthesizeGeminiTtsNode(
   for (const apiKey of keys) {
     for (const modelName of models) {
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${encodeURIComponent(apiKey)}`;
-      const body = JSON.stringify({
-        contents: [{ parts: [{ text: `${performancePrompt}:\n\n${stripSsmlTags(text)}` }] }],
-        generationConfig: {
-          responseModalities: ["AUDIO"],
-          speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: lockedVoice } } },
-        },
-      });
+      // NEVER prepend Arabic style instructions into `contents` — Gemini TTS reads them aloud!
+      const body = JSON.stringify(buildGeminiTtsRequestBody(text, lockedVoice));
 
       for (let attempt = 1; attempt <= maxAttempts; attempt++) {
         const controller = new AbortController();
@@ -1057,6 +1073,10 @@ function runWordAligner(py, scriptPath, audioPath, outWordTimingsPath) {
       },
     );
   } catch (err) {
+    // Hard-fail if word_aligner detected TTS style-instruction leakage (exit status 2)
+    if (err && typeof err === "object" && err.status === 2) {
+      throw new Error(`TTS instruction leakage detected by word_aligner.py — aborting render before alignment (${err.message}).`);
+    }
     console.warn(`[generate-voice] word_aligner.py non-fatal skip (${err.message}).`);
   }
 }

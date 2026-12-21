@@ -51,15 +51,16 @@ const normalizeSeries = (
 
 /**
  * Motion Primitive #2: `DivergenceChart`
- * Two live-drawn curves separating over time (steady Gold "القيمة الحقيقية" vs runaway Red "السعر الوهمي")
- * with an expanding double-arrow gap indicator ("فجوة الوهم") and live percentage/ratio label.
+ * Two live-drawn curves separating over time (Gold Series A vs Signal Red Series B)
+ * with an expanding double-arrow gap indicator and live percentage/ratio label.
+ * STRICT TOPIC-BOUND: renders NOTHING if real numeric series (<2 points) are absent.
  */
 export const DivergenceChart: React.FC<DivergenceChartProps> = ({
   seriesA,
   seriesB,
-  labelA = "القيمة الحقيقية",
-  labelB = "السعر الوهمي",
-  gapLabel = "فجوة الوهم",
+  labelA = "",
+  labelB = "",
+  gapLabel = "",
   ratioLabel,
   title,
   triggerFrame = 18,
@@ -71,26 +72,12 @@ export const DivergenceChart: React.FC<DivergenceChartProps> = ({
   const safeFps = Math.max(1, fps);
   const isLandscape = width > height;
 
-  const goldSeries = useMemo(
-    () =>
-      normalizeSeries(seriesA, [
-        { label: "1634", value: 18 },
-        { label: "1635", value: 21 },
-        { label: "1636", value: 23 },
-        { label: "1637", value: 25 },
-      ]),
-    [seriesA],
-  );
-  const redSeries = useMemo(
-    () =>
-      normalizeSeries(seriesB, [
-        { label: "1634", value: 20 },
-        { label: "1635", value: 42 },
-        { label: "1636", value: 78 },
-        { label: "1637", value: 120 },
-      ]),
-    [seriesB],
-  );
+  const goldSeries = useMemo(() => normalizeSeries(seriesA, []), [seriesA]);
+  const redSeries = useMemo(() => normalizeSeries(seriesB, []), [seriesB]);
+
+  if (goldSeries.length < 2 || redSeries.length < 2) {
+    return null;
+  }
 
   const count = Math.max(2, Math.min(goldSeries.length, redSeries.length));
   const aPts = goldSeries.slice(0, count);
@@ -217,48 +204,52 @@ export const DivergenceChart: React.FC<DivergenceChartProps> = ({
           )}
 
           <div style={{ display: "flex", alignItems: "center", gap: 22 }}>
-            <div style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
-              <span
-                style={{
-                  width: 14,
-                  height: 4,
-                  borderRadius: 2,
-                  backgroundColor: ATHAR_MOTION_PALETTE.gold,
-                }}
-              />
-              <span
-                style={{
-                  ...ARABIC_SAFE_TEXT_STYLE,
-                  fontFamily: ATHAR_MOTION_FONTS.body,
-                  fontSize: isLandscape ? 20 : 22,
-                  fontWeight: 700,
-                  color: ATHAR_MOTION_PALETTE.goldLight,
-                }}
-              >
-                {cleanArabicMotionText(labelA)}
-              </span>
-            </div>
-            <div style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
-              <span
-                style={{
-                  width: 14,
-                  height: 4,
-                  borderRadius: 2,
-                  backgroundColor: ATHAR_MOTION_PALETTE.red,
-                }}
-              />
-              <span
-                style={{
-                  ...ARABIC_SAFE_TEXT_STYLE,
-                  fontFamily: ATHAR_MOTION_FONTS.body,
-                  fontSize: isLandscape ? 20 : 22,
-                  fontWeight: 700,
-                  color: ATHAR_MOTION_PALETTE.red,
-                }}
-              >
-                {cleanArabicMotionText(labelB)}
-              </span>
-            </div>
+            {cleanArabicMotionText(labelA) ? (
+              <div style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+                <span
+                  style={{
+                    width: 14,
+                    height: 4,
+                    borderRadius: 2,
+                    backgroundColor: ATHAR_MOTION_PALETTE.gold,
+                  }}
+                />
+                <span
+                  style={{
+                    ...ARABIC_SAFE_TEXT_STYLE,
+                    fontFamily: ATHAR_MOTION_FONTS.body,
+                    fontSize: isLandscape ? 20 : 22,
+                    fontWeight: 700,
+                    color: ATHAR_MOTION_PALETTE.goldLight,
+                  }}
+                >
+                  {cleanArabicMotionText(labelA)}
+                </span>
+              </div>
+            ) : null}
+            {cleanArabicMotionText(labelB) ? (
+              <div style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+                <span
+                  style={{
+                    width: 14,
+                    height: 4,
+                    borderRadius: 2,
+                    backgroundColor: ATHAR_MOTION_PALETTE.red,
+                  }}
+                />
+                <span
+                  style={{
+                    ...ARABIC_SAFE_TEXT_STYLE,
+                    fontFamily: ATHAR_MOTION_FONTS.body,
+                    fontSize: isLandscape ? 20 : 22,
+                    fontWeight: 700,
+                    color: ATHAR_MOTION_PALETTE.red,
+                  }}
+                >
+                  {cleanArabicMotionText(labelB)}
+                </span>
+              </div>
+            ) : null}
           </div>
         </div>
 
@@ -331,7 +322,7 @@ export const DivergenceChart: React.FC<DivergenceChartProps> = ({
             </>
           ) : null}
 
-          {/* Animated Expanding Double-Arrow Gap Indicator ("فجوة الوهم") */}
+          {/* Animated Expanding Double-Arrow Gap Indicator */}
           {gapSpring > 0.03 ? (
             <g opacity={gapSpring}>
               <line
@@ -398,17 +389,19 @@ export const DivergenceChart: React.FC<DivergenceChartProps> = ({
             scale: `${(0.9 + gapSpring * 0.1).toFixed(4)}`,
           }}
         >
-          <span
-            style={{
-              ...ARABIC_SAFE_TEXT_STYLE,
-              fontFamily: ATHAR_MOTION_FONTS.body,
-              fontSize: isLandscape ? 24 : 26,
-              fontWeight: 700,
-              color: ATHAR_MOTION_PALETTE.ivory,
-            }}
-          >
-            {cleanArabicMotionText(gapLabel)}
-          </span>
+          {cleanArabicMotionText(gapLabel) ? (
+            <span
+              style={{
+                ...ARABIC_SAFE_TEXT_STYLE,
+                fontFamily: ATHAR_MOTION_FONTS.body,
+                fontSize: isLandscape ? 24 : 26,
+                fontWeight: 700,
+                color: ATHAR_MOTION_PALETTE.ivory,
+              }}
+            >
+              {cleanArabicMotionText(gapLabel)}
+            </span>
+          ) : null}
           <BidiIsolate
             style={{
               fontFamily: ATHAR_MOTION_FONTS.display,

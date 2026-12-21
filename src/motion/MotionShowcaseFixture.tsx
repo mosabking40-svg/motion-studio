@@ -153,9 +153,21 @@ export const MotionShowcaseFixture: React.FC<MotionShowcaseFixtureProps> = ({
           <LivingCanvas mood="obsidian" durationFrames={seg} seedKey="show-div">
             <DivergenceChart
               title="الانفصال بين الحقيقة والمضاربة"
-              labelA="القيمة الحقيقية"
-              labelB="السعر الوهمي"
-              gapLabel="فجوة الوهم"
+              labelA="القيمة الفعلية"
+              labelB="السعر المتضخم"
+              gapLabel="فجوة الانفصال"
+              seriesA={[
+                { label: "1634", value: 18 },
+                { label: "1635", value: 21 },
+                { label: "1636", value: 23 },
+                { label: "1637", value: 25 },
+              ]}
+              seriesB={[
+                { label: "1634", value: 20 },
+                { label: "1635", value: 42 },
+                { label: "1636", value: 78 },
+                { label: "1637", value: 120 },
+              ]}
               triggerFrame={Math.round(seg * 0.25)}
               durationFrames={seg}
               clipSafe

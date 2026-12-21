@@ -56,15 +56,35 @@ _LOGGER = logging.getLogger(__name__)
 
 USER_AGENT = "AtharStudioBot/1.0 (https://github.com/mosabking40-svg/motion-studio)"
 
-TIER2_FALLBACK_QUERIES: tuple[str, ...] = (
+PSYCHOLOGY_FALLBACK_QUERIES: tuple[str, ...] = (
+    "classical thinker portrait dark studio",
+    "vintage library reading room shadows",
+    "wooden chess board dramatic shadow",
+    "antique pocket watch walnut desk",
+    "minimalist dark architectural shadow",
+    "moody study desk candle lamp",
+    "human silhouette window shadow",
+    "dramatic closeup human eye dark",
+    "vintage hourglass sand dark desk",
+)
+
+FINANCE_FALLBACK_QUERIES: tuple[str, ...] = (
     "Dutch Golden Age still life painting",
     "17th century Amsterdam canal painting",
     "antique gold coins historical",
     "stock market crash newspaper archive",
     "historical bank architecture engraving",
-    "antique pocket watch walnut desk",
-    "historical library reading room archive",
     "Amsterdam stock exchange 17th century engraving",
+)
+
+# Neutral documentary fallback queries (NEVER default to Dutch fruit paintings, tax newspapers, or banknotes)
+TIER2_FALLBACK_QUERIES: tuple[str, ...] = (
+    "vintage library reading room archive",
+    "antique pocket watch walnut desk",
+    "wooden chess board dramatic shadow",
+    "minimalist dark architectural shadow",
+    "classical portrait chiaroscuro painting",
+    "moody study desk lamp shadow",
 )
 
 _VAGUE_SINGLE_WORDS: frozenset[str] = frozenset(
@@ -104,13 +124,19 @@ _TOPIC_ANCHOR_RULES: tuple[tuple[re.Pattern[str], tuple[str, ...]], ...] = (
         ),
     ),
     (
-        re.compile(r"(?:ponzi|بونزي|madoff|مادوف|lehman|ليمان|enron|إنرون|wall\s+street|وول\s+ستريت|crash|انهيار|bubble|فقاعة|debt|دين|bank|بنك)", re.IGNORECASE),
-        (
-            "stock market crash newspaper archive",
-            "antique gold coins historical",
-            "historical bank architecture engraving",
-            "vintage Wall Street exchange archive",
+        re.compile(
+            r"(?:psychology|psychologist|neuroscience|brain|mind|autopilot|habit|habits|"
+            r"decision|cognitive|bias|conscious|unconscious|impulse|attention|memory|emotion|"
+            r"timothy\s+wilson|wilson|kahneman|tversky|علم\s+النفس|نفسي|الدماغ|دماغ|العقل|عقل|"
+            r"طيار\s+آلي|لاوعي|اللاوعي|وعي|الوعي|عادة|عادات|انفعال|اندفاع|قرار|انتباه|ذاكرة|"
+            r"تحيز|انحياز|تفكير|سلوك|تلقائي|ويلسون|كانيمان)",
+            re.IGNORECASE,
         ),
+        PSYCHOLOGY_FALLBACK_QUERIES,
+    ),
+    (
+        re.compile(r"(?:ponzi|بونزي|madoff|مادوف|lehman|ليمان|enron|إنرون|wall\s+street|وول\s+ستريت|bubble|فقاعة|debt|دين|bank|بنك|بورصة|أسهم|stock\s+market)", re.IGNORECASE),
+        FINANCE_FALLBACK_QUERIES,
     ),
 )
 
@@ -199,10 +225,15 @@ _GENERIC_CLICHE_RE = re.compile(
 )
 
 _PILLAR_ENGLISH_QUERY_SEEDS: dict[str, tuple[str, ...]] = {
-    "money_psychology": ("Amsterdam stock exchange engraving", "antique gold coins ledger", "historical bank architecture"),
-    "decision_biases": ("vintage chess board shadow", "brass balance scale antique", "historical library reading room"),
-    "rare_cases": ("historical archive newspaper", "vintage laboratory apparatus", "old library reading room"),
-    "brain_habits": ("antique pocket watch desk", "vintage hourglass sand", "anatomical brain engraving"),
+    "money_psychology": FINANCE_FALLBACK_QUERIES,
+    "decision_biases": PSYCHOLOGY_FALLBACK_QUERIES,
+    "rare_cases": (
+        "vintage library reading room shadows",
+        "antique pocket watch walnut desk",
+        "classical portrait chiaroscuro painting",
+        "vintage laboratory apparatus dark",
+    ),
+    "brain_habits": PSYCHOLOGY_FALLBACK_QUERIES,
 }
 
 _AWKWARD_CROP_HINT_RE = re.compile(
@@ -253,6 +284,26 @@ _TOPIC_ALLOWS_WAR_RE = re.compile(
 )
 _TOPIC_ALLOWS_MODERN_RETAIL_RE = re.compile(
     r"(?:storefront|supermarket|retail|graffiti|street\s+art|متجر|سوبرماركت|جرافيتي)",
+    re.IGNORECASE,
+)
+
+# Reject unrelated currency banknotes, tax newspapers, and Dutch fruit still lifes on psychology/non-financial topics
+_UNRELATED_CURRENCY_OR_TAX_RE = re.compile(
+    r"\b(?:banknote|banknotes|ruble|rubles|rouble|roubles|kopek|dollar\s+bill|paper\s+money|"
+    r"currency\s+note|tax\s+return|income\s+tax|tax\s+newspaper|internal\s+revenue|irs\s+form|"
+    r"duty\s+stamp|treasury\s+note|revenue\s+act)\b",
+    re.IGNORECASE,
+)
+_UNRELATED_DUTCH_FRUIT_RE = re.compile(
+    r"\b(?:fruit\s+still\s+life|still\s+life\s+with\s+fruit|pronkstilleven|banquet\s+piece|"
+    r"grapes?\s+and\s+peaches|lobster\s+still\s+life|dutch\s+(?:fruit|flower)\s+(?:still\s+life|painting))\b",
+    re.IGNORECASE,
+)
+_TOPIC_ALLOWS_FINANCE_TAX_RE = re.compile(
+    r"(?:tulip|توليب|dutch|هولند|holland|amsterdam|أمستردام|1634|1637|tax|ضريبة|ruble|روبل|"
+    r"russia|روسي|currency|عملة|banknote|ورقة\s+نقدية|bank|بنك|barings|بارينج|ponzi|بونزي|"
+    r"madoff|مادوف|lehman|ليمان|enron|إنرون|wall\s+street|وول\s+ستريت|market|سوق|stock|أسهم|"
+    r"bubble|فقاعة|debt|دين|money|مال|econom|اقتصاد)",
     re.IGNORECASE,
 )
 
@@ -444,6 +495,13 @@ def check_metadata_rejection(
     if _WAR_EXPLOSION_RE.search(blob) and not _TOPIC_ALLOWS_WAR_RE.search(t_ctx):
         codes.append("unrelated_war_or_explosion")
         reasons.append("unrelated war / military explosion imagery")
+
+    if (
+        (_UNRELATED_CURRENCY_OR_TAX_RE.search(blob) or _UNRELATED_DUTCH_FRUIT_RE.search(blob))
+        and not _TOPIC_ALLOWS_FINANCE_TAX_RE.search(t_ctx)
+    ):
+        codes.append("unrelated_finance_or_currency")
+        reasons.append("unrelated currency banknote, tax newspaper, or Dutch fruit still life on non-financial topic")
 
     if is_video:
         if width > 0 and height > 0:

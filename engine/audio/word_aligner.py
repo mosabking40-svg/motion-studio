@@ -32,7 +32,64 @@ _PUNCT_RE = re.compile(r"""[.,،؛:!؟?"'«»()\-—–…\[\]{}]""")
 _ARABIC_INDIC_TRANS = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
 _SENTENCE_END_PUNCT = (".", "!", "؟", "?")
 
+TTS_INSTRUCTION_LEAK_PHRASES: tuple[str, ...] = (
+    "اقرأ بصوت",
+    "وثائقي عربي",
+    "الميكروفون",
+    "طبقة صوتية",
+    "نفس النبرة",
+    "مخارج حروف",
+    "راو وثائقي",
+)
+
 WhisperTranscriber = Callable[[str, str, str], list[dict[str, Any]]]
+
+
+class TTSInstructionLeakError(RuntimeError):
+    """Raised when post-TTS Whisper sanity check detects leaked style instructions spoken aloud."""
+
+    def __init__(self, matched_phrases: Sequence[str], opening_excerpt: str) -> None:
+        self.matched_phrases = list(matched_phrases)
+        self.opening_excerpt = opening_excerpt
+        super().__init__(
+            f"TTS instruction leak detected in opening words ({self.matched_phrases}): {opening_excerpt!r}. "
+            "Regenerate voice.mp3 using clean narration text ONLY inside Gemini TTS `contents`."
+        )
+
+
+def _normalize_leak_text(text: str) -> str:
+    return (
+        normalize_align_token(text)
+        .replace("ئ", "ي")
+        .replace("ؤ", "و")
+        .replace("ء", "")
+    )
+
+
+def detect_tts_instruction_leak(
+    transcribed_words: Sequence[dict[str, Any] | str],
+    *,
+    max_opening_words: int = 6,
+) -> list[str]:
+    """
+    Inspect the opening transcribed words from `faster-whisper` (first 6 words by default)
+    and return any leaked Arabic TTS instruction phrases detected.
+    """
+    opening_tokens: list[str] = []
+    for item in list(transcribed_words)[: max(1, max_opening_words)]:
+        raw_tok = item.get("word") if isinstance(item, dict) else str(item)
+        norm_tok = _normalize_leak_text(str(raw_tok or ""))
+        if norm_tok:
+            opening_tokens.append(norm_tok)
+    if not opening_tokens:
+        return []
+    joined = " ".join(opening_tokens)
+    hits: list[str] = []
+    for phrase in TTS_INSTRUCTION_LEAK_PHRASES:
+        norm_phrase = " ".join(_normalize_leak_text(tok) for tok in phrase.split() if _normalize_leak_text(tok))
+        if norm_phrase and norm_phrase in joined:
+            hits.append(phrase)
+    return hits
 
 
 @dataclass
@@ -488,6 +545,14 @@ def align_audio_to_manifest(
                 model_size=model_size,
                 initial_prompt=initial_prompt,
             )
+        leak_hits = detect_tts_instruction_leak(raw_words, max_opening_words=6)
+        if not leak_hits and len(raw_words) > 6:
+            # Also catch instruction tail words if Whisper merged a leading token
+            leak_hits = detect_tts_instruction_leak(raw_words, max_opening_words=10)
+        if leak_hits:
+            opening_excerpt = " ".join(str(w.get("word") or "") for w in raw_words[:10]).strip()
+            raise TTSInstructionLeakError(leak_hits, opening_excerpt)
+
         word_timings = _align_display_tokens_to_whisper_words(scenes, raw_words, probed_dur)
         _LOGGER.info(
             "[word-aligner] mode=faster_whisper model=%s words=%d duration=%.3fs",
@@ -495,6 +560,9 @@ def align_audio_to_manifest(
             len(word_timings),
             probed_dur,
         )
+    except TTSInstructionLeakError:
+        # NEVER swallow spoken instruction leakage into proportional fallback!
+        raise
     except Exception as exc:
         alignment_mode = "proportional_fallback"
         used_model = None
@@ -544,12 +612,16 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     args = _parse_cli_args()
     script = json.loads(Path(args.script).read_text(encoding="utf-8"))
-    manifest = align_audio_to_manifest(
-        script,
-        audio_path=args.audio,
-        model_size=args.model,
-        out_manifest_path=args.out,
-    )
+    try:
+        manifest = align_audio_to_manifest(
+            script,
+            audio_path=args.audio,
+            model_size=args.model,
+            out_manifest_path=args.out,
+        )
+    except TTSInstructionLeakError as exc:
+        print(f"[word-aligner] FATAL: {exc}", file=sys.stderr, flush=True)
+        sys.exit(2)
     print(
         f"[word-aligner] Saved {args.out} "
         f"(mode={manifest['alignment_mode']}, words={len(manifest['words'])}, "

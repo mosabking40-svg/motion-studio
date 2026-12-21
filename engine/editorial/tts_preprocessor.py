@@ -30,28 +30,15 @@ TONE_HINTS: Tuple[str, ...] = (
     "reflection_calm",
 )
 
+# DEPRECATED — DO NOT concatenate Arabic tone directives into Gemini TTS `contents`!
+# Gemini TTS (`gemini-2.5-flash-preview-tts`) reads prepended Arabic style prompts aloud.
+# Voice selection MUST be controlled exclusively via `speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName`.
 GEMINI_TONE_DIRECTIVES: Dict[str, str] = {
-    "hook_intriguing": (
-        "اقرأ بصوت وثائقي رجالي عميق، هادئ، متزن وذي هيبة إنسانية طبيعية — كأنك راوٍ استقصائي "
-        "يمسك بيد المشاهد ليكشف له مفارقة حقيقية من أول جملة. نطق فصيح بالغ الوضوح بدون صراخ أو تكلّف، "
-        "مع وقفة تنفّس خاطفة وطبيعية قبل الجملة المفصلية."
-    ),
-    "narrative_steady": (
-        "اقرأ بصوت راوٍ وثائقي عربي عميق وراسخ وواثق، بأسلوب الأفلام الوثائقية الرفيعة. "
-        "إيقاع إنساني متماسك وطبيعي، وضوح قاطع في مخارج الحروف، ووقفات طبيعية مقتضبة عند الفواصل والنقاط."
-    ),
-    "tension_rising": (
-        "اقرأ بنبرة استقصائية مركّزة ومشدودة بهدوء، تزداد حدّةً ووضوحاً مع تصاعد الأدلة والأرقام، "
-        "مع إبراز التحوّلات المفصلية بحسم صوتي متزن دون استعجال يبتلع الحروف."
-    ),
-    "climax_urgent": (
-        "اقرأ بصوت عميق حاسم وشديد الوضوح في لحظة الذروة والانهيار، "
-        "مع وقفة دقيقة جزء من الثانية قبل الكلمة الضاربة لتترك أثراً حقيقياً في أذن المشاهد."
-    ),
-    "reflection_calm": (
-        "اقرأ بصوت عميق دافئ وحكيم وراسخ، ينهي الفكرة بقاعدة حاسمة وجملة قاطعة لا تقبل التردد، "
-        "بدون مطّ أو سحب أو بطء مبالغ فيه."
-    ),
+    "hook_intriguing": "",
+    "narrative_steady": "",
+    "tension_rising": "",
+    "climax_urgent": "",
+    "reflection_calm": "",
 }
 
 # Exact foreign proper nouns / brand names -> vocalized Arabic phonetics for Gemini TTS

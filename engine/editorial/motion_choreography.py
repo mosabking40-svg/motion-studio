@@ -66,6 +66,9 @@ _AR_DANGLING_TAIL_WORDS: frozenset[str] = frozenset(
         "في", "من", "على", "إلى", "الى", "عن", "أن", "ان", "إن", "لكن", "ولكن", "ثم", "أو", "او",
         "بل", "و", "ف", "مع", "بين", "عند", "عندما", "بينما", "لأن", "لان", "كي", "لكي", "حتى",
         "عام", "سنة", "منذ", "لها", "له", "لهم", "إليها", "منها", "فيها", "عليها", "أكثر",
+        "هل", "أنت", "انت", "أنا", "انا", "نحن", "الذي", "التي", "الذين", "يجب", "أنه", "انه",
+        "أنها", "انها", "قد", "لم", "لن", "ما", "لا", "كل", "هذا", "هذه", "تلك", "ذلك",
+        "لماذا", "كيف", "متى", "أين", "اين", "كم", "أي", "اي", "إذا", "اذا",
     }
 )
 _ENGLISH_STYLE_LEAK_RE = re.compile(
@@ -78,23 +81,38 @@ _DOC_MENTION_RE = re.compile(
     r"(?:عقد|عقود|ورق|ورقة|أوراق|اوراق|وثيق|وثائق|كتاب|كتب|مخطوط|سجل|سجلات|أرشيف|ارشيف|"
     r"قانون|مرسوم|خطاب|رسالة|صحيفة|جريدة|فاتورة|إيصال|ايصال|توقيع|توقّع|صك|محاكم|محكمة)"
 )
+_MARKET_FINANCE_RE = re.compile(
+    r"(?:سوق|بورصة|أسهم|اسهم|توليب|فقاعة|مضاربة|فلورين|بنك|إفلاس|افلاس|هارلم|أمستردام|امستردام|"
+    r"عقود\s+آجلة|وول\s+ستريت|دولار|جنيه|بارينج|ليسون|بونزي|مادوف|ليمان|إنرون|انرون|مزاد|تجارة|أسعار)",
+    re.IGNORECASE,
+)
+_PSYCHOLOGY_CUE_RE = re.compile(
+    r"(?:عقل|دماغ|لاوعي|وعي|طيار\s+آلي|عادة|عادات|انفعال|اندفاع|قرار|انتباه|ذاكرة|دوبامين|"
+    r"نفس|نفسي|سلوك|تفكير|تلقائي|تلقائيا|استجابة|تمهيل|تحيز|انحياز|خوف|تردد|ويلسون|كانيمان|"
+    r"brain|mind|autopilot|habit|psychology|cognitive|bias|wilson|kahneman|neuro)",
+    re.IGNORECASE,
+)
 MAX_FLYING_DOCUMENTS_PER_EPISODE: int = 2
+MAX_ANIMATED_SCALE_PER_EPISODE: int = 2
+DEFAULT_NEUTRAL_VISUAL_QUERY: str = "vintage library study desk dramatic shadow"
+DEFAULT_PSYCHOLOGY_VISUAL_QUERY: str = "moody study desk vintage pocket watch shadow"
+DEFAULT_FINANCE_VISUAL_QUERY: str = "historical stock exchange architecture engraving"
 _BANNED_PLACEHOLDERS: tuple[str, ...] = (
     "تصاعد الرهان",
     "السبب الخفي",
     "نقطة اللاعودة",
 )
 _MODE_ROTATION_ORDER: tuple[MotionVisualMode, ...] = (
-    "kinetic_counter",
-    "animated_scale",
-    "divergence_chart",
-    "crash_curve",
-    "split_contrast",
-    "flow_arrows",
-    "marker_highlight",
     "kinetic_quote",
+    "marker_highlight",
     "classical_broll",
     "focus_callout",
+    "split_contrast",
+    "flow_arrows",
+    "kinetic_counter",
+    "animated_scale",
+    "crash_curve",
+    "divergence_chart",
 )
 
 
@@ -155,8 +173,151 @@ def _truncate_arabic_words(text: str, *, max_chars: int = 86, max_words: int = 1
     return " ".join(kept).rstrip("،؛, ")
 
 
+def _truncate_arabic_headline(text: str, *, max_words: int = 8, max_chars: int = 64) -> str:
+    """Format a concise Arabic headline (6-8 complete words) strictly at clause/word boundaries."""
+    s = re.sub(r"\s+", " ", strip_diacritics(str(text or ""))).strip()
+    if not s:
+        return ""
+    clauses = [c.strip() for c in re.split(r"(?<=[.؟!])\s+|:\s+|\s+—\s+", s) if c.strip()]
+    first_clause = clauses[0] if clauses else s
+    first_words = first_clause.split()
+    if 2 <= len(first_words) <= max_words and len(first_clause) <= max_chars:
+        return first_clause.rstrip("،؛,: ")
+    if len(s.split()) <= max_words and len(s) <= max_chars:
+        return s.rstrip("،؛,: ")
+    cand = _truncate_arabic_words(first_clause, max_chars=max_chars, max_words=max_words).rstrip("،؛,: ")
+    return cand or _truncate_arabic_words(s, max_chars=max_chars, max_words=max_words).rstrip("،؛,: ")
+
+
 def _scene_mentions_documents(display_text: str) -> bool:
     return bool(_DOC_MENTION_RE.search(strip_diacritics(str(display_text or ""))))
+
+
+def _is_market_finance_context(text: str, pillar_tag: str = "") -> bool:
+    p = str(pillar_tag or "").strip().lower()
+    if p == "money_psychology":
+        return True
+    return bool(_MARKET_FINANCE_RE.search(strip_diacritics(str(text or ""))))
+
+
+def _is_psychology_context(text: str, pillar_tag: str = "") -> bool:
+    p = str(pillar_tag or "").strip().lower()
+    if p in ("brain_habits", "decision_biases"):
+        return True
+    return bool(_PSYCHOLOGY_CUE_RE.search(strip_diacritics(str(text or ""))))
+
+
+def _resolve_default_query(topic_context: str = "", pillar_tag: str = "") -> str:
+    if _is_psychology_context(topic_context, pillar_tag) and not _is_market_finance_context(topic_context):
+        return DEFAULT_PSYCHOLOGY_VISUAL_QUERY
+    if _is_market_finance_context(topic_context, pillar_tag):
+        return DEFAULT_FINANCE_VISUAL_QUERY
+    return DEFAULT_NEUTRAL_VISUAL_QUERY
+
+
+def _extract_real_numbers(display_text: str) -> list[dict[str, Any]]:
+    """
+    Extract real NON-ZERO numeric metrics directly from `display_text`, paired with
+    their real Arabic unit/label (NEVER invents generic unit or zero placeholders).
+    """
+    text = strip_diacritics(str(display_text or ""))
+    if not text:
+        return []
+    out: list[dict[str, Any]] = []
+    seen_vals: set[float] = set()
+    # Capture numbers with optional commas, decimals, scale words (مليون/مليار/ألف), % or adjacent Arabic word
+    pat = re.compile(
+        r"([$€£¥]?)\s*(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)\s*(%|٪|مليار|مليون|ألف|الف|[BMK])?"
+        r"(?:\s+([\u0621-\u064A]{2,18}))?"
+    )
+    for m in pat.finditer(text):
+        prefix = m.group(1) or ""
+        raw_num = m.group(2).replace(",", "")
+        suffix = (m.group(3) or "").strip()
+        next_word = (m.group(4) or "").strip()
+        try:
+            base_val = float(raw_num)
+        except ValueError:
+            continue
+        if base_val == 0:
+            continue
+        mult = 1.0
+        unit = ""
+        is_pct = suffix in ("%", "٪")
+        if is_pct:
+            unit = "%"
+        elif suffix in ("مليار", "B"):
+            mult = 1_000_000_000.0
+            unit = "مليار" if suffix == "مليار" else "B"
+        elif suffix in ("مليون", "M"):
+            mult = 1_000_000.0
+            unit = "مليون" if suffix == "مليون" else "M"
+        elif suffix in ("ألف", "الف", "K"):
+            mult = 1_000.0
+            unit = "ألف" if suffix in ("ألف", "الف") else "K"
+        full_val = base_val * mult
+        if full_val == 0 or full_val in seen_vals:
+            continue
+        seen_vals.add(full_val)
+        is_yr = (
+            not prefix
+            and not suffix
+            and base_val.is_integer()
+            and 1400 <= int(base_val) <= 2039
+        )
+        if is_yr:
+            unit = "عام"
+        elif not unit and next_word and normalize_arabic_for_match(next_word) not in _AR_STOP_TRIGGERS:
+            unit = next_word
+        # Formatted display override for compact large scales
+        disp_val: int | float = int(full_val) if float(full_val).is_integer() else round(full_val, 2)
+        if is_pct:
+            disp_override = f"{int(base_val) if base_val.is_integer() else base_val}%"
+        elif suffix in ("مليون", "مليار") and not prefix:
+            disp_override = f"{int(base_val) if base_val.is_integer() else base_val} {suffix}"
+        elif suffix in ("B", "M", "K") or prefix:
+            disp_override = f"{prefix}{m.group(2)}{suffix}"
+        else:
+            disp_override = ""
+        out.append(
+            {
+                "value": disp_val,
+                "base_value": int(base_val) if base_val.is_integer() else base_val,
+                "raw": m.group(0).strip(),
+                "prefix": prefix,
+                "unit": unit,
+                "is_year": is_yr,
+                "is_pct": is_pct,
+                "display_override": disp_override,
+                "polarity": "negative"
+                if re.search(r"انهار|انهيار|خسار|هوت|هوى|سقوط|اندفاع|خطأ|تراجع", text)
+                else "gold",
+            }
+        )
+    return out
+
+
+def _infer_scale_icon(label: str) -> str:
+    lbl = strip_diacritics(str(label or ""))
+    if re.search(r"عقل|دماغ|لاوعي|وعي|تفكير|ذهن|brain|mind", lbl, re.I):
+        return "brain"
+    if re.search(r"ساعة|وقت|ثوان|دقيق|تمهيل|توقف|انتظار|clock|time", lbl, re.I):
+        return "clock"
+    if re.search(r"اندفاع|استجاب|سريع|تلقائي|انفعال|رد فعل|bolt|impulse", lbl, re.I):
+        return "bolt"
+    if re.search(r"قرار|بوصلة|اتجاه|اختيار|تحكم|compass", lbl, re.I):
+        return "compass"
+    if re.search(r"انتباه|تركيز|بصر|رؤية|عين|eye", lbl, re.I):
+        return "eye"
+    if re.search(r"كتاب|معرفة|علم|دراسة|book", lbl, re.I):
+        return "book"
+    if re.search(r"منزل|بيت|قصر|عقار|house|home", lbl, re.I):
+        return "house"
+    if re.search(r"بصلة|توليب|زهرة|tulip|bulb", lbl, re.I):
+        return "tulip"
+    if re.search(r"عملة|مال|فلورين|دولار|جنيه|coin|money", lbl, re.I):
+        return "coin"
+    return "scale"
 
 
 def _infer_contextual_stamp_label(display_text: str) -> tuple[str, str]:
@@ -171,8 +332,8 @@ def _infer_contextual_stamp_label(display_text: str) -> tuple[str, str]:
     if re.search(r"صفق|مزاد|شراء|بيع|تاجر", d):
         return "صفقة", "gold"
     if re.search(r"سجل|سجلات|أرشيف|ارشيف|مخطوط|كتاب", d):
-        return "سجل أرشيفي", "gold"
-    return "وثيقة تاريخية", "gold"
+        return "مرجع موثق", "gold"
+    return "وثيقة مرجعية", "gold"
 
 
 def _extract_scene_ordinal(scene: dict[str, Any], explicit_index: int | None) -> int:
@@ -297,12 +458,16 @@ def validate_visual_payload(visual_mode: str, payload: Any) -> list[str]:
             errors.append("flying_documents entries require a non-empty `title`.")
 
     elif visual_mode == "kinetic_counter":
-        if not isinstance(payload.get("to_value"), (int, float)):
-            errors.append("kinetic_counter requires numeric `to_value`.")
+        to_val = payload.get("to_value")
+        if not isinstance(to_val, (int, float)) or to_val != to_val or to_val == 0:
+            errors.append("kinetic_counter requires finite non-zero numeric `to_value` (0 and NaN are banned).")
         if not isinstance(payload.get("from_value", 0), (int, float)):
             errors.append("kinetic_counter requires numeric `from_value`.")
-        if not str(payload.get("unit") or "").strip():
+        unit_str = str(payload.get("unit") or "").strip()
+        if not unit_str:
             errors.append("kinetic_counter requires non-empty `unit` label.")
+        elif unit_str == "وحدة":
+            errors.append("kinetic_counter must use a real topic-specific unit label, never generic 'وحدة'.")
 
     elif visual_mode == "marker_highlight":
         excerpt = str(payload.get("excerpt") or "").strip()
@@ -398,65 +563,99 @@ def _pick_anchor_tokens(display_text: str, count: int) -> list[str]:
     return picked
 
 
-def _build_semantic_scale_labels(display_text: str) -> tuple[str, str, str, str]:
-    """Return concise standalone semantic labels `(left_label, right_label, left_pol, right_pol)`."""
+def _extract_contrast_pair_from_text(display_text: str) -> tuple[str, str, str, str] | None:
+    """
+    Extract concise, strictly topic-bound contrasting labels `(left_label, right_label, left_pol, right_pol)`
+    directly from the scene's own text. Returns `None` if no real contrast exists.
+    """
     d = strip_diacritics(display_text)
     if re.search(r"منزل|بيت|عقار", d) and re.search(r"بصل|زهر|توليب", d):
         return "منزل كامل", "بصلة زهرة واحدة", "positive", "negative"
-    if re.search(r"قيم[ةه]", d) and re.search(r"سعر|ضجيج|وهم", d):
-        return "القيمة الحقيقية", "السعر الوهمي", "positive", "negative"
+    if re.search(r"لاوعي|طيار\s+آلي|تلقائي|استجاب[ةه]\s+سريع", d) and re.search(r"وعي|واعي|تمهيل|توقف|تأمل", d):
+        return "التمهيل الواعي", "الاستجابة السريعة", "positive", "negative"
+    if re.search(r"11\s*مليون|11,000,000|11000000", d) and re.search(r"\b40\b|\b50\b", d):
+        return "العقل الباطن (11M)", "الوعي المباشر (40)", "gold", "negative"
     if re.search(r"قطيع|جار|جماع", d) and re.search(r"عقل|فحص|انضباط|صمت", d):
-        return "الفحص البارد", "عدوى القطيع", "positive", "negative"
-    if re.search(r"ثرو[ةه]|مكسب|ربح", d) and re.search(r"فقاع|خسار|دين|ديون", d):
-        return "أصل منتج", "رهان مؤقت", "positive", "negative"
-    return "القيمة الحقيقية", "وهم السوق", "positive", "negative"
+        return "الفحص البارد", "قرار القطيع", "positive", "negative"
+    if re.search(r"مقابل|بينما|بدلا\s+من|بدلاً\s+من", d):
+        parts = [
+            _truncate_arabic_words(p.strip(), max_chars=28, max_words=4)
+            for p in re.split(r"مقابل|بينما|بدلاً\s+من|بدلا\s+من", d, maxsplit=1)
+        ]
+        if len(parts) == 2 and not _is_bad_semantic_fragment(parts[0]) and not _is_bad_semantic_fragment(parts[1]):
+            return parts[0], parts[1], "positive", "negative"
+    return None
 
 
-def _build_semantic_flow_nodes(display_text: str) -> tuple[str, list[str]]:
-    """Return `(title, [3 complete conceptual stage labels])` — NEVER chopped sentence slices."""
+def _build_semantic_flow_nodes(display_text: str, clauses: Sequence[str] = ()) -> tuple[str, list[str]]:
+    """
+    Extract `(title, [2-3 complete concise stage labels])` strictly from the scene's own text.
+    Returns `("", [])` when the scene lacks distinct sequential stages (caller re-routes).
+    """
     d = strip_diacritics(display_text)
+    if re.search(r"توقف.*ثوان|ثلاث\s+ثوان|3\s*ثوان", d) and re.search(r"اندفاع|قرار|64%|غضب", d):
+        return "قاعدة التوقف", ["ملاحظة الاندفاع", "التوقف 3 ثوانٍ", "قرار أهدأ"]
+    if re.search(r"->|←|→", d):
+        arrow_parts = [
+            _truncate_arabic_words(p.strip(), max_chars=30, max_words=4)
+            for p in re.split(r"\s*(?:->|←|→)\s*", d)
+        ]
+        clean_arrow = [p for p in arrow_parts if p and not _is_bad_semantic_fragment(p)]
+        if len(clean_arrow) >= 2:
+            return _truncate_arabic_headline(clean_arrow[0], max_words=4, max_chars=28), clean_arrow[:3]
     if re.search(r"عقد|عقود|ورق|آجل", d) and re.search(r"انهار|انهيار|سقوط|فقاع", d):
-        return "مسار الفقاعة", ["شراء الورق", "تضخم الوهم", "انهيار فوري"]
-    if re.search(r"جار|قطيع|خوف|فوات|مكان[ةه]", d):
-        return "عدوى القطيع", ["مراقبة الجار", "خوف الفوات", "شراء متأخر"]
-    if re.search(r"مزاد|هارلم|صمت|مشتري", d):
+        return "مسار العقود", ["شراء العقود", "تضخم الأسعار", "انقطاع الطلب"]
+    if re.search(r"مزاد|هارلم", d) and re.search(r"صمت|مشتري", d):
         return "لحظة الانكشاف", ["صمت المزاد", "غياب المشتري", "سقوط السعر"]
-    if re.search(r"قاعد[ةه]|قرار|فحص|اختبار|توقف", d):
-        return "اختبار القرار", ["توقف مؤقت", "فحص الفائدة", "قرار هادئ"]
-    return "آلية الأزمة", ["اندفاع جماعي", "تسعير وهمي", "انفجار الفقاعة"]
+    # Build stages directly from the scene's actual clauses (when 2-3 crisp clauses exist)
+    clean_stages: list[str] = []
+    for cl in clauses:
+        st = _truncate_arabic_words(cl, max_chars=28, max_words=4)
+        if st and not _is_bad_semantic_fragment(st) and st not in clean_stages:
+            clean_stages.append(st)
+        if len(clean_stages) >= 3:
+            break
+    if len(clean_stages) >= 2:
+        return "", clean_stages
+    return "", []
 
 
-def _build_semantic_callout(display_text: str, years: list[str]) -> tuple[str, str]:
-    """Return concise standalone analytical `(label, note)` — NEVER stray stop-words or lone numbers."""
-    d = strip_diacritics(display_text)
+def _build_semantic_callout(display_text: str, years: list[str], pillar_tag: str = "") -> tuple[str, str]:
+    """Return concise standalone analytical `(label, note)` strictly derived from the scene."""
+    d = strip_diacritics(str(display_text or ""))
     yr_suffix = f" ({years[0]})" if years else ""
-    if re.search(r"مزاد|هارلم|صمت", d):
-        return "توقف المزايدة", f"بداية الذعر في السوق{yr_suffix}"
-    if re.search(r"عقد|عقود|ورق|دين|ديون", d):
-        return "مخاطرة العقود الورقية", "تداول مؤجل بلا أصل حقيقي"
-    if re.search(r"جار|قطيع|خوف|ندم|مكان", d):
-        return "ضغط المقارنة الاجتماعية", "الشراء بدافع الخوف لا القيمة"
-    if re.search(r"انهار|انهيار|سقوط|هوت|هوى|إفلاس", d):
-        return "لحظة الانكسار", f"هوى السعر بسرعة قياسية{yr_suffix}"
-    if re.search(r"قاعد|فائدة|فحص|توقف", d):
-        return "مقياس القيمة", "افحص الأثر قبل دفع السعر"
-    return "نقطة التحوّل", f"تحوّل حاسم في مسار القصة{yr_suffix}"
+    if re.search(r"مزاد|هارلم", d) and re.search(r"صمت", d):
+        return "توقف المزايدة", f"بداية التراجع{yr_suffix}"
+    if re.search(r"طيار\s+آلي|لاوعي|تلقائي", d):
+        return "وضع الطيار الآلي", "قرارات تلقائية خارج الانتباه"
+    if re.search(r"قاعد|توقف|3\s*ثوان|ثلاث\s+ثوان", d):
+        return "فاصل الوعي", "لحظة التمهّل قبل القرار"
+    if re.search(r"انهار|انهيار|سقوط|هوت|هوى|إفلاس", d) and _is_market_finance_context(d, pillar_tag):
+        return "لحظة الانكسار", f"تراجع سريع{yr_suffix}"
+    headline = _truncate_arabic_headline(d, max_words=4, max_chars=34)
+    if headline and not _is_bad_semantic_fragment(headline):
+        note_cand = _truncate_arabic_headline(d, max_words=7, max_chars=52)
+        return headline, (note_cand if note_cand != headline else "")
+    return "نقطة التحوّل", f"تفصيل محوري{yr_suffix}".strip()
 
 
-def _build_semantic_crash_meta(display_text: str, nums: list[float], years: list[str]) -> tuple[str, str, int]:
-    """Return `(title, peak_label, drop_percent)` for `crash_curve`."""
+def _build_semantic_crash_meta(display_text: str, years: list[str], pillar_tag: str = "") -> tuple[str, str, int]:
+    """Return topic-bound `(title, peak_label, drop_percent)` for `crash_curve`."""
     d = strip_diacritics(display_text)
     if re.search(r"توليب|زهر|بصل|هارلم", d):
-        title = "انهيار سوق التوليب"
+        title = "تراجع أسعار التوليب"
+        peak_label = f"ذروة {years[-1]}" if years else "نقطة الذروة"
+    elif _is_psychology_context(d, pillar_tag) and not _is_market_finance_context(d, pillar_tag):
+        title = _truncate_arabic_headline(d, max_words=5, max_chars=40) or "تراجع الاندفاع"
+        peak_label = "قبل التمهّل"
     elif re.search(r"فقاع", d):
-        title = "انفجار الفقاعة المالية"
-    elif re.search(r"عقد|عقود|ورق", d):
-        title = "سقوط العقود الآجلة"
+        title = "تراجع حاد بعد الذروة"
+        peak_label = f"ذروة {years[-1]}" if years else "نقطة الذروة"
     else:
-        title = "انهيار الأسعار المفاجئ"
-    peak_label = f"ذروة {years[-1]}" if years else "ذروة المضاربة"
-    pct_match = re.search(r"(\d{2,3})\s*%", display_text)
-    drop_pct = int(pct_match.group(1)) if pct_match and 10 <= int(pct_match.group(1)) <= 99 else 90
+        title = _truncate_arabic_headline(d, max_words=5, max_chars=40) or "مسار التراجع"
+        peak_label = f"ذروة {years[-1]}" if years else "الذروة"
+    pct_match = re.search(r"(\d{1,3})\s*[%٪]", display_text)
+    drop_pct = int(pct_match.group(1)) if pct_match and 5 <= int(pct_match.group(1)) <= 99 else 0
     return title, peak_label, drop_pct
 
 
@@ -466,86 +665,156 @@ def _build_payload_for_mode(
     scene: dict[str, Any],
     display_text: str,
     clauses: list[str],
-    nums: list[float],
+    real_nums: list[dict[str, Any]],
     years: list[str],
     trigger: str,
     base_query: str,
     idx: int,
-) -> tuple[dict[str, Any], str]:
-    """Construct clean, standalone, human-quality semantic `visual_payload` + English query for `mode`."""
-    clean_clause = _truncate_arabic_words(clauses[idx % len(clauses)], max_chars=74, max_words=11)
+    pillar_tag: str = "",
+) -> tuple[MotionVisualMode, dict[str, Any], str]:
+    """
+    Construct strictly topic-bound semantic `visual_payload` for `mode`.
+    If the scene lacks real numeric/structured data required for a chart/scale/counter,
+    cleanly routes that beat to `marker_highlight` or `kinetic_quote` (NEVER fabricates
+    fake numbers, generic units, zeros, or unrelated market labels).
+    """
+    clean_clause = _truncate_arabic_headline(clauses[idx % len(clauses)], max_words=10, max_chars=72)
     if not clean_clause or _is_bad_semantic_fragment(clean_clause):
-        clean_clause = _truncate_arabic_words(display_text, max_chars=74, max_words=11)
+        clean_clause = _truncate_arabic_headline(display_text, max_words=10, max_chars=72)
+    safe_trigger = trigger if not _is_bad_semantic_fragment(trigger) else ""
+
+    def _route_to_insight(prefer_highlight: bool = False) -> tuple[MotionVisualMode, dict[str, Any], str]:
+        if prefer_highlight and clean_clause:
+            hl_words = [safe_trigger] if safe_trigger else [
+                tok for tok in clean_clause.split() if not _is_bad_semantic_fragment(tok)
+            ][:1]
+            if hl_words:
+                return (
+                    "marker_highlight",
+                    {
+                        "excerpt": clean_clause,
+                        "highlight_words": hl_words,
+                        **({"year": years[0]} if years else {}),
+                    },
+                    f"{base_query} moody desk spotlight",
+                )
+        quote_src = str(scene.get("quoteText") or "").strip() or clean_clause
+        return (
+            "kinetic_quote",
+            {
+                "quote_text": _truncate_arabic_headline(quote_src, max_words=12, max_chars=88),
+                "accent_word": safe_trigger or (quote_src.split()[-1] if quote_src.split() else "الفكرة"),
+            },
+            f"{base_query} dramatic lighting",
+        )
 
     if mode == "kinetic_counter":
-        if nums:
-            val = nums[idx % len(nums)]
-            is_yr = bool(years and str(int(val)) in years)
-            unit = "عام" if is_yr else ("%" if "%" in display_text and val <= 100 else "وحدة")
-            lbl = f"تحوّل حاسم في {int(val)}" if is_yr else ("نسبة التغير القياسية" if unit == "%" else "رقم مفصلي في القصة")
-            payload: dict[str, Any] = {
-                "from_value": max(0, int(val - 12)) if is_yr else 0,
-                "to_value": int(val) if float(val).is_integer() else val,
-                "unit": unit,
-                "label": lbl,
-                "is_year": is_yr,
-                "polarity": "negative" if re.search(r"انهار|خسار|هوت|هوى|سقوط", display_text) else "gold",
-            }
-        else:
-            payload = {
-                "from_value": 1,
-                "to_value": max(2, len(clauses)),
-                "unit": "مراحل",
-                "label": "تسلسل التحوّل",
-            }
-        return payload, f"{base_query} vintage ledger closeup"
+        # STRICT: Refuse `0`, `NaN`, or data-less scenes — NEVER invent placeholder units!
+        usable_nums = [n for n in real_nums if isinstance(n.get("value"), (int, float)) and n["value"] != 0 and n.get("unit")]
+        if not usable_nums:
+            return _route_to_insight(prefer_highlight=(idx % 2 == 1))
+        chosen = usable_nums[idx % len(usable_nums)]
+        val = chosen["value"]
+        is_yr = bool(chosen.get("is_year"))
+        unit = str(chosen["unit"])
+        lbl_ctx = _truncate_arabic_headline(clean_clause, max_words=5, max_chars=38)
+        payload: dict[str, Any] = {
+            "from_value": max(0, int(val - 12)) if is_yr else 0,
+            "to_value": val,
+            "unit": unit,
+            "label": f"في عام {int(val)}" if is_yr else lbl_ctx,
+            "is_year": is_yr,
+            "prefix": str(chosen.get("prefix") or ""),
+            **({"display_override": chosen["display_override"]} if chosen.get("display_override") else {}),
+            "polarity": str(chosen.get("polarity") or "gold"),
+        }
+        return "kinetic_counter", payload, f"{base_query} closeup detail"
 
     if mode == "crash_curve":
-        peak_v = max([n for n in nums if n < 1500] or [100.0])
-        title, peak_label, drop_pct = _build_semantic_crash_meta(display_text, nums, years)
+        non_yr_nums = [n for n in real_nums if not n.get("is_year") and n.get("value", 0) > 0]
+        pct_nums = [n for n in non_yr_nums if n.get("is_pct")]
+        title, peak_label, drop_pct = _build_semantic_crash_meta(display_text, years, pillar_tag)
+        if not non_yr_nums and drop_pct == 0:
+            return _route_to_insight(prefer_highlight=True)
+        peak_v = float(pct_nums[0]["base_value"]) if pct_nums else float(non_yr_nums[0]["base_value"])
+        if peak_v <= 0:
+            return _route_to_insight(prefer_highlight=True)
+        eff_drop = drop_pct if drop_pct > 0 else 65
         start_lbl = years[0] if years else "البداية"
-        end_lbl = years[-1] if len(years) >= 2 else "الانهيار"
+        end_lbl = years[-1] if len(years) >= 2 else "النتيجة"
         payload = {
             "title": title,
             "peak_label": peak_label,
-            "drop_percent": drop_pct,
+            "drop_percent": eff_drop,
             "accent_label": peak_label,
             "points": [
-                {"label": start_lbl, "value": round(max(1.0, peak_v * 0.18), 1)},
-                {"label": "الصعود", "value": round(max(1.0, peak_v * 0.62), 1)},
-                {"label": peak_label if len(peak_label) <= 12 else "الذروة", "value": round(peak_v, 1)},
-                {"label": end_lbl, "value": round(max(0.0, peak_v * (1 - drop_pct / 100.0)), 1)},
+                {"label": start_lbl, "value": round(max(1.0, peak_v * 0.25), 1)},
+                {"label": peak_label if len(peak_label) <= 14 else "الذروة", "value": round(peak_v, 1)},
+                {"label": end_lbl, "value": round(max(0.0, peak_v * (1 - eff_drop / 100.0)), 1)},
             ],
             "polarity": "negative",
         }
-        return payload, f"{base_query} stock collapse historic archive"
+        return "crash_curve", payload, f"{base_query} dramatic shadow"
 
     if mode == "divergence_chart":
+        # STRICT: Only render DivergenceChart when the scene contains 2 distinct real numeric values!
+        non_yr = [n for n in real_nums if not n.get("is_year") and float(n.get("value") or 0) > 0]
+        if len(non_yr) < 2:
+            contrast = _extract_contrast_pair_from_text(display_text)
+            if contrast:
+                l_lbl, r_lbl, l_pol, r_pol = contrast
+                return (
+                    "split_contrast",
+                    {
+                        "title": _truncate_arabic_headline(display_text, max_words=5, max_chars=38),
+                        "items": [
+                            {"label": r_lbl, "polarity": r_pol},
+                            {"label": l_lbl, "polarity": l_pol},
+                        ],
+                    },
+                    f"{base_query} dramatic contrast",
+                )
+            return _route_to_insight(prefer_highlight=True)
+        a_num, b_num = non_yr[0], non_yr[1]
+        hi_v = max(float(a_num["base_value"]), float(b_num["base_value"]))
+        lo_v = min(float(a_num["base_value"]), float(b_num["base_value"]))
+        contrast = _extract_contrast_pair_from_text(display_text)
+        lbl_a = contrast[0] if contrast else str(a_num.get("unit") or "القيمة الأولى")
+        lbl_b = contrast[1] if contrast else str(b_num.get("unit") or "القيمة الثانية")
         payload = {
-            "title": "انفصال السعر عن القيمة",
-            "label_a": "القيمة الحقيقية",
-            "label_b": "السعر الوهمي",
-            "gap_label": "فجوة الوهم",
+            "title": _truncate_arabic_headline(display_text, max_words=5, max_chars=40),
+            "label_a": lbl_a,
+            "label_b": lbl_b,
+            "gap_label": "الفارق",
             "series_a": [
-                {"label": years[0] if years else "1", "value": 20},
-                {"label": "2", "value": 22},
-                {"label": "3", "value": 24},
-                {"label": years[-1] if len(years) >= 2 else "4", "value": 23},
+                {"label": "البداية", "value": round(lo_v * 0.85, 1)},
+                {"label": "المنتصف", "value": round(lo_v, 1)},
+                {"label": "النتيجة", "value": round(lo_v, 1)},
             ],
             "series_b": [
-                {"label": years[0] if years else "1", "value": 22},
-                {"label": "2", "value": 48},
-                {"label": "3", "value": 98},
-                {"label": years[-1] if len(years) >= 2 else "4", "value": 10},
+                {"label": "البداية", "value": round(lo_v * 0.9, 1)},
+                {"label": "المنتصف", "value": round((lo_v + hi_v) * 0.52, 1)},
+                {"label": "النتيجة", "value": round(hi_v, 1)},
             ],
             "polarity": "negative",
         }
-        return payload, f"{base_query} antique exchange engraving"
+        return "divergence_chart", payload, f"{base_query} dramatic contrast"
 
     if mode == "animated_scale":
-        l_lbl, r_lbl, l_pol, r_pol = _build_semantic_scale_labels(display_text)
-        left_obj: dict[str, Any] = {"label": l_lbl, "weight": 35, "polarity": l_pol}
-        right_obj: dict[str, Any] = {"label": r_lbl, "weight": 88, "polarity": r_pol}
+        contrast = _extract_contrast_pair_from_text(display_text)
+        if contrast is None:
+            return _route_to_insight(prefer_highlight=True)
+        l_lbl, r_lbl, l_pol, r_pol = contrast
+        non_yr = [n for n in real_nums if not n.get("is_year") and float(n.get("value") or 0) > 0]
+        l_wt = 35
+        r_wt = 82
+        if len(non_yr) >= 2:
+            l_wt = max(10, min(95, int(round(non_yr[1]["base_value"]))))
+            r_wt = max(20, min(100, int(round(non_yr[0]["base_value"]))))
+            if l_wt == r_wt:
+                l_wt, r_wt = 35, 82
+        left_obj: dict[str, Any] = {"label": l_lbl, "weight": l_wt, "polarity": l_pol, "icon": _infer_scale_icon(l_lbl)}
+        right_obj: dict[str, Any] = {"label": r_lbl, "weight": r_wt, "polarity": r_pol, "icon": _infer_scale_icon(r_lbl)}
         for side_obj in (left_obj, right_obj):
             ok_s, exp_s, _ = verify_comparison_item_polarity(side_obj)
             if not ok_s:
@@ -557,22 +826,26 @@ def _build_payload_for_mode(
             "year": years[0] if years else "",
             "left_side": left_obj,
             "right_side": right_obj,
-            "note": "حين يطغى الوهم تنقلب موازين القيمة",
+            "note": _truncate_arabic_headline(clean_clause, max_words=6, max_chars=48),
         }
-        return payload, "antique brass balance scale dark dramatic studio"
+        return "animated_scale", payload, "antique brass balance scale dark dramatic studio"
 
     if mode == "flow_arrows":
-        flow_title, flow_nodes = _build_semantic_flow_nodes(display_text)
+        flow_title, flow_nodes = _build_semantic_flow_nodes(display_text, clauses)
+        if len(flow_nodes) < 2:
+            return _route_to_insight(prefer_highlight=True)
         payload = {
             "title": flow_title,
             "nodes": flow_nodes,
         }
-        return payload, f"{base_query} dark editorial desk"
+        return "flow_arrows", payload, f"{base_query} dark editorial desk"
 
     if mode == "flying_documents":
+        if not _scene_mentions_documents(display_text):
+            return _route_to_insight(prefer_highlight=True)
         stamp_label, stamp_tone = _infer_contextual_stamp_label(display_text)
-        doc_title = "عقد بيع آجل" if "عقد" in display_text else ("سجل مزاد تاريخي" if "مزاد" in display_text else "وثيقة تاريخية")
-        safe_excerpt = _truncate_arabic_words(clean_clause, max_chars=72, max_words=11)
+        doc_title = "عقد بيع آجل" if "عقد" in display_text else ("سجل مزاد" if "مزاد" in display_text else "وثيقة مرجعية")
+        safe_excerpt = _truncate_arabic_headline(clean_clause, max_words=10, max_chars=72)
         payload = {
             "stamp_label": stamp_label,
             "stamp_tone": stamp_tone,
@@ -584,77 +857,79 @@ def _build_payload_for_mode(
                 }
             ],
         }
-        return payload, "archival historical parchment contracts desk lamp"
+        return "flying_documents", payload, "archival historical parchment desk lamp"
 
     if mode == "focus_callout":
-        c_lbl, c_note = _build_semantic_callout(display_text, years)
+        c_lbl, c_note = _build_semantic_callout(display_text, years, pillar_tag)
         payload = {
             "label": c_lbl,
             "note": c_note,
             "target_coords": {"x": 52, "y": 42},
-            "ring_color": "red" if re.search(r"انهار|سقوط|صمت|مخاطرة", c_lbl) else "gold",
+            "ring_color": "red" if re.search(r"انهار|سقوط|اندفاع|تلقائي|خطر|مخاطرة", c_lbl) else "gold",
         }
-        return payload, f"{base_query} spotlight detail"
+        return "focus_callout", payload, f"{base_query} spotlight detail"
 
     if mode == "split_contrast":
-        l_lbl, r_lbl, _, _ = _build_semantic_scale_labels(display_text)
+        contrast = _extract_contrast_pair_from_text(display_text)
+        if contrast is None:
+            return _route_to_insight(prefer_highlight=True)
+        l_lbl, r_lbl, l_pol, r_pol = contrast
         payload = {
-            "title": "الوهم مقابل الحقيقة",
+            "title": f"{l_lbl} مقابل {r_lbl}" if len(l_lbl) + len(r_lbl) <= 28 else "",
             "items": [
-                {"label": r_lbl, "text": "مضاربة بلا أصل ثابت", "polarity": "negative"},
-                {"label": l_lbl, "text": "فحص هادئ للقيمة الحقيقية", "polarity": "positive"},
+                {"label": r_lbl, "polarity": r_pol},
+                {"label": l_lbl, "polarity": l_pol},
             ],
         }
-        return payload, f"{base_query} historical contrast painting"
+        return "split_contrast", payload, f"{base_query} dramatic contrast"
 
     if mode == "kinetic_quote":
         quote_src = str(scene.get("quoteText") or "").strip() or clean_clause
-        accent = trigger if not _is_bad_semantic_fragment(trigger) else "الحقيقة"
+        accent = safe_trigger or (quote_src.split()[-1] if quote_src.split() else "الفكرة")
         payload = {
-            "quote_text": _truncate_arabic_words(quote_src, max_chars=96, max_words=15),
+            "quote_text": _truncate_arabic_headline(quote_src, max_words=12, max_chars=88),
             "accent_word": accent,
         }
-        return payload, f"{base_query} dramatic portrait"
+        return "kinetic_quote", payload, f"{base_query} dramatic portrait"
 
     if mode == "marker_highlight":
-        safe_hl = [trigger] if not _is_bad_semantic_fragment(trigger) else []
-        if not safe_hl:
-            for tok in clean_clause.split():
-                if not _is_bad_semantic_fragment(tok):
-                    safe_hl = [tok]
-                    break
+        safe_hl = [safe_trigger] if safe_trigger else [
+            tok for tok in clean_clause.split() if not _is_bad_semantic_fragment(tok)
+        ][:1]
         payload = {
             "excerpt": clean_clause,
-            "highlight_words": safe_hl or ["السوق"],
-            "year": years[0] if years else "",
+            "highlight_words": safe_hl or [clean_clause.split()[0]] if clean_clause.split() else ["الفكرة"],
+            **({"year": years[0]} if years else {}),
         }
-        return payload, f"{base_query} historic newspaper print"
+        return "marker_highlight", payload, f"{base_query} vintage library desk"
 
-    # classical_broll — ZERO English mood/style hint strings rendered on screen!
+    # classical_broll — ZERO English mood/style hint strings & ZERO generic "أرشيف تاريخي" on non-historical scenes!
     payload = {
-        "subject": clean_clause,
-        "era": f"عام {years[0]}" if years else "أرشيف تاريخي",
-        "context": "لقطة أرشيفية وثائقية",
+        "subject": _truncate_arabic_headline(clean_clause, max_words=8, max_chars=64),
+        **({"era": f"عام {years[0]}"} if years else {}),
     }
-    return payload, f"{base_query} classical oil painting"
+    return "classical_broll", payload, f"{base_query} moody editorial"
 
 
 def synthesize_scene_motion_beats(
     scene: dict[str, Any],
     *,
     scene_duration_sec: float | None = None,
-    default_query: str = "Dutch Golden Age tulip still life painting",
+    default_query: str = "",
     target_beat_sec: float = 2.5,
     scene_index: int | None = None,
     allow_flying_documents: bool | None = None,
+    allow_animated_scale: bool | None = None,
     prev_primary_modes: Sequence[str] | None = None,
+    pillar_tag: str = "",
+    topic_context: str = "",
 ) -> list[dict[str, Any]]:
     """
     Deterministically build beat-level `motion_beats` (1 beat every ~2.5s) strictly grounded
-    in real numbers, dates, contrast cues, and standalone semantic Arabic payloads.
-    - Hard-caps `flying_documents` (only on document/contract scenes, max 2/episode).
-    - Actively rotates across ALL visual primitives so adjacent scenes never repeat sequences.
-    - NEVER leaks English mood/style strings (e.g. `dark chiaroscuro tension`).
+    in real numbers, dates, contrast cues, and standalone topic-bound Arabic payloads.
+    - Hard-caps `flying_documents` (<= 2/episode) and `animated_scale` (<= 2/episode).
+    - Actively rotates across visual primitives so adjacent scenes never repeat sequences.
+    - NEVER leaks English mood/style strings or unrelated market/bubble defaults.
     """
     display_text = str(scene.get("display_text") or scene.get("displayText") or scene.get("narration") or "").strip()
     if not display_text:
@@ -672,11 +947,14 @@ def synthesize_scene_motion_beats(
     desired_count = min(desired_count, max(1, len(display_text.split())))
 
     anchors = _pick_anchor_tokens(display_text, desired_count)
-    nums = [float(n.replace(",", "")) for n in _NUMBER_TOKEN_RE.findall(display_text)]
+    real_nums = _extract_real_numbers(display_text)
     years = _YEAR_RE.findall(display_text)
-    base_query = str(scene.get("visual_search_query_en") or scene.get("image_query") or default_query).strip()
+    resolved_default_q = default_query.strip() if default_query.strip() else _resolve_default_query(
+        f"{topic_context} {display_text}", pillar_tag
+    )
+    base_query = str(scene.get("visual_search_query_en") or scene.get("image_query") or resolved_default_q).strip()
     if not _EN_WORD_RE.search(base_query):
-        base_query = default_query
+        base_query = resolved_default_q
 
     clauses = [
         c.strip()
@@ -684,26 +962,35 @@ def synthesize_scene_motion_beats(
         if len(c.strip().split()) >= 2
     ] or [strip_diacritics(display_text)]
 
-    has_crash = bool(re.search(r"انهار|انهيار|سقوط|إفلاس|فقاعة|تصفير|خسارة|هوى|هوت|دمار", display_text))
-    has_compare = bool(re.search(r"مقابل|بينما|الفرق|مقارنة|أغلى|منزل|بيت|أكثر\s+من", display_text))
+    has_non_yr_nums = any(not n.get("is_year") for n in real_nums)
+    has_two_nums = len([n for n in real_nums if not n.get("is_year")]) >= 2
+    has_crash = bool(re.search(r"انهار|انهيار|سقوط|إفلاس|فقاعة|تصفير|خسارة|هوى|هوت|تراجع", display_text)) and has_non_yr_nums
+    has_compare = _extract_contrast_pair_from_text(display_text) is not None
     is_quote_scene = bool(scene.get("template") == "peak_quote" or scene.get("quoteText"))
     mentions_docs = _scene_mentions_documents(display_text)
     scene_ordinal = _extract_scene_ordinal(scene, scene_index)
-    # Even when called standalone in a per-scene loop, restrict flying_documents to at most 2 scene ordinals (Scene03, Scene06)
     can_use_docs = mentions_docs and (
         allow_flying_documents is True
         or (allow_flying_documents is None and scene_ordinal in (2, 5))
+    )
+    can_use_scale = has_compare and (
+        allow_animated_scale is True
+        or (allow_animated_scale is None and scene_ordinal in (1, 4))
     )
 
     prev_first = prev_primary_modes[0] if prev_primary_modes else None
     prev_seq = tuple(prev_primary_modes or ())
 
-    # Build a rich, rotated candidate mode list tailored to this scene's semantics
+    # Build a rich, rotated candidate mode list strictly matching real data present in this scene
     prioritized: list[MotionVisualMode] = []
-    if nums and scene_ordinal % 2 == 0:
+    if real_nums:
         prioritized.append("kinetic_counter")
-    if has_compare:
+    if has_two_nums:
+        prioritized.append("divergence_chart")
+    if can_use_scale:
         prioritized.append("animated_scale")
+    elif has_compare:
+        prioritized.append("split_contrast")
     if has_crash:
         prioritized.append("crash_curve")
     if can_use_docs:
@@ -712,6 +999,14 @@ def synthesize_scene_motion_beats(
     rot_start = (scene_ordinal * 3) % len(_MODE_ROTATION_ORDER)
     rotated_pool = list(_MODE_ROTATION_ORDER[rot_start:] + _MODE_ROTATION_ORDER[:rot_start])
     for m in rotated_pool:
+        if m == "animated_scale" and not can_use_scale:
+            continue
+        if m == "kinetic_counter" and not real_nums:
+            continue
+        if m == "divergence_chart" and not has_two_nums:
+            continue
+        if m == "crash_curve" and not has_crash:
+            continue
         if m not in prioritized:
             prioritized.append(m)
 
@@ -723,6 +1018,7 @@ def synthesize_scene_motion_beats(
     if is_quote_scene and "kinetic_quote" in prioritized:
         prioritized.remove("kinetic_quote")
 
+    safe_fallback_pool: list[MotionVisualMode] = ["kinetic_quote", "marker_highlight", "classical_broll", "focus_callout"]
     beat_dur = round(est_sec / max(1, len(anchors)), 2)
     beats: list[dict[str, Any]] = []
     used_modes: list[str] = []
@@ -736,8 +1032,7 @@ def synthesize_scene_motion_beats(
             if unused:
                 mode = unused[0]
             else:
-                # Avoid consecutive duplicate mode inside the same scene
-                fallback_candidates = [m for m in rotated_pool if m != (used_modes[-1] if used_modes else None)]
+                fallback_candidates = [m for m in safe_fallback_pool if m != (used_modes[-1] if used_modes else None)]
                 mode = fallback_candidates[idx % len(fallback_candidates)]
 
         # Break any accidental identical leading sequence vs previous scene
@@ -746,22 +1041,23 @@ def synthesize_scene_motion_beats(
             if alts:
                 mode = alts[0]
 
-        payload, q = _build_payload_for_mode(
+        actual_mode, payload, q = _build_payload_for_mode(
             mode,
             scene=scene,
             display_text=display_text,
             clauses=clauses,
-            nums=nums,
+            real_nums=real_nums,
             years=years,
             trigger=trigger,
             base_query=base_query,
             idx=idx,
+            pillar_tag=pillar_tag,
         )
-        used_modes.append(mode)
+        used_modes.append(actual_mode)
         beats.append(
             MotionBeat(
                 beat_id=f"{scene.get('id') or 'Scene'}-b{idx + 1}",
-                visual_mode=mode,
+                visual_mode=actual_mode,
                 trigger_word=trigger,
                 visual_payload=payload,
                 visual_search_query=q,
@@ -775,53 +1071,116 @@ def synthesize_scene_motion_beats(
 def choreograph_episode_motion_beats(
     scenes: Sequence[dict[str, Any]],
     *,
-    default_query: str = "Dutch Golden Age tulip still life painting",
+    default_query: str = "",
     target_beat_sec: float = 2.5,
+    pillar_tag: str = "",
+    topic_context: str = "",
 ) -> list[dict[str, Any]]:
     """
     Choreograph `motion_beats` across an entire episode enforcing:
     - MAX 2 `flying_documents` appearances per episode (ONLY on contract/paper/record scenes)
-    - Active rotation across all visual primitives with zero adjacent identical primary sequences.
+    - MAX 2 `animated_scale` appearances per episode (varied topic-aware icons, never house fallback)
+    - Zero `0` / `NaN` / `"وحدة"` `kinetic_counter` beats (re-routed cleanly to quote/highlight)
+    - Zero unrelated financial/market fallback strings on non-financial episodes
+    - Active rotation across visual primitives with zero adjacent identical primary sequences.
     """
     flying_docs_used = 0
+    animated_scale_used = 0
     prev_modes: list[str] = []
     out_scenes: list[dict[str, Any]] = []
+    combined_ctx = f"{topic_context} " + " ".join(
+        str(sc.get("display_text") or sc.get("displayText") or "")[:80]
+        for sc in scenes[:3]
+        if isinstance(sc, dict)
+    )
+    resolved_default_q = default_query.strip() if default_query.strip() else _resolve_default_query(combined_ctx, pillar_tag)
+
     for idx, sc in enumerate(scenes):
         if not isinstance(sc, dict):
             continue
         disp = str(sc.get("display_text") or sc.get("displayText") or sc.get("narration") or "").strip()
+        years = _YEAR_RE.findall(disp)
         existing = sc.get("motion_beats")
         if isinstance(existing, list) and existing:
-            # Trim any excess `flying_documents` beyond episode cap of 2
             cleaned_existing: list[dict[str, Any]] = []
             for beat in existing:
-                if isinstance(beat, dict) and beat.get("visual_mode") == "flying_documents":
-                    if flying_docs_used >= MAX_FLYING_DOCUMENTS_PER_EPISODE or not _scene_mentions_documents(disp):
-                        repl = dict(beat)
+                if not isinstance(beat, dict):
+                    continue
+                b_mode = str(beat.get("visual_mode") or "").strip()
+                b_trig = str(beat.get("trigger_word") or "").strip()
+                safe_trig = b_trig if not _is_bad_semantic_fragment(b_trig) else (disp.split()[0] if disp.split() else "الفكرة")
+                repl = dict(beat)
+                raw_pl = repl.get("visual_payload") if isinstance(repl.get("visual_payload"), dict) else {}
+
+                def _reroute_to_quote_or_hl() -> dict[str, Any]:
+                    excerpt = _truncate_arabic_headline(disp, max_words=10, max_chars=74)
+                    if len(cleaned_existing) % 2 == 1 and excerpt:
                         repl["visual_mode"] = "marker_highlight"
                         repl["visual_payload"] = {
-                            "excerpt": _truncate_arabic_words(disp, max_chars=74, max_words=11),
-                            "highlight_words": [str(beat.get("trigger_word") or "السوق")],
+                            "excerpt": excerpt,
+                            "highlight_words": [safe_trig],
+                            **({"year": years[0]} if years else {}),
                         }
-                        cleaned_existing.append(repl)
+                    else:
+                        repl["visual_mode"] = "kinetic_quote"
+                        repl["visual_payload"] = {
+                            "quote_text": excerpt or disp,
+                            "accent_word": safe_trig,
+                        }
+                    return repl
+
+                if b_mode == "flying_documents":
+                    if flying_docs_used >= MAX_FLYING_DOCUMENTS_PER_EPISODE or not _scene_mentions_documents(disp):
+                        cleaned_existing.append(_reroute_to_quote_or_hl())
                         continue
                     flying_docs_used += 1
-                cleaned_existing.append(beat)
+                elif b_mode == "animated_scale":
+                    if animated_scale_used >= MAX_ANIMATED_SCALE_PER_EPISODE:
+                        cleaned_existing.append(_reroute_to_quote_or_hl())
+                        continue
+                    animated_scale_used += 1
+                    # Normalize icons on existing scale sides so psychology scenes never show a house
+                    pl_copy = dict(raw_pl)
+                    for side_k in ("left_side", "right_side"):
+                        if isinstance(pl_copy.get(side_k), dict):
+                            side_d = dict(pl_copy[side_k])
+                            if not side_d.get("icon"):
+                                side_d["icon"] = _infer_scale_icon(str(side_d.get("label") or ""))
+                            pl_copy[side_k] = side_d
+                    repl["visual_payload"] = pl_copy
+                elif b_mode == "kinetic_counter":
+                    to_val = raw_pl.get("to_value")
+                    if not isinstance(to_val, (int, float)) or to_val != to_val or to_val == 0 or str(raw_pl.get("unit") or "").strip() == "وحدة":
+                        cleaned_existing.append(_reroute_to_quote_or_hl())
+                        continue
+                elif b_mode == "classical_broll":
+                    pl_copy = dict(raw_pl)
+                    if pl_copy.get("era") == "أرشيف تاريخي" and not years:
+                        pl_copy.pop("era", None)
+                    if pl_copy.get("subject"):
+                        pl_copy["subject"] = _truncate_arabic_headline(str(pl_copy["subject"]), max_words=8, max_chars=64)
+                    repl["visual_payload"] = pl_copy
+                cleaned_existing.append(repl)
             sc["motion_beats"] = cleaned_existing
             prev_modes = [str(b.get("visual_mode") or "") for b in cleaned_existing[:2] if isinstance(b, dict)]
             out_scenes.append(sc)
             continue
 
         allow_docs = flying_docs_used < MAX_FLYING_DOCUMENTS_PER_EPISODE and _scene_mentions_documents(disp)
+        allow_scale = animated_scale_used < MAX_ANIMATED_SCALE_PER_EPISODE and (_extract_contrast_pair_from_text(disp) is not None)
         beats = synthesize_scene_motion_beats(
             sc,
-            default_query=default_query,
+            default_query=resolved_default_q,
             target_beat_sec=target_beat_sec,
             scene_index=idx,
             allow_flying_documents=allow_docs,
+            allow_animated_scale=allow_scale,
             prev_primary_modes=prev_modes,
+            pillar_tag=pillar_tag,
+            topic_context=topic_context,
         )
         flying_docs_used += sum(1 for b in beats if b.get("visual_mode") == "flying_documents")
+        animated_scale_used += sum(1 for b in beats if b.get("visual_mode") == "animated_scale")
         sc["motion_beats"] = beats
         prev_modes = [str(b.get("visual_mode") or "") for b in beats[:2]]
         out_scenes.append(sc)
@@ -833,15 +1192,17 @@ def validate_motion_beats_density(
     *,
     max_avg_beat_sec: float = 3.2,
     max_flying_documents: int = MAX_FLYING_DOCUMENTS_PER_EPISODE,
+    max_animated_scale: int = MAX_ANIMATED_SCALE_PER_EPISODE,
 ) -> list[str]:
     """
     Validate every scene has a dense `motion_beats` array (new beat every ~2-3s),
     valid `visual_mode`, exact `trigger_word` inside `display_text`, non-empty validated
-    `visual_payload`, concrete English `visual_search_query`, AND episode-wide cap of
-    `flying_documents <= 2` with zero leaked English mood strings.
+    `visual_payload`, concrete English `visual_search_query`, AND episode-wide caps on
+    `flying_documents <= 2` and `animated_scale <= 2` with zero leaked English mood strings.
     """
     errors: list[str] = []
     flying_doc_count = 0
+    animated_scale_count = 0
     for idx, sc in enumerate(scenes):
         if not isinstance(sc, dict):
             continue
@@ -867,6 +1228,8 @@ def validate_motion_beats_density(
             mode = str(beat.get("visual_mode") or "").strip()
             if mode == "flying_documents":
                 flying_doc_count += 1
+            if mode == "animated_scale":
+                animated_scale_count += 1
             if mode not in _MODE_SET:
                 errors.append(
                     f"{sid}.motion_beats[{bi}]: invalid visual_mode {mode!r}. "
@@ -891,6 +1254,11 @@ def validate_motion_beats_density(
     if flying_doc_count > max_flying_documents:
         errors.append(
             f"Episode exceeds flying_documents cap ({flying_doc_count} > {max_flying_documents}); "
-            "rotate across animated_scale, crash_curve, divergence_chart, split_contrast, and flow_arrows."
+            "rotate across split_contrast, flow_arrows, marker_highlight, and kinetic_quote."
+        )
+    if animated_scale_count > max_animated_scale:
+        errors.append(
+            f"Episode exceeds animated_scale cap ({animated_scale_count} > {max_animated_scale}); "
+            "rotate across split_contrast, flow_arrows, marker_highlight, and kinetic_quote."
         )
     return errors

@@ -72,7 +72,7 @@ from engine.editorial import (  # noqa: E402
     validate_athar_tiktok_script,
     validate_pillar_tag,
 )
-from engine.audio.word_aligner import align_audio_to_manifest  # noqa: E402
+from engine.audio.word_aligner import TTSInstructionLeakError, align_audio_to_manifest  # noqa: E402
 from engine.media.asset_guard import (  # noqa: E402
     source_episode_visual_assets,
     synthesize_english_visual_query,
@@ -2463,8 +2463,10 @@ def postprocess_director_output(
                 for bi in range(desired_beats):
                     s_frac = round(bi / desired_beats, 3)
                     e_frac = round((bi + 1) / desired_beats, 3)
-                    clause_head = clean_label(clauses[bi] if bi < len(clauses) else (sc.get("hookHeadline") or sc.get("chapterTitle") or d_txt))
-                    clause_head = " ".join(clause_head.split()[:6])
+                    clause_head = _condense_arabic_clause_cleanly(
+                        clean_label(clauses[bi] if bi < len(clauses) else (sc.get("hookHeadline") or sc.get("chapterTitle") or d_txt)),
+                        max_words=7,
+                    )
                     if bi == 0 and str(sc.get("visual_mode") or "") != "graphic_only":
                         mod = "archival_photo"
                         beat_item: Dict[str, Any] = {"id": f"beat-{bi+1}", "module": mod, "headline": clause_head, "startFraction": s_frac, "endFraction": e_frac}
@@ -2483,7 +2485,7 @@ def postprocess_director_output(
                             "startFraction": s_frac,
                             "endFraction": e_frac,
                         }
-                    elif has_map and bi == desired_beats - 1:
+                    elif has_map and bi == desired_beats - 1 and re.search(r"لندن|London", d_txt, re.I) and re.search(r"سنغافورة|Singapore", d_txt, re.I):
                         beat_item = {
                             "id": f"beat-{bi+1}",
                             "module": "map_route",
@@ -3713,9 +3715,17 @@ def source_and_wire_episode_assets(
         sc["focal_point"] = focal
         sc["focalPoint"] = focal
 
-    # Episode-wide motion choreography enforcing MAX 2 flying_documents & rotated primitive diversity
+    # Episode-wide motion choreography enforcing MAX 2 flying_documents, MAX 2 animated_scale & topic-bound payloads
+    topic_ctx = " ".join(
+        str(x or "")
+        for x in (script.get("title"), script.get("slug"), script.get("topic"))
+    ).strip()
     try:
-        choreograph_episode_motion_beats(scenes)
+        choreograph_episode_motion_beats(
+            scenes,
+            pillar_tag=pillar_tag,
+            topic_context=topic_ctx,
+        )
     except Exception:
         pass
 
@@ -3943,6 +3953,8 @@ def write_remotion_props(
                     duration_sec=probed_audio_sec,
                     out_manifest_path=script_path.parent / "word_timings.json",
                 )
+            except TTSInstructionLeakError:
+                raise
             except Exception as exc:
                 print(f"[cloud-director] word_aligner fallback ({exc})", flush=True)
         if word_manifest is None:
