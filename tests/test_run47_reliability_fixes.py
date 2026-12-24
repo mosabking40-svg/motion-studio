@@ -202,8 +202,8 @@ class TestRun47ReliabilityFixes(unittest.TestCase):
         self.assertEqual(combined_out.count("model=gemini-3.8-flash"), 1, f"Duplicate log detected:\n{combined_out}")
         self.assertEqual(stderr_buf.getvalue(), "", f"Unexpected duplicate stderr output:\n{stderr_buf.getvalue()}")
 
-    def test_503_emergency_second_sweep_only_when_every_candidate_fails_first(self) -> None:
-        api_key = "AIzaRun47EmergencySweepKey"
+    def test_503_model_cooled_down_and_skipped_within_same_run_window(self) -> None:
+        api_key = "AIzaRun47Cooldown503Key"
         calls: list[str] = []
 
         def fake_urlopen(req, timeout=30):
@@ -211,23 +211,28 @@ class TestRun47ReliabilityFixes(unittest.TestCase):
             model = url.split("/models/", 1)[1].split(":", 1)[0]
             calls.append(model)
             if model == "gemini-3.8-flash":
-                if calls.count("gemini-3.8-flash") == 1:
-                    raise _http_err(url, 503, "Service Unavailable", {"error": {"code": 503, "message": "temporary"}})
-                return _gemini_ok({"ok": True, "recovered_on_sweep_2": True})
+                raise _http_err(url, 503, "Service Unavailable", {"error": {"code": 503, "message": "temporary"}})
             if model == "gemini-3.5-flash-lite":
-                raise _http_err(url, 404, "Not Found", {"error": {"code": 404, "message": "missing"}})
+                return _gemini_ok({"ok": True, "skipped_cooled_503": True})
             raise AssertionError(f"Unexpected model: {model}")
 
         with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            with self.assertRaises(RuntimeError):
+                call_gemini_generate_content(
+                    api_key=api_key,
+                    parts=[{"text": "draft 1"}],
+                    models=["gemini-3.8-flash"],
+                    log_prefix="[cloud-director]",
+                )
             res = call_gemini_generate_content(
                 api_key=api_key,
-                parts=[{"text": "draft"}],
+                parts=[{"text": "draft 2"}],
                 models=["gemini-3.8-flash", "gemini-3.5-flash-lite"],
                 log_prefix="[cloud-director]",
             )
 
-        self.assertTrue(res["recovered_on_sweep_2"])
-        self.assertEqual(calls, ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.8-flash"])
+        self.assertTrue(res["skipped_cooled_503"])
+        self.assertEqual(calls, ["gemini-3.8-flash", "gemini-3.5-flash-lite"])
 
 
 if __name__ == "__main__":

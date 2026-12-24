@@ -84,7 +84,7 @@ jobs:
     name: Stage Draft (<90s, No Video Render)
     if: github.event_name == 'workflow_dispatch' && (inputs.mode == 'draft_youtube_master' || inputs.mode == 'draft_tiktok_viral')
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 35
     env:
       PYTHONPATH: ${{ github.workspace }}
       GITHUB_TOKEN: ${{ github.token }}
@@ -152,7 +152,8 @@ jobs:
             export ATHAR_BLUEPRINT="${ATHAR_BLUEPRINT:-$TARGET_BP}"
 
             FAST_FLAG=""
-            if [ "${{ inputs.fast_test_45s || 'false' }}" = "true" ]; then
+            FAST_TEST_NORM="$(printf '%s' "${FAST_TEST_45S:-false}" | tr '[:upper:]' '[:lower:]' | xargs)"
+            if [ "$FAST_TEST_NORM" = "true" ] || [ "$FAST_TEST_NORM" = "1" ] || [ "$FAST_TEST_NORM" = "yes" ] || [ "$FAST_TEST_NORM" = "on" ]; then
               FAST_FLAG="--fast-test-45s"
               echo "[draft] fast_test_45s=true enabled (10-12 beats @ 3.5-4.5s)"
             fi
@@ -290,6 +291,12 @@ jobs:
             if [ "${{ inputs.hunt_only || 'false' }}" = "true" ]; then
               HUNT_FLAG="--hunt-only"
             fi
+            FAST_FLAG=""
+            FAST_TEST_NORM="$(printf '%s' "${FAST_TEST_45S:-false}" | tr '[:upper:]' '[:lower:]' | xargs)"
+            if [ "$FAST_TEST_NORM" = "true" ] || [ "$FAST_TEST_NORM" = "1" ] || [ "$FAST_TEST_NORM" = "yes" ] || [ "$FAST_TEST_NORM" = "on" ]; then
+              FAST_FLAG="--fast-test-45s"
+              echo "[generate-script] fast_test_45s=true enabled (10-12 beats @ 3.5-4.5s)"
+            fi
 
             if [ -n "$EP_ID" ]; then
               python scripts/supabase_sync.py fetch --episode-id "$EP_ID" --out /tmp/episode.json
@@ -312,13 +319,13 @@ jobs:
                 echo "slug=${SLUG}" >> "$GITHUB_OUTPUT"
                 exit 0
               fi
-              python scripts/cloud_director.py --episode-file /tmp/episode.json --out-meta /tmp/director-meta.json $HUNT_FLAG
+              python scripts/cloud_director.py --episode-file /tmp/episode.json --out-meta /tmp/director-meta.json $HUNT_FLAG $FAST_FLAG
             else
               AUTOPILOT_APPROVAL_FLAG=""
               if [ "${{ inputs.mode }}" = "full_auto" ] && [ "${{ inputs.hunt_only || 'false' }}" != "true" ] && [ -z "${{ inputs.approval_mode }}" ]; then
                 AUTOPILOT_APPROVAL_FLAG="--approval-mode auto"
               fi
-              python scripts/cloud_director.py --autopilot --out-meta /tmp/director-meta.json $HUNT_FLAG $AUTOPILOT_APPROVAL_FLAG
+              python scripts/cloud_director.py --autopilot --out-meta /tmp/director-meta.json $HUNT_FLAG $AUTOPILOT_APPROVAL_FLAG $FAST_FLAG
             fi
 
             HALTED="$(python -c "import json; m=json.load(open('/tmp/director-meta.json', encoding='utf-8')); print('true' if m.get('halted') else 'false')")"

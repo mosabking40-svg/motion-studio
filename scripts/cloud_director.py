@@ -1768,7 +1768,7 @@ def call_gemini_json(
         api_key=api_key,
         parts=[{"text": prompt}],
         temperature=0.65 if require_script_keys else 0.55,
-        timeout_sec=120.0,
+        timeout_sec=45.0,
         connect_timeout_sec=15.0,
         max_output_tokens=resolved_max_tokens,
         response_mime_type="application/json",
@@ -4339,6 +4339,23 @@ def write_remotion_props(
     return props
 
 
+def _parse_bool_flag(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return value != 0
+    return str(value or "").strip().lower() in ("true", "1", "yes", "on")
+
+
+def _argparse_bool(raw: str) -> bool:
+    low = str(raw or "").strip().lower()
+    if low in ("true", "1", "yes", "on"):
+        return True
+    if low in ("false", "0", "no", "off", ""):
+        return False
+    raise argparse.ArgumentTypeError(f"Expected boolean value (true/false), got {raw!r}")
+
+
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Generate Athar Studio script.json via Gemini ListModels auto-discovery")
     p.add_argument("--episode-file", default="", help="Optional JSON file fetched from Supabase episodes table")
@@ -4358,7 +4375,14 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--pillar", default="", help="Editorial pillar tag (brain_habits, decision_biases, rare_cases, money_psychology)")
     p.add_argument("--approval-mode", default="", choices=["", "manual", "auto"], help="Override APPROVAL_MODE (manual | auto)")
     p.add_argument("--hunt-only", action="store_true", help="Explicit pitch-hunt-only run (may halt when APPROVAL_MODE=manual)")
-    p.add_argument("--fast-test-45s", action="store_true", help="Generate a tight 45-second documentary test (10-12 visual beats @ 3.5-4.5s)")
+    p.add_argument(
+        "--fast-test-45s",
+        nargs="?",
+        const=True,
+        default=None,
+        type=_argparse_bool,
+        help="Generate a tight 45-second documentary test (10-12 visual beats @ 3.5-4.5s); accepts optional true/false",
+    )
     p.add_argument("--viral-mode", default="", choices=["", "youtube_master", "tiktok_viral"], help="Run 3-agent Adversarial Viral Loop (youtube_master | tiktok_viral)")
     p.add_argument("--prompt", default="", help="Episode prompt / book / idea")
     p.add_argument("--platform", default="tiktok", choices=["tiktok", "youtube"])
@@ -4492,9 +4516,10 @@ def main() -> None:
     duration = args.duration
     slug = args.slug.strip()
     preferred_theme = ""
-    fast_test_45s = bool(
-        args.fast_test_45s
-        or str(os.environ.get("FAST_TEST_45S") or "").strip().lower() in ("true", "1", "yes")
+    fast_test_45s = (
+        bool(args.fast_test_45s)
+        if args.fast_test_45s is not None
+        else _parse_bool_flag(os.environ.get("FAST_TEST_45S"))
     )
     production_mode = "youtube_master" if platform == "youtube" else "tiktok_viral"
     if platform != "youtube" and duration < 28:
@@ -4548,7 +4573,9 @@ def main() -> None:
             if cand_theme in VALID_THEMES:
                 preferred_theme = cand_theme
 
-        if sj.get("fast_test_45s") is True or ep.get("fast_test_45s") is True:
+        if args.fast_test_45s is None and (
+            _parse_bool_flag(sj.get("fast_test_45s")) or _parse_bool_flag(ep.get("fast_test_45s"))
+        ):
             fast_test_45s = True
         raw_pm = str(ep.get("production_mode") or sj.get("production_mode") or "").strip()
         if fast_test_45s:

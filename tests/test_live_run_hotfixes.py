@@ -82,8 +82,8 @@ class TestLiveRunHotfixes(unittest.TestCase):
         self.assertFalse(ok_var)
         self.assertIn("variance_exceeds_tolerance", note_var)
 
-    def test_2_gemini_timeout_150s_single_attempt_and_max_output_tokens_and_json_repair(self) -> None:
-        self.assertGreaterEqual(FIRST_SWEEP_MAX_TIMEOUT_SEC, 120.0)
+    def test_2_gemini_timeout_45s_single_attempt_and_max_output_tokens_and_json_repair(self) -> None:
+        self.assertLessEqual(FIRST_SWEEP_MAX_TIMEOUT_SEC, 45.0)
         self.assertGreaterEqual(DEFAULT_JSON_MAX_OUTPUT_TOKENS, 16384)
         self.assertGreaterEqual(YOUTUBE_LONG_MAX_OUTPUT_TOKENS, 32768)
 
@@ -128,7 +128,7 @@ class TestLiveRunHotfixes(unittest.TestCase):
         # TimeoutError model MUST be attempted strictly once (no Pass 2 retry!)
         self.assertEqual([c[0] for c in seen_calls], ["gemini-timeout-model", "gemini-ok-model"])
         for _, t_val, payload in seen_calls:
-            self.assertGreaterEqual(t_val, 120.0)
+            self.assertLessEqual(t_val, 45.0)
             self.assertEqual(payload["generationConfig"]["responseMimeType"], "application/json")
             self.assertGreaterEqual(payload["generationConfig"]["maxOutputTokens"], 16384)
 

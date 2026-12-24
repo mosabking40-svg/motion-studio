@@ -64,11 +64,12 @@ NO_RETRY_WATERFALL_HTTP_CODES: frozenset[int] = frozenset({429, 503})
 PERMANENT_SKIP_HTTP_CODES: frozenset[int] = frozenset({403, 404})
 RETRYABLE_WATERFALL_HTTP_CODES: frozenset[int] = PERMANENT_SKIP_HTTP_CODES | TRANSIENT_WATERFALL_HTTP_CODES
 
-FIRST_SWEEP_MAX_TIMEOUT_SEC = 120.0
-SECOND_SWEEP_MAX_TIMEOUT_SEC = 120.0
+FIRST_SWEEP_MAX_TIMEOUT_SEC = 45.0
+SECOND_SWEEP_MAX_TIMEOUT_SEC = 45.0
 DEFAULT_CONNECT_TIMEOUT_SEC = 15.0
-DEFAULT_READ_TIMEOUT_SEC = 120.0
-CRITIC_MAX_READ_TIMEOUT_SEC = 60.0
+DEFAULT_READ_TIMEOUT_SEC = 45.0
+CRITIC_MAX_READ_TIMEOUT_SEC = 45.0
+DEFAULT_503_COOLDOWN_SEC = 300.0
 FAST_PROMOTION_FAILURE_THRESHOLD = 2
 DEFAULT_JSON_MAX_OUTPUT_TOKENS = 16384
 YOUTUBE_LONG_MAX_OUTPUT_TOKENS = 32768
@@ -82,7 +83,16 @@ _CACHE_LOCK = threading.RLock()
 _DISCOVERED_MODELS_CACHE: dict[str, tuple[str, ...]] = {}
 _DEAD_MODELS: set[str] = set()
 _COOLDOWN_MODELS: set[str] = set()
+_COOLDOWN_UNTIL: dict[str, float] = {}
 _STICKY_WORKING_MODELS: dict[str, str] = {}
+
+
+def _prune_expired_cooldowns_locked(now: float | None = None) -> None:
+    cur = time.monotonic() if now is None else now
+    expired = [m for m, until in _COOLDOWN_UNTIL.items() if until <= cur]
+    for m in expired:
+        _COOLDOWN_UNTIL.pop(m, None)
+        _COOLDOWN_MODELS.discard(m)
 
 
 def clear_model_cache() -> None:
@@ -91,6 +101,7 @@ def clear_model_cache() -> None:
         _DISCOVERED_MODELS_CACHE.clear()
         _DEAD_MODELS.clear()
         _COOLDOWN_MODELS.clear()
+        _COOLDOWN_UNTIL.clear()
         _STICKY_WORKING_MODELS.clear()
 
 
@@ -101,19 +112,32 @@ def get_dead_models() -> set[str]:
 
 
 def get_cooldown_models() -> set[str]:
-    """Return a snapshot of run-scoped cooldown/exhausted (429/TimeoutError) model IDs."""
+    """Return a snapshot of active run-scoped cooldown (429/503/TimeoutError) model IDs."""
     with _CACHE_LOCK:
+        _prune_expired_cooldowns_locked()
         return set(_COOLDOWN_MODELS)
 
 
-def mark_model_cooldown(model_id: str, api_key: str | None = None) -> None:
-    """Blacklist a model for the remainder of the current run after 429/TimeoutError."""
+def mark_model_cooldown(
+    model_id: str,
+    api_key: str | None = None,
+    *,
+    duration_sec: float | None = None,
+) -> None:
+    """Blacklist a model within the current run after 429/503/TimeoutError.
+
+    When `duration_sec` is None (429/TimeoutError), the cooldown lasts for the full run;
+    when provided (e.g. 503 UNAVAILABLE), it lasts until `monotonic() + duration_sec`.
+    """
     clean_id = normalize_model_id(model_id)
     if not clean_id:
         return
     fp = _fingerprint_api_key(api_key) if api_key else None
+    until = float("inf") if duration_sec is None else (time.monotonic() + max(0.0, float(duration_sec)))
     with _CACHE_LOCK:
         _COOLDOWN_MODELS.add(clean_id)
+        prev_until = _COOLDOWN_UNTIL.get(clean_id, 0.0)
+        _COOLDOWN_UNTIL[clean_id] = max(prev_until, until)
         if fp and _STICKY_WORKING_MODELS.get(fp) == clean_id:
             _STICKY_WORKING_MODELS.pop(fp, None)
 
@@ -125,6 +149,7 @@ def get_sticky_model(api_key: str) -> str | None:
         return None
     fp = _fingerprint_api_key(clean_key)
     with _CACHE_LOCK:
+        _prune_expired_cooldowns_locked()
         sticky = _STICKY_WORKING_MODELS.get(fp)
         if sticky and sticky not in _DEAD_MODELS and sticky not in _COOLDOWN_MODELS:
             return sticky
@@ -149,6 +174,7 @@ def _record_sticky_model(api_key: str, model_id: str) -> None:
         return
     fp = _fingerprint_api_key(clean_key)
     with _CACHE_LOCK:
+        _prune_expired_cooldowns_locked()
         if clean_id not in _DEAD_MODELS and clean_id not in _COOLDOWN_MODELS:
             _STICKY_WORKING_MODELS[fp] = clean_id
 
@@ -158,6 +184,7 @@ def _apply_process_model_preferences(models: Sequence[str], api_key: str) -> lis
     clean_key = str(api_key or "").strip()
     fp = _fingerprint_api_key(clean_key) if clean_key else ""
     with _CACHE_LOCK:
+        _prune_expired_cooldowns_locked()
         blocked = set(_DEAD_MODELS) | set(_COOLDOWN_MODELS)
         sticky = _STICKY_WORKING_MODELS.get(fp) if fp else None
 
@@ -656,9 +683,10 @@ def _execute_single_model_attempt(
                 return None, diag, "cooldown"
 
             if exc.code == 503:
-                # Strictly 0 retries in primary pass; eligible for emergency 2nd sweep only if
-                # EVERY discovered candidate model fails first.
-                return None, diag, "transient_503"
+                # Immediately cool down 503 UNAVAILABLE models within the same run window
+                # so subsequent calls fail straight over to healthy models (0 retries).
+                mark_model_cooldown(model_id, clean_key, duration_sec=DEFAULT_503_COOLDOWN_SEC)
+                return None, diag, "cooldown_503"
 
             if exc.code in NO_RETRY_WATERFALL_HTTP_CODES:
                 return None, diag, "no_retry"
@@ -756,11 +784,11 @@ def call_gemini_generate_content(
     first_sweep_timeout = max(1.0, min(float(timeout_sec), FIRST_SWEEP_MAX_TIMEOUT_SEC))
 
     queue = list(candidate_ids)
-    transient_503_models: list[str] = []
     cooldown_hits = 0
     promoted_fast = False
 
-    # Pass 1: Strictly 1 attempt per candidate model (0 retries on TimeoutError, 429, or 503)
+    # Pass 1: Strictly 1 attempt per candidate model (0 retries on TimeoutError, 429, or 503;
+    # 503/429/TimeoutError models enter the run cooldown window and are immediately skipped).
     while queue:
         model_id = queue.pop(0)
         obj, diag, failure_kind = _execute_single_model_attempt(
@@ -781,45 +809,19 @@ def call_gemini_generate_content(
             return obj
         if diag:
             errors.append(diag)
-        if failure_kind == "transient_503" and model_id not in transient_503_models:
-            transient_503_models.append(model_id)
-        if failure_kind == "cooldown":
+        if failure_kind in ("cooldown", "cooldown_503"):
             cooldown_hits += 1
             if not promoted_fast and cooldown_hits >= FAST_PROMOTION_FAILURE_THRESHOLD:
                 reordered = _promote_fast_high_quota_models(queue)
                 if reordered != queue:
                     _LOGGER.info(
-                        "%s Promoting fast high-quota Gemini models after %d 429/timeout hit(s): %s",
+                        "%s Promoting fast high-quota Gemini models after %d 429/503/timeout hit(s): %s",
                         diag_tag,
                         cooldown_hits,
                         reordered[:3],
                     )
                     queue = reordered
                 promoted_fast = True
-
-    # Pass 2 (emergency only): Retry 503-errored models ONCE only if EVERY candidate model
-    # in the entire discovered list failed during Pass 1.
-    if transient_503_models:
-        second_sweep_timeout = max(1.0, min(float(timeout_sec), SECOND_SWEEP_MAX_TIMEOUT_SEC))
-        for model_id in transient_503_models:
-            obj, diag, _ = _execute_single_model_attempt(
-                model_id=model_id,
-                clean_key=clean_key,
-                parts=parts,
-                system_prompt=system_prompt,
-                temperature=temperature,
-                attempt_timeout_sec=second_sweep_timeout,
-                response_mime_type=response_mime_type,
-                max_output_tokens=effective_max_tokens,
-                response_validator=response_validator,
-                log_prefix=log_prefix,
-                diag_tag=diag_tag,
-            )
-            if obj is not None:
-                _record_sticky_model(clean_key, model_id)
-                return obj
-            if diag:
-                errors.append(diag)
 
     summary = redact_api_key(" | ".join(errors[-6:]), clean_key)
     raise RuntimeError(

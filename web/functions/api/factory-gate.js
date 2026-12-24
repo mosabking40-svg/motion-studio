@@ -63,6 +63,15 @@ async function supaFetch(supa, path, { method = "GET", body, headers = {}, fetch
   return { ok: res.ok, status: res.status, data };
 }
 
+function parseBoolFlag(value) {
+  if (typeof value === "boolean") return value;
+  if (typeof value === "number") return value !== 0;
+  if (typeof value === "string") {
+    return ["true", "1", "yes", "on"].includes(value.trim().toLowerCase());
+  }
+  return false;
+}
+
 async function dispatchWorkflow(
   gh,
   { episodeId, mode, blueprint, pillarTag = "", approvalMode = "manual", fastTest45s = false },
@@ -79,7 +88,7 @@ async function dispatchWorkflow(
     pillar_tag: String(pillarTag || ""),
     approval_mode: String(approvalMode),
     hunt_only: "false",
-    fast_test_45s: fastTest45s ? "true" : "false",
+    fast_test_45s: parseBoolFlag(fastTest45s) ? "true" : "false",
   };
   const res = await fetchImpl(url, {
     method: "POST",
@@ -285,7 +294,9 @@ export async function handleFactoryGateRequest(request, env = {}, fetchImpl = fe
     if (coverOverride) {
       sj.coverAHeroPath = coverOverride;
     }
-    const fastTest45s = Boolean(body.fast_test_45s ?? sj.fast_test_45s);
+    const fastTest45s = parseBoolFlag(
+      body.fast_test_45s ?? body.fastTest45s ?? sj.fast_test_45s ?? sj.fastTest45s,
+    );
     if (fastTest45s) {
       sj.fast_test_45s = true;
       sj.targetDurationSec = 45;
@@ -438,7 +449,7 @@ export async function handleFactoryGateRequest(request, env = {}, fetchImpl = fe
     const platform = isYt ? "youtube" : "tiktok";
     const topic = String(body.topic || "autopilot").trim();
     const pillarTag = String(body.pillar_tag || "").trim();
-    const fastTest45s = Boolean(body.fast_test_45s);
+    const fastTest45s = parseBoolFlag(body.fast_test_45s ?? body.fastTest45s);
     const targetDuration = fastTest45s ? 45 : (isYt ? 300 : 50);
     const slug = buildSlug(platform);
 

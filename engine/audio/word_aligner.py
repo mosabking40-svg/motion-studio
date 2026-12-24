@@ -14,6 +14,7 @@ from dataclasses import asdict, dataclass
 import difflib
 import json
 import logging
+import os
 from pathlib import Path
 import re
 import sys
@@ -147,16 +148,20 @@ def transcribe_with_faster_whisper(
     resolved_model = model_size if model_size in ("tiny", "base", "small", "medium") else "small"
     from faster_whisper import WhisperModel  # type: ignore[import-not-found]
 
+    cpu_threads = os.cpu_count() or 2
     _LOGGER.info(
-        "[word-aligner] Loading faster-whisper model=%s device=cpu compute_type=int8 language=ar",
+        "[word-aligner] Loading faster-whisper model=%s device=cpu compute_type=int8 cpu_threads=%d beam_size=1 language=ar",
         resolved_model,
+        cpu_threads,
     )
-    model = WhisperModel(resolved_model, device="cpu", compute_type="int8")
+    model = WhisperModel(resolved_model, device="cpu", compute_type="int8", cpu_threads=cpu_threads)
     segments, _info = model.transcribe(
         str(audio_path),
         language="ar",
         word_timestamps=True,
         vad_filter=True,
+        beam_size=1,
+        condition_on_previous_text=False,
         initial_prompt=initial_prompt or None,
     )
 

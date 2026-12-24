@@ -308,7 +308,11 @@ def _apply_pausal_sukoon_to_word(word_core: str) -> str:
         return re.sub(r"(?:\u0651[\u064E\u064F\u0650\u064C\u064D]+|[\u064E\u064F\u0650\u064C\u064D]+\u0651)$", "\u0651", word_core)
     if re.search(r"([\u0648\u064A])[\u064E\u064F\u0650\u064C\u064D]+$", word_core):
         return re.sub(r"([\u0648\u064A])[\u064E\u064F\u0650\u064C\u064D]+$", r"\1", word_core)
-    return re.sub(r"([^\u0627\u0649\u0648\u064A\s])[\u064E\u064F\u0650\u064C\u064D]+$", r"\1\u0652", word_core)
+    return re.sub(
+        r"([^\u0627\u0649\u0648\u064A\s])[\u064E\u064F\u0650\u064C\u064D]+$",
+        lambda m: f"{m.group(1)}\u0652",
+        word_core,
+    )
 
 
 def enforce_pausal_sukoon(text: str) -> str:
@@ -1200,13 +1204,19 @@ def transcribe_whisper_words(audio_path: str, initial_prompt: str) -> Optional[L
     except Exception:
         return None
 
-    print("[voice-align] Running faster-whisper (small, int8, ar) word alignment...", flush=True)
-    model = WhisperModel("small", device="cpu", compute_type="int8")
+    cpu_threads = os.cpu_count() or 2
+    print(
+        f"[voice-align] Running faster-whisper (small, int8, cpu_threads={cpu_threads}, beam_size=1, ar) word alignment...",
+        flush=True,
+    )
+    model = WhisperModel("small", device="cpu", compute_type="int8", cpu_threads=cpu_threads)
     segments, _ = model.transcribe(
         audio_path,
         language="ar",
         word_timestamps=True,
         vad_filter=False,
+        beam_size=1,
+        condition_on_previous_text=False,
         initial_prompt=initial_prompt,
     )
 
