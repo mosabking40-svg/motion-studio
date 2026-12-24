@@ -63,7 +63,11 @@ async function supaFetch(supa, path, { method = "GET", body, headers = {}, fetch
   return { ok: res.ok, status: res.status, data };
 }
 
-async function dispatchWorkflow(gh, { episodeId, mode, blueprint, pillarTag = "", approvalMode = "manual" }, fetchImpl = fetch) {
+async function dispatchWorkflow(
+  gh,
+  { episodeId, mode, blueprint, pillarTag = "", approvalMode = "manual", fastTest45s = false },
+  fetchImpl = fetch,
+) {
   if (!gh.configured) {
     return { ok: false, status: 503, error: "لم يتم ضبط رمز GitHub PAT/TOKEN على الخادم." };
   }
@@ -75,6 +79,7 @@ async function dispatchWorkflow(gh, { episodeId, mode, blueprint, pillarTag = ""
     pillar_tag: String(pillarTag || ""),
     approval_mode: String(approvalMode),
     hunt_only: "false",
+    fast_test_45s: fastTest45s ? "true" : "false",
   };
   const res = await fetchImpl(url, {
     method: "POST",
@@ -113,6 +118,81 @@ export function resolveStageMode(stage, blueprint) {
   return isYt ? "render_youtube_master" : "render_tiktok_viral";
 }
 
+function applySceneOverridesToScript(sj, overrides) {
+  if (!overrides || typeof overrides !== "object") return sj;
+  const entries = Array.isArray(overrides) ? overrides : Object.values(overrides);
+  if (entries.length === 0) return sj;
+
+  const byKey = new Map();
+  for (const ov of entries) {
+    if (!ov || typeof ov !== "object") continue;
+    if (ov.scene_id) byKey.set(String(ov.scene_id), ov);
+    if (typeof ov.scene_index === "number") byKey.set(`idx:${ov.scene_index}`, ov);
+  }
+
+  const nextSj = { ...sj };
+  if (Array.isArray(nextSj.scenes)) {
+    nextSj.scenes = nextSj.scenes.map((sc, idx) => {
+      const ov = byKey.get(String(sc?.id || "")) || byKey.get(`idx:${idx}`);
+      if (!ov) return sc;
+      const merged = { ...sc };
+      if (typeof ov.literal_prop_prompt === "string") merged.literal_prop_prompt = ov.literal_prop_prompt.trim();
+      if (typeof ov.broll_query === "string") merged.broll_query = ov.broll_query.trim();
+      if (ov.regenerate_requested === true) {
+        merged.regenerate_requested = true;
+        delete merged.episode_asset_audit;
+      }
+      if (typeof ov.custom_override_url === "string" && ov.custom_override_url.trim()) {
+        const url = ov.custom_override_url.trim();
+        const isVid = ov.custom_override_type === "video" || /\.(mp4|webm|mov)(?:[?#]|$)/i.test(url);
+        merged.custom_override_url = url;
+        merged.custom_override_type = isVid ? "video" : "image";
+        if (isVid) {
+          merged.video_url = url;
+          merged.brollUrl = url;
+        } else {
+          merged.media_url = url;
+          merged.mediaPath = url;
+          merged.imageUrl = url;
+          if (/\.png(?:[?#]|$)/i.test(url)) merged.cutout_url = url;
+        }
+      }
+      return merged;
+    });
+  }
+
+  const applySb = (list) =>
+    Array.isArray(list)
+      ? list.map((sb, idx) => {
+          const ov = byKey.get(String(sb?.scene_id || "")) || byKey.get(`idx:${sb?.scene_index ?? idx}`);
+          if (!ov) return sb;
+          const merged = { ...sb };
+          if (typeof ov.literal_prop_prompt === "string") merged.literal_prop_prompt = ov.literal_prop_prompt.trim();
+          if (typeof ov.broll_query === "string") merged.broll_query = ov.broll_query.trim();
+          if (ov.regenerate_requested === true) merged.regenerate_requested = true;
+          if (typeof ov.custom_override_url === "string" && ov.custom_override_url.trim()) {
+            const url = ov.custom_override_url.trim();
+            const isVid = ov.custom_override_type === "video" || /\.(mp4|webm|mov)(?:[?#]|$)/i.test(url);
+            merged.custom_override_url = url;
+            if (isVid) merged.video_url = url;
+            else merged.media_url = url;
+          }
+          return merged;
+        })
+      : list;
+
+  if (Array.isArray(nextSj.storyboard)) {
+    nextSj.storyboard = applySb(nextSj.storyboard);
+  }
+  if (nextSj.draft_manifest && typeof nextSj.draft_manifest === "object" && Array.isArray(nextSj.draft_manifest.storyboard)) {
+    nextSj.draft_manifest = {
+      ...nextSj.draft_manifest,
+      storyboard: applySb(nextSj.draft_manifest.storyboard),
+    };
+  }
+  return nextSj;
+}
+
 export async function handleFactoryGateRequest(request, env = {}, fetchImpl = fetch) {
   if (request.method !== "POST") {
     return json({ ok: false, error: "Method Not Allowed. Use POST." }, 405);
@@ -133,6 +213,51 @@ export async function handleFactoryGateRequest(request, env = {}, fetchImpl = fe
     return json({ ok: false, error: "بيانات Supabase غير مضبوطة على الخادم." }, 503);
   }
 
+  if (action === "save_scene_override") {
+    const episodeId = String(body.episode_id || "").trim();
+    if (!UUID_RE.test(episodeId)) {
+      return json({ ok: false, error: "معرّف الحلقة (episode_id) غير صالح." }, 400);
+    }
+    const fetchRes = await supaFetch(supa, `episodes?select=*&id=eq.${encodeURIComponent(episodeId)}&limit=1`, {
+      method: "GET",
+      fetchImpl,
+    });
+    const ep = Array.isArray(fetchRes.data) ? fetchRes.data[0] : null;
+    if (!ep) {
+      return json({ ok: false, error: "الحلقة المطلوبة غير موجودة." }, 404);
+    }
+    const overrideItem = body.override && typeof body.override === "object" ? body.override : body;
+    const baseSj = ep.script_json && typeof ep.script_json === "object" ? { ...ep.script_json } : {};
+    const nextSj = applySceneOverridesToScript(baseSj, [overrideItem]);
+    if (overrideItem.regenerate_requested === true) {
+      // Clear cached asset audit so render re-sources the overridden scene cleanly
+      delete nextSj.episode_asset_audit;
+    }
+    const patchRes = await supaFetch(supa, `episodes?id=eq.${encodeURIComponent(episodeId)}`, {
+      method: "PATCH",
+      body: {
+        script_json: nextSj,
+        ...(nextSj.draft_manifest ? { draft_manifest: nextSj.draft_manifest } : {}),
+        ...(Array.isArray(nextSj.storyboard) ? { storyboard: nextSj.storyboard } : {}),
+      },
+      fetchImpl,
+    });
+    if (!patchRes.ok) {
+      await supaFetch(supa, `episodes?id=eq.${encodeURIComponent(episodeId)}`, {
+        method: "PATCH",
+        body: { script_json: nextSj },
+        fetchImpl,
+      });
+    }
+    return json({
+      ok: true,
+      action,
+      episode_id: episodeId,
+      storyboard: nextSj.storyboard || nextSj.draft_manifest?.storyboard || [],
+      scenes: nextSj.scenes || [],
+    });
+  }
+
   if (action === "approve_render") {
     const episodeId = String(body.episode_id || "").trim();
     if (!UUID_RE.test(episodeId)) {
@@ -148,7 +273,10 @@ export async function handleFactoryGateRequest(request, env = {}, fetchImpl = fe
       return json({ ok: false, error: "الحلقة المطلوبة غير موجودة." }, 404);
     }
 
-    const sj = ep.script_json && typeof ep.script_json === "object" ? { ...ep.script_json } : {};
+    let sj = ep.script_json && typeof ep.script_json === "object" ? { ...ep.script_json } : {};
+    if (body.scene_overrides) {
+      sj = applySceneOverridesToScript(sj, body.scene_overrides);
+    }
     const titleOverride = String(body.title_override || "").trim();
     const coverOverride = String(body.cover_url_override || "").trim();
     if (titleOverride) {
@@ -156,6 +284,11 @@ export async function handleFactoryGateRequest(request, env = {}, fetchImpl = fe
     }
     if (coverOverride) {
       sj.coverAHeroPath = coverOverride;
+    }
+    const fastTest45s = Boolean(body.fast_test_45s ?? sj.fast_test_45s);
+    if (fastTest45s) {
+      sj.fast_test_45s = true;
+      sj.targetDurationSec = 45;
     }
     sj.workflow_stage = "rendering";
     sj.approved_at = new Date().toISOString();
@@ -177,7 +310,7 @@ export async function handleFactoryGateRequest(request, env = {}, fetchImpl = fe
 
     const dispatch = await dispatchWorkflow(
       gh,
-      { episodeId, mode, blueprint, pillarTag: sj.pillar_tag || "", approvalMode: "auto" },
+      { episodeId, mode, blueprint, pillarTag: sj.pillar_tag || "", approvalMode: "auto", fastTest45s },
       fetchImpl,
     );
     if (!dispatch.ok) {
@@ -305,6 +438,8 @@ export async function handleFactoryGateRequest(request, env = {}, fetchImpl = fe
     const platform = isYt ? "youtube" : "tiktok";
     const topic = String(body.topic || "autopilot").trim();
     const pillarTag = String(body.pillar_tag || "").trim();
+    const fastTest45s = Boolean(body.fast_test_45s);
+    const targetDuration = fastTest45s ? 45 : (isYt ? 300 : 50);
     const slug = buildSlug(platform);
 
     const insRes = await supaFetch(supa, "episodes", {
@@ -312,7 +447,7 @@ export async function handleFactoryGateRequest(request, env = {}, fetchImpl = fe
       body: {
         slug,
         platform,
-        target_duration_sec: isYt ? 300 : 50,
+        target_duration_sec: targetDuration,
         user_prompt: topic,
         status: "drafting",
         script_json: {
@@ -322,6 +457,8 @@ export async function handleFactoryGateRequest(request, env = {}, fetchImpl = fe
           production_mode: isYt ? "youtube_master" : "tiktok_viral",
           pillar_tag: pillarTag,
           workflow_stage: "drafting",
+          targetDurationSec: targetDuration,
+          ...(fastTest45s ? { fast_test_45s: true } : {}),
           ...(isYt ? { enforce_documentary_pillars: true } : {}),
           auto_generated: topic === "autopilot",
           scenes: [],
@@ -337,7 +474,7 @@ export async function handleFactoryGateRequest(request, env = {}, fetchImpl = fe
     const mode = resolveStageMode("draft", blueprint);
     const dispatch = await dispatchWorkflow(
       gh,
-      { episodeId: ep.id, mode, blueprint, pillarTag, approvalMode: "manual" },
+      { episodeId: ep.id, mode, blueprint, pillarTag, approvalMode: "manual", fastTest45s },
       fetchImpl,
     );
     if (!dispatch.ok) {
@@ -348,7 +485,7 @@ export async function handleFactoryGateRequest(request, env = {}, fetchImpl = fe
       });
       return json({ ok: false, error: dispatch.error }, dispatch.status || 502);
     }
-    return json({ ok: true, action, stage: "draft", mode, episode: ep, dispatched_at: dispatch.dispatched_at });
+    return json({ ok: true, action, stage: "draft", mode, fast_test_45s: fastTest45s, episode: ep, dispatched_at: dispatch.dispatched_at });
   }
 
   return json({ ok: false, error: `Unsupported action: ${action}` }, 400);

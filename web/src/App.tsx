@@ -58,6 +58,7 @@ import type {
   GitHubSettings,
   Platform,
   ProductionMode,
+  SceneOverridePayload,
   ScriptJson,
   StudioSettings,
   WorkflowMode,
@@ -574,6 +575,7 @@ export const App: React.FC = () => {
     blueprint: AtharBlueprint = "athar_tiktok_ar",
     pillarTag?: AtharPillarTag,
     optionalTopic?: string,
+    fastTest45s = false,
   ) => {
     const startedAt = Date.now();
     const dispatchedAt = new Date(startedAt).toISOString();
@@ -598,6 +600,7 @@ export const App: React.FC = () => {
         blueprint,
         ...(pillarTag ? { pillar_tag: pillarTag } : {}),
         ...(optionalTopic?.trim() ? { topic: optionalTopic.trim() } : {}),
+        ...(fastTest45s ? { fast_test_45s: true } : {}),
       });
       updateGenerationSession({
         action: "hunt",
@@ -635,6 +638,7 @@ export const App: React.FC = () => {
     topic: string;
     blueprint: AtharBlueprint;
     pillar_tag?: AtharPillarTag;
+    fast_test_45s?: boolean;
   }) => {
     const startedAt = Date.now();
     const dispatchedAt = new Date(startedAt).toISOString();
@@ -656,6 +660,7 @@ export const App: React.FC = () => {
         blueprint: payload.blueprint,
         pillar_tag: payload.pillar_tag,
         topic: payload.topic,
+        ...(payload.fast_test_45s ? { fast_test_45s: true } : {}),
       });
       updateGenerationSession({
         action: "manual",
@@ -695,9 +700,41 @@ export const App: React.FC = () => {
     [dashboard?.episodes],
   );
 
+  const handleSaveDraftSceneOverride = async (
+    draft: AtharEpisode,
+    override: SceneOverridePayload,
+  ) => {
+    const gh = loadGitHubSettings();
+    const res = await fetch("/api/factory-gate", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...(gh.pat ? { "X-GitHub-Token": gh.pat } : {}),
+        ...(gh.owner ? { "X-GitHub-Owner": gh.owner } : {}),
+        ...(gh.repo ? { "X-GitHub-Repo": gh.repo } : {}),
+        ...(gh.branch ? { "X-GitHub-Branch": gh.branch } : {}),
+      },
+      body: JSON.stringify({
+        action: "save_scene_override",
+        episode_id: draft.id,
+        override,
+      }),
+    });
+    const json = await safeReadJsonResponse<{ ok?: boolean; error?: string }>(res, "/api/factory-gate");
+    if (!res.ok || !json.ok) {
+      throw new Error(json.error || "تعذر حفظ تعديل اللقطة.");
+    }
+    setActionNotice("تم حفظ تعديل اللقطة في مسودة الستوري بورد ✓");
+    await loadDashboard(true);
+  };
+
   const handleApproveDraftRender = async (
     draft: AtharEpisode,
-    tweaks: { title_override?: string; cover_url_override?: string },
+    tweaks: {
+      title_override?: string;
+      cover_url_override?: string;
+      scene_overrides?: SceneOverridePayload[];
+    },
   ) => {
     setSubmittingAction("approve");
     setActionNotice(null);
@@ -1311,6 +1348,7 @@ export const App: React.FC = () => {
               onApprovePitch={handleApprovePitch}
               onRejectPitch={handleRejectPitch}
               onApproveDraftRender={handleApproveDraftRender}
+              onSaveDraftSceneOverride={handleSaveDraftSceneOverride}
               onKillAndRegenerate={handleKillDraftRegenerate}
               onRequestNewPitch={handleRequestNewPitch}
               onDispatchManualTopic={handleDispatchManualTopic}

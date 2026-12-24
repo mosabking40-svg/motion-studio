@@ -101,6 +101,8 @@ export interface PromptBarProps {
   onPillarChange: (pillar: AtharPillarTag | "auto") => void;
   effortIndex?: number;
   onEffortChange?: (idx: number) => void;
+  fastTest45s?: boolean;
+  onFastTest45sChange?: (enabled: boolean) => void;
   busy?: boolean;
   disabled?: boolean;
   onStop?: () => void | Promise<void>;
@@ -110,6 +112,7 @@ export interface PromptBarProps {
     blueprint: AtharBlueprint;
     pillar_tag?: AtharPillarTag;
     effort: string;
+    fast_test_45s?: boolean;
   }) => Promise<void> | void;
   background?: string;
   menuBackground?: string;
@@ -127,6 +130,8 @@ export const PromptBar: React.FC<PromptBarProps> = ({
   onPillarChange,
   effortIndex: controlledEffortIdx,
   onEffortChange,
+  fastTest45s = false,
+  onFastTest45sChange,
   busy = false,
   disabled: _disabled = false,
   onStop,
@@ -328,6 +333,7 @@ export const PromptBar: React.FC<PromptBarProps> = ({
       blueprint,
       ...(pillar !== "auto" ? { pillar_tag: pillar } : {}),
       effort: effortLabel,
+      ...(fastTest45s ? { fast_test_45s: true } : {}),
     });
     if (mode === "manual") {
       setDraft("");
@@ -564,6 +570,30 @@ export const PromptBar: React.FC<PromptBarProps> = ({
                   </div>
                 ) : null}
               </div>
+
+              {/* Fast 45s Documentary Test Mode Toggle */}
+              {onFastTest45sChange ? (
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={fastTest45s}
+                  data-testid="fast-test-45s-toggle"
+                  onClick={() => onFastTest45sChange(!fastTest45s)}
+                  className="prompt-bar-btn"
+                  style={
+                    fastTest45s
+                      ? {
+                          borderColor: "rgba(212, 175, 55, 0.72)",
+                          backgroundColor: "rgba(212, 175, 55, 0.18)",
+                          color: "#F2D578",
+                        }
+                      : undefined
+                  }
+                  title="توليد اختبار وثائقي مكثف مدته 45 ثانية (10–12 لقطة سريعة)"
+                >
+                  <span>اختبار سريع (45 ثانية)</span>
+                </button>
+              ) : null}
 
               {/* Production Depth Slider (RTL Pointer-Aware) */}
               <div

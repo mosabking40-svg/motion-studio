@@ -11,6 +11,7 @@ import {
   clearStuckPipelineRuns,
   type StudioThoughtTraceView,
 } from "../lib/studioThoughtTrace";
+import type { SceneOverridePayload } from "../types";
 import type {
   AtharBlueprint,
   AtharEpisode,
@@ -36,18 +37,28 @@ interface DecisionRoomPageProps {
   onRejectPitch: (pitch: EditorialPitch, note: string) => Promise<void>;
   onApproveDraftRender?: (
     draft: AtharEpisode,
-    tweaks: { title_override?: string; cover_url_override?: string },
+    tweaks: {
+      title_override?: string;
+      cover_url_override?: string;
+      scene_overrides?: SceneOverridePayload[];
+    },
+  ) => Promise<void>;
+  onSaveDraftSceneOverride?: (
+    draft: AtharEpisode,
+    override: SceneOverridePayload,
   ) => Promise<void>;
   onKillAndRegenerate?: (draft: AtharEpisode) => Promise<void>;
   onRequestNewPitch: (
     blueprint?: AtharBlueprint,
     pillarTag?: AtharPillarTag,
     optionalTopic?: string,
+    fastTest45s?: boolean,
   ) => Promise<void>;
   onDispatchManualTopic: (payload: {
     topic: string;
     blueprint: AtharBlueprint;
     pillar_tag?: AtharPillarTag;
+    fast_test_45s?: boolean;
   }) => Promise<void>;
 }
 
@@ -68,6 +79,7 @@ export const DecisionRoomPage: React.FC<DecisionRoomPageProps> = ({
   onApprovePitch,
   onRejectPitch,
   onApproveDraftRender,
+  onSaveDraftSceneOverride,
   onKillAndRegenerate,
   onRequestNewPitch,
   onDispatchManualTopic,
@@ -76,6 +88,7 @@ export const DecisionRoomPage: React.FC<DecisionRoomPageProps> = ({
   const [blueprint, setBlueprint] = useState<AtharBlueprint>("athar_youtube_ar");
   const [pillar, setPillar] = useState<AtharPillarTag | "auto">("auto");
   const [effortIndex, setEffortIndex] = useState<number>(3);
+  const [fastTest45s, setFastTest45s] = useState<boolean>(false);
   const [forceUnlocked, setForceUnlocked] = useState(false);
   const [clearingStuck, setClearingStuck] = useState(false);
   const lastWorkingStartedAtRef = useRef<number | null>(null);
@@ -121,12 +134,14 @@ export const DecisionRoomPage: React.FC<DecisionRoomPageProps> = ({
     topic: string;
     blueprint: AtharBlueprint;
     pillar_tag?: AtharPillarTag;
+    fast_test_45s?: boolean;
   }) => {
     if (payload.mode === "auto") {
       await onRequestNewPitch(
         payload.blueprint,
         payload.pillar_tag,
         payload.topic || undefined,
+        payload.fast_test_45s,
       );
       return;
     }
@@ -134,6 +149,7 @@ export const DecisionRoomPage: React.FC<DecisionRoomPageProps> = ({
       topic: payload.topic,
       blueprint: payload.blueprint,
       pillar_tag: payload.pillar_tag,
+      fast_test_45s: payload.fast_test_45s,
     });
   };
 
@@ -201,6 +217,8 @@ export const DecisionRoomPage: React.FC<DecisionRoomPageProps> = ({
           onPillarChange={setPillar}
           effortIndex={effortIndex}
           onEffortChange={setEffortIndex}
+          fastTest45s={fastTest45s}
+          onFastTest45sChange={setFastTest45s}
           busy={busy}
           onStop={handleStopAndClear}
           onSubmit={handlePromptSubmit}
@@ -287,6 +305,7 @@ export const DecisionRoomPage: React.FC<DecisionRoomPageProps> = ({
             draft={awaitingDraft}
             busy={Boolean(submittingAction)}
             onApproveRender={onApproveDraftRender}
+            onSaveSceneOverride={onSaveDraftSceneOverride}
             onKillAndRegenerate={onKillAndRegenerate}
           />
         ) : null}

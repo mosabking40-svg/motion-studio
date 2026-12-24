@@ -232,11 +232,13 @@ export async function dispatchFactoryDraft(payload: {
   blueprint: AtharBlueprint;
   pillar_tag?: AtharPillarTag;
   topic?: string;
+  fast_test_45s?: boolean;
 }): Promise<{
   ok: boolean;
   action: string;
   stage: string;
   mode: string;
+  fast_test_45s?: boolean;
   dispatched_at?: string;
   episode?: { id: string; slug: string };
 }> {
@@ -252,6 +254,7 @@ export async function dispatchFactoryDraft(payload: {
       stage: "draft",
       blueprint: payload.blueprint,
       ...(payload.pillar_tag ? { pillar_tag: payload.pillar_tag } : {}),
+      ...(payload.fast_test_45s ? { fast_test_45s: true } : {}),
       topic: payload.topic?.trim() || "autopilot",
     },
     defaultSource: "توليد الفيديو",

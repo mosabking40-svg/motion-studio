@@ -69,6 +69,11 @@ on:
         required: false
         default: "false"
         type: string
+      fast_test_45s:
+        description: "45-second fast documentary test mode (10-12 beats @ 3.5-4.5s) (true | false)"
+        required: false
+        default: "false"
+        type: string
 
 env:
   PYTHONPATH: ${{ github.workspace }}
@@ -93,6 +98,7 @@ jobs:
       UNSPLASH_ACCESS_KEY: ${{ secrets.UNSPLASH_ACCESS_KEY }}
       ATHAR_BLUEPRINT: ${{ inputs.blueprint || '' }}
       ATHAR_PILLAR_TAG: ${{ inputs.pillar_tag || '' }}
+      FAST_TEST_45S: ${{ inputs.fast_test_45s || 'false' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -145,6 +151,11 @@ jobs:
             if [ "$VIRAL_MODE" = "tiktok_viral" ]; then TARGET_BP="athar_tiktok_ar"; fi
             export ATHAR_BLUEPRINT="${ATHAR_BLUEPRINT:-$TARGET_BP}"
 
+            FAST_FLAG=""
+            if [ "${{ inputs.fast_test_45s || 'false' }}" = "true" ]; then
+              FAST_FLAG="--fast-test-45s"
+              echo "[draft] fast_test_45s=true enabled (10-12 beats @ 3.5-4.5s)"
+            fi
             if [ -n "$EP_ID" ]; then
               python scripts/supabase_sync.py fetch --episode-id "$EP_ID" --out /tmp/episode.json
               SLUG="$(python -c "import json; print((json.load(open('/tmp/episode.json', encoding='utf-8')).get('slug') or '').strip())")"
@@ -152,6 +163,7 @@ jobs:
                 --episode-file /tmp/episode.json \
                 --stage draft \
                 --approval-mode auto \
+                $FAST_FLAG \
                 --out-script "src/videos/${SLUG}/script.json" \
                 --out-meta /tmp/draft-meta.json
             else
@@ -161,6 +173,7 @@ jobs:
                 --stage draft \
                 --slug "$SLUG" \
                 --approval-mode auto \
+                $FAST_FLAG \
                 --out-script "src/videos/${SLUG}/script.json" \
                 --out-meta /tmp/draft-meta.json
               python scripts/supabase_sync.py create-from-meta --meta-file /tmp/draft-meta.json --status awaiting_approval --out-json /tmp/created-draft.json
@@ -246,6 +259,7 @@ jobs:
       HUNT_ONLY: ${{ inputs.hunt_only || 'false' }}
       ATHAR_BLUEPRINT: ${{ inputs.blueprint || '' }}
       ATHAR_PILLAR_TAG: ${{ inputs.pillar_tag || '' }}
+      FAST_TEST_45S: ${{ inputs.fast_test_45s || 'false' }}
       ENABLE_SCRIPT_CRITIC: ${{ inputs.enable_script_critic || vars.ENABLE_SCRIPT_CRITIC || 'true' }}
       ENABLE_CODE_GUARD: ${{ inputs.enable_code_guard || vars.ENABLE_CODE_GUARD || 'true' }}
       ENABLE_VISUAL_CRITIC: ${{ inputs.enable_visual_critic || vars.ENABLE_VISUAL_CRITIC || 'true' }}
@@ -515,6 +529,7 @@ jobs:
       HUNT_ONLY: ${{ inputs.hunt_only || 'false' }}
       ATHAR_BLUEPRINT: ${{ inputs.blueprint || '' }}
       ATHAR_PILLAR_TAG: ${{ inputs.pillar_tag || '' }}
+      FAST_TEST_45S: ${{ inputs.fast_test_45s || 'false' }}
       ENABLE_SCRIPT_CRITIC: ${{ inputs.enable_script_critic || vars.ENABLE_SCRIPT_CRITIC || 'true' }}
       ENABLE_CODE_GUARD: ${{ inputs.enable_code_guard || vars.ENABLE_CODE_GUARD || 'true' }}
       ENABLE_VISUAL_CRITIC: ${{ inputs.enable_visual_critic || vars.ENABLE_VISUAL_CRITIC || 'true' }}
@@ -633,6 +648,7 @@ jobs:
         run: |
           set -o pipefail
           {
+            node scripts/build_sfx_pack.mjs
             node scripts/setup-sfx.mjs
             python scripts/generate_sfx_suite.py
             if [ ! -f "public/sfx/music-bed.mp3" ]; then
@@ -711,17 +727,12 @@ jobs:
                 --disable-shared-memory
               echo "[timing] END 1/4 main Remotion render elapsed=$(( $(date +%s) - T_PHASE ))s"
 
-              # 2) FFmpeg Lanczos 2K upscale (triggers YouTube VP9) + subtle anti-banding grain (NO <100MB cap!)
+              # 2) FFmpeg Lanczos 2K upscale + unified Cinema LUT color grade (fault-tolerant)
               T_PHASE=$(date +%s)
-              echo "[timing] START 2/4 FFmpeg 2K Lanczos upscale (preset=medium crf=17)"
-              "$FFMPEG_BIN" -y -hide_banner -loglevel warning \
-                -i "out/${SLUG}-1080p-raw.mp4" \
-                -vf "scale=2560:1440:flags=lanczos,noise=alls=2:allf=t+u" \
-                -c:v libx264 -preset medium -crf 17 -profile:v high -pix_fmt yuv420p \
-                -c:a aac -b:a 192k -movflags +faststart \
-                "out/${SLUG}.mp4"
+              echo "[timing] START 2/4 FFmpeg 2K Lanczos upscale + Cinema LUT (preset=medium crf=17)"
+              FFMPEG_BIN="${FFMPEG_BIN}" node scripts/apply-cinema-lut.mjs "out/${SLUG}-1080p-raw.mp4" "out/${SLUG}.mp4" --scale-2k
               rm -f "out/${SLUG}-1080p-raw.mp4"
-              echo "[timing] END 2/4 FFmpeg 2K Lanczos upscale elapsed=$(( $(date +%s) - T_PHASE ))s"
+              echo "[timing] END 2/4 FFmpeg 2K Lanczos upscale + Cinema LUT elapsed=$(( $(date +%s) - T_PHASE ))s"
 
               # 3) All 3 Test & Compare 1280x720 PNG covers (A/B/C)
               T_PHASE=$(date +%s)

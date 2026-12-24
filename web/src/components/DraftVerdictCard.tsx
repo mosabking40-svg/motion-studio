@@ -1,15 +1,22 @@
-import React, { useState } from "react";
-import { Check, ChevronDown, ChevronUp, Flame, Headphones, Loader2, SlidersHorizontal } from "lucide-react";
+import React, { useMemo, useState } from "react";
+import { Check, ChevronDown, ChevronUp, Flame, Headphones, Loader2, SlidersHorizontal, Zap } from "lucide-react";
 import { buildEdgeAssetProxyUrl, isYoutubeEpisode, resolveEpisodeTitle } from "../lib/archiveHelpers";
+import type { SceneOverridePayload, StoryboardEntry } from "../types";
 import type { AtharEpisode } from "../types/atharStudio";
+import { StoryboardReviewGrid } from "./StoryboardReviewGrid";
 
 export interface DraftVerdictCardProps {
   draft: AtharEpisode;
   busy?: boolean;
   onApproveRender: (
     draft: AtharEpisode,
-    tweaks: { title_override?: string; cover_url_override?: string },
+    tweaks: {
+      title_override?: string;
+      cover_url_override?: string;
+      scene_overrides?: SceneOverridePayload[];
+    },
   ) => Promise<void>;
+  onSaveSceneOverride?: (draft: AtharEpisode, override: SceneOverridePayload) => Promise<void>;
   onKillAndRegenerate: (draft: AtharEpisode) => Promise<void>;
 }
 
@@ -26,11 +33,13 @@ export const DraftVerdictCard: React.FC<DraftVerdictCardProps> = ({
   draft,
   busy = false,
   onApproveRender,
+  onSaveSceneOverride,
   onKillAndRegenerate,
 }) => {
   const [tweaksOpen, setTweaksOpen] = useState(false);
   const [titleOverride, setTitleOverride] = useState("");
   const [coverOverride, setCoverOverride] = useState("");
+  const [pendingOverrides, setPendingOverrides] = useState<Record<number, SceneOverridePayload>>({});
   const [activeAction, setActiveAction] = useState<"approve" | "kill" | null>(null);
 
   const isYt = isYoutubeEpisode(draft);
@@ -82,12 +91,76 @@ export const DraftVerdictCard: React.FC<DraftVerdictCardProps> = ({
       ? manifest.scene_thumbnails
       : draft.script_json?.scene_preview_thumbnails || [];
 
+  const isFastTest45s = Boolean(manifest?.fast_test_45s || draft.script_json?.fast_test_45s);
+
+  const storyboardEntries = useMemo<StoryboardEntry[]>(() => {
+    const rawSb =
+      (Array.isArray(manifest?.storyboard) && manifest.storyboard.length > 0
+        ? manifest.storyboard
+        : null) ||
+      (Array.isArray(draft.storyboard) && draft.storyboard.length > 0
+        ? (draft.storyboard as StoryboardEntry[])
+        : null);
+    if (rawSb) {
+      return rawSb.map((item, idx) => {
+        const pending = pendingOverrides[item.scene_index ?? idx];
+        return {
+          ...item,
+          ...(pending || {}),
+          scene_index: item.scene_index ?? idx,
+        };
+      });
+    }
+    const scenes = draft.script_json?.scenes || [];
+    let cursor = 0;
+    return scenes.map((sc, idx) => {
+      const dur = Number(sc.estimatedDurationSec || 4.0);
+      const pending = pendingOverrides[idx];
+      const entry: StoryboardEntry = {
+        scene_id: sc.id,
+        start_sec: cursor,
+        end_sec: cursor + dur,
+        spoken_text: String(sc.displayText || sc.narration_text || sc.narration || ""),
+        visual_mode: String(sc.template || "editorial_scene"),
+        literal_prop_prompt: sc.literal_prop_prompt || "",
+        broll_query: sc.broll_query || sc.visual_search_query_en || "",
+        media_url: sc.mediaUrl || sc.imageUrl || sc.mediaPath || "",
+        cutout_url: sc.cutout_url || "",
+        bg_blur_url: sc.bg_blur_url || "",
+        video_url: sc.video_url || "",
+        collage_accent: sc.collage_accent || (idx % 2 === 1 ? "crimson" : "gold"),
+        stamp_text: sc.stamp_text ?? sc.stampText ?? null,
+        highlight_words: sc.highlight_words || sc.highlightWords || [],
+        station_label: sc.station_label || sc.chapterTitle || "",
+        custom_override_url: sc.custom_override_url || null,
+        custom_override_type: sc.custom_override_type || null,
+        regenerate_requested: sc.regenerate_requested || false,
+        ...(pending || {}),
+        scene_index: idx,
+      };
+      cursor += dur;
+      return entry;
+    });
+  }, [manifest?.storyboard, draft.storyboard, draft.script_json?.scenes, pendingOverrides]);
+
+  const handleSaveOverride = async (override: SceneOverridePayload) => {
+    setPendingOverrides((prev) => ({
+      ...prev,
+      [override.scene_index]: { ...(prev[override.scene_index] || {}), ...override },
+    }));
+    if (onSaveSceneOverride) {
+      await onSaveSceneOverride(draft, override);
+    }
+  };
+
   const handleApprove = async () => {
     setActiveAction("approve");
     try {
+      const overridesList = Object.values(pendingOverrides);
       await onApproveRender(draft, {
         ...(titleOverride.trim() ? { title_override: titleOverride.trim() } : {}),
         ...(coverOverride.trim() ? { cover_url_override: coverOverride.trim() } : {}),
+        ...(overridesList.length > 0 ? { scene_overrides: overridesList } : {}),
       });
     } finally {
       setActiveAction(null);
@@ -116,6 +189,12 @@ export const DraftVerdictCard: React.FC<DraftVerdictCardProps> = ({
           <span className="px-2.5 py-1 rounded-full bg-[#C9A86A]/18 border border-[#C9A86A]/45 text-[11px] font-bold text-[#F5E6C4]">
             {isYt ? "مسودة يوتيوب 1 → 4" : "مسودة تيك توك 9:16"}
           </span>
+          {isFastTest45s ? (
+            <span className="px-2 py-0.5 rounded-full bg-[#D4AF37]/20 border border-[#D4AF37]/50 text-[10px] font-bold text-[#F2D578] inline-flex items-center gap-1">
+              <Zap className="w-3 h-3" />
+              اختبار سريع 45ث
+            </span>
+          ) : null}
           <span className="athar-mono text-[11px] text-[#8E939C]" dir="ltr">
             {draft.slug}
           </span>
@@ -191,8 +270,15 @@ export const DraftVerdictCard: React.FC<DraftVerdictCardProps> = ({
         </div>
       ) : null}
 
-      {/* Compact Visual Strip of Fetched B-Roll / Archival Scene Thumbnails */}
-      {sceneThumbs.length > 0 ? (
+      {/* Director Storyboard Review Gate (interactive grid of all scenes) */}
+      {storyboardEntries.length > 0 ? (
+        <StoryboardReviewGrid
+          episode={draft}
+          entries={storyboardEntries}
+          busy={busy || activeAction !== null}
+          onSaveOverride={handleSaveOverride}
+        />
+      ) : sceneThumbs.length > 0 ? (
         <div className="space-y-2">
           <div className="text-[11px] font-semibold text-[#8E939C]">
             اللقطات والأرشيف المعتمد ({sceneThumbs.length})

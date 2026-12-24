@@ -928,9 +928,53 @@ def cmd_save_draft(args: argparse.Namespace) -> None:
     audio_info = _asset_info("voice.mp3") if "voice.mp3" in by_name else None
     wt_info = _asset_info("word_timings.json") if "word_timings.json" in by_name else None
 
+    storyboard_entries: list[Dict[str, Any]] = []
+    sb_candidates = [
+        Path("out") / f"{slug}-storyboard.json",
+        Path(args.script).parent / "storyboard.json",
+    ]
+    for sb_cand in sb_candidates:
+        if sb_cand.is_file():
+            try:
+                loaded_sb = json.loads(sb_cand.read_text(encoding="utf-8"))
+                if isinstance(loaded_sb, list) and loaded_sb:
+                    storyboard_entries = [x for x in loaded_sb if isinstance(x, dict)]
+                    break
+            except Exception:
+                pass
+    if not storyboard_entries:
+        running_s = 0.0
+        for s_idx, sc in enumerate(script_obj.get("scenes") or []):
+            if not isinstance(sc, dict):
+                continue
+            s_dur = float(sc.get("estimatedDurationSec") or 4.0)
+            storyboard_entries.append(
+                {
+                    "scene_index": s_idx,
+                    "scene_id": sc.get("id") or f"Scene{s_idx + 1:02d}",
+                    "start_sec": round(running_s, 3),
+                    "end_sec": round(running_s + s_dur, 3),
+                    "spoken_text": str(sc.get("displayText") or sc.get("display_text") or sc.get("narration") or ""),
+                    "visual_mode": str(sc.get("visual_mode") or "editorial_scene"),
+                    "source_provider": str(sc.get("source_provider") or ""),
+                    "literal_prop_prompt": str(sc.get("literal_prop_prompt") or ""),
+                    "broll_query": str(sc.get("broll_query") or sc.get("visual_search_query_en") or ""),
+                    "media_url": str(sc.get("media_url") or sc.get("mediaPath") or sc.get("imageUrl") or ""),
+                    "cutout_url": str(sc.get("cutout_url") or ""),
+                    "bg_blur_url": str(sc.get("bg_blur_url") or ""),
+                    "video_url": str(sc.get("video_url") or ""),
+                    "collage_accent": str(sc.get("collage_accent") or "gold"),
+                    "stamp_text": sc.get("stamp_text"),
+                    "highlight_words": list(sc.get("highlight_words") or sc.get("highlightWords") or []),
+                    "station_label": str(sc.get("station_label") or ""),
+                }
+            )
+            running_s += s_dur
+
     draft_manifest: Dict[str, Any] = {
         "release_tag": rel_tag,
         "slug": slug,
+        "fast_test_45s": bool(script_obj.get("fast_test_45s")),
         "hook": str(
             (script_obj.get("hunter_brief") or {}).get("contrarian_hook_seed")
             or (script_obj.get("scenes") or [{}])[0].get("displayText")
@@ -946,11 +990,14 @@ def cmd_save_draft(args: argparse.Namespace) -> None:
             **({"C": cover_c} if cover_c else {}),
         },
         "scene_thumbnails": list(script_obj.get("scene_preview_thumbnails") or [])[:12],
+        "storyboard": storyboard_entries,
         "saved_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }
 
     script_obj["workflow_stage"] = "awaiting_approval"
     script_obj["draft_manifest"] = draft_manifest
+    if storyboard_entries:
+        script_obj["storyboard"] = storyboard_entries
     covers_meta = script_obj.get("covers") if isinstance(script_obj.get("covers"), dict) else {}
     if cover_a and cover_a["download_url"]:
         covers_meta["coverAUrl"] = cover_a["download_url"]

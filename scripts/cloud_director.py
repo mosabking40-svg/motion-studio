@@ -4358,6 +4358,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--pillar", default="", help="Editorial pillar tag (brain_habits, decision_biases, rare_cases, money_psychology)")
     p.add_argument("--approval-mode", default="", choices=["", "manual", "auto"], help="Override APPROVAL_MODE (manual | auto)")
     p.add_argument("--hunt-only", action="store_true", help="Explicit pitch-hunt-only run (may halt when APPROVAL_MODE=manual)")
+    p.add_argument("--fast-test-45s", action="store_true", help="Generate a tight 45-second documentary test (10-12 visual beats @ 3.5-4.5s)")
     p.add_argument("--viral-mode", default="", choices=["", "youtube_master", "tiktok_viral"], help="Run 3-agent Adversarial Viral Loop (youtube_master | tiktok_viral)")
     p.add_argument("--prompt", default="", help="Episode prompt / book / idea")
     p.add_argument("--platform", default="tiktok", choices=["tiktok", "youtube"])
@@ -4491,6 +4492,10 @@ def main() -> None:
     duration = args.duration
     slug = args.slug.strip()
     preferred_theme = ""
+    fast_test_45s = bool(
+        args.fast_test_45s
+        or str(os.environ.get("FAST_TEST_45S") or "").strip().lower() in ("true", "1", "yes")
+    )
     production_mode = "youtube_master" if platform == "youtube" else "tiktok_viral"
     if platform != "youtube" and duration < 28:
         duration = 30
@@ -4543,8 +4548,13 @@ def main() -> None:
             if cand_theme in VALID_THEMES:
                 preferred_theme = cand_theme
 
+        if sj.get("fast_test_45s") is True or ep.get("fast_test_45s") is True:
+            fast_test_45s = True
         raw_pm = str(ep.get("production_mode") or sj.get("production_mode") or "").strip()
-        if platform == "youtube":
+        if fast_test_45s:
+            duration = 45
+            production_mode = "youtube_master" if platform == "youtube" else "tiktok_viral"
+        elif platform == "youtube":
             production_mode = "youtube_master" if (args.stage == "draft" or raw_blueprint_from_ep == "athar_youtube_ar" or raw_pm == "youtube_master") else (raw_pm or "youtube_master")
             if production_mode in ("youtube_master", "youtube_long"):
                 duration = max(240, min(360, int(duration or 300)))
@@ -4717,7 +4727,9 @@ def main() -> None:
                     cliffhanger_ref_file = int(mfn)
                     break
 
-    if platform == "youtube" and production_mode in ("youtube_master", "youtube_long"):
+    if fast_test_45s:
+        duration = 45
+    elif platform == "youtube" and production_mode in ("youtube_master", "youtube_long"):
         duration = max(240, min(360, int(duration or 300)))
     telemetry.start_stage("script_drafting")
     director_prompt = build_prompt(
@@ -4737,8 +4749,18 @@ def main() -> None:
         pillar_tag=requested_pillar if (has_explicit_pillar or pitch_context or is_auto_generated) else "",
         pitch_context=pitch_context,
     )
+    if fast_test_45s:
+        director_prompt += (
+            "\n\nFAST TEST MODE (`fast_test_45s=true` — OVERRIDES LONG DURATION & WORD BUDGET): "
+            "Produce a tight, high-impact **45-second** Dark Paper-Collage documentary test script "
+            "with **10 to 12 rapid visual scenes/beats (3.5s–4.5s each)** and **105–135 Arabic words total**. "
+            "Exercise ALL visual modes across the 10–12 beats: `cutout_prop` (isolated literal objects), "
+            "`broll_video` (concrete 2-4 word physical scenes), `editorial_scene` (archival clipping with `highlight_words`), "
+            "at least 2 dramatic `stamp_text` hits (e.g. `فخ`, `وهم`, `حقيقة`), and 1 numeric stat/counter reveal. "
+            "Output concise Arabic `station_label` pills transitioning across 3 short stations."
+        )
     print(
-        f"[cloud-director] Generating {platform} script (mode={production_mode}, loop={seamless_loop}, tone={tone_intensity}, file=#{file_number or '?'}, handle={channel_handle}, {duration}s, theme={preferred_theme or 'auto'}, memory={len(memory)}) for '{slug}'...",
+        f"[cloud-director] Generating {platform} script (mode={production_mode}, fast_test_45s={fast_test_45s}, loop={seamless_loop}, tone={tone_intensity}, file=#{file_number or '?'}, handle={channel_handle}, {duration}s, theme={preferred_theme or 'auto'}, memory={len(memory)}) for '{slug}'...",
         flush=True,
     )
     raw = call_gemini_flash(
@@ -4746,7 +4768,9 @@ def main() -> None:
         api_key,
         max_output_tokens=(YOUTUBE_LONG_MAX_OUTPUT_TOKENS if platform == "youtube" else DEFAULT_JSON_MAX_OUTPUT_TOKENS),
     )
-    if platform == "youtube" and production_mode in ("youtube_master", "youtube_long"):
+    if fast_test_45s:
+        print(f"[cloud-director] fast_test_45s active: skipping 650-900w expansion retry; scenes={len(raw.get('scenes') or [])}", flush=True)
+    elif platform == "youtube" and production_mode in ("youtube_master", "youtube_long"):
         def _count_yt_stats(payload: Dict[str, Any]) -> Tuple[int, int, int]:
             sc_list = payload.get("scenes") if isinstance(payload.get("scenes"), list) else []
             wc_sum = sum(
@@ -4994,6 +5018,11 @@ def main() -> None:
         or ("athar_youtube_ar" if platform == "youtube" else "athar_tiktok_ar")
     ).strip()
     meta["script_json"]["blueprint_id"] = resolved_bp_id
+    if fast_test_45s:
+        meta["script_json"]["fast_test_45s"] = True
+        meta["script_json"]["targetDurationSec"] = 45
+        meta["target_duration_sec"] = 45
+        meta["fast_test_45s"] = True
     if file_number:
         meta["script_json"]["file_number"] = file_number
         meta["script_json"]["episode_number"] = file_number

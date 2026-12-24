@@ -24,4 +24,5 @@ export * from "./YoutubeWidescreenScene";
 export * from "./InfiniteDeskCamera";
 export * from "./UniversalVideo";
 export * from "./CoverPoster";
+export * from "./collage-engine";
 export * from "../../motion";

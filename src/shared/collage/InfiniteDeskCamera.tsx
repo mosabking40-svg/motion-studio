@@ -5,6 +5,7 @@ import { LivingCanvas } from "../../motion/LivingCanvas";
 import { MotionBeatStage } from "../../motion/MotionBeatStage";
 import { ATHAR_MOTION_PALETTE, type MotionBeatSpec, type ViralSpinoffBound } from "../../motion/palette";
 import { SilenceToRevealIntro } from "../../motion/SilenceToRevealIntro";
+import { CollageBeatRenderer, buildCollageBeatTimeline, DarkPaperCanvas, PaperCollageChrome, shouldUseDarkPaperCollage } from "./collage-engine";
 import { SceneRenderer, resolveSceneAssetPaths } from "./SceneArchetypes";
 import { YoutubeWidescreenScene } from "./YoutubeWidescreenScene";
 import type { DeskPosition, VideoSceneSpec, VideoTimings } from "./types";
@@ -25,8 +26,10 @@ export interface InfiniteDeskCameraProps {
   scenes: VideoSceneSpec[];
   timings: VideoTimings;
   bookCoverPath?: string;
+  episodeTitle?: string;
   musicDropSec?: number | null;
   viralSpinoffs?: ViralSpinoffBound[];
+  collageMode?: boolean;
 }
 
 const isSceneInSpinoff = (
@@ -57,13 +60,24 @@ export const InfiniteDeskCamera: React.FC<InfiniteDeskCameraProps> = ({
   scenes,
   timings,
   bookCoverPath,
+  episodeTitle = "ملف أثر",
   musicDropSec = null,
   viralSpinoffs,
+  collageMode,
 }) => {
   const frame = useCurrentFrame();
   const { fps, width, height, durationInFrames } = useVideoConfig();
   const safeFps = Math.max(1, fps);
   const isLandscape = width > height;
+  const useCollage = collageMode ?? shouldUseDarkPaperCollage(scenes);
+
+  const collageTimeline = useMemo(
+    () =>
+      useCollage
+        ? buildCollageBeatTimeline(scenes, timings, safeFps, durationInFrames)
+        : [],
+    [useCollage, scenes, timings, safeFps, durationInFrames],
+  );
 
   const sceneTimings = useMemo(() => {
     const map = new Map<string, (typeof timings.scenes)[number]>();
@@ -121,6 +135,96 @@ export const InfiniteDeskCamera: React.FC<InfiniteDeskCameraProps> = ({
       };
     });
   }, [scenes, isLandscape]);
+
+  const activeCollageIdx = useCollage
+    ? Math.max(
+        0,
+        collageTimeline.findIndex((sl) => frame >= sl.startFrame && frame < sl.endFrame),
+      )
+    : 0;
+  const activeCollageSlice = useCollage ? collageTimeline[activeCollageIdx] ?? collageTimeline[0] : null;
+  const stationStartFrame = (() => {
+    if (!activeCollageSlice) return 0;
+    const lbl = activeCollageSlice.stationLabel;
+    for (let i = activeCollageIdx; i >= 0; i -= 1) {
+      if (i === 0 || collageTimeline[i - 1].stationLabel !== lbl) {
+        return collageTimeline[i].startFrame;
+      }
+    }
+    return 0;
+  })();
+
+  if (useCollage && collageTimeline.length > 0 && activeCollageSlice) {
+    const activeScene = activeCollageSlice.scene;
+    const resolvedFallback = resolveSceneAssetPaths(slug, activeScene, bookCoverPath);
+    const activeSceneWords = (timings.words || []).filter((w) => w.sceneId === activeScene.id);
+    const hasCustomChartBeat =
+      Array.isArray(activeScene.motion_beats) &&
+      activeScene.motion_beats.some(
+        (b) =>
+          b.visual_mode === "crash_curve" ||
+          b.visual_mode === "divergence_chart" ||
+          b.visual_mode === "animated_scale" ||
+          b.visual_mode === "flow_arrows",
+      ) &&
+      !activeCollageSlice.cutoutUrl &&
+      !activeCollageSlice.videoUrl;
+
+    return (
+      <AbsoluteFill
+        data-component="InfiniteDeskCamera"
+        data-engine="dark-paper-collage"
+        style={{ backgroundColor: "#0E1014", overflow: "hidden" }}
+      >
+        <DarkPaperCanvas accent={activeCollageSlice.accent} bgBlurUrl={activeCollageSlice.bgBlurUrl}>
+          {collageTimeline.map((slice, bIdx) => {
+            if (frame < slice.startFrame || frame >= slice.endFrame) return null;
+            return (
+              <Sequence
+                key={slice.id}
+                from={slice.startFrame}
+                durationInFrames={slice.durationFrames}
+                layout="none"
+                name={`CollageBeat-${slice.id}`}
+              >
+                {hasCustomChartBeat && bIdx === activeCollageIdx ? (
+                  <MotionBeatStage
+                    beats={slice.scene.motion_beats as MotionBeatSpec[]}
+                    sceneStartSec={slice.startFrame / safeFps}
+                    sceneDurationFrames={slice.durationFrames}
+                    displayText={slice.scene.display_text || slice.scene.displayText || ""}
+                    imageSrc={slice.mediaUrl || resolvedFallback.backdrop || resolvedFallback.heroCutout || undefined}
+                    videoSrc={slice.videoUrl || undefined}
+                    focalPoint={slice.scene.focalPoint ?? slice.scene.focal_point}
+                    clipSafe={isLandscape && isSceneInSpinoff(slice.scene, slice.startFrame / safeFps, slice.endFrame / safeFps, viralSpinoffs)}
+                    seedKey={`${slug}-${slice.id}`}
+                    isFirstScene={bIdx === 0}
+                    musicDropFrame={null}
+                  />
+                ) : (
+                  <CollageBeatRenderer
+                    slice={slice}
+                    beatGlobalIndex={bIdx}
+                    sceneWords={activeSceneWords}
+                    fps={safeFps}
+                    fallbackMediaUrl={resolvedFallback.heroCutout || resolvedFallback.backdrop || null}
+                  />
+                )}
+              </Sequence>
+            );
+          })}
+        </DarkPaperCanvas>
+
+        {/* Persistent Documentary Chrome: Top-Right torn-paper title strip & Top-Left taped station pill */}
+        <PaperCollageChrome
+          episodeTitle={episodeTitle}
+          stationLabel={activeCollageSlice.stationLabel}
+          accent={activeCollageSlice.accent}
+          stationChangeFrame={stationStartFrame}
+        />
+      </AbsoluteFill>
+    );
+  }
 
   return (
     <AbsoluteFill

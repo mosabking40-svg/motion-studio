@@ -5,6 +5,8 @@ import { execFileSync, spawnSync } from "node:child_process";
 import ffmpegStatic from "ffmpeg-static";
 import ffprobeStatic from "ffprobe-static";
 
+import { buildVideoFilterChain, isCinemaLutEnabled } from "./apply-cinema-lut.mjs";
+
 function resolveBinary(envKey, fallbackStatic, systemCmd) {
   const fromEnv = process.env[envKey];
   if (fromEnv && fs.existsSync(fromEnv)) return fromEnv;
@@ -89,11 +91,11 @@ function main() {
     Math.min(10000, Math.floor((85 * 8 * 1000) / durationSec) - audioKbps),
   );
 
-  // Subtle temporal anti-banding dither prevents dark #0A0B0D gradient banding
-  const vfAntiBanding = "noise=alls=2:allf=t";
-  const commonVideoArgs = [
+  // Unified Cinema LUT (eq + charcoal-gold colorbalance + subtle anti-banding film grain)
+  const lutEnabled = isCinemaLutEnabled();
+  const buildArgsForTier = (tier) => [
     "-vf",
-    vfAntiBanding,
+    buildVideoFilterChain({ enableLut: lutEnabled, tier }),
     "-c:v",
     "libx264",
     "-preset",
@@ -103,6 +105,7 @@ function main() {
     "-pix_fmt",
     "yuv420p",
   ];
+  let commonVideoArgs = buildArgsForTier("full");
 
   fs.mkdirSync(path.dirname(absOut), { recursive: true });
   const tmpOut = `${absOut}.encoding.mp4`;
@@ -112,28 +115,42 @@ function main() {
   );
 
   if (durationSec <= 120) {
-    runFfmpeg(ffmpegBin, [
-      "-y",
-      "-hide_banner",
-      "-loglevel",
-      "warning",
-      "-i",
-      absIn,
-      ...commonVideoArgs,
-      "-crf",
-      "18",
-      "-maxrate",
-      `${targetVideoKbps}k`,
-      "-bufsize",
-      `${targetVideoKbps * 2}k`,
-      "-c:a",
-      "aac",
-      "-b:a",
-      `${audioKbps}k`,
-      "-movflags",
-      "+faststart",
-      tmpOut,
-    ]);
+    const tiers = lutEnabled ? ["full", "fallback", "minimal"] : ["minimal"];
+    let encoded = false;
+    let lastErr = null;
+    for (const tier of tiers) {
+      try {
+        commonVideoArgs = buildArgsForTier(tier);
+        runFfmpeg(ffmpegBin, [
+          "-y",
+          "-hide_banner",
+          "-loglevel",
+          "warning",
+          "-i",
+          absIn,
+          ...commonVideoArgs,
+          "-crf",
+          "18",
+          "-maxrate",
+          `${targetVideoKbps}k`,
+          "-bufsize",
+          `${targetVideoKbps * 2}k`,
+          "-c:a",
+          "aac",
+          "-b:a",
+          `${audioKbps}k`,
+          "-movflags",
+          "+faststart",
+          tmpOut,
+        ]);
+        encoded = true;
+        break;
+      } catch (err) {
+        lastErr = err;
+        console.warn(`[encode-final-mp4] Cinema LUT tier='${tier}' failed; retrying safer filter...`);
+      }
+    }
+    if (!encoded) throw lastErr || new Error("FFmpeg encoding failed across all LUT tiers");
   } else {
     const passLogPrefix = path.join(os.tmpdir(), `athar-x264-pass-${process.pid}`);
     const nullSink = process.platform === "win32" ? "NUL" : "/dev/null";

@@ -1,0 +1,275 @@
+import React, { useMemo } from "react";
+import { AbsoluteFill, Easing, interpolate, spring, useCurrentFrame, useVideoConfig } from "remotion";
+import { ARABIC_FONT_FAMILIES, normalizeArabicToken } from "../../ArabicKineticText";
+import type { WordTiming } from "../../types";
+import { ArchivalPushPin, DarkPaperCanvas } from "../DarkPaperCanvas";
+import { COLLAGE_PALETTE, resolveAccentColor } from "../palette";
+
+export interface ArchivalDocStageProps {
+  /** Headline / dossier masthead */
+  docTitle?: string;
+  /** Excerpt or spoken quote printed on archival newspaper/case-file clipping */
+  excerpt: string;
+  /** Target words highlighted with animated marker sweep synced to word timings */
+  highlightWords?: string[];
+  /** Word timings from faster-whisper (global or scene-local) */
+  sceneWords?: WordTiming[];
+  sceneStartFrame?: number;
+  /** Accent marker tone ("gold" | "crimson") */
+  accent?: "gold" | "crimson";
+  /** Optional pre-rendered 2.5D blurred JPEG backdrop */
+  bgBlurUrl?: string | null;
+  /** Optional file/year stamp label */
+  sourceStamp?: string;
+  durationFrames: number;
+}
+
+/**
+ * Specialized Stage 3: `ArchivalDocStage`
+ * 3D-perspective tilted newspaper / book / case-file clipping where a word-synced
+ * warm gold (`#D4AF37`) or archival crimson (`#C62828`) highlighter stroke sweeps
+ * cleanly across `highlight_words` matched to `faster-whisper` timestamps.
+ */
+export const ArchivalDocStage: React.FC<ArchivalDocStageProps> = ({
+  docTitle = "وثيقة ملف أثر",
+  excerpt,
+  highlightWords = [],
+  sceneWords = [],
+  sceneStartFrame = 0,
+  accent = "gold",
+  bgBlurUrl,
+  sourceStamp = "أرشيف موثق",
+  durationFrames,
+}) => {
+  const localFrame = useCurrentFrame();
+  const { fps, width, height } = useVideoConfig();
+  const isLandscape = width > height;
+  const safeFps = Math.max(1, fps);
+  const globalFrame = localFrame + sceneStartFrame;
+
+  const enter = spring({
+    frame: localFrame,
+    fps: safeFps,
+    config: { damping: 15, stiffness: 165, mass: 0.85 },
+  });
+  const progress = interpolate(localFrame, [0, Math.max(1, durationFrames)], [0, 1], {
+    extrapolateLeft: "clamp",
+    extrapolateRight: "clamp",
+  });
+
+  const highlightNorms = useMemo(
+    () =>
+      highlightWords
+        .map((w) => normalizeArabicToken(w))
+        .filter((w) => w.length >= 2),
+    [highlightWords],
+  );
+
+  // Resolve exact frame when each highlighted word is spoken
+  const wordTriggerMap = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const sw of sceneWords) {
+      const n = normalizeArabicToken(sw.word);
+      if (n && !map.has(n)) {
+        map.set(n, sw.startFrame);
+      }
+    }
+    return map;
+  }, [sceneWords]);
+
+  const tokens = useMemo(
+    () =>
+      String(excerpt || "")
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean),
+    [excerpt],
+  );
+
+  const accentHex = resolveAccentColor(accent);
+  const markerBg =
+    accent === "crimson" ? "rgba(198, 40, 40, 0.34)" : "rgba(212, 175, 55, 0.42)";
+  const rotY = -6 + progress * 10;
+  const rotX = 5 - progress * 4;
+  const cardW = isLandscape ? 1120 : 900;
+
+  return (
+    <DarkPaperCanvas bgBlurUrl={bgBlurUrl} accent={accent} backdropScale={1.07 + progress * 0.03}>
+      <AbsoluteFill
+        data-component="ArchivalDocStage"
+        data-accent={accent}
+        style={{
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          perspective: 1150,
+          paddingBottom: isLandscape ? 120 : 210,
+          paddingTop: isLandscape ? 82 : 130,
+        }}
+      >
+        <div
+          dir="rtl"
+          lang="ar"
+          style={{
+            position: "relative",
+            width: cardW,
+            maxWidth: "88%",
+            padding: isLandscape ? "38px 54px 44px" : "44px 46px 50px",
+            backgroundColor: COLLAGE_PALETTE.paperLight,
+            backgroundImage: [
+              "repeating-linear-gradient(0deg, rgba(23,26,32,0.06) 0px, rgba(23,26,32,0.06) 1px, transparent 1px, transparent 42px)",
+              "linear-gradient(145deg, #EFE9DC 0%, #DDD3BE 100%)",
+            ].join(", "),
+            color: COLLAGE_PALETTE.paperInk,
+            borderTop: `6px solid ${COLLAGE_PALETTE.paperInk}`,
+            borderBottom: `4px solid ${accentHex}`,
+            boxShadow: "0 34px 72px rgba(0, 0, 0, 0.78), 10px 14px 0px rgba(0, 0, 0, 0.36)",
+            transform: `rotateX(${rotX.toFixed(2)}deg) rotateY(${rotY.toFixed(2)}deg) rotateZ(-1.4deg) translate3d(0px, ${((1 - enter) * 44).toFixed(1)}px, 0px) scale(${(0.88 + enter * 0.12).toFixed(4)})`,
+          }}
+        >
+          {/* Newspaper masthead */}
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              borderBottom: "2px solid rgba(23,26,32,0.72)",
+              paddingBottom: 14,
+              marginBottom: 26,
+            }}
+          >
+            <span
+              style={{
+                fontFamily: ARABIC_FONT_FAMILIES.display,
+                fontSize: isLandscape ? 28 : 30,
+                fontWeight: 900,
+                color: COLLAGE_PALETTE.paperInk,
+              }}
+            >
+              {docTitle}
+            </span>
+            <span
+              style={{
+                fontFamily: ARABIC_FONT_FAMILIES.body,
+                fontSize: isLandscape ? 19 : 21,
+                fontWeight: 700,
+                padding: "4px 14px",
+                border: `1.5px solid ${accentHex}`,
+                color: accent === "crimson" ? COLLAGE_PALETTE.crimson : "#6A5012",
+                backgroundColor: "rgba(255,255,255,0.45)",
+              }}
+            >
+              {sourceStamp}
+            </span>
+          </div>
+
+          {/* Body text with word-synced highlighter sweep */}
+          <p
+            style={{
+              margin: 0,
+              fontFamily: ARABIC_FONT_FAMILIES.display,
+              fontSize: isLandscape
+                ? tokens.length > 18
+                  ? 38
+                  : 46
+                : tokens.length > 16
+                  ? 44
+                  : 52,
+              fontWeight: 800,
+              lineHeight: 1.72,
+              textAlign: "right",
+              overflow: "visible",
+            }}
+          >
+            {tokens.map((tok, idx) => {
+              const norm = normalizeArabicToken(tok);
+              const isTarget =
+                norm.length >= 2 &&
+                highlightNorms.some((h) => h === norm || norm.includes(h) || h.includes(norm));
+              if (!isTarget) {
+                return <span key={`${idx}-${tok}`}>{tok} </span>;
+              }
+              const matchedStart = wordTriggerMap.get(norm);
+              const fallbackStart =
+                sceneStartFrame + Math.round((0.18 + (idx / Math.max(1, tokens.length)) * 0.45) * durationFrames);
+              const trigStart = matchedStart !== undefined ? matchedStart : fallbackStart;
+              const sweepDur = Math.max(8, Math.round(0.32 * safeFps));
+              const sweep = interpolate(globalFrame, [trigStart, trigStart + sweepDur], [0, 1], {
+                extrapolateLeft: "clamp",
+                extrapolateRight: "clamp",
+                easing: Easing.out(Easing.cubic),
+              });
+              return (
+                <span
+                  key={`${idx}-${tok}`}
+                  data-highlighted="true"
+                  style={{
+                    position: "relative",
+                    display: "inline-block",
+                    paddingInline: 8,
+                    marginInline: 2,
+                    zIndex: 1,
+                    overflow: "visible",
+                  }}
+                >
+                  <span
+                    aria-hidden
+                    style={{
+                      position: "absolute",
+                      right: 0,
+                      bottom: 4,
+                      top: 6,
+                      width: `${(sweep * 100).toFixed(1)}%`,
+                      backgroundColor: markerBg,
+                      borderBottom: `4px solid ${accentHex}`,
+                      borderRadius: 3,
+                      zIndex: -1,
+                    }}
+                  />
+                  <span>{tok}</span>
+                </span>
+              );
+            })}
+          </p>
+
+          {/* Subtle archival column lines */}
+          <div
+            aria-hidden
+            style={{
+              marginTop: 26,
+              paddingTop: 12,
+              borderTop: "1px solid rgba(23,26,32,0.28)",
+              display: "flex",
+              justifyContent: "space-between",
+              fontSize: 16,
+              color: "rgba(23,26,32,0.58)",
+              fontFamily: ARABIC_FONT_FAMILIES.body,
+              fontWeight: 600,
+            }}
+          >
+            <span>سجل التحقيق الوثائقي</span>
+            <span>أَثَر</span>
+          </div>
+
+          <ArchivalPushPin
+            color={accent === "gold" ? "crimson" : "gold"}
+            size={24}
+            style={{ position: "absolute", top: -12, right: "48%" }}
+          />
+          <div
+            aria-hidden
+            style={{
+              position: "absolute",
+              top: -12,
+              left: 34,
+              width: 82,
+              height: 22,
+              backgroundColor: COLLAGE_PALETTE.tapeTint,
+              transform: "rotate(-6deg)",
+            }}
+          />
+        </div>
+      </AbsoluteFill>
+    </DarkPaperCanvas>
+  );
+};

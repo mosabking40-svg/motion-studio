@@ -126,9 +126,13 @@ export const FOLEY_VOLUMES = {
   subHitBeat: 0.13,
   paper: 0.095,
   marker: 0.085,
-  stamp: 0.115,
-  whoosh: 0.075,
+  stamp: 0.145,
+  whoosh: 0.085,
+  riser: 0.11,
+  ping: 0.095,
 } as const;
+
+export const DEAD_SILENCE_DIP_SEC = 1.2;
 
 const SFX_VOLUME_CAP = 0.28;
 const ATHAR_STAMP_VOLUME = 0.24;
@@ -167,37 +171,44 @@ const AUDIO_DIR_FALLBACK: Partial<Record<SfxCueName, string>> = {
   mood_mystery: "sfx/dark_ambient_bed.wav",
   mood_tension: "sfx/music-bed.mp3",
   mood_resolution: "sfx/music-bed.mp3",
-  sfx_sub_hit: "sfx/bass_impact.wav",
-  sfx_paper: "sfx/dossier_flip.wav",
-  sfx_marker: "sfx/highlighter_sweep.wav",
-  sfx_stamp: "sfx/punch_thud.wav",
-  sfx_whoosh: "sfx/whip_whoosh.wav",
+  sfx_sub_hit: "sfx/sub_impact.wav",
+  sfx_paper: "sfx/paper_rustle.wav",
+  sfx_marker: "sfx/highlighter.wav",
+  sfx_stamp: "sfx/stamp_slam.wav",
+  sfx_whoosh: "sfx/whoosh.wav",
+  riser: "sfx/riser.wav",
+  whoosh: "sfx/whoosh.wav",
+  stamp_slam: "sfx/stamp_slam.wav",
+  sub_impact: "sfx/sub_impact.wav",
+  paper_rustle: "sfx/paper_rustle.wav",
+  highlighter: "sfx/highlighter.wav",
+  ping: "sfx/ping.wav",
 };
 
 const SAFE_SFX_FALLBACK: Partial<Record<SfxCueName, SfxCueName>> = {
-  "paper-slide": "sfx_paper",
-  "marker-swipe": "sfx_marker",
-  "stat-tick": "stat_tick",
-  "pen-scratch": "ink_scratch",
-  "paper-tear": "paper_rip",
-  "page-flip": "sfx_paper",
-  "whoosh-soft": "sfx_whoosh",
-  "chime-gold": "chime_revelation",
-  "bass-boom": "sfx_sub_hit",
-  riser: "riser_tension",
-  "camera-click": "sfx_paper",
-  sfx_sub_hit: "bass_impact",
-  sfx_paper: "dossier_flip",
-  sfx_marker: "highlighter_sweep",
-  sfx_stamp: "punch_thud",
-  sfx_whoosh: "whip_whoosh",
+  "paper-slide": "paper_rustle",
+  "marker-swipe": "highlighter",
+  "stat-tick": "ping",
+  "pen-scratch": "highlighter",
+  "paper-tear": "paper_rustle",
+  "page-flip": "paper_rustle",
+  "whoosh-soft": "whoosh",
+  "chime-gold": "ping",
+  "bass-boom": "sub_impact",
+  riser: "riser",
+  "camera-click": "paper_rustle",
+  sfx_sub_hit: "sub_impact",
+  sfx_paper: "paper_rustle",
+  sfx_marker: "highlighter",
+  sfx_stamp: "stamp_slam",
+  sfx_whoosh: "whoosh",
 };
 
 const TRANSITION_SFX_MAP: Record<TransitionKind, SfxCueName> = {
-  whip_pan: "sfx_whoosh",
-  light_leak: "light_flare",
-  paper_rip: "sfx_paper",
-  punch_zoom: "sfx_stamp",
+  whip_pan: "whoosh",
+  light_leak: "ping",
+  paper_rip: "paper_rustle",
+  punch_zoom: "stamp_slam",
 };
 
 // ============================================================================
@@ -349,9 +360,63 @@ export function computeMoodWeights(params: {
   };
 }
 
+export interface DeadSilenceWindow {
+  startFrame: number;
+  endFrame: number;
+  sceneId: string;
+  revealFrame: number;
+}
+
+/**
+ * Computes 1.0s–1.5s Dead Silence windows right before major twists or stamped reveals.
+ * Returns windows sorted chronologically so music drops to exact 0.000 before `sub_impact.wav`.
+ */
+export function computeDeadSilenceWindows(params: {
+  scenes: ReadonlyArray<VideoSceneSpec>;
+  timings: Pick<VideoTimings, "scenes">;
+  fps: number;
+  dipDurationSec?: number;
+}): DeadSilenceWindow[] {
+  const { scenes, timings, fps, dipDurationSec = DEAD_SILENCE_DIP_SEC } = params;
+  const safeFps = Math.max(1, fps);
+  const clampedDipFrames = Math.max(
+    Math.round(1.0 * safeFps),
+    Math.min(Math.round(1.5 * safeFps), Math.round(dipDurationSec * safeFps)),
+  );
+  const timingMap = new Map(timings.scenes.map((s) => [s.sceneId, s]));
+  const windows: DeadSilenceWindow[] = [];
+
+  scenes.forEach((sc, idx) => {
+    if (idx === 0) return; // never mute opening scene arbitrarily
+    const st = timingMap.get(sc.id);
+    if (!st) return;
+    const stampVal = String(sc.stamp_text || sc.stampText || "").trim();
+    const isMajorReveal =
+      Boolean(stampVal) ||
+      sc.emotion === "revelation" ||
+      sc.re_hook === true;
+    if (!isMajorReveal) return;
+    if (st.startFrame <= clampedDipFrames + Math.round(1.2 * safeFps)) return;
+    if (windows.some((w) => Math.abs(w.revealFrame - st.startFrame) < Math.round(6 * safeFps))) {
+      return;
+    }
+    windows.push({
+      startFrame: Math.max(0, st.startFrame - clampedDipFrames),
+      endFrame: st.startFrame,
+      revealFrame: st.startFrame,
+      sceneId: sc.id,
+    });
+  });
+
+  return windows.slice(0, 4);
+}
+
 /**
  * Computes exact underscore master gain at `frame`.
- * STRICT CONTRACT: returns `0` (exact) for every frame `0 <= frame < dropFrame`.
+ * STRICT CONTRACT:
+ * - returns `0` (exact) for every frame `0 <= frame < dropFrame`
+ * - dips smoothly to `0` across Dead Silence windows before major twists/stamped reveals
+ * - breathes dynamically across Narrative Acts (tension opening -> analytical groove -> climax)
  */
 export function computeUnderscoreVolumeAtFrame(params: {
   frame: number;
@@ -362,6 +427,7 @@ export function computeUnderscoreVolumeAtFrame(params: {
   isVertical: boolean;
   isSeamlessLoop: boolean;
   outroFadeFrames: number;
+  deadSilenceWindows?: ReadonlyArray<DeadSilenceWindow>;
 }): number {
   const {
     frame,
@@ -372,13 +438,30 @@ export function computeUnderscoreVolumeAtFrame(params: {
     isVertical,
     isSeamlessLoop,
     outroFadeFrames,
+    deadSilenceWindows = [],
   } = params;
 
   if (dropFrame > 0 && frame < dropFrame) {
     return 0;
   }
 
+  // Dynamic 1.0s–1.5s Dead Silence dip right before major twists / stamped reveals
   const safeFps = Math.max(1, fps);
+  const fadeDipFrames = Math.max(4, Math.round(0.14 * safeFps));
+  let silenceMultiplier = 1;
+  for (let i = 0; i < deadSilenceWindows.length; i += 1) {
+    const w = deadSilenceWindows[i];
+    if (frame >= w.startFrame && frame < w.endFrame) {
+      return 0;
+    }
+    if (frame >= w.startFrame - fadeDipFrames && frame < w.startFrame) {
+      silenceMultiplier = Math.min(
+        silenceMultiplier,
+        1 - (frame - (w.startFrame - fadeDipFrames)) / fadeDipFrames,
+      );
+    }
+  }
+
   // Crisp 2-3 frame anti-click drop-in right at `dropFrame`
   const dropRampFrames = Math.max(2, Math.round(0.05 * safeFps));
   const dropOnset =
@@ -397,6 +480,18 @@ export function computeUnderscoreVolumeAtFrame(params: {
   // Voice-aware ducking: -20.7dB under spoken words, swelling smoothly in pauses & outro
   let baseGain = pauseTarget - isSpeaking * (pauseTarget - UNDERSCORE_DUCKED_GAIN);
 
+  // Dynamic 3-Act breathing curve: tension opening (1.06) -> analytical groove (0.94) -> climax (1.14)
+  if (durationInFrames > 0) {
+    const actPct = frame / durationInFrames;
+    const actGain =
+      actPct < 0.22
+        ? 1.06
+        : actPct < 0.72
+          ? 0.94 + Math.sin(((actPct - 0.22) / 0.5) * Math.PI) * 0.08
+          : 1.02 + smoothStep((actPct - 0.72) / 0.28) * 0.14;
+    baseGain *= actGain;
+  }
+
   // Subtle emotional lift on TikTok final knockout line
   if (isVertical && durationInFrames > 0 && frame / durationInFrames > 0.78) {
     const liftT = smoothStep((frame / durationInFrames - 0.78) / 0.22);
@@ -413,7 +508,7 @@ export function computeUnderscoreVolumeAtFrame(params: {
         )
       : 1;
 
-  return Math.min(UNDERSCORE_MAX_GAIN, Math.max(0, baseGain * dropOnset * outroFade));
+  return Math.min(UNDERSCORE_MAX_GAIN, Math.max(0, baseGain * dropOnset * outroFade * silenceMultiplier));
 }
 
 /**
@@ -462,7 +557,7 @@ export function collectMotionBeatFoleyCues(params: {
     const sceneDuration = st ? st.durationFrames : Math.round(8 * safeFps);
     const sceneStartSec = startFrame / safeFps;
 
-    // Subtle airy whoosh on CameraRig scene transitions
+    // Bundled `whoosh.wav` (via `sfx_whoosh` cue alias) on every whip_pan / scene transition
     if (idx > 0) {
       const transitionFrom = Math.max(0, startFrame - Math.round(0.06 * safeFps));
       if (dropFrame === 0 || transitionFrom >= dropFrame) {
@@ -470,11 +565,98 @@ export function collectMotionBeatFoleyCues(params: {
           key: `${scene.id}-transition-whoosh`,
           cue: "sfx_whoosh",
           from: transitionFrom,
-          durationFrames: Math.max(10, Math.round(0.36 * safeFps)),
+          durationFrames: Math.max(10, Math.round(0.46 * safeFps)),
           volume: FOLEY_VOLUMES.whoosh,
           reason: "camera_rig_transition",
         });
       }
+    }
+
+    // Bundled `ping.wav` when station_label / chapter changes
+    const prevStation = idx > 0 ? String(scenes[idx - 1].station_label || scenes[idx - 1].chapterTitle || "") : "";
+    const curStation = String(scene.station_label || scene.chapterTitle || "");
+    if (idx > 0 && curStation && curStation !== prevStation) {
+      cues.push({
+        key: `${scene.id}-station-ping`,
+        cue: "ping",
+        from: startFrame + Math.round(0.05 * safeFps),
+        durationFrames: Math.max(16, Math.round(0.75 * safeFps)),
+        volume: FOLEY_VOLUMES.ping,
+        reason: "station_change",
+      });
+    }
+
+    // Bundled `paper_rustle.wav` on cutout entrances
+    if (scene.cutout_url || String(scene.visual_mode || "").toLowerCase() === "cutout_prop") {
+      cues.push({
+        key: `${scene.id}-cutout-paper-rustle`,
+        cue: "paper_rustle",
+        from: startFrame + Math.round(0.04 * safeFps),
+        durationFrames: Math.max(10, Math.round(0.42 * safeFps)),
+        volume: FOLEY_VOLUMES.paper,
+        reason: "cutout_entry",
+      });
+    }
+
+    // Bundled `stamp_slam.wav` + `sub_impact.wav` on dramatic stamp_text reveals
+    const stampVal = String(scene.stamp_text || scene.stampText || "").trim();
+    if (stampVal) {
+      const slamLocal = Math.round(0.5 * safeFps);
+      cues.push({
+        key: `${scene.id}-stamp-slam`,
+        cue: "stamp_slam",
+        from: startFrame + Math.min(Math.max(0, sceneDuration - 4), slamLocal),
+        durationFrames: Math.max(10, Math.round(0.4 * safeFps)),
+        volume: FOLEY_VOLUMES.stamp,
+        reason: "stamp_slam",
+      });
+      if (idx > 0) {
+        cues.push({
+          key: `${scene.id}-reveal-sub-impact`,
+          cue: "sub_impact",
+          from: startFrame,
+          durationFrames: Math.max(24, Math.round(1.25 * safeFps)),
+          volume: FOLEY_VOLUMES.subHitDrop,
+          reason: "dead_silence_reveal",
+        });
+      }
+    }
+
+    // Bundled `highlighter.wav` for ArchivalDocStage highlight_words sweeps
+    const hwList = scene.highlight_words ?? scene.highlightWords ?? [];
+    if (hwList.length > 0 && (String(scene.template || "").toLowerCase().includes("doc") || scene.quoteText || String(scene.visual_mode || "") === "editorial_scene")) {
+      cues.push({
+        key: `${scene.id}-doc-highlighter`,
+        cue: "highlighter",
+        from: startFrame + Math.round(0.24 * safeFps),
+        durationFrames: Math.max(8, Math.round(0.36 * safeFps)),
+        volume: FOLEY_VOLUMES.marker,
+        reason: "archival_doc_highlight",
+      });
+    }
+
+    // Bundled `riser.wav` tension swell before act turns (chapter boundary)
+    if (idx > 0 && scene.isChapterStart && startFrame > Math.round(1.8 * safeFps)) {
+      cues.push({
+        key: `${scene.id}-act-riser`,
+        cue: "riser",
+        from: Math.max(0, startFrame - Math.round(1.45 * safeFps)),
+        durationFrames: Math.max(24, Math.round(1.55 * safeFps)),
+        volume: FOLEY_VOLUMES.riser,
+        reason: "act_turn_riser",
+      });
+    }
+
+    // Bundled `sub_impact.wav` on WordSyncedDataHUD numeric pops
+    if (scene.statData || scene.kineticAccent?.type === "counter") {
+      cues.push({
+        key: `${scene.id}-data-hud-impact`,
+        cue: "sub_impact",
+        from: startFrame + Math.round(0.1 * safeFps),
+        durationFrames: Math.max(20, Math.round(1.1 * safeFps)),
+        volume: FOLEY_VOLUMES.subHitBeat,
+        reason: "data_hud_pop",
+      });
     }
 
     const tpl = (scene.template || "").trim().toLowerCase();
@@ -593,10 +775,33 @@ const findAvailableRelativeFile = (
   return null;
 };
 
+const BUNDLED_SFX_MAP: Partial<Record<SfxCueName, string>> = {
+  whoosh: "sfx/whoosh.wav",
+  sfx_whoosh: "sfx/whoosh.wav",
+  "whoosh-soft": "sfx/whoosh.wav",
+  stamp_slam: "sfx/stamp_slam.wav",
+  sfx_stamp: "sfx/stamp_slam.wav",
+  sub_impact: "sfx/sub_impact.wav",
+  sfx_sub_hit: "sfx/sub_impact.wav",
+  "bass-boom": "sfx/sub_impact.wav",
+  paper_rustle: "sfx/paper_rustle.wav",
+  sfx_paper: "sfx/paper_rustle.wav",
+  "paper-slide": "sfx/paper_rustle.wav",
+  "page-flip": "sfx/paper_rustle.wav",
+  highlighter: "sfx/highlighter.wav",
+  sfx_marker: "sfx/highlighter.wav",
+  "marker-swipe": "sfx/highlighter.wav",
+  riser: "sfx/riser.wav",
+  riser_tension: "sfx/riser.wav",
+  ping: "sfx/ping.wav",
+  "chime-gold": "sfx/ping.wav",
+};
+
 const resolveAudioOrSfxSrc = (cue: SfxCueName): string => {
+  const bundled = BUNDLED_SFX_MAP[cue];
   const isAudioStem =
     cue.startsWith("sfx_") || cue.startsWith("mood_");
-  const primaryRel = isAudioStem ? `audio/${cue}.wav` : `sfx/${cue}.wav`;
+  const primaryRel = bundled ?? (isAudioStem ? `audio/${cue}.wav` : `sfx/${cue}.wav`);
   const fbPath = AUDIO_DIR_FALLBACK[cue];
   const fbCue = SAFE_SFX_FALLBACK[cue];
 
@@ -604,6 +809,7 @@ const resolveAudioOrSfxSrc = (cue: SfxCueName): string => {
     const files = getStaticFiles();
     if (files.length > 0) {
       const candidates = [primaryRel];
+      if (isAudioStem) candidates.push(`audio/${cue}.wav`);
       if (!isAudioStem) candidates.push(`sfx/${cue}.mp3`);
       if (fbPath) candidates.push(fbPath);
       if (fbCue) candidates.push(`sfx/${fbCue}.wav`, `sfx/${fbCue}.mp3`, `audio/${fbCue}.wav`);
@@ -698,6 +904,16 @@ export const AudioRig: React.FC<AudioRigProps> = ({
     ? 0
     : Math.max(Math.round(0.45 * safeFps), timings.outroFadeFrames ?? Math.round(0.35 * safeFps));
 
+  const deadSilenceWindows = useMemo(
+    () =>
+      computeDeadSilenceWindows({
+        scenes,
+        timings,
+        fps: safeFps,
+      }),
+    [scenes, timings, safeFps],
+  );
+
   const masterUnderscoreVol = computeUnderscoreVolumeAtFrame({
     frame,
     fps: safeFps,
@@ -707,6 +923,7 @@ export const AudioRig: React.FC<AudioRigProps> = ({
     isVertical,
     isSeamlessLoop,
     outroFadeFrames,
+    deadSilenceWindows,
   });
 
   const moodWeights = useMemo(

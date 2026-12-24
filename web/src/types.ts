@@ -278,6 +278,20 @@ export interface SceneSpec {
     mediaUrl?: string | null;
     focalPoint?: SceneFocalPoint | null;
   } | null;
+  // Step 2/3/5 Dark Paper-Collage fields
+  cutout_url?: string | null;
+  bg_blur_url?: string | null;
+  video_url?: string | null;
+  source_provider?: string | null;
+  literal_prop_prompt?: string | null;
+  broll_query?: string | null;
+  collage_accent?: "gold" | "crimson";
+  stamp_text?: string | null;
+  highlight_words?: string[];
+  station_label?: string | null;
+  custom_override_url?: string | null;
+  custom_override_type?: "image" | "video" | null;
+  regenerate_requested?: boolean;
   assets?: SceneAsset[];
   annotations?: Array<Record<string, unknown>>;
   kineticAccent?: Record<string, unknown>;
@@ -317,6 +331,39 @@ export interface CsvMatchedRow {
   episode: Episode;
   confidence: number;
   metrics: AnalyticsMetrics;
+}
+
+export interface StoryboardEntry {
+  scene_index: number;
+  scene_id?: string;
+  start_sec: number;
+  end_sec: number;
+  spoken_text: string;
+  visual_mode: string;
+  source_provider?: string;
+  literal_prop_prompt?: string;
+  broll_query?: string;
+  media_url?: string;
+  cutout_url?: string;
+  bg_blur_url?: string;
+  video_url?: string;
+  collage_accent?: "gold" | "crimson";
+  stamp_text?: string | null;
+  highlight_words?: string[];
+  station_label?: string;
+  custom_override_url?: string | null;
+  custom_override_type?: "image" | "video" | null;
+  regenerate_requested?: boolean;
+}
+
+export interface SceneOverridePayload {
+  scene_index: number;
+  scene_id?: string;
+  literal_prop_prompt?: string;
+  broll_query?: string;
+  regenerate_requested?: boolean;
+  custom_override_url?: string;
+  custom_override_type?: "image" | "video";
 }
 
 export interface ScriptJson {
@@ -392,11 +439,13 @@ export interface ScriptJson {
     coverUrl?: string;
   };
   workflow_stage?: string;
+  fast_test_45s?: boolean;
   qa_score?: number | null;
   qa_report?: Record<string, unknown> | null;
   draft_manifest?: {
     release_tag?: string;
     slug?: string;
+    fast_test_45s?: boolean;
     hook?: string;
     angle?: string;
     audio_preview?: { name?: string; tag?: string; download_url?: string; proxy_url?: string; size_bytes?: number } | null;
@@ -406,6 +455,7 @@ export interface ScriptJson {
       C?: { name?: string; tag?: string; download_url?: string; proxy_url?: string } | null;
     };
     scene_thumbnails?: Array<{ scene_id?: string; url?: string; tier?: string; video_url?: string }>;
+    storyboard?: StoryboardEntry[];
   } | null;
   bundle_assets?: {
     release_tag?: string;
@@ -470,7 +520,7 @@ export interface Episode {
   book_slug?: string | null;
   episode_dna?: EpisodeDna | null;
   timeline_map?: TimelineMapEntry[] | null;
-  storyboard?: SceneSpec[] | { scenes?: SceneSpec[] } | null;
+  storyboard?: Array<SceneSpec | StoryboardEntry> | { scenes?: SceneSpec[] } | null;
   forensic_diagnosis?: ForensicDiagnosis | null;
   performance_tier?: PerformanceTier | null;
   composite_score?: number | null;

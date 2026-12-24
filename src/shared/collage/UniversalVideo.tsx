@@ -15,6 +15,7 @@ import {
 import { AudioRig, useVoiceEnergy } from "./AudioRig";
 import { FilmAtmosphere } from "./FilmAtmosphere";
 import { InfiniteDeskCamera } from "./InfiniteDeskCamera";
+import { KineticArabicCallout, resolveAccentHex, shouldUseDarkPaperCollage } from "./collage-engine";
 import { ThemeProvider } from "./ThemeContext";
 import { ChapterTransitionCard } from "./YoutubeChaptersBar";
 import { ATHAR_LOCKS, ATHAR_PALETTE, ATHAR_Z_INDEX } from "../../visual_engine/theme";
@@ -411,15 +412,17 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
               scenes={effectiveScenes}
               timings={effectiveTimings}
               bookCoverPath={script.bookCoverPath ?? undefined}
+              episodeTitle={script.title || "ملف أثر"}
               musicDropSec={effectiveMusicDropSec}
               viralSpinoffs={effectiveViralSpinoffs}
+              collageMode={script.collage_engine !== false}
             />
           </CaptionLayerProvider>
         </AbsoluteFill>
 
-        {/* Single Unified Subtitle Layer (zIndex: 40):
-            - YouTube 16:9: Fixed bottom-center documentary captions cleanly above chapter bar (no orange underline jump)
-            - TikTok 9:16: Safe-zone Word-Pop captions */}
+        {/* Single Unified Kinetic RTL Callout / Subtitle Layer (zIndex: 40):
+            - Uses KineticArabicCallout highlighter sweep for Dark Paper-Collage Engine
+            - Falls back cleanly to WordPopCaptionStage documentary subtitles when collage_engine === false */}
         <AbsoluteFill style={{ pointerEvents: "none", zIndex: ATHAR_Z_INDEX.unifiedSubtitles }}>
           {script.scenes.map((sc, idx) => {
             const st = effectiveTimings.scenes[idx];
@@ -463,6 +466,14 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
             ]
               .filter(Boolean)
               .join(" ");
+            const mergedHighlights = Array.from(
+              new Set([
+                ...(sc.highlight_words ?? []),
+                ...(sc.highlightWords ?? []),
+                ...(sceneHighlightPhrase ? sceneHighlightPhrase.split(/\s+/) : []),
+              ].filter((w) => w && w.length >= 2)),
+            );
+            const useCollageCallout = script.collage_engine !== false && shouldUseDarkPaperCollage(effectiveScenes);
 
             return (
               <Sequence
@@ -472,20 +483,33 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
                 layout="none"
                 name={`FixedCaption-${sc.id}`}
               >
-                <WordPopCaptionStage
-                  isFixedOverlay
-                  subtitleVariant="documentary"
-                  displayText={captionDisplayText}
-                  sceneWords={sceneWords}
-                  wordTimings={sc.word_timings ?? st.word_timings}
-                  sceneId={sc.id}
-                  sceneStartFrame={st.startFrame}
-                  sceneDurationFrames={seqDur}
-                  highlightWords={sc.highlightWords}
-                  highlightedPhrase={sceneHighlightPhrase || undefined}
-                  fontRole="body"
-                  fontSize={isLandscape ? 36 : captionDisplayText.split(/\s+/).filter(Boolean).length > 8 ? 48 : 54}
-                />
+                {useCollageCallout ? (
+                  <KineticArabicCallout
+                    displayText={captionDisplayText}
+                    sceneWords={sceneWords}
+                    wordTimings={sc.word_timings ?? st.word_timings}
+                    sceneId={sc.id}
+                    sceneStartFrame={st.startFrame}
+                    sceneDurationFrames={seqDur}
+                    highlightWords={mergedHighlights}
+                    accent={resolveAccentHex(sc, idx)}
+                  />
+                ) : (
+                  <WordPopCaptionStage
+                    isFixedOverlay
+                    subtitleVariant="documentary"
+                    displayText={captionDisplayText}
+                    sceneWords={sceneWords}
+                    wordTimings={sc.word_timings ?? st.word_timings}
+                    sceneId={sc.id}
+                    sceneStartFrame={st.startFrame}
+                    sceneDurationFrames={seqDur}
+                    highlightWords={sc.highlightWords}
+                    highlightedPhrase={sceneHighlightPhrase || undefined}
+                    fontRole="body"
+                    fontSize={isLandscape ? 36 : captionDisplayText.split(/\s+/).filter(Boolean).length > 8 ? 48 : 54}
+                  />
+                )}
               </Sequence>
             );
           })}

@@ -76,7 +76,13 @@ export type SfxCueName =
   | "sfx_whoosh"
   | "mood_mystery"
   | "mood_tension"
-  | "mood_resolution";
+  | "mood_resolution"
+  | "whoosh"
+  | "stamp_slam"
+  | "sub_impact"
+  | "paper_rustle"
+  | "highlighter"
+  | "ping";
 
 export type TransitionKind = "whip_pan" | "light_leak" | "paper_rip" | "punch_zoom";
 
@@ -404,6 +410,21 @@ export interface VideoSceneSpec {
   selection_reason?: string;
   asset_guard_passed?: boolean | null;
   asset_guard_reason?: string;
+  // Step 2 & 3 Dark Paper-Collage Documentary Engine fields
+  cutout_url?: string | null;
+  bg_blur_url?: string | null;
+  source_provider?: string | null;
+  literal_prop_prompt?: string | null;
+  broll_query?: string | null;
+  collage_accent?: "gold" | "crimson";
+  stamp_text?: string | null;
+  highlight_words?: string[];
+  station_label?: string | null;
+  target_beat_sec?: number;
+  collage_visual_mode?: "cutout_prop" | "broll_video" | "editorial_scene" | string;
+  legacy_visual_mode?: string;
+  custom_override_url?: string | null;
+  custom_override_type?: "image" | "video" | null;
 }
 
 export interface AnalystJuryDecision {
@@ -540,7 +561,32 @@ export interface VideoScriptSpec {
   viral_spinoffs?: ViralSpinoffBound[];
   test_and_compare_concepts?: TestAndCompareConcept[];
   wordTimingsManifest?: WordTimingsManifest;
+  fast_test_45s?: boolean;
+  collage_engine?: boolean;
+  storyboard?: StoryboardSceneEntry[];
   scenes: VideoSceneSpec[];
+}
+
+export interface StoryboardSceneEntry {
+  scene_index: number;
+  scene_id?: string;
+  start_sec: number;
+  end_sec: number;
+  spoken_text: string;
+  visual_mode: string;
+  source_provider?: string;
+  literal_prop_prompt?: string;
+  broll_query?: string;
+  media_url?: string;
+  cutout_url?: string;
+  bg_blur_url?: string;
+  video_url?: string;
+  collage_accent?: "gold" | "crimson";
+  stamp_text?: string | null;
+  highlight_words?: string[];
+  station_label?: string;
+  custom_override_url?: string | null;
+  regenerate_requested?: boolean;
 }
 
 export interface WordTiming {

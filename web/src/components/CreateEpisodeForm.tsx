@@ -39,6 +39,7 @@ interface CreateEpisodeFormProps {
     toneIntensity: ToneIntensity;
     cliffhangerEnabled: boolean;
     cliffhangerRefFile: number | null;
+    fast_test_45s?: boolean;
   }) => Promise<void>;
 }
 
@@ -123,6 +124,7 @@ export const CreateEpisodeForm: React.FC<CreateEpisodeFormProps> = ({
   );
   const [cliffhangerEnabled, setCliffhangerEnabled] = useState<boolean>(false);
   const [cliffhangerRefFile, setCliffhangerRefFile] = useState<number | null>(null);
+  const [fastTest45s, setFastTest45s] = useState<boolean>(false);
   const [userPrompt, setUserPrompt] = useState("");
   const [mode, setMode] = useState<WorkflowMode>("generate_script_only");
 
@@ -160,7 +162,9 @@ export const CreateEpisodeForm: React.FC<CreateEpisodeFormProps> = ({
   }, [initialProductionMode]);
 
   const resolvedDuration =
-    productionMode === "loop_shock_15s"
+    fastTest45s
+      ? 45
+      : productionMode === "loop_shock_15s"
       ? 15
       : durationPreset === "custom"
         ? Math.max(15, Math.min(600, customSeconds || 30))
@@ -204,6 +208,7 @@ export const CreateEpisodeForm: React.FC<CreateEpisodeFormProps> = ({
       toneIntensity,
       cliffhangerEnabled,
       cliffhangerRefFile: cliffhangerEnabled ? cliffhangerRefFile : null,
+      fast_test_45s: fastTest45s,
     });
   };
 
@@ -461,6 +466,19 @@ export const CreateEpisodeForm: React.FC<CreateEpisodeFormProps> = ({
               <div className="text-[11px] opacity-80">طرح تحليلي رصين مناسب للحلقات الطويلة</div>
             </button>
           </div>
+        </div>
+
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-3 border-t border-white/[0.06]">
+          <label className="flex items-center gap-2 text-xs font-semibold text-[#F2D578] cursor-pointer">
+            <input
+              type="checkbox"
+              checked={fastTest45s}
+              onChange={(e) => setFastTest45s(e.target.checked)}
+              className="accent-[#D4AF37] w-4 h-4 rounded"
+            />
+            <Zap className="w-3.5 h-3.5 text-[#D4AF37]" />
+            <span>اختبار سريع (45 ثانية) — 10–12 لقطة مكثفة</span>
+          </label>
         </div>
 
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-3 border-t border-white/[0.06]">
