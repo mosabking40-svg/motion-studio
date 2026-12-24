@@ -405,6 +405,222 @@ VALID_MOTIFS = {
 }
 
 VALID_THEMES = {"power", "mind", "habits"}
+STEP2_VISUAL_MODES = ("cutout_prop", "broll_video", "editorial_scene")
+BANNED_BROLL_ABSTRACT_WORDS = {
+    "autopilot", "control", "danger", "habit", "habits", "psychology",
+    "psychological", "mindset", "success", "fear", "trap", "illusion",
+    "power", "decision", "focus", "emotion", "emotional", "stress",
+    "brain", "mind", "thought", "thinking", "idea", "concept", "secret",
+    "truth", "motivation", "productivity", "freedom", "discipline",
+    "failure", "risk", "anxiety", "bias", "cognitive", "unconscious",
+    "conscious", "subconscious", "memory", "attention", "behavior",
+    "behaviour", "growth", "happiness", "wisdom", "philosophy", "abstract",
+    "background", "silent", "hidden", "unspoken", "mental", "inner",
+}
+CONCRETE_BROLL_FALLBACKS = (
+    "driving car night",
+    "ticking wall clock",
+    "chess pieces wood",
+    "city traffic night",
+    "rain dark window",
+    "hands typing laptop",
+    "empty dark hallway",
+    "turning book pages",
+)
+LITERAL_PROP_FALLBACKS = (
+    "antique brass balance scale",
+    "stack of weathered archival books",
+    "vintage pocket watch with open lid",
+    "wooden chess king piece on dark slate",
+    "leather executive armchair with dramatic shadows",
+    "brass airplane cockpit throttle lever",
+    "old fountain pen on aged parchment",
+    "brass compass with cracked glass",
+)
+DRAMATIC_STAMP_RULES: Tuple[Tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"(?:فخ|مصيدة|كمين|شَرَك)"), "فخ"),
+    (re.compile(r"(?:وهم|خدعة|سراب|زيف|خرافة)"), "وهم"),
+    (re.compile(r"(?:مؤكد|مثبت|موثق|بدليل|تجربة|دراسة)"), "مؤكد"),
+    (re.compile(r"(?:حقيقة|الحقيقة|واقع|الواقع|كشف|انكشاف)"), "حقيقة"),
+    (re.compile(r"(?:كارثة|انهار|انهيار|سقوط|إفلاس|خسارة)"), "تحذير"),
+)
+ALLOWED_SHORT_STAMPS = {"فخ", "وهم", "حقيقة", "مؤكد", "تحذير", "خطأ", "كشف", "انكشاف", "دليل", "صدمة"}
+STATION_LABELS_FALLBACK = ("الفخ", "الدليل", "الآلية", "المثال", "الحسم")
+
+
+def sanitize_broll_query(raw_query: Any, scene_idx: int = 0, used_queries: Optional[Set[str]] = None) -> str:
+    """Return a concise 2-4 word concrete English query for Pixabay Video API.
+
+    Strictly strips abstract words like 'autopilot', 'control', 'danger', 'habit', 'psychology'.
+    """
+    cleaned = re.sub(r"[^A-Za-z0-9\s]", " ", str(raw_query or "")).strip()
+    tokens = [
+        w.lower()
+        for w in cleaned.split()
+        if len(w) > 2 and w.lower() not in BANNED_BROLL_ABSTRACT_WORDS
+    ]
+    cand = " ".join(tokens[:4]).strip()
+    if len(cand.split()) < 2:
+        cand = CONCRETE_BROLL_FALLBACKS[scene_idx % len(CONCRETE_BROLL_FALLBACKS)]
+    if used_queries is not None and cand in used_queries:
+        for fb in CONCRETE_BROLL_FALLBACKS:
+            if fb not in used_queries:
+                cand = fb
+                break
+    if used_queries is not None:
+        used_queries.add(cand)
+    return cand
+
+
+def sanitize_literal_prop_prompt(
+    raw_prompt: Any,
+    fallback_idx: int = 0,
+    *,
+    is_editorial: bool = False,
+) -> str:
+    """Ensure a concrete literal English visual prompt with ZERO text, letters, or abstract words."""
+    cleaned = str(raw_prompt or "").strip()
+    cleaned = re.sub(r"\b(?:with\s+text|text|letters|words|caption|title|label|logo|watermark|typography|quote)\b", " ", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"[^A-Za-z0-9\s,\-']", " ", cleaned)
+    words = [
+        w
+        for w in re.sub(r"\s+", " ", cleaned).strip().split()
+        if w.lower().strip(",-'") not in BANNED_BROLL_ABSTRACT_WORDS or len(w) > 12
+    ]
+    cand = " ".join(words).strip(" ,-")
+    if len(cand.split()) < 3:
+        cand = LITERAL_PROP_FALLBACKS[fallback_idx % len(LITERAL_PROP_FALLBACKS)]
+        if is_editorial:
+            cand = f"dramatic documentary scene featuring {cand}"
+    return cand
+
+
+def pick_dramatic_stamp(display_text: str, raw_stamp: Any = None, *, emotion: str = "") -> Optional[str]:
+    """Return an optional short 1-2 word Arabic stamp when narratively dramatic, else None."""
+    cleaned_raw = clean_label(str(raw_stamp or "")) if raw_stamp is not None else ""
+    if cleaned_raw and 1 <= len(cleaned_raw.split()) <= 2:
+        if any(cleaned_raw == st or st in cleaned_raw for st in ALLOWED_SHORT_STAMPS):
+            return cleaned_raw
+    text = strip_diacritics(str(display_text or ""))
+    for pat, stamp in DRAMATIC_STAMP_RULES:
+        if pat.search(text):
+            return stamp
+    if str(emotion or "").lower() in ("tension", "shock", "twist"):
+        return "فخ"
+    return None
+
+
+def _pick_beat_highlight_words(spoken_or_display: str, candidates: Any = None) -> List[str]:
+    """Select 1-3 exact Arabic words present verbatim in the beat's text."""
+    base = strip_diacritics(str(spoken_or_display or ""))
+    picked = pick_highlight_words(base, candidates)
+    out = [w for w in picked if w and w in base][:3]
+    if not out:
+        raw_toks = [
+            re.sub(r"""[.,،؛:!؟"'«»()\-—–…]""", "", t).strip()
+            for t in base.split()
+        ]
+        stop = {"في", "من", "على", "إلى", "عن", "أن", "إن", "ما", "لا", "هو", "هي", "كان", "هذا", "هذه", "التي", "الذي", "و", "ثم", "أو", "كل", "مع", "قد", "لم", "لن"}
+        out = [t for t in raw_toks if len(t) >= 3 and t not in stop][:2]
+        if not out and raw_toks:
+            out = [t for t in raw_toks if t][:1]
+    return out[:3]
+
+
+def enrich_scene_collage_direction(
+    sc: Dict[str, Any],
+    idx: int,
+    total_scenes: int,
+    *,
+    used_broll_queries: Set[str],
+    used_prop_prompts: Optional[Set[str]] = None,
+) -> Dict[str, Any]:
+    """Populate Step 2 Dark Paper-Collage literal visual direction fields on a scene & its beats.
+
+    Preserves all existing fields intact for full backward compatibility.
+    Targets 3.5s-4.5s visual beat pacing.
+    """
+    display_text = str(sc.get("displayText") or sc.get("display_text") or sc.get("narration") or "").strip()
+    emotion = str(sc.get("emotion") or sc.get("emotion_tone") or "").lower()
+    chapter_num = int(sc.get("chapterNumber") or min(5, max(1, (idx * 5) // max(1, total_scenes) + 1)))
+    raw_ch_title = clean_label(str(sc.get("chapterTitle") or ""))
+    short_ch_title = " ".join(raw_ch_title.split()[:2]).strip() if raw_ch_title else STATION_LABELS_FALLBACK[(chapter_num - 1) % len(STATION_LABELS_FALLBACK)]
+    raw_station = clean_label(str(sc.get("station_label") or ""))
+    sc["station_label"] = raw_station if raw_station else f"المحطة {chapter_num}: {short_ch_title}"
+
+    raw_mode = str(sc.get("visual_mode") or "").strip().lower()
+    if raw_mode in STEP2_VISUAL_MODES:
+        step2_mode = raw_mode
+    elif raw_mode == "archival_person" and (sc.get("allow_wikimedia") is True or sc.get("is_historical_archival") is True):
+        step2_mode = "archival_person"
+    else:
+        # Rotate cleanly across cutout_prop / broll_video / editorial_scene for fast collage pacing
+        if idx == 0 or emotion in ("hook", "revelation"):
+            step2_mode = "cutout_prop"
+        elif emotion in ("tension", "action") or (idx % 3 == 1):
+            step2_mode = "broll_video"
+        elif idx % 3 == 2:
+            step2_mode = "editorial_scene"
+        else:
+            step2_mode = "cutout_prop"
+        if raw_mode and raw_mode not in STEP2_VISUAL_MODES:
+            sc.setdefault("legacy_visual_mode", raw_mode)
+    sc["visual_mode"] = step2_mode
+
+    raw_prop = sc.get("literal_prop_prompt") or sc.get("visual_search_query_en") or sc.get("image_query") or ""
+    prop_prompt = sanitize_literal_prop_prompt(raw_prop, idx, is_editorial=(step2_mode == "editorial_scene"))
+    if used_prop_prompts is not None:
+        if prop_prompt.lower() in used_prop_prompts:
+            alt_fb = LITERAL_PROP_FALLBACKS[(idx + 3) % len(LITERAL_PROP_FALLBACKS)]
+            prop_prompt = f"{prop_prompt}, {alt_fb}" if alt_fb.lower() not in prop_prompt.lower() else alt_fb
+        used_prop_prompts.add(prop_prompt.lower())
+    sc["literal_prop_prompt"] = prop_prompt
+
+    raw_bq = sc.get("broll_query") or sc.get("visual_search_query_en") or sc.get("image_query") or ""
+    sc["broll_query"] = sanitize_broll_query(raw_bq, idx, used_broll_queries)
+
+    raw_accent = str(sc.get("collage_accent") or "").strip().lower()
+    if raw_accent in ("gold", "crimson"):
+        sc["collage_accent"] = raw_accent
+    else:
+        sc["collage_accent"] = "crimson" if emotion in ("hook", "tension", "shock", "twist") or (idx % 2 == 1 and re.search(r"فخ|خطأ|خسار|انهار|وهم|تحذير", display_text)) else "gold"
+
+    sc["stamp_text"] = pick_dramatic_stamp(display_text, sc.get("stamp_text") if "stamp_text" in sc else sc.get("stampText"), emotion=emotion)
+    sc["highlight_words"] = _pick_beat_highlight_words(display_text, sc.get("highlight_words") or sc.get("highlightWords"))
+
+    # Keep visual beats targeting 3.5s-4.5s pacing and mirror structured direction fields onto each beat
+    est_dur = float(sc.get("estimatedDurationSec") or 4.0)
+    sc["target_beat_sec"] = 4.0
+    motion_beats = sc.get("motion_beats")
+    if isinstance(motion_beats, list) and motion_beats:
+        beat_span = max(3.5, min(4.5, est_dur / max(1, len(motion_beats))))
+        for bi, beat in enumerate(motion_beats):
+            if not isinstance(beat, dict):
+                continue
+            b_raw_mode = str(beat.get("collage_visual_mode") or beat.get("visual_mode") or "").strip().lower()
+            if b_raw_mode not in STEP2_VISUAL_MODES:
+                b_raw_mode = STEP2_VISUAL_MODES[(idx + bi) % len(STEP2_VISUAL_MODES)]
+            beat.setdefault("collage_visual_mode", b_raw_mode)
+            if not beat.get("literal_prop_prompt"):
+                b_src_p = beat.get("visual_search_query") or sc["literal_prop_prompt"]
+                beat["literal_prop_prompt"] = sanitize_literal_prop_prompt(b_src_p, idx + bi, is_editorial=(b_raw_mode == "editorial_scene"))
+            if not beat.get("broll_query"):
+                b_src_q = beat.get("visual_search_query") or sc["broll_query"]
+                beat["broll_query"] = sanitize_broll_query(b_src_q, idx + bi, used_broll_queries)
+            if beat.get("collage_accent") not in ("gold", "crimson"):
+                beat["collage_accent"] = sc["collage_accent"] if bi % 2 == 0 else ("crimson" if sc["collage_accent"] == "gold" else "gold")
+            if "stamp_text" not in beat:
+                beat["stamp_text"] = sc["stamp_text"] if bi == 0 else None
+            if not beat.get("highlight_words"):
+                beat["highlight_words"] = _pick_beat_highlight_words(
+                    str(beat.get("spoken_text") or display_text),
+                    [beat.get("trigger_word")] if beat.get("trigger_word") else sc["highlight_words"],
+                )
+            if not beat.get("station_label"):
+                beat["station_label"] = sc["station_label"]
+            beat.setdefault("target_duration_sec", round(beat_span, 2))
+    return sc
+
 VALID_TEMPLATES = {
     "hook",
     "comparison",
@@ -1285,7 +1501,15 @@ NON-NEGOTIABLE DUAL-TRACK ARABIC & FULL TASHKEEL RULES:
    - {archetype_guide}
    - Top-level book & visual-world metadata (required when discussing any book or thinker):
      * `book_title_ar`, `book_title_en`, `author_ar`, `author_en`, `cover_search_query_en`, `episode_visual_world` (`{{"setting": str, "concrete_motifs": [str], "forbidden_motifs": [str]}}`).
-   - Every scene (Scene01..Final) MUST include `"visual_mode"` (`"photo" | "archival_person" | "graphic_only"`), concrete 3-5 word `"image_query"` / `"visual_search_query_en"` grounded inside `episode_visual_world` (or `""` if `"graphic_only"`), optional `"entity_name"` (when `"archival_person"`), AND 1-2 `assets` (`[]` if `"graphic_only"` or `youtube` `signature-outro`):
+   - Every scene (Scene01..Final) MUST include Step 2 Dark Paper-Collage literal visual direction fields (targeting **3.5s–4.5s** visual beat pacing) PLUS backward-compatible fields:
+     * `"visual_mode"`: `"cutout_prop"` (single isolated physical prop/object matching exact spoken line — e.g., sleeping executive in leather chair, stack of archival books, airplane cockpit autopilot lever, antique brass scale) | `"broll_video"` (real concrete moving footage — e.g., driving car at night, ticking wall clock, chess pieces, city traffic night) | `"editorial_scene"` (full moody dark chiaroscuro illustration for historical/abstract scenes).
+     * `"literal_prop_prompt"`: concrete, literal English visual prompt describing ONE clear physical subject matching the exact spoken line (ZERO text, ZERO letters, ZERO abstract words).
+     * `"broll_query"`: concise 2–4 word concrete English query for Pixabay Video API (STRICTLY BAN abstract words like `"autopilot"`, `"control"`, `"danger"`, `"habit"`, `"psychology"`).
+     * `"collage_accent"`: `"gold"` or `"crimson"`.
+     * `"stamp_text"`: optional short 1–2 word Arabic stamp when narratively dramatic (e.g., `"فخ"`, `"وهم"`, `"حقيقة"`, `"مؤكد"`), otherwise `null`.
+     * `"highlight_words"`: list of 1–3 exact Arabic words from that beat's spoken text.
+     * `"station_label"`: short Arabic chapter pill label (e.g., `"المحطة 1: الفخ"`, `"المحطة 2: الدليل"`).
+     * Backward-compatible `"image_query"` / `"visual_search_query_en"` (concrete 3-5 word English query), optional `"entity_name"`, AND 1-2 `assets` (`[]` if `youtube` `signature-outro`):
      `id` (kebab-case ASCII), `filename` (`<id>.png`), `prompt`, `type` (`"cutout"`), `motif` (`bust`, `watch`, `hourglass`, `compass`, `scale`, `book`, `chess`, `handshake`, `pen`, `brain`, `pillar`, `lantern`, `key`, `crown`, `scroll`, `ship`, `mirror`, `mountain`, `eye`, `heart`).
    - Clean Arabic visual card fields by archetype/template (CRITICAL OVERLAP RULE: keep `hookHeadline`, `secondaryText`, and `fieldNoteAction` ultra-concise 2-5 punchy keywords summarizing the idea — NEVER repeat verbatim `displayText`!):
      * `hook-card`: `hookHeadline` (3-6 words, Loss Aversion!), `stampText`, optional `strikeWord` or `hookKeyword`
@@ -2521,6 +2745,18 @@ def postprocess_director_output(
         )
         scenes.append(sc)
 
+    # Step 2 Dark Paper-Collage literal visual direction enrichment (3.5s-4.5s beat pacing)
+    _used_broll_qs: Set[str] = set()
+    _used_prop_ps: Set[str] = set()
+    for _si, _sc in enumerate(scenes):
+        enrich_scene_collage_direction(
+            _sc,
+            _si,
+            len(scenes),
+            used_broll_queries=_used_broll_qs,
+            used_prop_prompts=_used_prop_ps,
+        )
+
     cover_asset = "cover-hero.png" if raw.get("coverPrompt") else (first_cutout_filename or "cover-hero.png")
     cover_prompt = str(raw.get("coverPrompt") or "").strip() or (
         scenes[0]["assets"][0]["prompt"] if scenes[0].get("assets") else "archival 19th-century ink engraving bust of classical philosopher"
@@ -3683,6 +3919,10 @@ def source_and_wire_episode_assets(
     pexels_api_key: Optional[str] = None,
     pixabay_api_key: Optional[str] = None,
     gemini_api_key: Optional[str] = None,
+    cloudflare_account_id: Optional[str] = None,
+    cloudflare_api_token: Optional[str] = None,
+    unsplash_access_key: Optional[str] = None,
+    storyboard_out_path: Optional[Path] = None,
     http_get_json: Any = None,
     http_get_bytes: Any = None,
     vision_caller: Any = None,
@@ -3729,6 +3969,21 @@ def source_and_wire_episode_assets(
     except Exception:
         pass
 
+    # Enrich Step 2 Dark Paper-Collage literal direction fields before asset sourcing
+    used_bq_set: Set[str] = set()
+    used_pp_set: Set[str] = set()
+    for s_idx, s_obj in enumerate(scenes):
+        if isinstance(s_obj, dict):
+            enrich_scene_collage_direction(
+                s_obj,
+                s_idx,
+                len(scenes),
+                used_broll_queries=used_bq_set,
+                used_prop_prompts=used_pp_set,
+            )
+
+    slug_for_storyboard = str(script.get("slug") or "episode").strip()
+    storyboard_out = storyboard_out_path if storyboard_out_path is not None else (Path("out") / f"{slug_for_storyboard}-storyboard.json")
     audit = source_episode_visual_assets(
         script,
         word_timings_manifest=word_timings_manifest,
@@ -3736,6 +3991,10 @@ def source_and_wire_episode_assets(
         pexels_api_key=pexels_api_key if pexels_api_key is not None else os.environ.get("PEXELS_API_KEY", ""),
         pixabay_api_key=pixabay_api_key if pixabay_api_key is not None else os.environ.get("PIXABAY_API_KEY", ""),
         gemini_api_key=gemini_api_key if gemini_api_key is not None else os.environ.get("GEMINI_API_KEY", ""),
+        cloudflare_account_id=cloudflare_account_id if cloudflare_account_id is not None else os.environ.get("CLOUDFLARE_ACCOUNT_ID", ""),
+        cloudflare_api_token=cloudflare_api_token if cloudflare_api_token is not None else os.environ.get("CLOUDFLARE_API_TOKEN", ""),
+        unsplash_access_key=unsplash_access_key if unsplash_access_key is not None else os.environ.get("UNSPLASH_ACCESS_KEY", ""),
+        storyboard_out_path=storyboard_out,
         http_get_json=http_get_json,
         http_get_bytes=http_get_bytes,
         vision_caller=vision_caller,
@@ -3768,6 +4027,16 @@ def source_and_wire_episode_assets(
                 sc.setdefault("media_url", m_url)
                 sc.setdefault("mediaPath", m_url)
                 sc.setdefault("imageUrl", m_url)
+            cut_url = str(payload.get("cutout_url") or sc.get("cutout_url") or "").strip()
+            blur_url = str(payload.get("bg_blur_url") or sc.get("bg_blur_url") or "").strip()
+            if cut_url:
+                payload["cutout_url"] = cut_url
+                sc.setdefault("cutout_url", cut_url)
+            if blur_url:
+                payload["bg_blur_url"] = blur_url
+                sc.setdefault("bg_blur_url", blur_url)
+            if sc.get("source_provider") and not payload.get("source_provider"):
+                payload["source_provider"] = sc["source_provider"]
             bf = payload.get("focal_point") or payload.get("focalPoint") or sc_focal
             payload["focal_point"] = bf
             payload["focalPoint"] = bf

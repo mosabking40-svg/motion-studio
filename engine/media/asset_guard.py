@@ -51,6 +51,11 @@ from engine.guards.asset_guard import (
     validate_remote_image_url,
     validate_scene_asset,
 )
+from engine.media.cutout_processor import (
+    create_25d_blurred_backdrop,
+    extract_paper_cutout,
+)
+import time
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -326,8 +331,25 @@ _ALLOWED_VIDEO_MIMES = frozenset({"video/mp4", "video/webm", "video/ogg", "appli
 
 HttpJsonFn = Callable[[str, dict[str, str], float], Any]
 HttpBytesFn = Callable[[str, float], bytes | None]
+HttpPostFn = Callable[[str, dict[str, str], bytes, float], tuple[int, dict[str, str], bytes]]
 VisionCallerFn = Callable[[bytes, str, str, bool], dict[str, Any]]
 StyleImageGenFn = Callable[[str, Path], str | None]
+
+STEP2_COLLAGE_MODES: frozenset[str] = frozenset({"cutout_prop", "broll_video", "editorial_scene"})
+CLOUDFLARE_FLUX_MODEL = "@cf/black-forest-labs/flux-1-schnell"
+PIXABAY_MAX_VIDEO_BYTES = 25 * 1024 * 1024
+PIXABAY_MIN_HD_WIDTH_PX = 1280
+
+FLUX_CUTOUT_PROMPT_TEMPLATE = (
+    "Single isolated physical object: {prompt}, centered on pure flat solid white background #FFFFFF, "
+    "clean studio silhouette, high contrast editorial photography, dramatic shadows, "
+    "zero text, no watermark, no frame, no extra background clutter"
+)
+FLUX_EDITORIAL_SCENE_PROMPT_TEMPLATE = (
+    "Moody dark charcoal chiaroscuro editorial documentary artwork of {prompt}, "
+    "warm gold rim light, deep obsidian shadows, symbolic realism, "
+    "zero text, no letters, cinematic composition"
+)
 
 
 @dataclass(frozen=True)
@@ -1351,6 +1373,264 @@ def is_broll_target_beat(
     return False
 
 
+def _default_http_post_raw(
+    url: str,
+    headers: dict[str, str],
+    body: bytes,
+    timeout: float = 45.0,
+) -> tuple[int, dict[str, str], bytes]:
+    merged_headers = {"User-Agent": USER_AGENT, **headers}
+    req = urllib.request.Request(url, data=body, headers=merged_headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            status = int(getattr(resp, "status", 200) or 200)
+            resp_headers = {str(k).lower(): str(v) for k, v in resp.headers.items()}
+            return status, resp_headers, resp.read(20 * 1024 * 1024)
+    except urllib.error.HTTPError as exc:
+        err_body = b""
+        try:
+            err_body = exc.read(1024)
+        except Exception:
+            pass
+        resp_headers = {str(k).lower(): str(v) for k, v in (exc.headers.items() if exc.headers else ())}
+        return int(exc.code or 500), resp_headers, err_body
+
+
+def _decode_cloudflare_flux_image_bytes(
+    resp_headers: dict[str, str],
+    raw_body: bytes,
+) -> bytes | None:
+    if not raw_body:
+        return None
+    ctype = str(resp_headers.get("content-type") or "").lower()
+    if "image/" in ctype or raw_body.startswith(b"\x89PNG") or raw_body.startswith(b"\xff\xd8\xff") or raw_body[:4] == b"RIFF":
+        return raw_body
+    try:
+        parsed = json.loads(raw_body.decode("utf-8", errors="replace"))
+    except Exception:
+        return None
+    if isinstance(parsed, dict):
+        result = parsed.get("result") if isinstance(parsed.get("result"), dict) else parsed
+        b64_img = result.get("image") or result.get("b64_json") or result.get("data")
+        if isinstance(b64_img, str) and b64_img.strip():
+            b64_clean = b64_img.split(",", 1)[1] if b64_img.startswith("data:image") and "," in b64_img else b64_img
+            try:
+                return base64.b64decode(b64_clean)
+            except Exception:
+                return None
+    return None
+
+
+def generate_cloudflare_flux_image(
+    prompt: str,
+    *,
+    visual_mode: str = "cutout_prop",
+    account_id: str = "",
+    api_token: str = "",
+    max_retries: int = 2,
+    timeout_sec: float = 45.0,
+    http_post: HttpPostFn | None = None,
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> bytes | None:
+    """Generate a single Flux-1-Schnell image via Cloudflare Workers AI (Tier 1A).
+
+    Gracefully retries HTTP 429 / 5xx with bounded exponential backoff and returns None on failure.
+    """
+    acct = (account_id or os.environ.get("CLOUDFLARE_ACCOUNT_ID", "")).strip()
+    token = (api_token or os.environ.get("CLOUDFLARE_API_TOKEN", "")).strip()
+    clean_prompt = re.sub(r"\s+", " ", str(prompt or "").strip())
+    if not acct or not token or not clean_prompt:
+        return None
+
+    template = (
+        FLUX_CUTOUT_PROMPT_TEMPLATE
+        if visual_mode == "cutout_prop"
+        else FLUX_EDITORIAL_SCENE_PROMPT_TEMPLATE
+    )
+    full_prompt = template.format(prompt=clean_prompt)
+    endpoint = f"https://api.cloudflare.com/client/v4/accounts/{urllib.parse.quote(acct, safe='')}/ai/run/{CLOUDFLARE_FLUX_MODEL}"
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Content-Type": "application/json",
+    }
+    payload_bytes = json.dumps({"prompt": full_prompt}).encode("utf-8")
+    poster = http_post or _default_http_post_raw
+
+    for attempt in range(max_retries + 1):
+        try:
+            status, resp_headers, raw_body = poster(endpoint, headers, payload_bytes, timeout_sec)
+        except Exception as exc:
+            _LOGGER.warning("[asset-guard][cf-flux] attempt %d failed: %s", attempt + 1, exc)
+            if attempt < max_retries:
+                sleep_fn(0.8 * (2 ** attempt))
+                continue
+            return None
+
+        if 200 <= status < 300:
+            img_bytes = _decode_cloudflare_flux_image_bytes(resp_headers, raw_body)
+            if img_bytes:
+                return img_bytes
+            _LOGGER.warning("[asset-guard][cf-flux] 2xx response missing decodable image bytes")
+            return None
+
+        if status in (429, 500, 502, 503, 504) and attempt < max_retries:
+            _LOGGER.warning("[asset-guard][cf-flux] HTTP %d; retrying (%d/%d)...", status, attempt + 1, max_retries)
+            sleep_fn(1.0 * (2 ** attempt))
+            continue
+
+        _LOGGER.warning("[asset-guard][cf-flux] non-retryable HTTP %d for prompt=%r", status, clean_prompt[:80])
+        return None
+
+    return None
+
+
+def search_pixabay_broll_hd(
+    query: str,
+    api_key: str = "",
+    *,
+    per_page: int = 8,
+    min_width: int = PIXABAY_MIN_HD_WIDTH_PX,
+    max_bytes: int = PIXABAY_MAX_VIDEO_BYTES,
+    http_get_json: HttpJsonFn | None = None,
+) -> list[BrollVideoCandidate]:
+    """Tier 1B Pixabay HD Video search (`medium` or `large`, >=1280px, <=25MB)."""
+    key = (api_key or os.environ.get("PIXABAY_API_KEY", "")).strip()
+    clean_q = re.sub(r"\s+", " ", str(query or "").strip())
+    if not key or not clean_q:
+        return []
+
+    getter = http_get_json or _default_http_get_json
+    params = urllib.parse.urlencode(
+        {
+            "key": key,
+            "q": clean_q[:96],
+            "per_page": max(3, min(20, int(per_page))),
+            "safesearch": "true",
+        }
+    )
+    url = f"https://pixabay.com/api/videos/?{params}"
+    try:
+        data = getter(url, {}, 12.0)
+    except Exception as exc:
+        _LOGGER.warning("[asset-guard][pixabay-hd] search failed cleanly: %s", exc)
+        return []
+
+    hits = data.get("hits") if isinstance(data, dict) else []
+    if not isinstance(hits, list):
+        return []
+
+    candidates: list[BrollVideoCandidate] = []
+    for item in hits:
+        if not isinstance(item, dict):
+            continue
+        videos_map = item.get("videos") if isinstance(item.get("videos"), dict) else {}
+        chosen: dict[str, Any] | None = None
+        # Prefer large HD (<=25MB), otherwise medium HD (>=1280px, <=25MB)
+        for tier in ("large", "medium"):
+            cand = videos_map.get(tier)
+            if not isinstance(cand, dict) or not cand.get("url"):
+                continue
+            w = int(cand.get("width") or 0)
+            size_b = int(cand.get("size") or 0)
+            if w < min_width:
+                continue
+            if size_b > 0 and size_b > max_bytes:
+                continue
+            chosen = cand
+            break
+        if chosen is None:
+            continue
+        vid_id = str(item.get("id") or _extract_media_id_hash(str(chosen["url"])))
+        dur = float(item.get("duration") or 0.0)
+        tags = str(item.get("tags") or "")
+        thumb = str(chosen.get("thumbnail") or item.get("userImageURL") or "")
+        candidates.append(
+            BrollVideoCandidate(
+                asset_id=f"pixabay-video:{vid_id}",
+                provider="pixabay",
+                video_url=str(chosen["url"]),
+                thumbnail_url=thumb,
+                width=int(chosen.get("width") or 0),
+                height=int(chosen.get("height") or 0),
+                duration_sec=round(dur, 2),
+                title=tags or clean_q,
+                description=f"Pixabay HD video: {tags}",
+                license="pixabay-free",
+            )
+        )
+    return candidates
+
+
+def search_unsplash_dark_photos(
+    query: str,
+    access_key: str = "",
+    *,
+    orientation: str = "landscape",
+    per_page: int = 8,
+    http_get_json: HttpJsonFn | None = None,
+) -> list[ImageCandidate]:
+    """Tier 2 Unsplash API moody/dark fallback for editorial scenes."""
+    key = (access_key or os.environ.get("UNSPLASH_ACCESS_KEY", "")).strip()
+    clean_q = re.sub(r"\s+", " ", str(query or "").strip())
+    if not key or not clean_q:
+        return []
+
+    moody_q = clean_q if re.search(r"\b(dark|moody|shadow|noir|night)\b", clean_q, re.I) else f"{clean_q} dark moody"
+    getter = http_get_json or _default_http_get_json
+    params = urllib.parse.urlencode(
+        {
+            "query": moody_q[:100],
+            "per_page": max(3, min(20, int(per_page))),
+            "orientation": "portrait" if orientation == "portrait" else "landscape",
+        }
+    )
+    url = f"https://api.unsplash.com/search/photos?{params}"
+    try:
+        data = getter(url, {"Authorization": f"Client-ID {key}"}, 12.0)
+    except Exception as exc:
+        _LOGGER.warning("[asset-guard][unsplash] search failed cleanly: %s", exc)
+        return []
+
+    results = data.get("results") if isinstance(data, dict) else []
+    if not isinstance(results, list):
+        return []
+
+    out: list[ImageCandidate] = []
+    for item in results:
+        if not isinstance(item, dict):
+            continue
+        urls = item.get("urls") if isinstance(item.get("urls"), dict) else {}
+        img_url = str(urls.get("regular") or urls.get("full") or "").strip()
+        if not img_url.startswith("http"):
+            continue
+        pid = str(item.get("id") or _extract_media_id_hash(img_url))
+        alt = str(item.get("alt_description") or item.get("description") or clean_q)
+        w = int(item.get("width") or 1280)
+        h = int(item.get("height") or 720)
+        rejected, _, _ = check_metadata_rejection(title=alt, description=alt, url=img_url, width=w, height=h, min_image_width=640)
+        if rejected:
+            continue
+        out.append(
+            ImageCandidate(
+                asset_id=f"unsplash:{pid}",
+                provider="unsplash",
+                image_url=img_url,
+                width=w,
+                height=h,
+                title=alt,
+                description=f"Unsplash moody photo: {alt}",
+                mime="image/jpeg",
+                score=1.0,
+            )
+        )
+    return out
+
+
+def _to_asset_rel_or_str(path: Path) -> str:
+    """Format local saved asset paths cleanly for Remotion/storyboard output."""
+    return path.as_posix()
+
+
 def source_episode_visual_assets(
     script: dict[str, Any],
     *,
@@ -1359,23 +1639,30 @@ def source_episode_visual_assets(
     pexels_api_key: str = "",
     pixabay_api_key: str = "",
     gemini_api_key: str = "",
+    cloudflare_account_id: str = "",
+    cloudflare_api_token: str = "",
+    unsplash_access_key: str = "",
+    allow_wikimedia_fallback: bool | None = None,
+    storyboard_out_path: str | Path | None = None,
     orientation: str | None = None,
     http_get_json: HttpJsonFn | None = None,
     http_get_bytes: HttpBytesFn | None = None,
+    http_post: HttpPostFn | None = None,
     vision_caller: VisionCallerFn | None = None,
     style_image_generator: StyleImageGenFn | None = None,
     registry: EpisodeAssetRegistry | None = None,
+    sleep_fn: Callable[[float], None] = time.sleep,
 ) -> dict[str, Any]:
     """
-    End-to-end 3-tier episode asset sourcer enforcing:
-    1) Strict episode-wide `used_asset_ids` uniqueness (ZERO reused images or clips)
-    2) Tier 1 real moving B-roll clips (5-15s, >= 1080p) right after `music_drop_sec` & peak beats
-    3) Tier 2 authentic archival photos & dark classical paintings (width >= 1280px) via Wikimedia
-    4) Tier 3 style-locked Athar dark chiaroscuro fallback
-    5) Gemini Vision + deterministic rejection gate before accepting ANY candidate
-    6) Direct wiring into Prompt 2 `MotionBeatStage.tsx` / `LivingCanvas.tsx` payload keys:
-       `beat["visual_payload"]["video_url"]`, `beat["visual_payload"]["media_url"]`,
-       `scene["video_url"]`, `scene["brollUrl"]`, `scene["mediaPath"]`, `scene["imageUrl"]`.
+    End-to-end literal Dark Paper-Collage & 3-tier episode asset sourcer enforcing:
+    1) Strict episode-wide deduplication (`EpisodeAssetRegistry`) — ZERO reused assets/video IDs
+    2) Tier 1A Cloudflare Workers AI (`@cf/black-forest-labs/flux-1-schnell`) for `cutout_prop`
+       (with CPU Pillow+numpy border-connected cutout PNG) & `editorial_scene` (with 2.5D blurred backdrop JPG)
+    3) Tier 1B Pixabay HD Video API for `broll_video` (`>=1280px`, `<=25MB`, auto-fallback to Flux on 0 hits)
+    4) Tier 2 Unsplash API moody/dark fallback when Cloudflare quota is exhausted
+    5) Random Wikimedia banned for Step 2 / psychological / modern scenes (only permitted when explicitly requested
+       for verified historical archival plates or legacy mock compatibility)
+    6) Emits structured `out/{slug}-storyboard.json` and crisp `[asset-guard]` summary table.
     """
     scenes = script.get("scenes") if isinstance(script.get("scenes"), list) else []
     slug = str(script.get("slug") or "episode").strip()
@@ -1384,27 +1671,42 @@ def source_episode_visual_assets(
     reg = registry or EpisodeAssetRegistry()
     bytes_getter = http_get_bytes or _default_http_get_bytes
 
+    eff_cf_acct = (cloudflare_account_id or os.environ.get("CLOUDFLARE_ACCOUNT_ID", "")).strip()
+    eff_cf_token = (cloudflare_api_token or os.environ.get("CLOUDFLARE_API_TOKEN", "")).strip()
+    eff_pixabay = (pixabay_api_key or os.environ.get("PIXABAY_API_KEY", "")).strip()
+    eff_unsplash = (unsplash_access_key or os.environ.get("UNSPLASH_ACCESS_KEY", "")).strip()
+    has_step2_keys = bool((eff_cf_acct and eff_cf_token) or eff_pixabay or eff_unsplash)
+
     music_drop_sec = (
         float(word_timings_manifest["music_drop_sec"])
         if word_timings_manifest and isinstance(word_timings_manifest.get("music_drop_sec"), (int, float))
         else float(script.get("music_drop_sec") or 0.0)
     )
     scene_start_map: dict[str, float] = {}
+    scene_end_map: dict[str, float] = {}
     if word_timings_manifest and isinstance(word_timings_manifest.get("scenes"), list):
         for ms in word_timings_manifest["scenes"]:
             if isinstance(ms, dict) and ms.get("scene_id"):
                 scene_start_map[str(ms["scene_id"])] = float(ms.get("start_sec") or 0.0)
+                if isinstance(ms.get("end_sec"), (int, float)):
+                    scene_end_map[str(ms["scene_id"])] = float(ms["end_sec"])
 
-    tier3_dir = Path(output_dir) if output_dir else Path("public") / "assets" / slug / "generated"
+    assets_dir = Path(output_dir) if output_dir else Path("public") / "assets" / slug
+    tier3_dir = assets_dir / "generated" if output_dir is None else assets_dir
 
     tier1_count = 0
     tier2_count = 0
     tier3_count = 0
+    flux_cutouts = 0
+    flux_scenes = 0
+    pixabay_videos = 0
+    unsplash_count = 0
     rejected_count = 0
     abstract_stage_fallback_count = 0
     rejection_reasons: list[dict[str, str]] = []
     tier2_fallback_hits = 0
     tier_errors: list[str] = []
+    storyboard_entries: list[dict[str, Any]] = []
     pillar_tag = str(script.get("pillar_tag") or "").strip()
     topic_context = " ".join(
         str(x or "")
@@ -1422,15 +1724,299 @@ def source_episode_visual_assets(
     topic_anchors = derive_topic_anchor_queries(topic_context, pillar_tag=pillar_tag)
     running_sec = 0.0
 
+    def _run_cf_cutout(sid: str, label: str, prop_prompt: str) -> tuple[str, str] | None:
+        nonlocal flux_cutouts
+        img_bytes = generate_cloudflare_flux_image(
+            prop_prompt,
+            visual_mode="cutout_prop",
+            account_id=eff_cf_acct,
+            api_token=eff_cf_token,
+            http_post=http_post,
+            sleep_fn=sleep_fn,
+        )
+        if not img_bytes:
+            return None
+        digest = hashlib.sha256(img_bytes).hexdigest()[:12]
+        asset_id = f"cf-flux-cutout:{digest}"
+        if not reg.register(asset_id, content_hash=digest):
+            return None
+        assets_dir.mkdir(parents=True, exist_ok=True)
+        raw_path = assets_dir / f"{sid}_{label}_raw.png"
+        cutout_path = assets_dir / f"{sid}_{label}_cutout.png"
+        raw_path.write_bytes(img_bytes)
+        try:
+            extract_paper_cutout(raw_path, cutout_path, mode="high_contrast_noir")
+            cutout_ref = _to_asset_rel_or_str(cutout_path)
+        except Exception as exc:
+            _LOGGER.warning("[asset-guard][cutout] processing failed for %s: %s", sid, exc)
+            cutout_ref = _to_asset_rel_or_str(raw_path)
+        flux_cutouts += 1
+        return _to_asset_rel_or_str(raw_path), cutout_ref
+
+    def _run_cf_editorial(sid: str, label: str, scene_prompt: str) -> tuple[str, str] | None:
+        nonlocal flux_scenes
+        img_bytes = generate_cloudflare_flux_image(
+            scene_prompt,
+            visual_mode="editorial_scene",
+            account_id=eff_cf_acct,
+            api_token=eff_cf_token,
+            http_post=http_post,
+            sleep_fn=sleep_fn,
+        )
+        if not img_bytes:
+            return None
+        digest = hashlib.sha256(img_bytes).hexdigest()[:12]
+        asset_id = f"cf-flux-scene:{digest}"
+        if not reg.register(asset_id, content_hash=digest):
+            return None
+        assets_dir.mkdir(parents=True, exist_ok=True)
+        raw_path = assets_dir / f"{sid}_{label}_scene.png"
+        blur_path = assets_dir / f"{sid}_{label}_bg_blur.jpg"
+        raw_path.write_bytes(img_bytes)
+        try:
+            create_25d_blurred_backdrop(raw_path, blur_path, blur_radius=14)
+            blur_ref = _to_asset_rel_or_str(blur_path)
+        except Exception as exc:
+            _LOGGER.warning("[asset-guard][bg-blur] processing failed for %s: %s", sid, exc)
+            blur_ref = ""
+        flux_scenes += 1
+        return _to_asset_rel_or_str(raw_path), blur_ref
+
+    def _run_unsplash_fallback(sid: str, label: str, query_str: str) -> tuple[str, str] | None:
+        nonlocal unsplash_count
+        if not eff_unsplash:
+            return None
+        u_cands = search_unsplash_dark_photos(
+            query_str,
+            access_key=eff_unsplash,
+            orientation=resolved_orient,
+            http_get_json=http_get_json,
+        )
+        for cand in u_cands:
+            if reg.has_asset(cand.asset_id, url=cand.image_url):
+                continue
+            if not reg.register(cand.asset_id, url=cand.image_url):
+                continue
+            media_ref = cand.image_url
+            blur_ref = ""
+            img_bytes = bytes_getter(cand.image_url, 12.0)
+            if img_bytes:
+                try:
+                    assets_dir.mkdir(parents=True, exist_ok=True)
+                    raw_path = assets_dir / f"{sid}_{label}_unsplash.jpg"
+                    blur_path = assets_dir / f"{sid}_{label}_bg_blur.jpg"
+                    raw_path.write_bytes(img_bytes)
+                    media_ref = _to_asset_rel_or_str(raw_path)
+                    create_25d_blurred_backdrop(raw_path, blur_path, blur_radius=14)
+                    blur_ref = _to_asset_rel_or_str(blur_path)
+                except Exception as exc:
+                    _LOGGER.warning("[asset-guard][unsplash-blur] failed for %s: %s", sid, exc)
+            unsplash_count += 1
+            return media_ref, blur_ref
+        return None
+
+    def _run_pixabay_broll(sid: str, label: str, broll_q: str) -> tuple[str, str] | None:
+        nonlocal pixabay_videos
+        if not eff_pixabay:
+            return None
+        p_cands = search_pixabay_broll_hd(
+            broll_q,
+            api_key=eff_pixabay,
+            per_page=8,
+            http_get_json=http_get_json,
+        )
+        for cand in p_cands:
+            if reg.has_asset(cand.asset_id, url=cand.video_url):
+                continue
+            if not reg.register(cand.asset_id, url=cand.video_url):
+                continue
+            vid_ref = cand.video_url
+            vid_bytes = bytes_getter(cand.video_url, 20.0)
+            if vid_bytes and len(vid_bytes) <= PIXABAY_MAX_VIDEO_BYTES:
+                assets_dir.mkdir(parents=True, exist_ok=True)
+                short_id = cand.asset_id.split(":", 1)[-1]
+                mp4_path = assets_dir / f"{sid}_{label}_pixabay_{short_id}.mp4"
+                mp4_path.write_bytes(vid_bytes)
+                vid_ref = _to_asset_rel_or_str(mp4_path)
+            pixabay_videos += 1
+            return vid_ref, cand.thumbnail_url
+        return None
+
     for sc_idx, sc in enumerate(scenes):
         if not isinstance(sc, dict):
             continue
         sid = str(sc.get("id") or f"Scene{sc_idx + 1:02d}")
         sc_start = scene_start_map.get(sid, running_sec)
-        sc_dur = float(sc.get("estimatedDurationSec") or 6.0)
+        sc_dur = float(sc.get("estimatedDurationSec") or 4.0)
+        sc_end = scene_end_map.get(sid, sc_start + sc_dur)
         sc_text = str(sc.get("display_text") or sc.get("displayText") or sc.get("narration") or "")
         is_hook = sc_idx == 0
+        sc_visual_mode = str(sc.get("visual_mode") or "").strip().lower()
+        is_step2_scene = sc_visual_mode in STEP2_COLLAGE_MODES
+        sc_allow_wiki = (
+            allow_wikimedia_fallback is True
+            or sc.get("allow_wikimedia") is True
+            or sc.get("is_historical_archival") is True
+            or sc_visual_mode == "archival_person"
+            or (
+                allow_wikimedia_fallback is None
+                and not is_step2_scene
+                and not has_step2_keys
+            )
+        )
 
+        # --- Step 2 Dark Paper-Collage Literal Sourcing Path ---
+        if is_step2_scene:
+            prop_prompt = str(
+                sc.get("literal_prop_prompt")
+                or sc.get("visual_search_query_en")
+                or sc.get("image_query")
+                or topic_anchors[sc_idx % len(topic_anchors)]
+            ).strip()
+            broll_q = str(
+                sc.get("broll_query")
+                or sc.get("visual_search_query_en")
+                or sc.get("image_query")
+                or "ticking wall clock"
+            ).strip()
+
+            source_provider = ""
+            if sc_visual_mode == "broll_video":
+                pix_res = _run_pixabay_broll(sid, "main", broll_q)
+                if pix_res is not None:
+                    v_ref, thumb_ref = pix_res
+                    sc["video_url"] = v_ref
+                    sc["brollUrl"] = v_ref
+                    if thumb_ref and not sc.get("media_url"):
+                        sc["media_url"] = thumb_ref
+                        sc.setdefault("mediaPath", thumb_ref)
+                        sc.setdefault("imageUrl", thumb_ref)
+                    source_provider = "pixabay_video"
+                    tier1_count += 1
+                else:
+                    # Automatic fallback from empty Pixabay query -> Flux editorial_scene / cutout_prop -> Unsplash
+                    cf_ed = _run_cf_editorial(sid, "fb_scene", prop_prompt)
+                    if cf_ed is not None:
+                        m_ref, b_ref = cf_ed
+                        sc["media_url"] = m_ref
+                        sc["mediaPath"] = m_ref
+                        sc["imageUrl"] = m_ref
+                        if b_ref:
+                            sc["bg_blur_url"] = b_ref
+                        source_provider = "cloudflare_flux_scene"
+                        tier1_count += 1
+                    else:
+                        cf_cut = _run_cf_cutout(sid, "fb_cutout", prop_prompt)
+                        if cf_cut is not None:
+                            m_ref, c_ref = cf_cut
+                            sc["media_url"] = m_ref
+                            sc["mediaPath"] = m_ref
+                            sc["imageUrl"] = m_ref
+                            sc["cutout_url"] = c_ref
+                            source_provider = "cloudflare_flux_cutout"
+                            tier1_count += 1
+                        else:
+                            un_res = _run_unsplash_fallback(sid, "fb_unsplash", broll_q)
+                            if un_res is not None:
+                                m_ref, b_ref = un_res
+                                sc["media_url"] = m_ref
+                                sc["mediaPath"] = m_ref
+                                sc["imageUrl"] = m_ref
+                                if b_ref:
+                                    sc["bg_blur_url"] = b_ref
+                                source_provider = "unsplash"
+                                tier2_count += 1
+            elif sc_visual_mode == "cutout_prop":
+                cf_cut = _run_cf_cutout(sid, "prop", prop_prompt)
+                if cf_cut is not None:
+                    m_ref, c_ref = cf_cut
+                    sc["media_url"] = m_ref
+                    sc["mediaPath"] = m_ref
+                    sc["imageUrl"] = m_ref
+                    sc["cutout_url"] = c_ref
+                    source_provider = "cloudflare_flux_cutout"
+                    tier1_count += 1
+                else:
+                    un_res = _run_unsplash_fallback(sid, "fb_unsplash", prop_prompt)
+                    if un_res is not None:
+                        m_ref, b_ref = un_res
+                        sc["media_url"] = m_ref
+                        sc["mediaPath"] = m_ref
+                        sc["imageUrl"] = m_ref
+                        if b_ref:
+                            sc["bg_blur_url"] = b_ref
+                        source_provider = "unsplash"
+                        tier2_count += 1
+            else:  # editorial_scene
+                cf_ed = _run_cf_editorial(sid, "scene", prop_prompt)
+                if cf_ed is not None:
+                    m_ref, b_ref = cf_ed
+                    sc["media_url"] = m_ref
+                    sc["mediaPath"] = m_ref
+                    sc["imageUrl"] = m_ref
+                    if b_ref:
+                        sc["bg_blur_url"] = b_ref
+                    source_provider = "cloudflare_flux_scene"
+                    tier1_count += 1
+                else:
+                    un_res = _run_unsplash_fallback(sid, "fb_unsplash", prop_prompt)
+                    if un_res is not None:
+                        m_ref, b_ref = un_res
+                        sc["media_url"] = m_ref
+                        sc["mediaPath"] = m_ref
+                        sc["imageUrl"] = m_ref
+                        if b_ref:
+                            sc["bg_blur_url"] = b_ref
+                        source_provider = "unsplash"
+                        tier2_count += 1
+
+            # Mirror sourced asset onto any nested motion_beats for backward compatibility
+            for beat in sc.get("motion_beats") or []:
+                if isinstance(beat, dict):
+                    pl = beat.setdefault("visual_payload", {})
+                    if isinstance(pl, dict):
+                        if sc.get("video_url"):
+                            pl.setdefault("video_url", sc["video_url"])
+                            pl.setdefault("videoUrl", sc["video_url"])
+                        if sc.get("media_url"):
+                            pl.setdefault("media_url", sc["media_url"])
+                            pl.setdefault("mediaUrl", sc["media_url"])
+                        if sc.get("cutout_url"):
+                            pl.setdefault("cutout_url", sc["cutout_url"])
+                        if sc.get("bg_blur_url"):
+                            pl.setdefault("bg_blur_url", sc["bg_blur_url"])
+                        if source_provider:
+                            pl.setdefault("source_provider", source_provider)
+
+            if source_provider:
+                sc["source_provider"] = source_provider
+            else:
+                abstract_stage_fallback_count += 1
+
+            storyboard_entries.append(
+                {
+                    "scene_index": sc_idx,
+                    "start_sec": round(sc_start, 3),
+                    "end_sec": round(sc_end, 3),
+                    "spoken_text": sc_text,
+                    "visual_mode": sc_visual_mode,
+                    "source_provider": sc.get("source_provider") or "",
+                    "literal_prop_prompt": prop_prompt,
+                    "broll_query": broll_q,
+                    "media_url": sc.get("media_url") or sc.get("mediaPath") or "",
+                    "cutout_url": sc.get("cutout_url") or "",
+                    "bg_blur_url": sc.get("bg_blur_url") or "",
+                    "video_url": sc.get("video_url") or "",
+                    "collage_accent": sc.get("collage_accent") or "gold",
+                    "stamp_text": sc.get("stamp_text"),
+                    "highlight_words": list(sc.get("highlight_words") or sc.get("highlightWords") or []),
+                    "station_label": sc.get("station_label") or "",
+                }
+            )
+            running_sec += sc_dur
+            continue
+
+        # --- Legacy / Historical Archival Sourcing Path (preserved when explicitly allowed) ---
         beats = sc.get("motion_beats") if isinstance(sc.get("motion_beats"), list) else []
         targets: list[tuple[dict[str, Any] | None, str, float]] = []
         if beats:
@@ -1453,6 +2039,7 @@ def source_episode_visual_assets(
             q = str(sc.get("visual_search_query_en") or sc.get("image_query") or "").strip()
             targets.append((None, q, sc_start))
 
+        sc_provider = str(sc.get("source_provider") or "")
         for beat, raw_query, trig_sec in targets:
             query = synthesize_english_visual_query(
                 raw_query,
@@ -1500,8 +2087,6 @@ def source_episode_visual_assets(
                         height=cand.height,
                         is_hook_scene=is_hook,
                         gemini_api_key=gemini_api_key,
-                        # Video resolution (>=1080p) was already verified on the MP4/WebM stream;
-                        # provider preview thumbnails are often 640px wide JPEGs.
                         min_width=0,
                         topic_context=topic_context,
                         vision_caller=vision_caller,
@@ -1515,12 +2100,14 @@ def source_episode_visual_assets(
                     if reg.register(cand.asset_id, url=cand.video_url):
                         chosen_video = cand
                         tier1_count += 1
+                        if cand.provider == "pixabay":
+                            pixabay_videos += 1
+                            sc_provider = sc_provider or "pixabay_video"
                         break
 
-            # Tier 2: Authentic topic-anchored archival photos & dark classical paintings (Wikimedia Commons >= 1280px)
-            if chosen_video is None:
+            # Tier 2: Authentic topic-anchored archival photos & dark classical paintings (ONLY when Wikimedia is permitted)
+            if chosen_video is None and sc_allow_wiki:
                 arch_queries: list[tuple[str, bool]] = [(query, True)]
-                # Only re-query with topic-anchored era queries (NEVER random marble busts / foreign manuscripts)
                 fb_start = sc_idx % len(topic_anchors)
                 for fb_off in range(min(3, len(topic_anchors))):
                     fb_q = topic_anchors[(fb_start + fb_off) % len(topic_anchors)]
@@ -1568,12 +2155,12 @@ def source_episode_visual_assets(
                         if reg.register(cand.asset_id, url=cand.image_url, content_hash=content_hash):
                             chosen_image = cand
                             tier2_count += 1
+                            sc_provider = sc_provider or "wikimedia"
                             if q_idx > 0:
                                 tier2_fallback_hits += 1
                             break
                     if chosen_image is not None:
                         break
-                    # Avoid hammering live APIs when an explicit mock returns the same exhausted pool
                     if q_idx == 0 and http_get_json is not None and arch_cands and all(
                         reg.has_asset(c.asset_id, url=c.image_url) for c in arch_cands
                     ):
@@ -1581,8 +2168,21 @@ def source_episode_visual_assets(
                     if q_idx == 0 and not arch_cands:
                         tier_errors.append(f"{sid}: primary Tier 2 query returned 0 hits ({query!r})")
 
+            # Tier 2 Unsplash fallback when Wikimedia is banned/empty
+            if chosen_video is None and chosen_image is None and eff_unsplash:
+                un_res = _run_unsplash_fallback(sid, (beat.get("beat_id") if beat else "main"), query)
+                if un_res is not None:
+                    m_ref, b_ref = un_res
+                    sc["media_url"] = sc.get("media_url") or m_ref
+                    sc["mediaPath"] = sc.get("mediaPath") or m_ref
+                    sc["imageUrl"] = sc.get("imageUrl") or m_ref
+                    if b_ref:
+                        sc["bg_blur_url"] = sc.get("bg_blur_url") or b_ref
+                    sc_provider = sc_provider or "unsplash"
+                    tier2_count += 1
+
             # Tier 3: Style-locked Athar dark chiaroscuro fallback (optional Gemini key / generator)
-            if chosen_video is None and chosen_image is None:
+            if chosen_video is None and chosen_image is None and not sc.get("media_url"):
                 out_file = tier3_dir / f"{sid}-{(beat.get('beat_id') if beat else 'main')}.png"
                 gen_cand = try_generate_style_locked_image(
                     query,
@@ -1594,10 +2194,8 @@ def source_episode_visual_assets(
                     chosen_image = gen_cand
                     tier3_count += 1
                 else:
-                    # Fall back cleanly to abstract dark editorial LivingCanvas motion stage (ZERO off-topic images)
                     abstract_stage_fallback_count += 1
 
-            # Wire vetted asset directly into Prompt 2 MotionBeatStage / LivingCanvas props
             if beat is not None:
                 payload = beat.setdefault("visual_payload", {})
                 if not isinstance(payload, dict):
@@ -1633,7 +2231,46 @@ def source_episode_visual_assets(
                     sc["imageUrl"] = chosen_image.image_url
                     sc["asset_id"] = chosen_image.asset_id
 
+        if sc_provider and not sc.get("source_provider"):
+            sc["source_provider"] = sc_provider
+
+        storyboard_entries.append(
+            {
+                "scene_index": sc_idx,
+                "start_sec": round(sc_start, 3),
+                "end_sec": round(sc_end, 3),
+                "spoken_text": sc_text,
+                "visual_mode": sc.get("visual_mode") or "",
+                "source_provider": sc.get("source_provider") or "",
+                "literal_prop_prompt": sc.get("literal_prop_prompt") or "",
+                "broll_query": sc.get("broll_query") or sc.get("visual_search_query_en") or "",
+                "media_url": sc.get("media_url") or sc.get("mediaPath") or sc.get("imageUrl") or "",
+                "cutout_url": sc.get("cutout_url") or "",
+                "bg_blur_url": sc.get("bg_blur_url") or "",
+                "video_url": sc.get("video_url") or "",
+                "collage_accent": sc.get("collage_accent") or "gold",
+                "stamp_text": sc.get("stamp_text"),
+                "highlight_words": list(sc.get("highlight_words") or sc.get("highlightWords") or []),
+                "station_label": sc.get("station_label") or "",
+            }
+        )
         running_sec += sc_dur
+
+    empty_scenes = sum(
+        1
+        for entry in storyboard_entries
+        if not (entry.get("media_url") or entry.get("cutout_url") or entry.get("video_url"))
+    )
+
+    sb_path_str = ""
+    if storyboard_out_path is not None:
+        sb_dest = Path(storyboard_out_path)
+        sb_dest.parent.mkdir(parents=True, exist_ok=True)
+        sb_dest.write_text(
+            json.dumps(storyboard_entries, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        sb_path_str = str(sb_dest)
 
     audit = {
         "used_asset_ids": reg.snapshot_ids(),
@@ -1642,17 +2279,42 @@ def source_episode_visual_assets(
         "tier2_archival_count": tier2_count,
         "tier2_fallback_hits": tier2_fallback_hits,
         "tier3_generated_count": tier3_count,
+        "flux_cutouts": flux_cutouts,
+        "flux_scenes": flux_scenes,
+        "pixabay_videos": pixabay_videos,
+        "unsplash": unsplash_count,
+        "empty_scenes": empty_scenes,
+        "storyboard_path": sb_path_str,
         "abstract_stage_fallback_count": abstract_stage_fallback_count,
         "rejected_count": rejected_count,
         "rejection_reasons": rejection_reasons[:50],
         "tier_diagnostics": tier_errors[:20],
         "pexels_key_configured": bool((pexels_api_key or os.environ.get("PEXELS_API_KEY", "")).strip()),
-        "pixabay_key_configured": bool((pixabay_api_key or os.environ.get("PIXABAY_API_KEY", "")).strip()),
+        "pixabay_key_configured": bool(eff_pixabay),
+        "cloudflare_configured": bool(eff_cf_acct and eff_cf_token),
+        "unsplash_key_configured": bool(eff_unsplash),
     }
+
+    print(
+        "\n[asset-guard] Summary Table\n"
+        "+--------------------+-------+\n"
+        "| Provider           | Count |\n"
+        "+--------------------+-------+\n"
+        f"| flux_cutouts       | {flux_cutouts:<5} |\n"
+        f"| flux_scenes        | {flux_scenes:<5} |\n"
+        f"| pixabay_videos     | {pixabay_videos:<5} |\n"
+        f"| unsplash           | {unsplash_count:<5} |\n"
+        f"| empty_scenes       | {empty_scenes:<5} |\n"
+        "+--------------------+-------+",
+        flush=True,
+    )
+    if sb_path_str:
+        print(f"[asset-guard] Storyboard written -> {sb_path_str}", flush=True)
     if audit["unique_count"] == 0:
         print(
-            "[asset-guard] WARNING: unique=0 across all 3 tiers! "
-            f"pexels_key={audit['pexels_key_configured']} pixabay_key={audit['pixabay_key_configured']} "
+            "[asset-guard] WARNING: unique=0 across all tiers! "
+            f"cf={audit['cloudflare_configured']} pixabay={audit['pixabay_key_configured']} "
+            f"unsplash={audit['unsplash_key_configured']} pexels={audit['pexels_key_configured']} "
             f"rejected={rejected_count} diagnostics={tier_errors[:5]}",
             flush=True,
         )
@@ -1688,18 +2350,29 @@ __all__ = [
     "USER_AGENT",
     "VISION_MIN_RELEVANCE_SCORE",
     "BrollVideoCandidate",
+    "CLOUDFLARE_FLUX_MODEL",
     "EpisodeAssetRegistry",
+    "FLUX_CUTOUT_PROMPT_TEMPLATE",
+    "FLUX_EDITORIAL_SCENE_PROMPT_TEMPLATE",
     "ImageCandidate",
+    "PIXABAY_MAX_VIDEO_BYTES",
+    "PIXABAY_MIN_HD_WIDTH_PX",
+    "STEP2_COLLAGE_MODES",
     "VisionGateDecision",
     "build_athar_chiaroscuro_prompt",
     "check_metadata_rejection",
+    "create_25d_blurred_backdrop",
     "derive_topic_anchor_queries",
+    "extract_paper_cutout",
     "fetch_tier1_broll_candidates",
     "fetch_tier2_wikimedia_archival",
     "gemini_vision_quality_gate",
+    "generate_cloudflare_flux_image",
     "is_broll_target_beat",
     "search_pexels_videos",
+    "search_pixabay_broll_hd",
     "search_pixabay_videos",
+    "search_unsplash_dark_photos",
     "search_wikimedia_videos",
     "source_episode_visual_assets",
     "synthesize_english_visual_query",
