@@ -3,13 +3,52 @@ import { AbsoluteFill, Easing, interpolate, spring, useCurrentFrame, useVideoCon
 import { ARABIC_FONT_FAMILIES, normalizeArabicToken } from "../../ArabicKineticText";
 import type { WordTiming } from "../../types";
 import { ArchivalPushPin, DarkPaperCanvas } from "../DarkPaperCanvas";
-import { COLLAGE_PALETTE, resolveAccentColor } from "../palette";
+import { HandUnderline } from "../HandDrawnMarks";
+import { COLLAGE_PALETTE, filterHighlightWords, resolveAccentColor } from "../palette";
+import { usePaperBoil } from "../paperBoil";
+
+export interface ParsedQuoteAttribution {
+  isQuote: boolean;
+  body: string;
+  author: string | null;
+}
+
+/**
+ * Cleanly separates quote body from trailing author attribution (e.g. `— إيلين لانغر`),
+ * even if the author was accidentally trapped inside `«...»`.
+ */
+export function parseQuoteAndAttribution(
+  rawExcerpt: string,
+  explicitAuthor?: string | null,
+): ParsedQuoteAttribution {
+  const raw = String(rawExcerpt || "").trim();
+  const hasGuillemets = /[«»]/.test(raw);
+  // Strip outer guillemets temporarily so we can separate attribution reliably
+  let inner = raw.replace(/[«»]/g, "").replace(/\s+/g, " ").trim();
+  let author: string | null = explicitAuthor && explicitAuthor.trim() ? explicitAuthor.trim().replace(/^[—–\-]+\s*/, "") : null;
+
+  const dashMatch = inner.match(/^(.+?)\s+[—–\-]\s+([\u0600-\u06FFA-Za-z][^—–\-]{1,42})$/);
+  if (dashMatch && dashMatch[1].trim().length >= 6) {
+    inner = dashMatch[1].trim();
+    if (!author) {
+      author = dashMatch[2].trim().replace(/^[—–\-]+\s*/, "");
+    }
+  }
+
+  return {
+    isQuote: hasGuillemets || Boolean(author),
+    body: inner,
+    author,
+  };
+}
 
 export interface ArchivalDocStageProps {
   /** Headline / dossier masthead */
   docTitle?: string;
   /** Excerpt or spoken quote printed on archival newspaper/case-file clipping */
   excerpt: string;
+  /** Optional explicit author attribution rendered outside closing quote mark */
+  authorName?: string | null;
   /** Target words highlighted with animated marker sweep synced to word timings */
   highlightWords?: string[];
   /** Word timings from faster-whisper (global or scene-local) */
@@ -28,11 +67,13 @@ export interface ArchivalDocStageProps {
  * Specialized Stage 3: `ArchivalDocStage`
  * 3D-perspective tilted newspaper / book / case-file clipping where a word-synced
  * warm gold (`#D4AF37`) or archival crimson (`#C62828`) highlighter stroke sweeps
- * cleanly across `highlight_words` matched to `faster-whisper` timestamps.
+ * cleanly across non-stop-word `highlight_words` matched to `faster-whisper` timestamps.
+ * Quote attribution ALWAYS renders cleanly outside `«...»` as a gold signature line.
  */
 export const ArchivalDocStage: React.FC<ArchivalDocStageProps> = ({
   docTitle = "وثيقة ملف أثر",
   excerpt,
+  authorName = null,
   highlightWords = [],
   sceneWords = [],
   sceneStartFrame = 0,
@@ -46,6 +87,7 @@ export const ArchivalDocStage: React.FC<ArchivalDocStageProps> = ({
   const isLandscape = width > height;
   const safeFps = Math.max(1, fps);
   const globalFrame = localFrame + sceneStartFrame;
+  const tapeBoil = usePaperBoil(localFrame, `doc-tape-${docTitle}`, { maxRotateDeg: 0.55, maxOffsetPx: 1.0 });
 
   const enter = spring({
     frame: localFrame,
@@ -57,12 +99,23 @@ export const ArchivalDocStage: React.FC<ArchivalDocStageProps> = ({
     extrapolateRight: "clamp",
   });
 
+  const parsedQuote = useMemo(
+    () => parseQuoteAndAttribution(excerpt, authorName),
+    [excerpt, authorName],
+  );
+
+  // Runtime safeguard: strictly strip Arabic stop-words from highlight list
+  const sanitizedHighlights = useMemo(
+    () => filterHighlightWords(highlightWords),
+    [highlightWords],
+  );
+
   const highlightNorms = useMemo(
     () =>
-      highlightWords
+      sanitizedHighlights
         .map((w) => normalizeArabicToken(w))
         .filter((w) => w.length >= 2),
-    [highlightWords],
+    [sanitizedHighlights],
   );
 
   // Resolve exact frame when each highlighted word is spoken
@@ -79,11 +132,11 @@ export const ArchivalDocStage: React.FC<ArchivalDocStageProps> = ({
 
   const tokens = useMemo(
     () =>
-      String(excerpt || "")
+      String(parsedQuote.body || "")
         .trim()
         .split(/\s+/)
         .filter(Boolean),
-    [excerpt],
+    [parsedQuote.body],
   );
 
   const accentHex = resolveAccentColor(accent);
@@ -140,6 +193,7 @@ export const ArchivalDocStage: React.FC<ArchivalDocStageProps> = ({
           >
             <span
               style={{
+                position: "relative",
                 fontFamily: ARABIC_FONT_FAMILIES.display,
                 fontSize: isLandscape ? 28 : 30,
                 fontWeight: 900,
@@ -147,6 +201,13 @@ export const ArchivalDocStage: React.FC<ArchivalDocStageProps> = ({
               }}
             >
               {docTitle}
+              <HandUnderline
+                color={accent}
+                startFrame={6}
+                drawFrames={Math.round(0.38 * safeFps)}
+                strokeWidth={5}
+                style={{ position: "absolute", left: 0, right: 0, bottom: -8, height: 14 }}
+              />
             </span>
             <span
               style={{
@@ -163,7 +224,7 @@ export const ArchivalDocStage: React.FC<ArchivalDocStageProps> = ({
             </span>
           </div>
 
-          {/* Body text with word-synced highlighter sweep */}
+          {/* Body text with word-synced highlighter sweep (quote marks strictly wrap quote body only) */}
           <p
             style={{
               margin: 0,
@@ -181,13 +242,14 @@ export const ArchivalDocStage: React.FC<ArchivalDocStageProps> = ({
               overflow: "visible",
             }}
           >
+            {parsedQuote.isQuote ? <span style={{ color: accentHex }}>« </span> : null}
             {tokens.map((tok, idx) => {
               const norm = normalizeArabicToken(tok);
               const isTarget =
                 norm.length >= 2 &&
-                highlightNorms.some((h) => h === norm || norm.includes(h) || h.includes(norm));
+                highlightNorms.some((h) => h === norm || (norm.length >= 4 && h.length >= 4 && (norm.includes(h) || h.includes(norm))));
               if (!isTarget) {
-                return <span key={`${idx}-${tok}`}>{tok} </span>;
+                return <span key={`${idx}-${tok}`}>{tok}{idx < tokens.length - 1 ? " " : ""}</span>;
               }
               const matchedStart = wordTriggerMap.get(norm);
               const fallbackStart =
@@ -200,37 +262,61 @@ export const ArchivalDocStage: React.FC<ArchivalDocStageProps> = ({
                 easing: Easing.out(Easing.cubic),
               });
               return (
-                <span
-                  key={`${idx}-${tok}`}
-                  data-highlighted="true"
-                  style={{
-                    position: "relative",
-                    display: "inline-block",
-                    paddingInline: 8,
-                    marginInline: 2,
-                    zIndex: 1,
-                    overflow: "visible",
-                  }}
-                >
+                <React.Fragment key={`${idx}-${tok}`}>
                   <span
-                    aria-hidden
+                    data-highlighted="true"
                     style={{
-                      position: "absolute",
-                      right: 0,
-                      bottom: 4,
-                      top: 6,
-                      width: `${(sweep * 100).toFixed(1)}%`,
-                      backgroundColor: markerBg,
-                      borderBottom: `4px solid ${accentHex}`,
-                      borderRadius: 3,
-                      zIndex: -1,
+                      position: "relative",
+                      display: "inline-block",
+                      paddingInline: 8,
+                      marginInline: 2,
+                      zIndex: 1,
+                      overflow: "visible",
                     }}
-                  />
-                  <span>{tok}</span>
-                </span>
+                  >
+                    <span
+                      aria-hidden
+                      style={{
+                        position: "absolute",
+                        right: 0,
+                        bottom: 4,
+                        top: 6,
+                        width: `${(sweep * 100).toFixed(1)}%`,
+                        backgroundColor: markerBg,
+                        borderBottom: `4px solid ${accentHex}`,
+                        borderRadius: 3,
+                        zIndex: -1,
+                      }}
+                    />
+                    <span>{tok}</span>
+                  </span>
+                  {idx < tokens.length - 1 ? " " : ""}
+                </React.Fragment>
               );
             })}
+            {parsedQuote.isQuote ? <span style={{ color: accentHex }}> »</span> : null}
           </p>
+
+          {/* Author attribution cleanly rendered BELOW the closing quote as a styled gold signature line */}
+          {parsedQuote.author ? (
+            <div
+              data-quote-attribution="true"
+              dir="rtl"
+              lang="ar"
+              style={{
+                marginTop: 18,
+                paddingRight: 16,
+                borderRight: `4px solid ${COLLAGE_PALETTE.gold}`,
+                fontFamily: ARABIC_FONT_FAMILIES.body,
+                fontSize: isLandscape ? 25 : 28,
+                fontWeight: 800,
+                color: "#8B6914",
+                textAlign: "right",
+              }}
+            >
+              {`— ${parsedQuote.author}`}
+            </div>
+          ) : null}
 
           {/* Subtle archival column lines */}
           <div
@@ -254,6 +340,7 @@ export const ArchivalDocStage: React.FC<ArchivalDocStageProps> = ({
           <ArchivalPushPin
             color={accent === "gold" ? "crimson" : "gold"}
             size={24}
+            seed={`doc-pin-${docTitle}`}
             style={{ position: "absolute", top: -12, right: "48%" }}
           />
           <div
@@ -265,7 +352,7 @@ export const ArchivalDocStage: React.FC<ArchivalDocStageProps> = ({
               width: 82,
               height: 22,
               backgroundColor: COLLAGE_PALETTE.tapeTint,
-              transform: "rotate(-6deg)",
+              transform: `rotate(${(-6 + tapeBoil.rotateDeg).toFixed(2)}deg) translate3d(${tapeBoil.offsetX.toFixed(2)}px, ${tapeBoil.offsetY.toFixed(2)}px, 0px)`,
             }}
           />
         </div>

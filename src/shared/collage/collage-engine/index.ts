@@ -1,4 +1,6 @@
 export * from "./palette";
+export * from "./paperBoil";
+export * from "./HandDrawnMarks";
 export * from "./DarkPaperCanvas";
 export * from "./CameraChoreography";
 export * from "./KineticArabicCallout";

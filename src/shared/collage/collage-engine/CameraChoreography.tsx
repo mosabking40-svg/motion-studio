@@ -64,7 +64,20 @@ export const CameraChoreography: React.FC<CameraChoreographyProps> = ({
   let showGridPullback = false;
   let streakOpacity = 0;
 
-  if (beatIndex > 0 && localFrame < transFrames) {
+  if (beatIndex === 0 && localFrame < Math.max(8, transFrames)) {
+    // 3-Second Power Hook Rule: instant elastic zoom_punch slam (frames 0..8), ZERO dark fade-in
+    const hookSp = spring({
+      frame: localFrame,
+      fps: safeFps,
+      durationInFrames: Math.max(8, transFrames + 2),
+      config: { damping: 12, stiffness: 300, mass: 0.6 },
+    });
+    transScale = 1.22 - Math.min(1.04, hookSp) * 0.22;
+    streakOpacity = interpolate(localFrame, [0, 3, 8], [0.34, 0.18, 0], {
+      extrapolateLeft: "clamp",
+      extrapolateRight: "clamp",
+    });
+  } else if (beatIndex > 0 && localFrame < transFrames) {
     const rawT = interpolate(localFrame, [0, transFrames], [0, 1], {
       extrapolateLeft: "clamp",
       extrapolateRight: "clamp",

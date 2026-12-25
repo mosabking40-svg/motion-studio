@@ -527,17 +527,15 @@ export function collectMotionBeatFoleyCues(params: {
   const cues: FoleyCue[] = [];
   const dropFrame = resolveMusicDropFrame(musicDropSec, safeFps);
 
-  // Deep sub-bass hit exactly on `music_drop_sec`
-  if (dropFrame > 0) {
-    cues.push({
-      key: "music-drop-sub-hit",
-      cue: "sfx_sub_hit",
-      from: dropFrame,
-      durationFrames: Math.max(24, Math.round(1.15 * safeFps)),
-      volume: FOLEY_VOLUMES.subHitDrop,
-      reason: "music_drop_sec",
-    });
-  }
+  // Deep sub-bass hit at frame 0 (3-Second Power Hook) or exact `music_drop_sec`
+  cues.push({
+    key: dropFrame > 0 ? "music-drop-sub-hit" : "scene0-power-hook-impact",
+    cue: dropFrame > 0 ? "sfx_sub_hit" : "sub_impact",
+    from: dropFrame > 0 ? dropFrame : 0,
+    durationFrames: Math.max(24, Math.round(1.15 * safeFps)),
+    volume: FOLEY_VOLUMES.subHitDrop,
+    reason: dropFrame > 0 ? "music_drop_sec" : "power_hook_scene0",
+  });
 
   const sceneTimingMap = new Map<string, VideoTimings["scenes"][number]>();
   for (const s of timings.scenes) sceneTimingMap.set(s.sceneId, s);

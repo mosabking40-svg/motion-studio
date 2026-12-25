@@ -20,7 +20,12 @@ export const resolvePublicStaticFile = (rawSrc?: string | null): string | undefi
     return trimmed;
   }
 
-  const normalized = trimmed.replace(/^\/+/, "");
+  const cleanedLeading = trimmed.replace(/^(?:\.\/)+/, "").replace(/^\/+/, "");
+  // CRITICAL: Remotion `getStaticFiles()` & `staticFile()` resolve relative to `public/`
+  // so strip any accidental leading `public/` prefix saved by Python asset writers.
+  const normalized = cleanedLeading.startsWith("public/")
+    ? cleanedLeading.slice("public/".length)
+    : cleanedLeading;
   if (!normalized || normalized.includes("..")) {
     return undefined;
   }
@@ -42,7 +47,9 @@ export const resolvePublicStaticFile = (rawSrc?: string | null): string | undefi
     }
   }
 
-  return trimmed.startsWith("/") ? trimmed : staticFile(normalized);
+  return trimmed.startsWith("/") && !trimmed.startsWith("/public/")
+    ? trimmed
+    : staticFile(normalized);
 };
 
 export interface SafeImgProps extends Omit<ImgProps, "src"> {

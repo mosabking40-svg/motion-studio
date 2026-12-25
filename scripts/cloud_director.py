@@ -447,6 +447,183 @@ DRAMATIC_STAMP_RULES: Tuple[Tuple[re.Pattern[str], str], ...] = (
 ALLOWED_SHORT_STAMPS = {"فخ", "وهم", "حقيقة", "مؤكد", "تحذير", "خطأ", "كشف", "انكشاف", "دليل", "صدمة"}
 STATION_LABELS_FALLBACK = ("الفخ", "الدليل", "الآلية", "المثال", "الحسم")
 
+# Strict Arabic stop-word ban list for highlighter (`highlight_words` / ArchivalDocStage / captions)
+HIGHLIGHT_STOP_WORDS_RAW: Tuple[str, ...] = (
+    "في", "من", "إلى", "الى", "على", "عن", "أن", "ان", "إن", "بل", "لا", "ما",
+    "هو", "هي", "هم", "هذا", "هذه", "ذلك", "تلك", "التي", "الذي", "الذين",
+    "مع", "قد", "كان", "كانت", "لم", "لن", "أو", "او", "ثم", "كما", "كل",
+    "عند", "دون", "بعد", "قبل", "بين", "حتى", "حتي", "بها", "فيه", "منه", "له", "لها",
+    "به", "عنها", "عنه", "فيها", "عليها", "عليه", "إليها", "إليه", "منها", "لهم",
+    "هنا", "هناك", "أي", "اي", "إذا", "اذا", "لو", "كي", "لكن", "ولكن", "التى",
+)
+
+_DANGLING_STATION_END_WORDS: Set[str] = {
+    "في", "من", "إلى", "الى", "على", "عن", "أن", "ان", "إن", "كيف", "لماذا", "هل",
+    "ما", "ماذا", "متى", "أين", "عندما", "بينما", "التي", "الذي", "الذين", "هذا", "هذه",
+    "ذلك", "تلك", "مع", "قد", "لم", "لن", "أو", "او", "ثم", "بل", "كما", "كل", "دون",
+    "بعد", "قبل", "بين", "حتى", "هو", "هي", "هم", "يسرق", "يجعل", "تجعلك", "يمنع",
+    "يحدث", "تبدأ", "يبدأ", "بيئة", "طريقة", "سبب", "سر", "قصة",
+}
+
+_AR_UNIT_PATTERN = re.compile(
+    r"(\d+(?:[.,]\d+)?)\s*"
+    r"(%|٪|بالمئة|في\s+المئة|"
+    r"دقائق|دقيقة|دقيقتين|ثوانٍ|ثواني|ثانية|ثانيتين|"
+    r"ساعات|ساعة|ساعتين|أيام|ايام|يومين|يوم|أسابيع|أسبوع|"
+    r"أشهر|شهور|شهر|سنوات|سنة|أعوام|عام|مرات|مرة|"
+    r"دولار|جنيه|يورو|مليار|مليون|ألف|خطوات|خطوة|حالات|حالة|أشخاص|شخص|نقاط|نقطة)"
+)
+
+_FEM_PLURAL_NOUNS_FOR_NUM_AGREEMENT = (
+    r"حالات|دقائق|ساعات|مرات|ثوانٍ|ثوان|خطوات|عادات|أزمات|ازمات|"
+    r"محطات|دراسات|تجارب|علامات|سنوات|صفقات|نقاط|لحظات|سقطات|"
+    r"خسارات|قرارات_IGNORE|مؤشرات_IGNORE"
+).replace("قرارات_IGNORE|مؤشرات_IGNORE|", "")
+
+_MASC_TO_FEM_NUMERAL_MAP: Dict[str, str] = {
+    "ثلاثة": "ثلاث",
+    "أربعة": "أربع",
+    "اربعة": "أربع",
+    "خمسة": "خمس",
+    "ستة": "ست",
+    "سبعة": "سبع",
+    "ثمانية": "ثماني",
+    "تسعة": "تسع",
+    "عشرة": "عشر",
+}
+
+
+def pre_normalize_arabic_for_tts(text: str) -> str:
+    """Lightweight pre-TTS Arabic editorial & agreement hygiene pass.
+
+    Catches numeral-gender agreement & phrasing slips observed in real renders
+    without altering `generate-voice.mjs` or breaking word count parity.
+    """
+    if not text:
+        return ""
+    s = str(text)
+    # 1. Numeral-noun gender agreement: e.g. 'أربعة حالات' -> 'أربع حالات'
+    num_pat = "|".join(_MASC_TO_FEM_NUMERAL_MAP.keys())
+    fem_nouns = (
+        r"حالات|دقائق|ساعات|مرات|ثوانٍ|ثوان|ثواني|خطوات|عادات|"
+        r"أزمات|ازمات|محطات|دراسات|تجارب|علامات|سنوات|صفقات|نقاط|لحظات|ورقات|أوراق"
+    )
+    def _fix_num_agree(m: re.Match[str]) -> str:
+        prefix = m.group(1) or ""
+        num_w = m.group(2)
+        noun_w = m.group(3)
+        return f"{prefix}{_MASC_TO_FEM_NUMERAL_MAP.get(num_w, num_w)} {noun_w}"
+    s = re.sub(rf"(^|[\s،,.])({num_pat})\s+({fem_nouns})(?=\s|[،.؛:!؟—]|$)", _fix_num_agree, s)
+
+    # 2. Specific grammatical agreement / definite article traps
+    replacements: Tuple[Tuple[str, str], ...] = (
+        (r"(^|[\s،,.])الطيار\s+الآلية(?=[\s،.؛:!؟—]|$)", r"\1الطيار الآلي"),
+        (r"(^|[\s،,.])اللاواعي\s+التلقائية(?=[\s،.؛:!؟—]|$)", r"\1اللاواعي التلقائي"),
+        (r"(^|[\s،,.])الوعي\s+المباشرة(?=[\s،.؛:!؟—]|$)", r"\1الوعي المباشر"),
+        (r"(^|[\s،,.])طاقة\s+العصبية(?=[\s،.؛:!؟—]|$)", r"\1الطاقة العصبية"),
+        (r"(^|[\s،,.])ثلاثة\s+قواعد(?=[\s،.؛:!؟—]|$)", r"\1ثلاث قواعد"),
+        (r"(^|[\s،,.])أربعة\s+قواعد(?=[\s،.؛:!؟—]|$)", r"\1أربع قواعد"),
+    )
+    for pat, repl in replacements:
+        s = re.sub(pat, repl, s)
+    return s
+
+
+def _is_highlight_stop_word(token: str) -> bool:
+    clean = re.sub(r"""[.,،؛:!؟"'«»()\-—–…\[\]{}]""", "", strip_diacritics(str(token or ""))).strip()
+    if not clean:
+        return True
+    if re.search(r"\d", clean):
+        return False
+    stop_norms = {normalize_arabic(w) for w in HIGHLIGHT_STOP_WORDS_RAW}
+    norm = normalize_arabic(clean)
+    if not norm or len(norm) < 2:
+        return True
+    if clean in HIGHLIGHT_STOP_WORDS_RAW or norm in stop_norms:
+        return True
+    return False
+
+
+def format_complete_station_label(chapter_num: int, raw_title: str, explicit_station: str = "") -> str:
+    """Return a crisp, complete 2-4 word Arabic station pill label — NEVER sliced mid-phrase."""
+    fallback = f"المحطة {chapter_num}: {STATION_LABELS_FALLBACK[(chapter_num - 1) % len(STATION_LABELS_FALLBACK)]}"
+
+    def _clean_phrase(raw_p: str) -> str:
+        s = clean_label(raw_p)
+        s = re.sub(r"^المحطة\s*\d+\s*[:\-—–]?\s*", "", s).strip()
+        # Drop leading question words that turn a pill into a broken half-question
+        s = re.sub(r"^(?:كيف|لماذا|ماذا|هل|متى)\s+", "", s).strip()
+        toks = [t for t in s.split() if t]
+        if not toks:
+            return ""
+        # Keep up to 4 complete words without truncating incomplete verb/construct phrases
+        if len(toks) > 4:
+            return ""
+        while toks and (toks[-1] in _DANGLING_STATION_END_WORDS or _is_highlight_stop_word(toks[-1])):
+            toks.pop()
+        if not toks:
+            return ""
+        if len(toks) == 1 and toks[0] in _DANGLING_STATION_END_WORDS:
+            return ""
+        return " ".join(toks)
+
+    exp_body = _clean_phrase(explicit_station) if explicit_station else ""
+    if exp_body:
+        # Also preserve custom prefix if non-empty & already valid complete phrase
+        exp_clean = clean_label(explicit_station)
+        if exp_clean.startswith("المحطة") and len(exp_clean.split()) <= 6:
+            last_tok = exp_clean.split()[-1]
+            if last_tok not in _DANGLING_STATION_END_WORDS and not _is_highlight_stop_word(last_tok):
+                return f"المحطة {chapter_num}: {exp_body}"
+        return f"المحطة {chapter_num}: {exp_body}"
+
+    ch_body = _clean_phrase(raw_title)
+    if ch_body:
+        return f"المحطة {chapter_num}: {ch_body}"
+    return fallback
+
+
+def sanitize_metric_unit(metric_obj: Dict[str, Any], display_text: str) -> Dict[str, Any]:
+    """Never blindly append `%` unless the script explicitly says `%`, `بالمئة`, or `في المئة`."""
+    out = dict(metric_obj)
+    txt = strip_diacritics(str(display_text or ""))
+    has_explicit_pct = bool(re.search(r"(?:[%٪]|بالمئة|في\s+المئة)", txt))
+    suffix = str(out.get("suffix") or "").strip()
+
+    # Find matching explicit unit in display_text around the target number if present
+    val = out.get("value") if "value" in out else out.get("to")
+    matched_unit = ""
+    val_has_pct = False
+    if val is not None:
+        try:
+            num_str = str(int(val)) if float(val).is_integer() else str(val)
+        except Exception:
+            num_str = str(val)
+        for m in _AR_UNIT_PATTERN.finditer(txt):
+            m_num = m.group(1).replace(",", ".")
+            if m_num == num_str:
+                raw_u = m.group(2).strip()
+                if raw_u in ("%", "٪") or "المئة" in raw_u:
+                    val_has_pct = True
+                else:
+                    matched_unit = raw_u
+                break
+
+    if suffix in ("%", "٪"):
+        if not (val_has_pct or (has_explicit_pct and not matched_unit)):
+            out["suffix"] = ""
+            if matched_unit and not out.get("unitLabel") and not out.get("label"):
+                if "value" in out:
+                    out["unitLabel"] = matched_unit
+                else:
+                    out["label"] = matched_unit
+    elif matched_unit:
+        if "value" in out and not out.get("unitLabel"):
+            out["unitLabel"] = matched_unit
+        elif "to" in out and not out.get("label"):
+            out["label"] = matched_unit
+    return out
+
 
 def sanitize_broll_query(raw_query: Any, scene_idx: int = 0, used_queries: Optional[Set[str]] = None) -> str:
     """Return a concise 2-4 word concrete English query for Pixabay Video API.
@@ -511,19 +688,16 @@ def pick_dramatic_stamp(display_text: str, raw_stamp: Any = None, *, emotion: st
 
 
 def _pick_beat_highlight_words(spoken_or_display: str, candidates: Any = None) -> List[str]:
-    """Select 1-3 exact Arabic words present verbatim in the beat's text."""
+    """Select 1-3 exact high-signal Arabic content words (strictly banning stop-words)."""
     base = strip_diacritics(str(spoken_or_display or ""))
     picked = pick_highlight_words(base, candidates)
-    out = [w for w in picked if w and w in base][:3]
+    out = [w for w in picked if w and w in base and not _is_highlight_stop_word(w)][:3]
     if not out:
         raw_toks = [
             re.sub(r"""[.,،؛:!؟"'«»()\-—–…]""", "", t).strip()
             for t in base.split()
         ]
-        stop = {"في", "من", "على", "إلى", "عن", "أن", "إن", "ما", "لا", "هو", "هي", "كان", "هذا", "هذه", "التي", "الذي", "و", "ثم", "أو", "كل", "مع", "قد", "لم", "لن"}
-        out = [t for t in raw_toks if len(t) >= 3 and t not in stop][:2]
-        if not out and raw_toks:
-            out = [t for t in raw_toks if t][:1]
+        out = [t for t in raw_toks if len(t) >= 3 and not _is_highlight_stop_word(t)][:2]
     return out[:3]
 
 
@@ -538,15 +712,14 @@ def enrich_scene_collage_direction(
     """Populate Step 2 Dark Paper-Collage literal visual direction fields on a scene & its beats.
 
     Preserves all existing fields intact for full backward compatibility.
-    Targets 3.5s-4.5s visual beat pacing.
+    Targets 3.5s-4.5s visual beat pacing with complete station labels & stop-word-free highlights.
     """
     display_text = str(sc.get("displayText") or sc.get("display_text") or sc.get("narration") or "").strip()
     emotion = str(sc.get("emotion") or sc.get("emotion_tone") or "").lower()
     chapter_num = int(sc.get("chapterNumber") or min(5, max(1, (idx * 5) // max(1, total_scenes) + 1)))
     raw_ch_title = clean_label(str(sc.get("chapterTitle") or ""))
-    short_ch_title = " ".join(raw_ch_title.split()[:2]).strip() if raw_ch_title else STATION_LABELS_FALLBACK[(chapter_num - 1) % len(STATION_LABELS_FALLBACK)]
     raw_station = clean_label(str(sc.get("station_label") or ""))
-    sc["station_label"] = raw_station if raw_station else f"المحطة {chapter_num}: {short_ch_title}"
+    sc["station_label"] = format_complete_station_label(chapter_num, raw_ch_title, raw_station)
 
     raw_mode = str(sc.get("visual_mode") or "").strip().lower()
     if raw_mode in STEP2_VISUAL_MODES:
@@ -1783,6 +1956,10 @@ def call_gemini_flash(prompt: str, api_key: str, max_output_tokens: int | None =
 
 
 def pick_highlight_words(display_text: str, candidate_words: Any) -> List[str]:
+    """Pick high-signal Arabic nouns, numbers, percentages, and thesis concepts ONLY.
+
+    Strictly strips all Arabic prepositions, conjunctions, pronouns, and stop-words.
+    """
     tokens = display_text.split()
     if not tokens:
         return []
@@ -1790,25 +1967,36 @@ def pick_highlight_words(display_text: str, candidate_words: Any) -> List[str]:
     picked: List[str] = []
     if isinstance(candidate_words, list):
         for cand in candidate_words:
+            if _is_highlight_stop_word(str(cand)):
+                continue
             cand_norm = normalize_arabic(str(cand))
             if not cand_norm:
                 continue
             for tok in tokens:
-                if normalize_arabic(tok) == cand_norm and tok not in picked:
-                    picked.append(tok)
+                clean_tok = re.sub(r"""[.,،؛:!؟"'«»()\-—–…]""", "", tok).strip()
+                if not clean_tok or _is_highlight_stop_word(clean_tok):
+                    continue
+                if normalize_arabic(clean_tok) == cand_norm and clean_tok not in picked:
+                    picked.append(clean_tok)
                     break
 
     if len(picked) >= 2:
         return picked[:4]
 
-    # Pick strong content tokens (> 3 chars) evenly across scene
-    long_tokens = [t for t in tokens if len(normalize_arabic(t)) >= 4]
-    source = long_tokens if len(long_tokens) >= 2 else tokens
-    for idx in range(len(source)):
+    # Prefer numbers/percentages first, then strong non-stop-word nouns (>= 4 chars)
+    clean_tokens = [
+        re.sub(r"""[.,،؛:!؟"'«»()\-—–…]""", "", t).strip()
+        for t in tokens
+    ]
+    non_stop = [t for t in clean_tokens if t and not _is_highlight_stop_word(t)]
+    num_tokens = [t for t in non_stop if re.search(r"\d", t)]
+    long_tokens = [t for t in non_stop if len(normalize_arabic(t)) >= 4 and t not in num_tokens]
+    source = num_tokens + (long_tokens if long_tokens else [t for t in non_stop if t not in num_tokens])
+    for tok in source:
         if len(picked) >= 3:
             break
-        if source[idx] not in picked:
-            picked.append(source[idx])
+        if tok not in picked:
+            picked.append(tok)
     return picked[:4]
 
 
@@ -2239,7 +2427,7 @@ def postprocess_director_output(
             if isinstance(ka.get("ticks"), list):
                 ka_clean["ticks"] = [clean_label(str(t)) for t in ka["ticks"][:4]]
             ka_clean["atProgress"] = float(ka.get("atProgress") or 0.25)
-            scene_obj["kineticAccent"] = ka_clean
+            scene_obj["kineticAccent"] = sanitize_metric_unit(ka_clean, display_text)
 
         if isinstance(sc.get("motion_beats"), list) and sc["motion_beats"]:
             scene_obj["motion_beats"] = sc["motion_beats"]
@@ -2331,7 +2519,7 @@ def postprocess_director_output(
                     if stat_clean.get("from") is None and len(tick_nums) >= 2:
                         stat_clean["from"] = tick_nums[0]
             if stat_clean:
-                scene_obj["statData"] = stat_clean
+                scene_obj["statData"] = sanitize_metric_unit(stat_clean, display_text)
 
         # Resolve semantic behavioral template and enforce ZERO consecutive duplicates
         cand_tpl = str(sc.get("template") or "").strip().lower()
@@ -3776,8 +3964,12 @@ def _sync_final_captions_and_punctuation(script: Dict[str, Any]) -> None:
             if ARABIC_CHAR_RE.search(raw_spoken):
                 raw_spoken = re.sub(r"\?+", "؟", raw_spoken)
             disp_clean, spoken_clean = enforce_word_parity(
-                sanitize_arabic_text(restore_spelled_years_to_digits(raw_final), strip_tashkeel=True),
-                sanitize_arabic_text(raw_spoken, strip_tashkeel=False) or raw_final,
+                pre_normalize_arabic_for_tts(
+                    sanitize_arabic_text(restore_spelled_years_to_digits(raw_final), strip_tashkeel=True)
+                ),
+                pre_normalize_arabic_for_tts(
+                    sanitize_arabic_text(raw_spoken, strip_tashkeel=False) or raw_final
+                ),
             )
             sc["narration_text"] = disp_clean
             sc["narration"] = disp_clean

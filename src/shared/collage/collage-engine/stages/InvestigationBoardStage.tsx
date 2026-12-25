@@ -3,6 +3,7 @@ import { AbsoluteFill, interpolate, spring, useCurrentFrame, useVideoConfig } fr
 import { ARABIC_FONT_FAMILIES } from "../../ArabicKineticText";
 import { SafeImg } from "../../SafeImg";
 import { ArchivalPushPin, DarkPaperCanvas } from "../DarkPaperCanvas";
+import { HandArrow } from "../HandDrawnMarks";
 import { COLLAGE_PALETTE, resolveAccentColor } from "../palette";
 
 export interface BoardEvidenceCard {
@@ -204,6 +205,7 @@ export const InvestigationBoardStage: React.FC<InvestigationBoardStageProps> = (
               <ArchivalPushPin
                 color={idx % 2 === 0 ? "crimson" : "gold"}
                 size={22}
+                seed={`board-pin-${card.id}`}
                 style={{ position: "absolute", top: -11, left: "50%", marginLeft: -11 }}
               />
               {card.imageUrl ? (
@@ -213,7 +215,12 @@ export const InvestigationBoardStage: React.FC<InvestigationBoardStageProps> = (
                     height: isLandscape ? 165 : 150,
                     overflow: "hidden",
                     marginBottom: 12,
-                    backgroundColor: "#0E1014",
+                    padding: /_cutout\.png(?:[?#]|$)/i.test(card.imageUrl) ? 8 : 0,
+                    backgroundColor: COLLAGE_PALETTE.canvasElevated,
+                    border: "1px solid rgba(234, 228, 215, 0.16)",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
                   }}
                 >
                   <SafeImg
@@ -222,8 +229,12 @@ export const InvestigationBoardStage: React.FC<InvestigationBoardStageProps> = (
                     style={{
                       width: "100%",
                       height: "100%",
-                      objectFit: "cover",
-                      filter: "contrast(1.1) saturate(0.55)",
+                      objectFit: /_cutout\.png(?:[?#]|$)/i.test(card.imageUrl) ? "contain" : "cover",
+                      opacity: 1,
+                      mixBlendMode: "normal",
+                      filter: /_cutout\.png(?:[?#]|$)/i.test(card.imageUrl)
+                        ? undefined
+                        : "brightness(1.08) contrast(1.08) saturate(0.62)",
                     }}
                   />
                 </div>
@@ -266,6 +277,22 @@ export const InvestigationBoardStage: React.FC<InvestigationBoardStageProps> = (
             </div>
           );
         })}
+        {/* Hand-drawn curved arrow pointing from evidence toward the stamp/next beat */}
+        <HandArrow
+          color={accent}
+          startFrame={Math.round(0.32 * safeFps)}
+          drawFrames={Math.round(0.45 * safeFps)}
+          strokeWidth={5}
+          width={isLandscape ? 210 : 180}
+          height={isLandscape ? 110 : 96}
+          style={{
+            position: "absolute",
+            top: isLandscape ? 148 : 290,
+            left: isLandscape ? 290 : 180,
+            opacity: 0.78,
+            transform: "rotate(-165deg)",
+          }}
+        />
       </AbsoluteFill>
     </DarkPaperCanvas>
   );

@@ -3,7 +3,9 @@ import { AbsoluteFill, interpolate, spring, useCurrentFrame, useVideoConfig } fr
 import { ARABIC_FONT_FAMILIES } from "../../ArabicKineticText";
 import { SafeImg } from "../../SafeImg";
 import { ArchivalPushPin, DarkPaperCanvas } from "../DarkPaperCanvas";
+import { HandCircle } from "../HandDrawnMarks";
 import { COLLAGE_PALETTE, resolveAccentColor, resolveAccentSoft } from "../palette";
+import { usePaperBoil } from "../paperBoil";
 
 export interface CutoutPropStageProps {
   /** Transparent RGBA cutout PNG URL (from Step 2 Cloudflare Flux + Pillow cutout_processor) */
@@ -20,12 +22,17 @@ export interface CutoutPropStageProps {
   durationFrames: number;
   /** Optional seed index for slight deterministic rotation variation */
   seedIndex?: number;
+  /** True on Scene 0 (frames 0..105) for instant elastic hook slam with zero slow fade-in */
+  isPowerHook?: boolean;
 }
 
 /**
  * Specialized Stage 1: `CutoutPropStage`
- * Renders a transparent RGBA paper cutout PNG over pre-rendered `bg_blur_url` with:
- * - Layered paper drop-shadow (NO CSS blur filter!)
+ * Renders a transparent RGBA paper cutout PNG (with baked 3px #EAE4D7 sticker border + shadow)
+ * over pre-rendered `bg_blur_url` with:
+ * - Zero solid black card obscuring cutouts
+ * - 8fps stop-motion paper boil (`usePaperBoil`)
+ * - Animated hand-drawn SVG circle accent
  * - Gold/crimson geometric backing plate + masking tape + pushpin
  * - Independent 2.5D parallax layers (backdrop 0.35x, backing 0.75x, cutout 1.25x, accent 1.45x)
  */
@@ -37,6 +44,7 @@ export const CutoutPropStage: React.FC<CutoutPropStageProps> = ({
   propLabel,
   durationFrames,
   seedIndex = 0,
+  isPowerHook = false,
 }) => {
   const frame = useCurrentFrame();
   const { fps, width, height } = useVideoConfig();
@@ -47,12 +55,16 @@ export const CutoutPropStage: React.FC<CutoutPropStageProps> = ({
   const enter = spring({
     frame,
     fps: safeFps,
-    config: { damping: 14, stiffness: 175, mass: 0.78 },
+    config: isPowerHook
+      ? { damping: 11, stiffness: 320, mass: 0.58 }
+      : { damping: 14, stiffness: 175, mass: 0.78 },
   });
   const progress = interpolate(frame, [0, Math.max(1, durationFrames)], [0, 1], {
     extrapolateLeft: "clamp",
     extrapolateRight: "clamp",
   });
+  const heroBoil = usePaperBoil(frame, `cutout-${seedIndex}`);
+  const tapeBoil = usePaperBoil(frame, `tape-${seedIndex}`, { maxRotateDeg: 0.55, maxOffsetPx: 1.0 });
 
   // Independent 2.5D parallax vectors across 4 depth planes
   const basePanX = (progress - 0.5) * 44 + Math.sin(t * 0.7 + seedIndex) * 8;
@@ -115,10 +127,11 @@ export const CutoutPropStage: React.FC<CutoutPropStageProps> = ({
               position: "absolute",
               width: plateW,
               height: plateH,
-              transform: `translate3d(${(plateX + 26).toFixed(1)}px, ${(plateY + 22).toFixed(1)}px, 0px) rotate(${(-tiltDeg * 1.6).toFixed(2)}deg) scale(${(0.88 + enter * 0.12).toFixed(4)})`,
+              transform: `translate3d(${(plateX + 24).toFixed(1)}px, ${(plateY + 18).toFixed(1)}px, 0px) rotate(${(-tiltDeg * 1.6).toFixed(2)}deg) scale(${isPowerHook ? (0.94 + Math.min(1, enter) * 0.06).toFixed(4) : (0.88 + enter * 0.12).toFixed(4)})`,
               backgroundColor: accentSoft,
               border: `2.5px solid ${accentHex}`,
-              boxShadow: "0 24px 52px rgba(0, 0, 0, 0.72)",
+              boxShadow: "0 20px 44px rgba(0, 0, 0, 0.56)",
+              zIndex: 1,
             }}
           >
             {/* Solid diagonal accent block corner */}
@@ -126,44 +139,48 @@ export const CutoutPropStage: React.FC<CutoutPropStageProps> = ({
               style={{
                 position: "absolute",
                 inset: 14,
-                border: "1px dashed rgba(242, 239, 233, 0.24)",
+                border: "1px dashed rgba(242, 239, 233, 0.28)",
                 backgroundImage:
-                  "radial-gradient(circle, rgba(242,239,233,0.16) 1.5px, transparent 2px)",
+                  "radial-gradient(circle, rgba(242,239,233,0.18) 1.5px, transparent 2px)",
                 backgroundSize: "18px 18px",
-                opacity: 0.55,
+                opacity: 0.62,
               }}
             />
             <ArchivalPushPin
               color={accent === "gold" ? "crimson" : "gold"}
               size={24}
+              seed={`cutout-pin-${seedIndex}`}
               style={{ position: "absolute", top: -12, left: "50%", marginLeft: -12 }}
             />
           </div>
 
-          {/* Offset solid dark paper shadow card (layered shadow without blur!) */}
+          {/* Subtle offset paper frame mat (NEVER an opaque black rectangle obscuring cutouts!) */}
           <div
             aria-hidden
             style={{
               position: "absolute",
               width: plateW - 18,
               height: plateH - 18,
-              backgroundColor: "rgba(6, 7, 9, 0.78)",
-              transform: `translate3d(${(plateX - 10).toFixed(1)}px, ${(plateY + 14).toFixed(1)}px, 0px) rotate(${tiltDeg.toFixed(2)}deg)`,
+              backgroundColor: "rgba(26, 30, 38, 0.52)",
+              border: "1px solid rgba(234, 228, 215, 0.20)",
+              transform: `translate3d(${(plateX - 10).toFixed(1)}px, ${(plateY + 12).toFixed(1)}px, 0px) rotate(${tiltDeg.toFixed(2)}deg)`,
+              zIndex: 2,
             }}
           />
 
-          {/* Plane 3 (1.25x): Cutout PNG or Framed Editorial Print */}
+          {/* Plane 3 (1.25x): Cutout PNG (with baked 3px #EAE4D7 sticker rim + shadow) or Framed Editorial Print */}
           <div
             data-parallax-layer="cutout-hero"
             style={{
               position: "relative",
-              width: isCutoutPng ? stageW - 20 : plateW - 20,
-              height: isCutoutPng ? stageH - 20 : plateH - 20,
+              width: isCutoutPng ? stageW - 10 : plateW - 20,
+              height: isCutoutPng ? stageH - 10 : plateH - 20,
               display: "flex",
               alignItems: "center",
               justifyContent: "center",
-              transform: `translate3d(${heroX.toFixed(1)}px, ${(heroY + (1 - enter) * 42).toFixed(1)}px, 0px) rotate(${(tiltDeg * 0.65).toFixed(2)}deg) scale(${(0.84 + enter * 0.16).toFixed(4)})`,
-              opacity: Math.min(1, enter * 1.35),
+              transform: `translate3d(${(heroX + heroBoil.offsetX).toFixed(2)}px, ${(heroY + heroBoil.offsetY + (isPowerHook ? (1 - Math.min(1, enter)) * 18 : (1 - enter) * 42)).toFixed(2)}px, 0px) rotate(${(tiltDeg * 0.65 + heroBoil.rotateDeg).toFixed(3)}deg) scale(${isPowerHook ? (1.28 - Math.min(1, enter) * 0.28).toFixed(4) : (0.86 + enter * 0.14).toFixed(4)})`,
+              opacity: isPowerHook ? 1 : Math.min(1, Math.max(0.92, enter * 1.35)),
+              zIndex: 5,
             }}
           >
             {activeSrc ? (
@@ -175,8 +192,8 @@ export const CutoutPropStage: React.FC<CutoutPropStageProps> = ({
                     maxWidth: "100%",
                     maxHeight: "100%",
                     objectFit: "contain",
-                    // Crisp layered paper silhouette shadow (not blur filter on full-frame!)
-                    filter: "drop-shadow(10px 14px 0px rgba(0, 0, 0, 0.56)) drop-shadow(0px 2px 0px rgba(232, 225, 211, 0.38))",
+                    opacity: 1,
+                    mixBlendMode: "normal",
                   }}
                 />
               ) : (
@@ -186,7 +203,7 @@ export const CutoutPropStage: React.FC<CutoutPropStageProps> = ({
                     height: "100%",
                     padding: 14,
                     backgroundColor: COLLAGE_PALETTE.paperLight,
-                    boxShadow: "0 20px 44px rgba(0,0,0,0.78)",
+                    boxShadow: "0 20px 44px rgba(0,0,0,0.70)",
                     borderBottom: `4px solid ${accentHex}`,
                     overflow: "hidden",
                   }}
@@ -198,7 +215,9 @@ export const CutoutPropStage: React.FC<CutoutPropStageProps> = ({
                       width: "100%",
                       height: "100%",
                       objectFit: "cover",
-                      filter: "contrast(1.12) saturate(0.45)",
+                      opacity: 1,
+                      mixBlendMode: "normal",
+                      filter: "brightness(1.06) contrast(1.08) saturate(0.58)",
                     }}
                   />
                 </div>
@@ -217,7 +236,7 @@ export const CutoutPropStage: React.FC<CutoutPropStageProps> = ({
                   justifyContent: "center",
                   gap: 16,
                   padding: 32,
-                  boxShadow: "0 20px 46px rgba(0,0,0,0.78)",
+                  boxShadow: "0 20px 46px rgba(0,0,0,0.72)",
                 }}
               >
                 <svg width="86" height="86" viewBox="0 0 86 86" aria-hidden>
@@ -242,6 +261,21 @@ export const CutoutPropStage: React.FC<CutoutPropStageProps> = ({
                 ) : null}
               </div>
             )}
+
+            {/* Animated hand-drawn SVG circle accent around key cutout */}
+            <HandCircle
+              color={accent}
+              startFrame={isPowerHook ? 4 : 10}
+              drawFrames={Math.round(0.45 * safeFps)}
+              strokeWidth={4.5}
+              style={{
+                position: "absolute",
+                inset: -18,
+                width: "calc(100% + 36px)",
+                height: "calc(100% + 36px)",
+                opacity: 0.72,
+              }}
+            />
           </div>
 
           {/* Plane 4 (1.45x): Floating Archival Evidence Tag */}
@@ -260,6 +294,7 @@ export const CutoutPropStage: React.FC<CutoutPropStageProps> = ({
                 borderRight: `6px solid ${accentHex}`,
                 boxShadow: "0 14px 32px rgba(0,0,0,0.75)",
                 transform: `translate3d(${badgeX.toFixed(1)}px, ${badgeY.toFixed(1)}px, 0px) rotate(${(tiltDeg * -0.9).toFixed(2)}deg)`,
+                zIndex: 8,
               }}
             >
               <span
@@ -276,7 +311,7 @@ export const CutoutPropStage: React.FC<CutoutPropStageProps> = ({
             </div>
           ) : null}
 
-          {/* Corner masking tape strip */}
+          {/* Corner masking tape strip with 8fps paper boil */}
           <div
             aria-hidden
             style={{
@@ -286,8 +321,9 @@ export const CutoutPropStage: React.FC<CutoutPropStageProps> = ({
               width: 82,
               height: 22,
               backgroundColor: COLLAGE_PALETTE.tapeTint,
-              transform: `translate3d(${plateX.toFixed(1)}px, ${plateY.toFixed(1)}px, 0px) rotate(36deg)`,
+              transform: `translate3d(${(plateX + tapeBoil.offsetX).toFixed(2)}px, ${(plateY + tapeBoil.offsetY).toFixed(2)}px, 0px) rotate(${(36 + tapeBoil.rotateDeg).toFixed(2)}deg)`,
               boxShadow: "0 3px 8px rgba(0,0,0,0.4)",
+              zIndex: 7,
             }}
           />
         </div>

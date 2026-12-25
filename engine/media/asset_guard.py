@@ -52,6 +52,7 @@ from engine.guards.asset_guard import (
     validate_scene_asset,
 )
 from engine.media.cutout_processor import (
+    compute_image_luminance_stats,
     create_25d_blurred_backdrop,
     extract_paper_cutout,
 )
@@ -1400,25 +1401,196 @@ def _decode_cloudflare_flux_image_bytes(
     resp_headers: dict[str, str],
     raw_body: bytes,
 ) -> bytes | None:
+    """Decode Cloudflare Workers AI `@cf/black-forest-labs/flux-1-schnell` payloads.
+
+    Supports BOTH:
+    1) Raw PNG / JPEG / WebP binary bytes (via `Content-Type` or magic bytes `\\x89PNG`, `\\xff\\xd8`, `RIFF`)
+    2) JSON envelope `{ "result": { "image": "<base64>" } }` (including data URI prefixes & whitespace)
+    """
     if not raw_body:
         return None
     ctype = str(resp_headers.get("content-type") or "").lower()
-    if "image/" in ctype or raw_body.startswith(b"\x89PNG") or raw_body.startswith(b"\xff\xd8\xff") or raw_body[:4] == b"RIFF":
+    stripped_head = raw_body.lstrip()
+    is_json_envelope = ("application/json" in ctype) or stripped_head.startswith(b"{")
+    is_raw_image = (
+        ("image/" in ctype)
+        or raw_body.startswith(b"\x89PNG")
+        or raw_body.startswith(b"\xff\xd8")
+        or (len(raw_body) >= 12 and raw_body[:4] == b"RIFF" and raw_body[8:12] == b"WEBP")
+    )
+    if is_raw_image and not is_json_envelope:
         return raw_body
-    try:
-        parsed = json.loads(raw_body.decode("utf-8", errors="replace"))
-    except Exception:
+    if is_json_envelope:
+        try:
+            parsed = json.loads(raw_body.decode("utf-8", errors="replace"))
+        except Exception as exc:
+            _LOGGER.warning("[asset-guard][cf-flux] JSON decode failed: %s", exc)
+            return None
+        if isinstance(parsed, dict):
+            result = parsed.get("result") if isinstance(parsed.get("result"), dict) else parsed
+            b64_img = result.get("image") or result.get("b64_json") or result.get("data")
+            if isinstance(b64_img, str) and b64_img.strip():
+                b64_clean = b64_img.strip()
+                if b64_clean.startswith("data:image") and "," in b64_clean:
+                    b64_clean = b64_clean.split(",", 1)[1]
+                b64_clean = re.sub(r"\s+", "", b64_clean)
+                pad_len = (-len(b64_clean)) % 4
+                if pad_len:
+                    b64_clean += "=" * pad_len
+                try:
+                    decoded = base64.b64decode(b64_clean)
+                    if decoded:
+                        return decoded
+                except Exception as exc:
+                    _LOGGER.warning("[asset-guard][cf-flux] base64 decode failed: %s", exc)
+                    return None
         return None
-    if isinstance(parsed, dict):
-        result = parsed.get("result") if isinstance(parsed.get("result"), dict) else parsed
-        b64_img = result.get("image") or result.get("b64_json") or result.get("data")
-        if isinstance(b64_img, str) and b64_img.strip():
-            b64_clean = b64_img.split(",", 1)[1] if b64_img.startswith("data:image") and "," in b64_img else b64_img
-            try:
-                return base64.b64decode(b64_clean)
-            except Exception:
-                return None
+    if is_raw_image:
+        return raw_body
     return None
+
+
+MIN_FLUX_IMAGE_DIM_PX = 256
+MIN_VISIBLE_MEAN_LUMINANCE = 24.0
+MIN_VISIBLE_STD_DEV = 10.0
+MIN_VISIBLE_ALPHA_RATIO = 0.04
+
+
+def validate_visual_bytes_or_path(
+    source: bytes | str | Path,
+    *,
+    min_width: int = MIN_FLUX_IMAGE_DIM_PX,
+    min_height: int = MIN_FLUX_IMAGE_DIM_PX,
+    min_mean_luminance: float = MIN_VISIBLE_MEAN_LUMINANCE,
+    min_std_dev: float = MIN_VISIBLE_STD_DEV,
+    min_visible_ratio: float = MIN_VISIBLE_ALPHA_RATIO,
+    label: str = "visual",
+) -> tuple[bool, dict[str, Any], str]:
+    """Mandatory pixel-luminance & dimension guard preventing solid-black or blank outputs.
+
+    Rejects:
+    - undecodable / corrupt image payloads
+    - images smaller than `min_width x min_height` (default 256x256)
+    - solid-black images (`mean_luminance < 24` or `std_dev < 10`)
+    - empty/transparent cutouts (`visible_ratio < 0.04`, alpha > 20)
+    """
+    if not HAS_PIL or Image is None:
+        return True, {"width": 0, "height": 0, "mean_luminance": 0.0, "std_dev": 0.0, "visible_ratio": 1.0}, "pil_unavailable"
+    try:
+        if isinstance(source, (bytes, bytearray)):
+            with Image.open(io.BytesIO(source)) as im:
+                im.load()
+                stats = compute_image_luminance_stats(im)
+        else:
+            with Image.open(Path(source)) as im:
+                im.load()
+                stats = compute_image_luminance_stats(im)
+    except Exception as exc:
+        reason = f"{label}: undecodable image ({type(exc).__name__}: {exc})"
+        _LOGGER.warning("[asset-guard][lum-guard] REJECT %s", reason)
+        return False, {"width": 0, "height": 0, "mean_luminance": 0.0, "std_dev": 0.0, "visible_ratio": 0.0}, reason
+
+    w = int(stats["width"])
+    h = int(stats["height"])
+    mean_l = float(stats["mean_luminance"])
+    std_d = float(stats["std_dev"])
+    vis_r = float(stats["visible_ratio"])
+
+    if w < min_width or h < min_height:
+        reason = (
+            f"{label}: dimensions {w}x{h} < min {min_width}x{min_height} "
+            f"(mean={mean_l:.1f}, std={std_d:.1f}, visible={vis_r:.3f})"
+        )
+        _LOGGER.warning("[asset-guard][lum-guard] REJECT %s", reason)
+        return False, stats, reason
+    if vis_r < min_visible_ratio:
+        reason = (
+            f"{label}: blank/transparent cutout visible_ratio={vis_r:.3f} < {min_visible_ratio:.2f} "
+            f"(size={w}x{h}, mean={mean_l:.1f}, std={std_d:.1f})"
+        )
+        _LOGGER.warning("[asset-guard][lum-guard] REJECT %s", reason)
+        return False, stats, reason
+    if mean_l < min_mean_luminance or std_d < min_std_dev:
+        reason = (
+            f"{label}: solid-black/flat image rejected "
+            f"(mean={mean_l:.1f} < {min_mean_luminance:.1f} or std={std_d:.1f} < {min_std_dev:.1f}, "
+            f"visible={vis_r:.3f}, size={w}x{h})"
+        )
+        _LOGGER.warning("[asset-guard][lum-guard] REJECT %s", reason)
+        return False, stats, reason
+
+    _LOGGER.info(
+        "[asset-guard][lum-guard] PASS %s (size=%dx%d mean=%.1f std=%.1f visible=%.3f)",
+        label, w, h, mean_l, std_d, vis_r,
+    )
+    return True, stats, "ok"
+
+
+# Negative Pixabay tag filters preventing off-topic hits (e.g. moon/flowers/animals for office/psychology)
+_PIXABAY_NEGATIVE_TAG_RE = re.compile(
+    r"\b(?:moon|full\s+moon|lunar|crescent\s+moon|astronomy|galaxy|nebula|milky\s+way|cosmos|planet|"
+    r"jupiter|mars|saturn|telescope|solar\s+eclipse|aurora|starfield|"
+    r"flower|flowers|floral|rose|roses|bouquet|daisy|sunflower|lily|orchid|petal|petals|blossom|garden\s+bloom|"
+    r"butterfly|butterflies|puppy|puppies|kitten|kittens|cat|cats|dog|dogs|horse|horses|bird|birds|"
+    r"elephant|lion|tiger|bear|deer|duck|swan|wildlife|safari|aquarium|fish|dolphin|whale|coral|jellyfish|"
+    r"beach|bikini|vacation|resort|wedding|bride|baby|toddler|cupcake|cake|pizza|burger|pasta|cooking|"
+    r"soccer|football|basketball|baseball|tennis|cartoon|animation|emoji|christmas|halloween|fireworks)\b",
+    re.IGNORECASE,
+)
+_PIXABAY_QUERY_ALLOWS_NATURE_RE = re.compile(
+    r"\b(?:moon|lunar|space|galaxy|planet|star|astronomy|flower|rose|tulip|garden|plant|"
+    r"animal|dog|cat|bird|horse|fish|wildlife|ocean|beach|wedding|baby|food|sport|soccer)\b",
+    re.IGNORECASE,
+)
+_PIXABAY_STOP_WORDS: frozenset[str] = frozenset(
+    {
+        "the", "and", "for", "with", "dark", "moody", "night", "slow", "motion", "cinematic",
+        "video", "film", "clip", "footage", "shot", "view", "scene", "close", "closeup", "black",
+        "white", "shadow", "shadows", "light", "lights", "old", "vintage", "man", "woman", "people",
+    }
+)
+
+
+def is_pixabay_hit_relevant(tags: str, query: str, topic_context: str = "") -> tuple[bool, str]:
+    """Strict Pixabay B-roll tag relevance guard rejecting moon/flowers/animals on editorial topics."""
+    tag_text = str(tags or "").strip()
+    q_text = str(query or "").strip()
+    combined_intent = f"{q_text} {topic_context}".strip()
+    if not tag_text:
+        return True, "empty_tags"
+
+    if _PIXABAY_NEGATIVE_TAG_RE.search(tag_text) and not _PIXABAY_QUERY_ALLOWS_NATURE_RE.search(combined_intent):
+        hit = _PIXABAY_NEGATIVE_TAG_RE.search(tag_text)
+        return False, f"off_topic_tag:{hit.group(0) if hit else 'negative'}"
+
+    q_tokens = [
+        t.lower()
+        for t in re.findall(r"[A-Za-z]{3,}", q_text)
+        if t.lower() not in _PIXABAY_STOP_WORDS
+    ]
+    tag_low = tag_text.lower()
+    if q_tokens:
+        has_overlap = any(
+            (tok in tag_low) or (len(tok) >= 5 and tok[:4] in tag_low)
+            for tok in q_tokens
+        )
+        synonym_groups = (
+            ("office", "work", "desk", "laptop", "typing", "business", "computer", "corporate", "meeting"),
+            ("clock", "time", "watch", "hourglass", "ticking", "minute", "hour"),
+            ("car", "driving", "road", "traffic", "highway", "street", "city", "headlights"),
+            ("book", "library", "pages", "reading", "paper", "document", "journal", "writing"),
+            ("brain", "mind", "psychology", "thinking", "eye", "face", "silhouette", "shadow"),
+            ("money", "finance", "bank", "coin", "coins", "market", "stock", "trading", "chart"),
+            ("rain", "window", "storm", "hallway", "corridor", "door", "room", "chess"),
+        )
+        if not has_overlap:
+            for grp in synonym_groups:
+                if any(g in q_tokens for g in grp) and any(g in tag_low for g in grp):
+                    has_overlap = True
+                    break
+        if not has_overlap:
+            return False, f"no_keyword_overlap:{q_tokens[:3]} vs {tag_low[:60]}"
+    return True, "ok"
 
 
 def generate_cloudflare_flux_image(
@@ -1491,9 +1663,10 @@ def search_pixabay_broll_hd(
     per_page: int = 8,
     min_width: int = PIXABAY_MIN_HD_WIDTH_PX,
     max_bytes: int = PIXABAY_MAX_VIDEO_BYTES,
+    topic_context: str = "",
     http_get_json: HttpJsonFn | None = None,
 ) -> list[BrollVideoCandidate]:
-    """Tier 1B Pixabay HD Video search (`medium` or `large`, >=1280px, <=25MB)."""
+    """Tier 1B Pixabay HD Video search (`medium` or `large`, >=1280px, <=25MB) with strict tag relevance."""
     key = (api_key or os.environ.get("PIXABAY_API_KEY", "")).strip()
     clean_q = re.sub(r"\s+", " ", str(query or "").strip())
     if not key or not clean_q:
@@ -1523,6 +1696,14 @@ def search_pixabay_broll_hd(
     for item in hits:
         if not isinstance(item, dict):
             continue
+        tags = str(item.get("tags") or "")
+        is_rel, rel_reason = is_pixabay_hit_relevant(tags, clean_q, topic_context=topic_context)
+        if not is_rel:
+            _LOGGER.info(
+                "[asset-guard][pixabay-hd] REJECT off-topic video id=%s query=%r tags=%r (%s)",
+                item.get("id"), clean_q, tags[:80], rel_reason,
+            )
+            continue
         videos_map = item.get("videos") if isinstance(item.get("videos"), dict) else {}
         chosen: dict[str, Any] | None = None
         # Prefer large HD (<=25MB), otherwise medium HD (>=1280px, <=25MB)
@@ -1542,7 +1723,6 @@ def search_pixabay_broll_hd(
             continue
         vid_id = str(item.get("id") or _extract_media_id_hash(str(chosen["url"])))
         dur = float(item.get("duration") or 0.0)
-        tags = str(item.get("tags") or "")
         thumb = str(chosen.get("thumbnail") or item.get("userImageURL") or "")
         candidates.append(
             BrollVideoCandidate(
@@ -1627,8 +1807,19 @@ def search_unsplash_dark_photos(
 
 
 def _to_asset_rel_or_str(path: Path) -> str:
-    """Format local saved asset paths cleanly for Remotion/storyboard output."""
-    return path.as_posix()
+    """Format local saved asset paths relative to `public/` for Remotion `staticFile(...)`.
+
+    CRITICAL ROOT-CAUSE FIX: Remotion's `getStaticFiles()` strips the leading `public/` folder
+    (`assets/<slug>/<file>`). Previously returning `public/assets/<slug>/<file>` caused `SafeImg`
+    to miss every local Flux cutout/scene and unmount `<Img>` to `null`, leaving solid black squares!
+    """
+    posix = path.as_posix().replace("\\", "/").lstrip("/")
+    if posix.startswith("public/"):
+        return posix[len("public/"):]
+    marker = "/public/"
+    if marker in posix:
+        return posix.split(marker, 1)[1]
+    return posix
 
 
 def source_episode_visual_assets(
@@ -1725,7 +1916,7 @@ def source_episode_visual_assets(
     running_sec = 0.0
 
     def _run_cf_cutout(sid: str, label: str, prop_prompt: str) -> tuple[str, str] | None:
-        nonlocal flux_cutouts
+        nonlocal flux_cutouts, rejected_count
         img_bytes = generate_cloudflare_flux_image(
             prop_prompt,
             visual_mode="cutout_prop",
@@ -1735,6 +1926,14 @@ def source_episode_visual_assets(
             sleep_fn=sleep_fn,
         )
         if not img_bytes:
+            return None
+        ok_raw, raw_stats, raw_reason = validate_visual_bytes_or_path(
+            img_bytes, label=f"{sid}_{label}_cf_raw"
+        )
+        if not ok_raw:
+            rejected_count += 1
+            rejection_reasons.append({"asset_id": f"cf-flux-raw:{sid}", "tier": "cf_flux_raw", "reason": raw_reason})
+            print(f"[asset-guard][lum-guard] {raw_reason}", flush=True)
             return None
         digest = hashlib.sha256(img_bytes).hexdigest()[:12]
         asset_id = f"cf-flux-cutout:{digest}"
@@ -1746,15 +1945,29 @@ def source_episode_visual_assets(
         raw_path.write_bytes(img_bytes)
         try:
             extract_paper_cutout(raw_path, cutout_path, mode="high_contrast_noir")
-            cutout_ref = _to_asset_rel_or_str(cutout_path)
+            ok_cut, cut_stats, cut_reason = validate_visual_bytes_or_path(
+                cutout_path, label=f"{sid}_{label}_cutout"
+            )
+            if ok_cut:
+                cutout_ref = _to_asset_rel_or_str(cutout_path)
+            else:
+                rejected_count += 1
+                rejection_reasons.append({"asset_id": f"cf-cutout:{sid}", "tier": "cf_cutout", "reason": cut_reason})
+                print(
+                    f"[asset-guard][lum-guard] Falling back from cutout to raw Flux scene for {sid}: "
+                    f"{cut_reason} (raw_stats={raw_stats}, cut_stats={cut_stats})",
+                    flush=True,
+                )
+                cutout_ref = ""
         except Exception as exc:
             _LOGGER.warning("[asset-guard][cutout] processing failed for %s: %s", sid, exc)
-            cutout_ref = _to_asset_rel_or_str(raw_path)
+            cutout_ref = ""
         flux_cutouts += 1
-        return _to_asset_rel_or_str(raw_path), cutout_ref
+        raw_ref = _to_asset_rel_or_str(raw_path)
+        return raw_ref, cutout_ref
 
     def _run_cf_editorial(sid: str, label: str, scene_prompt: str) -> tuple[str, str] | None:
-        nonlocal flux_scenes
+        nonlocal flux_scenes, rejected_count
         img_bytes = generate_cloudflare_flux_image(
             scene_prompt,
             visual_mode="editorial_scene",
@@ -1764,6 +1977,14 @@ def source_episode_visual_assets(
             sleep_fn=sleep_fn,
         )
         if not img_bytes:
+            return None
+        ok_raw, _raw_stats, raw_reason = validate_visual_bytes_or_path(
+            img_bytes, label=f"{sid}_{label}_cf_scene"
+        )
+        if not ok_raw:
+            rejected_count += 1
+            rejection_reasons.append({"asset_id": f"cf-flux-scene:{sid}", "tier": "cf_flux_scene", "reason": raw_reason})
+            print(f"[asset-guard][lum-guard] {raw_reason}", flush=True)
             return None
         digest = hashlib.sha256(img_bytes).hexdigest()[:12]
         asset_id = f"cf-flux-scene:{digest}"
@@ -1783,7 +2004,7 @@ def source_episode_visual_assets(
         return _to_asset_rel_or_str(raw_path), blur_ref
 
     def _run_unsplash_fallback(sid: str, label: str, query_str: str) -> tuple[str, str] | None:
-        nonlocal unsplash_count
+        nonlocal unsplash_count, rejected_count
         if not eff_unsplash:
             return None
         u_cands = search_unsplash_dark_photos(
@@ -1795,11 +2016,20 @@ def source_episode_visual_assets(
         for cand in u_cands:
             if reg.has_asset(cand.asset_id, url=cand.image_url):
                 continue
+            img_bytes = bytes_getter(cand.image_url, 12.0)
+            if img_bytes:
+                ok_un, _un_stats, un_reason = validate_visual_bytes_or_path(
+                    img_bytes, label=f"{sid}_{label}_unsplash"
+                )
+                if not ok_un:
+                    rejected_count += 1
+                    rejection_reasons.append({"asset_id": cand.asset_id, "tier": "unsplash", "reason": un_reason})
+                    print(f"[asset-guard][lum-guard] {un_reason}", flush=True)
+                    continue
             if not reg.register(cand.asset_id, url=cand.image_url):
                 continue
             media_ref = cand.image_url
             blur_ref = ""
-            img_bytes = bytes_getter(cand.image_url, 12.0)
             if img_bytes:
                 try:
                     assets_dir.mkdir(parents=True, exist_ok=True)
@@ -1823,6 +2053,7 @@ def source_episode_visual_assets(
             broll_q,
             api_key=eff_pixabay,
             per_page=8,
+            topic_context=topic_context,
             http_get_json=http_get_json,
         )
         for cand in p_cands:
@@ -1912,7 +2143,8 @@ def source_episode_visual_assets(
                             sc["media_url"] = m_ref
                             sc["mediaPath"] = m_ref
                             sc["imageUrl"] = m_ref
-                            sc["cutout_url"] = c_ref
+                            if c_ref:
+                                sc["cutout_url"] = c_ref
                             source_provider = "cloudflare_flux_cutout"
                             tier1_count += 1
                         else:
@@ -1933,7 +2165,8 @@ def source_episode_visual_assets(
                     sc["media_url"] = m_ref
                     sc["mediaPath"] = m_ref
                     sc["imageUrl"] = m_ref
-                    sc["cutout_url"] = c_ref
+                    if c_ref:
+                        sc["cutout_url"] = c_ref
                     source_provider = "cloudflare_flux_cutout"
                     tier1_count += 1
                 else:
@@ -2361,6 +2594,7 @@ __all__ = [
     "VisionGateDecision",
     "build_athar_chiaroscuro_prompt",
     "check_metadata_rejection",
+    "compute_image_luminance_stats",
     "create_25d_blurred_backdrop",
     "derive_topic_anchor_queries",
     "extract_paper_cutout",
@@ -2369,6 +2603,7 @@ __all__ = [
     "gemini_vision_quality_gate",
     "generate_cloudflare_flux_image",
     "is_broll_target_beat",
+    "is_pixabay_hit_relevant",
     "search_pexels_videos",
     "search_pixabay_broll_hd",
     "search_pixabay_videos",
@@ -2377,4 +2612,9 @@ __all__ = [
     "source_episode_visual_assets",
     "synthesize_english_visual_query",
     "try_generate_style_locked_image",
+    "validate_visual_bytes_or_path",
+    "MIN_FLUX_IMAGE_DIM_PX",
+    "MIN_VISIBLE_ALPHA_RATIO",
+    "MIN_VISIBLE_MEAN_LUMINANCE",
+    "MIN_VISIBLE_STD_DEV",
 ]

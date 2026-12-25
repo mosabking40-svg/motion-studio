@@ -3,13 +3,87 @@ import { Easing, interpolate, spring, useCurrentFrame, useVideoConfig } from "re
 import {
   ARABIC_FONT_FAMILIES,
   alignDisplayWordsToTimings,
-  buildKineticBeats,
   normalizeArabicQuestionPunctuation,
   normalizeArabicToken,
   resolveSceneWordTimings,
+  type AlignedDisplayWord,
 } from "../ArabicKineticText";
 import type { WordTiming, WordTimingEntry } from "../types";
-import { COLLAGE_PALETTE, resolveAccentColor } from "./palette";
+import { COLLAGE_PALETTE, filterHighlightWords, resolveAccentColor } from "./palette";
+
+export interface KaraokePhraseChunk {
+  words: AlignedDisplayWord[];
+  switchStartFrame: number;
+  switchEndFrame: number;
+}
+
+/**
+ * Splits word-aligned Arabic speech into crisp 3–5 word RTL karaoke phrases.
+ * Strictly caps every chunk's display span at `<= 2.2s` so subtitles never freeze for 4+ seconds.
+ */
+export function chunkKaraokeCaptionPhrases(
+  alignedWords: ReadonlyArray<AlignedDisplayWord>,
+  fps: number,
+  options: { maxWords?: number; minWords?: number; maxDurationSec?: number } = {},
+): KaraokePhraseChunk[] {
+  if (!alignedWords || alignedWords.length === 0) return [];
+  const safeFps = Math.max(1, fps);
+  const maxWords = Math.max(2, Math.min(5, options.maxWords ?? 5));
+  const minWords = Math.max(1, Math.min(maxWords, options.minWords ?? 3));
+  const maxDurFrames = Math.max(12, Math.floor((options.maxDurationSec ?? 2.2) * safeFps));
+
+  const chunks: AlignedDisplayWord[][] = [];
+  let bucket: AlignedDisplayWord[] = [];
+
+  for (let i = 0; i < alignedWords.length; i += 1) {
+    const w = alignedWords[i];
+    if (bucket.length === 0) {
+      bucket.push(w);
+      continue;
+    }
+    const candidateSpan = w.endFrame - bucket[0].startFrame;
+    const prevEndedClause = /[،,.:؛!؟…]$/.test(bucket[bucket.length - 1].word);
+    const shouldBreak =
+      bucket.length >= maxWords ||
+      (candidateSpan > maxDurFrames && bucket.length >= 1) ||
+      (prevEndedClause && bucket.length >= minWords);
+
+    if (shouldBreak) {
+      chunks.push(bucket);
+      bucket = [w];
+    } else {
+      bucket.push(w);
+    }
+  }
+  if (bucket.length > 0) {
+    // Merge single trailing orphan word if span stays <= maxDurFrames and <= maxWords
+    if (chunks.length > 0 && bucket.length === 1) {
+      const prev = chunks[chunks.length - 1];
+      const mergedSpan = bucket[0].endFrame - prev[0].startFrame;
+      if (prev.length < maxWords && mergedSpan <= maxDurFrames) {
+        prev.push(bucket[0]);
+      } else {
+        chunks.push(bucket);
+      }
+    } else {
+      chunks.push(bucket);
+    }
+  }
+
+  return chunks.map((words, idx) => {
+    const start = words[0].startFrame;
+    const naturalEnd =
+      idx < chunks.length - 1
+        ? chunks[idx + 1][0].startFrame
+        : words[words.length - 1].endFrame + Math.round(0.25 * safeFps);
+    const cappedEnd = Math.min(Math.max(start + 1, naturalEnd), start + maxDurFrames);
+    return {
+      words,
+      switchStartFrame: start,
+      switchEndFrame: cappedEnd,
+    };
+  });
+}
 
 export interface KineticArabicCalloutProps {
   displayText: string;
@@ -20,12 +94,15 @@ export interface KineticArabicCalloutProps {
   sceneDurationFrames: number;
   highlightWords?: string[];
   accent?: "gold" | "crimson";
+  /** True on Scene 0 (frames 0..105) for oversized immediate hook typography */
+  isHookScene?: boolean;
 }
 
 /**
- * Bold RTL Kinetic Arabic Callout Typography synced to narration phrases:
- * - Replaces static bottom subtitle rectangles with punchy, frameless kinetic phrases
- * - Sweeps an animated warm gold / archival crimson highlighter behind `highlight_words`
+ * Bold RTL Word-Synced Active Karaoke Callout Typography:
+ * - Chunks Arabic speech into crisp 3–5 word RTL phrases (<= 2.2s span; never frozen 4+ sec)
+ * - Pops the actively spoken word in warm gold (`#D4AF37`) with subtle scale (`1.04`)
+ * - Strictly filters Arabic stop-words out of `highlightWords`
  * - Preserves full Arabic cursive shaping (`paddingInline: "0.24em"`, zero letter-spacing distortion)
  */
 export const KineticArabicCallout: React.FC<KineticArabicCalloutProps> = ({
@@ -37,6 +114,7 @@ export const KineticArabicCallout: React.FC<KineticArabicCalloutProps> = ({
   sceneDurationFrames,
   highlightWords = [],
   accent = "gold",
+  isHookScene = false,
 }) => {
   const localFrame = useCurrentFrame();
   const { fps, width, height } = useVideoConfig();
@@ -62,12 +140,18 @@ export const KineticArabicCallout: React.FC<KineticArabicCalloutProps> = ({
   );
 
   const beats = useMemo(
-    () => buildKineticBeats(alignedWords, highlightWords, sceneStartFrame, sceneDurationFrames),
-    [alignedWords, highlightWords, sceneStartFrame, sceneDurationFrames],
+    () => chunkKaraokeCaptionPhrases(alignedWords, safeFps, { maxWords: 5, minWords: 3, maxDurationSec: 2.2 }),
+    [alignedWords, safeFps],
   );
 
+  // Runtime safeguard: strictly strip Arabic stop-words from highlighter
   const highlightNormSet = useMemo(
-    () => new Set(highlightWords.map(normalizeArabicToken).filter((w) => w.length >= 2)),
+    () =>
+      new Set(
+        filterHighlightWords(highlightWords)
+          .map(normalizeArabicToken)
+          .filter((w) => w.length >= 2),
+      ),
     [highlightWords],
   );
 
@@ -79,26 +163,36 @@ export const KineticArabicCallout: React.FC<KineticArabicCalloutProps> = ({
   if (!activeBeat) return null;
 
   const beatLocal = Math.max(0, globalFrame - activeBeat.switchStartFrame);
-  const enter = spring({
-    frame: beatLocal,
-    fps: safeFps,
-    config: { damping: 14, stiffness: 260, mass: 0.55 },
-  });
+  const enter = isHookScene && activeBeatIdx === 0
+    ? 1
+    : spring({
+        frame: beatLocal,
+        fps: safeFps,
+        config: { damping: 14, stiffness: 260, mass: 0.55 },
+      });
   const accentHex = resolveAccentColor(accent);
   const sweepTint =
     accent === "crimson" ? "rgba(198, 40, 40, 0.72)" : "rgba(212, 175, 55, 0.48)";
+  const fontSize = isHookScene
+    ? isLandscape
+      ? 52
+      : 60
+    : isLandscape
+      ? 42
+      : 52;
 
   return (
     <div
       data-component="KineticArabicCallout"
       data-accent={accent}
+      data-power-hook={isHookScene ? "true" : "false"}
       dir="rtl"
       lang="ar"
       style={{
         position: "absolute",
         bottom: isLandscape ? 42 : 168,
         left: "50%",
-        transform: `translate(-50%, ${((1 - enter) * 16).toFixed(1)}px)`,
+        transform: `translate(-50%, ${((1 - enter) * 14).toFixed(1)}px)`,
         maxWidth: isLandscape ? "82%" : "90%",
         width: "max-content",
         pointerEvents: "none",
@@ -119,7 +213,7 @@ export const KineticArabicCallout: React.FC<KineticArabicCalloutProps> = ({
         const isHighlighted =
           norm.length >= 2 &&
           (highlightNormSet.has(norm) ||
-            Array.from(highlightNormSet).some((h) => norm.includes(h) || h.includes(norm)));
+            Array.from(highlightNormSet).some((h) => norm.length >= 4 && h.length >= 4 && (norm.includes(h) || h.includes(norm))));
         const isSpokenNow = globalFrame >= item.startFrame && globalFrame <= item.endFrame + Math.round(0.08 * safeFps);
         const hasBeenSpoken = globalFrame > item.startFrame;
         const sweepProgress = isHighlighted
@@ -134,12 +228,13 @@ export const KineticArabicCallout: React.FC<KineticArabicCalloutProps> = ({
               },
             )
           : 0;
-        const popScale = isSpokenNow ? 1.08 : 1.0;
+        const popScale = isSpokenNow ? 1.04 : 1.0;
 
         return (
           <span
             key={`${activeBeatIdx}-${idx}-${item.word}`}
             data-highlight-word={isHighlighted ? "true" : "false"}
+            data-active-word={isSpokenNow ? "true" : "false"}
             style={{
               position: "relative",
               display: "inline-block",
@@ -147,14 +242,18 @@ export const KineticArabicCallout: React.FC<KineticArabicCalloutProps> = ({
               paddingBlock: "0.06em",
               overflow: "visible",
               fontFamily: ARABIC_FONT_FAMILIES.display,
-              fontSize: isLandscape ? 42 : 52,
+              fontSize,
               fontWeight: 900,
               lineHeight: 1.4,
-              color: hasBeenSpoken
-                ? isHighlighted && accent === "gold" && sweepProgress > 0.55
-                  ? "#FFF8DF"
-                  : COLLAGE_PALETTE.textPrimary
-                : "rgba(242, 239, 233, 0.58)",
+              color: isSpokenNow
+                ? COLLAGE_PALETTE.gold
+                : hasBeenSpoken
+                  ? isHighlighted && accent === "gold" && sweepProgress > 0.55
+                    ? "#FFF8DF"
+                    : COLLAGE_PALETTE.textPrimary
+                  : isHookScene && activeBeatIdx === 0
+                    ? COLLAGE_PALETTE.textPrimary
+                    : "rgba(242, 239, 233, 0.62)",
               transform: `scale(${popScale.toFixed(3)})`,
               textShadow: "0 4px 18px rgba(0, 0, 0, 0.96), 0 1px 6px rgba(0, 0, 0, 0.92)",
               zIndex: 1,

@@ -493,6 +493,7 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
                     sceneDurationFrames={seqDur}
                     highlightWords={mergedHighlights}
                     accent={resolveAccentHex(sc, idx)}
+                    isHookScene={idx === 0}
                   />
                 ) : (
                   <WordPopCaptionStage

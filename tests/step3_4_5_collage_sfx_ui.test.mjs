@@ -548,3 +548,157 @@ test("Step 5: fast_test_45s end-to-end wiring + save_scene_override + workflow Y
     assert.ok(wfText.includes(`secrets.${secret}`), `Missing secret ${secret} in render-video.yml`);
   }
 });
+
+test("Master QA Pass: paper boil, hand-drawn SVG marks, HUD unit parsing, stop-word ban, quote attribution, karaoke chunking & SafeImg public/ strip", async () => {
+  const engine = await import(
+    pathToFileURL(path.join(REPO_ROOT, "src/shared/collage/collage-engine/index.ts")).href
+  );
+  const { resolvePublicStaticFile } = await import(
+    pathToFileURL(path.join(REPO_ROOT, "src/shared/collage/SafeImg.tsx")).href
+  );
+
+  // 1) SafeImg strips accidental leading `public/` prefix so local Flux cutouts never vanish into black squares
+  const normSrc = resolvePublicStaticFile("public/assets/demo-ep/Scene01_prop_cutout.png");
+  assert.ok(normSrc, "resolvePublicStaticFile should resolve public/assets/ paths");
+  assert.equal(String(normSrc).includes("public/assets/"), false, "Leading public/ prefix must be stripped");
+
+  // 2) usePaperBoil steps every 4 frames (~8fps) within ±0.65deg & ±1.5px
+  const b0 = engine.usePaperBoil(0, 42);
+  const b3 = engine.usePaperBoil(3, 42);
+  const b4 = engine.usePaperBoil(4, 42);
+  assert.deepEqual(b0, b3, "Frames inside same 4-frame bucket must share identical boil transform");
+  assert.notEqual(b0.boilStep, b4.boilStep);
+  for (let f = 0; f < 120; f += 4) {
+    const sample = engine.usePaperBoil(f, "cutout-1");
+    assert.ok(Math.abs(sample.rotateDeg) <= 0.65, `rotateDeg out of bounds: ${sample.rotateDeg}`);
+    assert.ok(Math.abs(sample.offsetX) <= 1.5, `offsetX out of bounds: ${sample.offsetX}`);
+    assert.ok(Math.abs(sample.offsetY) <= 1.5, `offsetY out of bounds: ${sample.offsetY}`);
+  }
+
+  // 3) HandDrawnMark renders all 4 SVG mark types with strokeDashoffset
+  for (const kind of ["hand_circle", "hand_underline", "hand_cross_x", "hand_arrow"]) {
+    const markHtml = renderWithRemotionContext(
+      React.createElement(engine.HandDrawnMark, { kind, color: "gold", startFrame: 0, drawFrames: 20 }),
+      { width: 1920, height: 1080, fps: 30, durationInFrames: 60, frame: 10 },
+    );
+    assert.ok(markHtml.includes(`data-mark-kind="${kind}"`), `Missing SVG mark ${kind}`);
+    assert.ok(markHtml.includes("stroke-dashoffset"), `${kind} should animate strokeDashoffset`);
+  }
+
+  // 4) WordSyncedDataHUD: "10 دقائق" renders WITHOUT "%" and "93%" renders WITH "%" + live backdrop
+  const mMin = engine.parseMetricFromArabicText("انتظر 10 دقائق قبل الرد");
+  assert.equal(mMin.value, 10);
+  assert.equal(mMin.isPercent, false);
+  assert.equal(mMin.suffix, "");
+  assert.equal(mMin.unitLabel, "دقائق");
+
+  const minHudHtml = renderWithRemotionContext(
+    React.createElement(engine.WordSyncedDataHUD, {
+      fallbackText: "انتظر 10 دقائق قبل الرد",
+      durationFrames: 120,
+    }),
+    { width: 1920, height: 1080, fps: 30, durationInFrames: 120, frame: 60 },
+  );
+  assert.ok(minHudHtml.includes('data-is-percent="false"'));
+  assert.ok(minHudHtml.includes("دقائق"));
+  assert.equal(minHudHtml.includes("10%"), false, "Must NEVER render 10% for 10 دقائق");
+  assert.ok(minHudHtml.includes('data-layer="hud-live-visual-backdrop"'));
+
+  const mPct = engine.parseMetricFromArabicText("بنسبة 93% من المشاركين", { to: 93, suffix: "%" });
+  assert.equal(mPct.isPercent, true);
+  assert.equal(mPct.suffix, "%");
+  const pctHudHtml = renderWithRemotionContext(
+    React.createElement(engine.WordSyncedDataHUD, {
+      statData: { to: 93, suffix: "%" },
+      fallbackText: "بنسبة 93% من المشاركين",
+      durationFrames: 120,
+    }),
+    { width: 1920, height: 1080, fps: 30, durationInFrames: 120, frame: 60 },
+  );
+  assert.ok(pctHudHtml.includes('data-is-percent="true"'));
+  assert.ok(pctHudHtml.includes("93%"));
+
+  // 5) Arabic stop-word ban & quote attribution outside «...»
+  const filtered = engine.filterHighlightWords(["في", "من", "إلى", "التحيز", "القرار", "هذا", "على"]);
+  assert.deepEqual(filtered, ["التحيز", "القرار"]);
+
+  const parsedQ = engine.parseQuoteAndAttribution("«الوعي يغير السلوك — إيلين لانغر»");
+  assert.equal(parsedQ.isQuote, true);
+  assert.equal(parsedQ.body, "الوعي يغير السلوك");
+  assert.equal(parsedQ.author, "إيلين لانغر");
+
+  const docHtml = renderWithRemotionContext(
+    React.createElement(engine.ArchivalDocStage, {
+      docTitle: "اقتباس موثق",
+      excerpt: "«الوعي يغير السلوك في لحظات القرار — إيلين لانغر»",
+      highlightWords: ["في", "الوعي", "السلوك"],
+      accent: "gold",
+      durationFrames: 120,
+    }),
+    { width: 1920, height: 1080, fps: 30, durationInFrames: 120, frame: 45 },
+  );
+  assert.ok(docHtml.includes('data-quote-attribution="true"'));
+  assert.ok(docHtml.includes("— إيلين لانغر"));
+  assert.equal(docHtml.includes("« </span>") && docHtml.includes("في</span>") && /data-highlighted="true"[^>]*>.*?في<\/span>/.test(docHtml), false);
+
+  // 6) Station labels never truncated mid-phrase
+  assert.equal(
+    engine.resolveStationLabel({ id: "S3", displayText: "", spokenText: "", emotion: "tension", chapterTitle: "هندسة بيئة العمل" }, 2, 5),
+    "المحطة 3: هندسة بيئة العمل",
+  );
+  assert.equal(
+    engine.resolveStationLabel({ id: "S3", displayText: "", spokenText: "", emotion: "tension", station_label: "المحطة 3: كيف يسرق" }, 2, 5),
+    "المحطة 3: الآلية",
+  );
+
+  // 7) Active karaoke caption chunking (<= 5 words & <= 2.2s span)
+  const longWords = Array.from({ length: 12 }, (_, i) => ({
+    word: `كلمة${i + 1}`,
+    startFrame: i * 18,
+    endFrame: i * 18 + 16,
+  }));
+  const chunks = engine.chunkKaraokeCaptionPhrases(longWords, 30, { maxWords: 5, minWords: 3, maxDurationSec: 2.2 });
+  assert.ok(chunks.length >= 3, `Expected >= 3 karaoke chunks, got ${chunks.length}`);
+  for (const ch of chunks) {
+    assert.ok(ch.words.length <= 5, `Karaoke chunk exceeded 5 words: ${ch.words.length}`);
+    assert.ok(ch.switchEndFrame - ch.switchStartFrame <= 66, `Karaoke chunk exceeded 2.2s (66f): ${ch.switchEndFrame - ch.switchStartFrame}`);
+  }
+
+  // 8) Anti-repetition & comparison cap <= 4.5s in buildCollageBeatTimeline
+  const repTimeline = engine.buildCollageBeatTimeline(
+    [
+      {
+        id: "C1",
+        displayText: "مقارنة طويلة بين خيارين",
+        spokenText: "مقارنة طويلة بين خيارين",
+        emotion: "tension",
+        template: "comparison",
+        comparisonData: { sideALabel: "العادة", sideBLabel: "الوعي", positiveSide: "B" },
+      },
+      { id: "S2", displayText: "مشهد 2", spokenText: "مشهد 2", emotion: "calm", template: "peak_quote", quoteText: "حكمة قصيرة" },
+      { id: "S3", displayText: "مشهد 3", spokenText: "مشهد 3", emotion: "calm", template: "peak_quote", quoteText: "حكمة ثانية" },
+      { id: "S4", displayText: "مشهد 4", spokenText: "مشهد 4", emotion: "calm", template: "peak_quote", quoteText: "حكمة ثالثة" },
+    ],
+    {
+      scenes: [
+        { sceneId: "C1", startFrame: 0, endFrame: 270, durationFrames: 270, startMs: 0, endMs: 9000, wordCount: 4 },
+        { sceneId: "S2", startFrame: 270, endFrame: 390, durationFrames: 120, startMs: 9000, endMs: 13000, wordCount: 2 },
+        { sceneId: "S3", startFrame: 390, endFrame: 510, durationFrames: 120, startMs: 13000, endMs: 17000, wordCount: 2 },
+        { sceneId: "S4", startFrame: 510, endFrame: 630, durationFrames: 120, startMs: 17000, endMs: 21000, wordCount: 2 },
+      ],
+    },
+    30,
+    630,
+  );
+  const compBeats = repTimeline.filter((sl) => sl.scene.id === "C1");
+  assert.ok(compBeats.length >= 2, "9s comparison scene must subdivide to <= 4.5s per beat");
+  for (const cb of compBeats) {
+    assert.ok(cb.durationFrames <= 135, `Comparison beat exceeded 4.5s (135f): ${cb.durationFrames}`);
+  }
+  for (let i = 2; i < repTimeline.length; i += 1) {
+    const tri =
+      repTimeline[i].stageKind === repTimeline[i - 1].stageKind &&
+      repTimeline[i - 1].stageKind === repTimeline[i - 2].stageKind;
+    assert.equal(tri, false, `stageKind ${repTimeline[i].stageKind} repeated >2 times consecutively`);
+  }
+});

@@ -4,6 +4,7 @@ import { ARABIC_FONT_FAMILIES } from "../ArabicKineticText";
 import { PAPER_GRAIN_PNG_DATA_URI } from "../paperGrain";
 import { SafeImg } from "../SafeImg";
 import { COLLAGE_PALETTE, resolveAccentColor } from "./palette";
+import { usePaperBoil } from "./paperBoil";
 
 export interface DarkPaperCanvasProps {
   /** Pre-rendered darkened Gaussian-blurred 2.5D JPEG backdrop (ZERO live CSS blur!) */
@@ -146,14 +147,18 @@ export const DarkPaperCanvas: React.FC<DarkPaperCanvasProps> = ({
 export interface PushPinProps {
   color?: "gold" | "crimson";
   size?: number;
+  seed?: number | string;
   style?: React.CSSProperties;
 }
 
 export const ArchivalPushPin: React.FC<PushPinProps> = ({
   color = "crimson",
   size = 20,
+  seed = "pin",
   style,
 }) => {
+  const frame = useCurrentFrame();
+  const boil = usePaperBoil(frame, seed, { maxRotateDeg: 0.6, maxOffsetPx: 1.0 });
   const fill = color === "gold" ? COLLAGE_PALETTE.gold : COLLAGE_PALETTE.crimson;
   const highlight = color === "gold" ? "#F7E59D" : "#EF7A7A";
   return (
@@ -166,6 +171,7 @@ export const ArchivalPushPin: React.FC<PushPinProps> = ({
         display: "block",
         overflow: "visible",
         pointerEvents: "none",
+        transform: boil.transform,
         ...style,
       }}
     >
@@ -220,6 +226,12 @@ export const PaperCollageChrome: React.FC<PaperCollageChromeProps> = ({
   const cleanTitle = (episodeTitle || "ملف أثر").trim();
   const shortTitle = cleanTitle.length > 44 ? `${cleanTitle.slice(0, 42).trim()}…` : cleanTitle;
   const cleanStation = (stationLabel || "المحطة 1: الفخ").trim();
+  const stationFontSize =
+    cleanStation.length > 28 ? (isLandscape ? 18 : 19) : isLandscape ? 21 : 22;
+  const tapeBoil = usePaperBoil(frame, `chrome-tape-${cleanStation}`, {
+    maxRotateDeg: 0.55,
+    maxOffsetPx: 1.0,
+  });
 
   return (
     <div
@@ -231,7 +243,7 @@ export const PaperCollageChrome: React.FC<PaperCollageChromeProps> = ({
         zIndex: 44,
       }}
     >
-      {/* Top-Left: Taped Archival Pill for active `station_label` */}
+      {/* Top-Left: Taped Archival Pill for active `station_label` (responsive width, zero mid-word clipping) */}
       <div
         data-chrome="station-pill"
         dir="rtl"
@@ -240,7 +252,8 @@ export const PaperCollageChrome: React.FC<PaperCollageChromeProps> = ({
           position: "absolute",
           top: topOffset,
           left: sideOffset,
-          maxWidth: isLandscape ? 430 : 420,
+          width: "fit-content",
+          maxWidth: isLandscape ? 580 : 520,
           transform: `translate3d(${((1 - pillSpring) * -28).toFixed(1)}px, 0px, 0px) rotate(-1.2deg)`,
           opacity: pillOpacity,
         }}
@@ -254,7 +267,7 @@ export const PaperCollageChrome: React.FC<PaperCollageChromeProps> = ({
             left: "50%",
             width: 68,
             height: 18,
-            transform: "translateX(-50%) rotate(2.4deg)",
+            transform: `translateX(-50%) rotate(${(2.4 + tapeBoil.rotateDeg).toFixed(2)}deg) translate3d(${tapeBoil.offsetX.toFixed(2)}px, ${tapeBoil.offsetY.toFixed(2)}px, 0px)`,
             backgroundColor: COLLAGE_PALETTE.tapeTint,
             border: "1px solid rgba(255,255,255,0.18)",
             boxShadow: "0 2px 6px rgba(0,0,0,0.45)",
@@ -264,7 +277,7 @@ export const PaperCollageChrome: React.FC<PaperCollageChromeProps> = ({
         <div
           style={{
             position: "relative",
-            padding: isLandscape ? "9px 18px" : "8px 16px",
+            padding: isLandscape ? "9px 20px" : "8px 18px",
             backgroundColor: "rgba(20, 23, 29, 0.94)",
             border: `1.5px solid ${accentHex}`,
             borderRight: `5px solid ${accentHex}`,
@@ -286,14 +299,12 @@ export const PaperCollageChrome: React.FC<PaperCollageChromeProps> = ({
           <span
             style={{
               fontFamily: ARABIC_FONT_FAMILIES.body,
-              fontSize: isLandscape ? 21 : 22,
+              fontSize: stationFontSize,
               fontWeight: 700,
               color: COLLAGE_PALETTE.textPrimary,
-              lineHeight: 1.3,
+              lineHeight: 1.35,
               paddingInline: 4,
               whiteSpace: "nowrap",
-              overflow: "hidden",
-              textOverflow: "ellipsis",
             }}
           >
             {cleanStation}

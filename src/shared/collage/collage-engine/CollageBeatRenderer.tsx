@@ -108,6 +108,7 @@ export const CollageBeatRenderer: React.FC<CollageBeatRendererProps> = ({
             propLabel={shortPropLabel}
             durationFrames={slice.durationFrames}
             seedIndex={beatGlobalIndex}
+            isPowerHook={beatGlobalIndex === 0}
           />
         );
       case "broll_video":
@@ -127,6 +128,7 @@ export const CollageBeatRenderer: React.FC<CollageBeatRendererProps> = ({
           <ArchivalDocStage
             docTitle={scene.bookTitle || scene.dossierTag || "ملف أثر الأرشيفي"}
             excerpt={scene.quoteText || displayText}
+            authorName={scene.authorName || null}
             highlightWords={slice.highlightWords}
             sceneWords={sceneWords}
             sceneStartFrame={slice.startFrame}
@@ -156,6 +158,8 @@ export const CollageBeatRenderer: React.FC<CollageBeatRendererProps> = ({
             fallbackText={displayText}
             accent={slice.accent}
             bgBlurUrl={slice.bgBlurUrl}
+            fallbackMediaUrl={effectiveMedia}
+            cutoutUrl={slice.cutoutUrl}
             withCanvasBackdrop
             durationFrames={slice.durationFrames}
           />

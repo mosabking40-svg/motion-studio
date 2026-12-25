@@ -1,9 +1,81 @@
 import React from "react";
 import { AbsoluteFill, Easing, interpolate, spring, useCurrentFrame, useVideoConfig } from "remotion";
 import { ARABIC_FONT_FAMILIES, normalizeArabicToken } from "../../ArabicKineticText";
+import { SafeImg } from "../../SafeImg";
 import type { ComparisonData, KineticAccentSpec, StatTimelineData, WordTiming } from "../../types";
 import { DarkPaperCanvas } from "../DarkPaperCanvas";
+import { HandCircle, HandCrossX } from "../HandDrawnMarks";
 import { COLLAGE_PALETTE, resolveAccentColor } from "../palette";
+import { usePaperBoil } from "../paperBoil";
+
+export interface ParsedMetricDisplay {
+  value: number;
+  startValue: number;
+  prefix: string;
+  suffix: string;
+  unitLabel: string;
+  isPercent: boolean;
+}
+
+const ARABIC_UNIT_REGEX =
+  /(\d+(?:[.,]\d+)?)\s*(%|٪|بالمئة|في\s+المئة|دقائق|دقيقة|دقيقتين|ثوانٍ|ثواني|ثانية|ثانيتين|ساعات|ساعة|ساعتين|أيام|ايام|يومين|يوم|أسابيع|أسبوع|أشهر|شهور|شهر|سنوات|سنة|أعوام|عام|مرات|مرة|دولار|جنيه|يورو|مليار|مليون|ألف|خطوات|خطوة|حالات|حالة|أشخاص|شخص|نقاط|نقطة)?/;
+
+/**
+ * Parses numeric value & true Arabic unit cleanly.
+ * STRICT RULE: NEVER blindly appends `%` unless the script or explicit stat spec contains `%`, `٪`, `بالمئة`, or `في المئة`.
+ */
+export function parseMetricFromArabicText(
+  fallbackText: string,
+  statData?: StatTimelineData,
+  kineticAccent?: KineticAccentSpec,
+): ParsedMetricDisplay {
+  const txt = String(fallbackText || "").trim();
+  const explicitTarget =
+    statData?.value ?? statData?.to ?? statData?.target ?? kineticAccent?.to ?? null;
+  const match = txt.match(ARABIC_UNIT_REGEX);
+  const parsedFromText = match ? Number(match[1].replace(",", ".")) : null;
+  const matchedRawUnit = match?.[2]?.trim() || "";
+  const matchedIsPercent =
+    matchedRawUnit === "%" ||
+    matchedRawUnit === "٪" ||
+    matchedRawUnit.includes("المئة");
+
+  const safeTarget =
+    explicitTarget !== null && Number.isFinite(Number(explicitTarget)) && Number(explicitTarget) !== 0
+      ? Number(explicitTarget)
+      : parsedFromText !== null && Number.isFinite(parsedFromText) && parsedFromText !== 0
+        ? parsedFromText
+        : 100;
+  const startValue = Number(statData?.from ?? kineticAccent?.from ?? 0);
+  const explicitSuffix = String(statData?.suffix ?? kineticAccent?.suffix ?? "").trim();
+  const prefix = String(statData?.prefix ?? kineticAccent?.prefix ?? "").trim();
+
+  const textHasPercentToken = /(?:[%٪]|بالمئة|في\s+المئة)/.test(txt);
+  const matchedNonPercentUnit = matchedRawUnit && !matchedIsPercent ? matchedRawUnit : "";
+
+  let isPercent = false;
+  if (matchedIsPercent) {
+    isPercent = true;
+  } else if (explicitSuffix === "%" && !matchedNonPercentUnit) {
+    // Honor explicit `%` from structured data unless narration explicitly attaches a non-% unit (e.g. `10 دقائق`)
+    isPercent = true;
+  } else if (explicitSuffix === "%" && textHasPercentToken) {
+    isPercent = true;
+  }
+
+  const suffix = isPercent ? "%" : explicitSuffix === "%" ? "" : explicitSuffix;
+  const explicitUnit = String(statData?.unitLabel ?? kineticAccent?.label ?? statData?.subtitle ?? "").trim();
+  const unitLabel = explicitUnit || matchedNonPercentUnit || "";
+
+  return {
+    value: safeTarget,
+    startValue,
+    prefix,
+    suffix,
+    unitLabel,
+    isPercent,
+  };
+}
 
 export interface WordSyncedDataHUDProps {
   statData?: StatTimelineData;
@@ -12,6 +84,9 @@ export interface WordSyncedDataHUDProps {
   fallbackText?: string;
   accent?: "gold" | "crimson";
   bgBlurUrl?: string | null;
+  /** Optional live visual/cutout backdrop composited behind the HUD so it NEVER floats on an empty grid */
+  fallbackMediaUrl?: string | null;
+  cutoutUrl?: string | null;
   /** Optional wrapper around live visual canvas (true when rendered standalone as a collage stage) */
   withCanvasBackdrop?: boolean;
   durationFrames: number;
@@ -19,8 +94,9 @@ export interface WordSyncedDataHUDProps {
 
 /**
  * Specialized Stage 5A: `WordSyncedDataHUD`
- * Circular animated counter rings & split comparison bars.
- * Always composited over live dark paper-collage visuals (never over an empty black void).
+ * Circular animated counter rings & visual-anchored split comparison panels.
+ * - NEVER hallucinates `%` on non-percentage metrics (e.g. `10 دقائق` renders `10` + `دقائق`)
+ * - ALWAYS composited over a live dimmed visual/cutout/texture backdrop (never an empty grid)
  */
 export const WordSyncedDataHUD: React.FC<WordSyncedDataHUDProps> = ({
   statData,
@@ -29,6 +105,8 @@ export const WordSyncedDataHUD: React.FC<WordSyncedDataHUDProps> = ({
   fallbackText = "",
   accent = "gold",
   bgBlurUrl,
+  fallbackMediaUrl,
+  cutoutUrl,
   withCanvasBackdrop = true,
   durationFrames,
 }) => {
@@ -54,36 +132,21 @@ export const WordSyncedDataHUD: React.FC<WordSyncedDataHUDProps> = ({
   );
   const accentHex = resolveAccentColor(accent);
 
-  const rawTarget =
-    statData?.value ?? statData?.to ?? statData?.target ?? kineticAccent?.to ?? null;
-  const extractedNum =
-    rawTarget === null
-      ? (() => {
-          const m = String(fallbackText).match(/(\d+(?:[.,]\d+)?)\s*(%|٪|x|X|×)?/);
-          return m ? Number(m[1].replace(",", ".")) : null;
-        })()
-      : Number(rawTarget);
-  const safeTarget = extractedNum !== null && Number.isFinite(extractedNum) && extractedNum !== 0 ? extractedNum : 100;
-  const startVal = Number(statData?.from ?? kineticAccent?.from ?? 0);
-  const currentVal = startVal + (safeTarget - startVal) * rollProgress;
-  const isPercent =
-    statData?.suffix === "%" ||
-    kineticAccent?.suffix === "%" ||
-    /[%٪]/.test(fallbackText) ||
-    (extractedNum !== null && safeTarget <= 100 && safeTarget > 0);
-  const displaySuffix = statData?.suffix ?? kineticAccent?.suffix ?? (isPercent ? "%" : "");
-  const displayPrefix = statData?.prefix ?? kineticAccent?.prefix ?? "";
-  const unitLabel = statData?.unitLabel ?? kineticAccent?.label ?? statData?.subtitle ?? "";
+  const metric = parseMetricFromArabicText(fallbackText, statData, kineticAccent);
+  const currentVal = metric.startValue + (metric.value - metric.startValue) * rollProgress;
 
   const radius = isLandscape ? 148 : 175;
   const circumference = 2 * Math.PI * radius;
-  const fillFraction = isPercent ? Math.min(1, Math.max(0.08, safeTarget / 100)) : 0.78;
+  const fillFraction = metric.isPercent ? Math.min(1, Math.max(0.08, metric.value / 100)) : 0.78;
   const dashOffset = circumference * (1 - fillFraction * rollProgress);
+  const liveBackdropImg = fallbackMediaUrl || cutoutUrl || null;
 
   const hudBody = (
     <AbsoluteFill
       data-component="WordSyncedDataHUD"
       data-accent={accent}
+      data-is-percent={metric.isPercent ? "true" : "false"}
+      data-has-live-backdrop={liveBackdropImg || bgBlurUrl ? "true" : "textured"}
       style={{
         display: "flex",
         flexDirection: isLandscape && comparisonData ? "row" : "column",
@@ -95,11 +158,55 @@ export const WordSyncedDataHUD: React.FC<WordSyncedDataHUDProps> = ({
         paddingInline: isLandscape ? 72 : 48,
       }}
     >
+      {/* Live dimmed visual/cutout backdrop layer so HUD NEVER floats on an empty void */}
+      {liveBackdropImg ? (
+        <div
+          aria-hidden
+          data-layer="hud-live-visual-backdrop"
+          style={{
+            position: "absolute",
+            inset: 0,
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            opacity: /_cutout\.png(?:[?#]|$)/i.test(liveBackdropImg) ? 0.24 : 0.28,
+            pointerEvents: "none",
+            overflow: "hidden",
+          }}
+        >
+          <SafeImg
+            src={liveBackdropImg}
+            alt=""
+            style={{
+              width: /_cutout\.png(?:[?#]|$)/i.test(liveBackdropImg) ? "48%" : "100%",
+              height: /_cutout\.png(?:[?#]|$)/i.test(liveBackdropImg) ? "68%" : "100%",
+              objectFit: /_cutout\.png(?:[?#]|$)/i.test(liveBackdropImg) ? "contain" : "cover",
+            }}
+          />
+        </div>
+      ) : (
+        <div
+          aria-hidden
+          data-layer="hud-live-visual-backdrop"
+          style={{
+            position: "absolute",
+            inset: 0,
+            backgroundImage: [
+              `radial-gradient(circle at 50% 48%, ${accent === "crimson" ? "rgba(198,40,40,0.22)" : "rgba(212,175,55,0.20)"} 0%, transparent 56%)`,
+              "repeating-linear-gradient(-45deg, rgba(242,239,233,0.03) 0px, rgba(242,239,233,0.03) 2px, transparent 2px, transparent 24px)",
+            ].join(", "),
+            pointerEvents: "none",
+          }}
+        />
+      )}
+
       {comparisonData?.sideALabel && comparisonData?.sideBLabel ? (
         <div
           dir="rtl"
           lang="ar"
           style={{
+            position: "relative",
+            zIndex: 2,
             display: "grid",
             gridTemplateColumns: isLandscape ? "1fr 1fr" : "1fr",
             gap: 28,
@@ -111,12 +218,16 @@ export const WordSyncedDataHUD: React.FC<WordSyncedDataHUDProps> = ({
             {
               label: comparisonData.sideALabel,
               text: comparisonData.sideAText || "",
+              img: comparisonData.sideAMediaPath || cutoutUrl || null,
+              isPositive: comparisonData.positiveSide === "A",
               color: comparisonData.positiveSide === "A" ? COLLAGE_PALETTE.gold : COLLAGE_PALETTE.crimson,
               pct: comparisonData.positiveSide === "A" ? 86 : 38,
             },
             {
               label: comparisonData.sideBLabel,
               text: comparisonData.sideBText || "",
+              img: comparisonData.sideBMediaPath || fallbackMediaUrl || null,
+              isPositive: comparisonData.positiveSide === "B",
               color: comparisonData.positiveSide === "B" ? COLLAGE_PALETTE.gold : COLLAGE_PALETTE.crimson,
               pct: comparisonData.positiveSide === "B" ? 86 : 38,
             },
@@ -124,15 +235,79 @@ export const WordSyncedDataHUD: React.FC<WordSyncedDataHUDProps> = ({
             <div
               key={i}
               style={{
+                position: "relative",
                 padding: "28px 30px",
                 backgroundColor: "rgba(20, 23, 29, 0.92)",
+                backgroundImage:
+                  "radial-gradient(circle, rgba(242,239,233,0.07) 1.2px, transparent 1.6px)",
+                backgroundSize: "18px 18px",
                 border: `2px solid ${side.color}`,
                 borderRight: `8px solid ${side.color}`,
                 boxShadow: "0 20px 48px rgba(0,0,0,0.72)",
                 transform: `translate3d(0px, ${((1 - enter) * (i === 0 ? -24 : 24)).toFixed(1)}px, 0px)`,
                 opacity: enter,
+                overflow: "hidden",
               }}
             >
+              {/* Visual cutout / icon anchor inside each comparison panel */}
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 14,
+                  marginBottom: 14,
+                }}
+              >
+                <div
+                  style={{
+                    width: 62,
+                    height: 62,
+                    borderRadius: 10,
+                    backgroundColor: side.isPositive ? "rgba(212,175,55,0.16)" : "rgba(198,40,40,0.18)",
+                    border: `1.5px solid ${side.color}`,
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    overflow: "hidden",
+                    flexShrink: 0,
+                  }}
+                >
+                  {side.img ? (
+                    <SafeImg
+                      src={side.img}
+                      alt={side.label}
+                      style={{
+                        width: "100%",
+                        height: "100%",
+                        objectFit: /_cutout\.png(?:[?#]|$)/i.test(side.img) ? "contain" : "cover",
+                      }}
+                    />
+                  ) : side.isPositive ? (
+                    <svg width="32" height="32" viewBox="0 0 36 36" aria-hidden>
+                      <path d="M7 18 L15 26 L29 10" fill="none" stroke={COLLAGE_PALETTE.gold} strokeWidth="4" strokeLinecap="round" strokeLinejoin="round" />
+                    </svg>
+                  ) : (
+                    <svg width="32" height="32" viewBox="0 0 36 36" aria-hidden>
+                      <path d="M10 10 L26 26 M26 10 L10 26" fill="none" stroke={COLLAGE_PALETTE.crimsonBright} strokeWidth="4" strokeLinecap="round" />
+                    </svg>
+                  )}
+                </div>
+                <span
+                  style={{
+                    fontFamily: ARABIC_FONT_FAMILIES.body,
+                    fontSize: 16,
+                    fontWeight: 800,
+                    color: side.color,
+                    padding: "4px 12px",
+                    border: `1px solid ${side.color}`,
+                    backgroundColor: "rgba(14,16,20,0.68)",
+                  }}
+                >
+                  {side.isPositive ? "المسار الصحيح" : "الفخ"}
+                </span>
+              </div>
+
               <div
                 style={{
                   fontFamily: ARABIC_FONT_FAMILIES.display,
@@ -174,6 +349,23 @@ export const WordSyncedDataHUD: React.FC<WordSyncedDataHUDProps> = ({
                   }}
                 />
               </div>
+
+              {!side.isPositive ? (
+                <HandCrossX
+                  color="crimson"
+                  startFrame={Math.round(0.45 * safeFps)}
+                  drawFrames={Math.round(0.32 * safeFps)}
+                  strokeWidth={9}
+                  width={90}
+                  height={90}
+                  style={{
+                    position: "absolute",
+                    left: 18,
+                    bottom: 16,
+                    opacity: 0.42,
+                  }}
+                />
+              ) : null}
             </div>
           ))}
         </div>
@@ -181,6 +373,7 @@ export const WordSyncedDataHUD: React.FC<WordSyncedDataHUDProps> = ({
         <div
           style={{
             position: "relative",
+            zIndex: 2,
             width: radius * 2 + 56,
             height: radius * 2 + 56,
             display: "flex",
@@ -199,7 +392,7 @@ export const WordSyncedDataHUD: React.FC<WordSyncedDataHUDProps> = ({
               cx={radius + 28}
               cy={radius + 28}
               r={radius}
-              fill="rgba(14, 16, 20, 0.78)"
+              fill="rgba(14, 16, 20, 0.80)"
               stroke="rgba(242, 239, 233, 0.16)"
               strokeWidth="14"
             />
@@ -216,6 +409,19 @@ export const WordSyncedDataHUD: React.FC<WordSyncedDataHUDProps> = ({
               transform={`rotate(-90 ${radius + 28} ${radius + 28})`}
             />
           </svg>
+          <HandCircle
+            color={accent}
+            startFrame={Math.round(0.28 * safeFps)}
+            drawFrames={Math.round(0.55 * safeFps)}
+            strokeWidth={4}
+            style={{
+              position: "absolute",
+              inset: -16,
+              width: "calc(100% + 32px)",
+              height: "calc(100% + 32px)",
+              opacity: 0.48,
+            }}
+          />
           <div
             style={{
               position: "relative",
@@ -229,6 +435,7 @@ export const WordSyncedDataHUD: React.FC<WordSyncedDataHUDProps> = ({
           >
             <span
               dir="ltr"
+              data-metric-value="true"
               style={{
                 unicodeBidi: "isolate",
                 fontFamily: ARABIC_FONT_FAMILIES.display,
@@ -239,20 +446,21 @@ export const WordSyncedDataHUD: React.FC<WordSyncedDataHUDProps> = ({
                 fontVariantNumeric: "tabular-nums",
               }}
             >
-              {`${displayPrefix}${Math.round(currentVal).toLocaleString("en-US")}${displaySuffix}`}
+              {`${metric.prefix}${Math.round(currentVal).toLocaleString("en-US")}${metric.suffix}`}
             </span>
-            {unitLabel ? (
+            {metric.unitLabel ? (
               <span
                 dir="rtl"
                 lang="ar"
+                data-metric-unit="true"
                 style={{
                   fontFamily: ARABIC_FONT_FAMILIES.body,
-                  fontSize: isLandscape ? 24 : 28,
-                  fontWeight: 700,
+                  fontSize: isLandscape ? 28 : 32,
+                  fontWeight: 800,
                   color: accentHex,
                 }}
               >
-                {unitLabel}
+                {metric.unitLabel}
               </span>
             ) : null}
           </div>
@@ -348,6 +556,7 @@ export const StampOverlay: React.FC<StampOverlayProps> = ({
     extrapolateLeft: "clamp",
     extrapolateRight: "clamp",
   });
+  const stampBoil = usePaperBoil(localFrame, `stamp-${clean}`);
   const color = accent === "gold" ? COLLAGE_PALETTE.gold : COLLAGE_PALETTE.crimsonBright;
 
   return (
@@ -363,7 +572,7 @@ export const StampOverlay: React.FC<StampOverlayProps> = ({
         zIndex: 42,
         pointerEvents: "none",
         opacity,
-        transform: `rotate(-11deg) scale(${scale.toFixed(4)})`,
+        transform: `translate3d(${stampBoil.offsetX.toFixed(2)}px, ${stampBoil.offsetY.toFixed(2)}px, 0px) rotate(${(-11 + stampBoil.rotateDeg).toFixed(2)}deg) scale(${scale.toFixed(4)})`,
       }}
     >
       <div

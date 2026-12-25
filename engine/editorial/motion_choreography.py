@@ -1184,7 +1184,65 @@ def choreograph_episode_motion_beats(
         sc["motion_beats"] = beats
         prev_modes = [str(b.get("visual_mode") or "") for b in beats[:2]]
         out_scenes.append(sc)
+    enforce_anti_repetition_choreography(out_scenes, max_consecutive=2)
     return out_scenes
+
+
+def enforce_anti_repetition_choreography(
+    scenes: Sequence[dict[str, Any]],
+    *,
+    max_consecutive: int = 2,
+) -> list[dict[str, Any]]:
+    """Enforce strict anti-repetition so the same visual_mode never repeats > `max_consecutive` times."""
+    rotation: tuple[MotionVisualMode, ...] = (
+        "marker_highlight",
+        "kinetic_quote",
+        "focus_callout",
+        "classical_broll",
+        "split_contrast",
+        "flow_arrows",
+    )
+    prev_mode = ""
+    run_len = 0
+    for sc in scenes:
+        if not isinstance(sc, dict):
+            continue
+        beats = sc.get("motion_beats")
+        if not isinstance(beats, list):
+            continue
+        for beat in beats:
+            if not isinstance(beat, dict):
+                continue
+            cur = str(beat.get("visual_mode") or "").strip()
+            if cur and cur == prev_mode:
+                run_len += 1
+            else:
+                prev_mode = cur
+                run_len = 1
+            if run_len > max_consecutive:
+                alt = next((m for m in rotation if m != cur), "marker_highlight")
+                beat["visual_mode"] = alt
+                disp = str(sc.get("display_text") or sc.get("displayText") or sc.get("narration") or "").strip()
+                trig = str(beat.get("trigger_word") or (disp.split()[0] if disp.split() else "الفكرة")).strip()
+                if alt == "marker_highlight":
+                    beat["visual_payload"] = {
+                        "excerpt": _truncate_arabic_headline(disp or trig, max_words=10, max_chars=74),
+                        "highlight_words": [trig],
+                    }
+                elif alt == "kinetic_quote":
+                    beat["visual_payload"] = {
+                        "quote_text": _truncate_arabic_headline(disp or trig, max_words=10, max_chars=74),
+                        "accent_word": trig,
+                    }
+                else:
+                    beat["visual_payload"] = {
+                        "label": _truncate_arabic_headline(disp or trig, max_words=4, max_chars=34) or "نقطة التحول",
+                        "target_coords": {"x": 52, "y": 42},
+                        "ring_color": "gold",
+                    }
+                prev_mode = alt
+                run_len = 1
+    return [s for s in scenes if isinstance(s, dict)]
 
 
 def validate_motion_beats_density(

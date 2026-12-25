@@ -1,36 +1,42 @@
 """Athar Studio lightweight CPU cutout & 2.5D blurred backdrop pre-processor.
 
-Pure Pillow + numpy implementation (<0.2s per image on CPU; zero rembg / onnxruntime / torch).
-Designed for Step 2 of Athar Studio's Dark Paper-Collage Documentary Engine:
+Pure Pillow + numpy implementation (<0.25s per image on CPU; zero rembg / onnxruntime / torch).
+Designed for Athar Studio's Dark Paper-Collage Documentary Engine:
 - Border-connected white background flood-fill removal preserving internal white highlights.
 - 1-2px anti-aliased edge feathering + fringe decontamination for dark charcoal canvases.
-- Athar high-contrast noir editorial grading + subtle hand-cut paper rim.
-- Pre-rendered darkened + Gaussian-blurred 2.5D JPEG backdrop so Remotion runs at 60fps
+- High-contrast **editorial silver-gelatin B&W tone curve** with lifted shadows so dark props
+  read unmistakably against `#0E1014` dark paper (never crushed to `#000000`).
+- Baked **3px warm off-white cut-paper sticker border (`#EAE4D7`)** around the alpha silhouette
+  + subtle offset outer drop shadow generated ONCE in Pillow (zero Remotion CPU cost).
+- Pre-rendered darkened + Gaussian-blurred 2.5D JPEG backdrop so Remotion runs fast
   with ZERO runtime CSS blur() overhead.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Tuple
+from typing import Any, Dict, Tuple
 
 import numpy as np
 from PIL import Image, ImageEnhance, ImageFilter
+
+STICKER_BORDER_COLOR_RGB: Tuple[int, int, int] = (234, 228, 215)  # #EAE4D7 warm cut paper
+STICKER_BORDER_PX: int = 3
+SHADOW_OFFSET_XY: Tuple[int, int] = (8, 11)
+SHADOW_BLUR_RADIUS: float = 5.5
+SHADOW_ALPHA: int = 128
 
 
 def _border_connected_bg_mask(candidate_mask: np.ndarray) -> np.ndarray:
     """Return boolean mask of pixels in `candidate_mask` connected to any image border.
 
     Uses 4-direction straight-ray accumulation followed by bounded 4-connected geodesic
-    dilation in pure numpy. This guarantees:
-    - Fast execution (typically converges in 5-25 vectorized iterations, ~15-60ms on 1024px).
-    - Exact preservation of enclosed internal white highlights surrounded by object pixels.
+    dilation in pure numpy. Fast (~15-60ms on 1024px) and preserves enclosed white highlights.
     """
     h, w = candidate_mask.shape
     if h == 0 or w == 0 or not bool(candidate_mask.any()):
         return np.zeros((h, w), dtype=bool)
 
-    # Fast exact straight-line reachability from all four borders
     top_down = np.logical_and.accumulate(candidate_mask, axis=0)
     bottom_up = np.logical_and.accumulate(candidate_mask[::-1, :], axis=0)[::-1, :]
     left_right = np.logical_and.accumulate(candidate_mask, axis=1)
@@ -40,7 +46,6 @@ def _border_connected_bg_mask(candidate_mask: np.ndarray) -> np.ndarray:
     if not bool(bg.any()):
         return bg
 
-    # Geodesic 4-connected dilation to capture pockets/concavities connected around corners
     max_iters = max(h, w)
     for _ in range(max_iters):
         expanded = bg.copy()
@@ -70,33 +75,103 @@ def _dilate_bool_1px(mask: np.ndarray) -> np.ndarray:
     return out
 
 
-def _apply_high_contrast_noir(
+def _apply_silver_gelatin_bw(
     rgb: np.ndarray,
     *,
-    tint_rgb: Tuple[float, float, float] = (1.03, 0.99, 0.93),
-    contrast: float = 1.24,
+    tint_rgb: Tuple[float, float, float] = (1.02, 0.99, 0.94),
+    shadow_floor: float = 0.16,
+    midtone_gamma: float = 0.80,
+    contrast: float = 1.16,
+    highlight_ceiling: float = 0.97,
 ) -> np.ndarray:
-    """Apply Athar's crisp dark-collage monochrome editorial treatment."""
+    """Apply Athar's high-contrast editorial silver-gelatin B&W tone curve.
+
+    Key properties (specifically prevents dark-object black crushing on `#0E1014` canvas):
+    - Percentile stretch across visible pixels when the input image is overly dark
+    - Lifted shadows (`shadow_floor` ~ 41/255) so silhouettes & internal detail always read
+    - Bright midtones (`midtone_gamma` < 1.0) & crisp highlights for archival paper pop
+    """
     f = rgb.astype(np.float32) / 255.0
     luma = 0.299 * f[..., 0] + 0.587 * f[..., 1] + 0.114 * f[..., 2]
-    # Gentle S-curve / contrast separation around mid-dark pivot for dark charcoal collage
-    luma = np.clip((luma - 0.5) * contrast + 0.5, 0.0, 1.0)
-    # Mild highlight shoulder to preserve archival texture
-    luma = np.clip(luma ** 1.06, 0.0, 1.0)
+
+    # Gentle adaptive lift if the source subject sits in deep dark tones (never amplifies flat zeros to noise)
+    p2, p98 = float(np.percentile(luma, 2)), float(np.percentile(luma, 98))
+    if p98 - p2 > 0.06 and p98 < 0.72:
+        luma = np.clip((luma - p2) / max(0.08, p98 - p2), 0.0, 1.0)
+
+    # Lift midtones gently before S-curve separation so shadow detail survives
+    lifted = np.power(np.clip(luma, 0.0, 1.0), midtone_gamma)
+
+    # Crisp editorial contrast centered slightly below mid-gray
+    curved = np.clip((lifted - 0.46) * contrast + 0.52, 0.0, 1.0)
+
+    # Soft silver-gelatin shadow floor + highlight ceiling (NEVER crushes to #000000)
+    final_luma = shadow_floor + curved * (highlight_ceiling - shadow_floor)
+
     out = np.empty_like(f)
-    out[..., 0] = np.clip(luma * tint_rgb[0], 0.0, 1.0)
-    out[..., 1] = np.clip(luma * tint_rgb[1], 0.0, 1.0)
-    out[..., 2] = np.clip(luma * tint_rgb[2], 0.0, 1.0)
+    out[..., 0] = np.clip(final_luma * tint_rgb[0], 0.0, 1.0)
+    out[..., 1] = np.clip(final_luma * tint_rgb[1], 0.0, 1.0)
+    out[..., 2] = np.clip(final_luma * tint_rgb[2], 0.0, 1.0)
     return (out * 255.0).round().astype(np.uint8)
 
 
-def _apply_editorial_color(rgb: np.ndarray, *, saturation: float = 0.58, contrast: float = 1.18) -> np.ndarray:
-    """Muted moody editorial color grading with crisp shadow/highlight separation."""
+def _apply_high_contrast_noir(
+    rgb: np.ndarray,
+    *,
+    tint_rgb: Tuple[float, float, float] = (1.02, 0.99, 0.94),
+    contrast: float = 1.16,
+) -> np.ndarray:
+    """Backward-compatible wrapper invoking the lifted silver-gelatin B&W curve."""
+    return _apply_silver_gelatin_bw(rgb, tint_rgb=tint_rgb, contrast=contrast)
+
+
+def _apply_editorial_color(
+    rgb: np.ndarray,
+    *,
+    saturation: float = 0.62,
+    contrast: float = 1.14,
+    shadow_floor: float = 0.14,
+) -> np.ndarray:
+    """Muted moody editorial color grading with lifted shadows & crisp highlights."""
     f = rgb.astype(np.float32) / 255.0
     luma = (0.299 * f[..., 0] + 0.587 * f[..., 1] + 0.114 * f[..., 2])[..., None]
     desat = luma + (f - luma) * saturation
-    graded = np.clip((desat - 0.5) * contrast + 0.5, 0.0, 1.0)
-    return (graded * 255.0).round().astype(np.uint8)
+    lifted = np.power(np.clip(desat, 0.0, 1.0), 0.86)
+    graded = np.clip((lifted - 0.48) * contrast + 0.52, 0.0, 1.0)
+    final_rgb = shadow_floor + graded * (0.98 - shadow_floor)
+    return (final_rgb * 255.0).round().astype(np.uint8)
+
+
+def compute_image_luminance_stats(img_or_path: Image.Image | str | Path) -> Dict[str, Any]:
+    """Compute pixel-luminance diagnostics used to strictly reject solid-black/blank visuals."""
+    if isinstance(img_or_path, Image.Image):
+        rgba = np.array(img_or_path.convert("RGBA"), dtype=np.uint8)
+    else:
+        with Image.open(Path(img_or_path)) as im:
+            rgba = np.array(im.convert("RGBA"), dtype=np.uint8)
+
+    h, w = rgba.shape[:2]
+    alpha = rgba[..., 3]
+    visible_mask = alpha > 20
+    visible_ratio = float(np.mean(visible_mask)) if visible_mask.size > 0 else 0.0
+
+    rgb = rgba[..., :3].astype(np.float32)
+    luma = 0.299 * rgb[..., 0] + 0.587 * rgb[..., 1] + 0.114 * rgb[..., 2]
+    if bool(visible_mask.any()):
+        vis_luma = luma[visible_mask]
+        mean_lum = float(np.mean(vis_luma))
+        std_dev = float(np.std(vis_luma))
+    else:
+        mean_lum = 0.0
+        std_dev = 0.0
+
+    return {
+        "width": int(w),
+        "height": int(h),
+        "mean_luminance": round(mean_lum, 2),
+        "std_dev": round(std_dev, 2),
+        "visible_ratio": round(visible_ratio, 4),
+    }
 
 
 def extract_paper_cutout(
@@ -104,14 +179,18 @@ def extract_paper_cutout(
     output_png_path: str | Path,
     mode: str = "high_contrast_noir",
     *,
-    white_threshold: int = 238,
-    soft_band: int = 24,
-    max_chroma_spread: int = 34,
+    white_threshold: int = 236,
+    soft_band: int = 26,
+    max_chroma_spread: int = 36,
     feather_radius: float = 1.0,
-    rim_px: int = 2,
-    rim_color: Tuple[int, int, int] = (232, 223, 206),
-    rim_alpha: int = 225,
-    padding: int = 12,
+    rim_px: int = STICKER_BORDER_PX,
+    rim_color: Tuple[int, int, int] = STICKER_BORDER_COLOR_RGB,
+    rim_alpha: int = 252,
+    bake_drop_shadow: bool = True,
+    shadow_offset: Tuple[int, int] = SHADOW_OFFSET_XY,
+    shadow_blur_radius: float = SHADOW_BLUR_RADIUS,
+    shadow_alpha: int = SHADOW_ALPHA,
+    padding: int = 16,
 ) -> Path:
     """Extract an isolated object on pure white (#FFFFFF) into a crisp RGBA paper cutout PNG.
 
@@ -120,9 +199,10 @@ def extract_paper_cutout(
     2. Run border-connected flood-fill so internal white highlights remain 100% intact.
     3. Compute smooth 1-2px anti-aliased alpha feathering exclusively on the outer silhouette.
     4. Decontaminate white fringe pixels on semi-transparent boundary edges.
-    5. Apply Athar editorial contrast treatment (`high_contrast_noir` | `editorial_color` | `clean`).
-    6. Add optional subtle hand-cut archival paper rim around the silhouette.
-    7. Trim transparent margins cleanly and save transparent RGBA PNG.
+    5. Apply Athar silver-gelatin B&W editorial tone curve (lifted shadows + bright highlights).
+    6. Bake crisp **3px warm off-white cut-paper sticker border (`#EAE4D7`)** around silhouette.
+    7. Bake subtle offset outer drop shadow ONCE in Pillow (zero Remotion runtime blur cost).
+    8. Trim transparent margins cleanly (preserving room for border + shadow) and save RGBA PNG.
     """
     src = Path(input_path)
     dst = Path(output_png_path)
@@ -142,7 +222,12 @@ def extract_paper_cutout(
     bg_candidate = (min_rgb >= soft_floor) & (spread <= int(max_chroma_spread))
     bg_connected = _border_connected_bg_mask(bg_candidate)
 
-    # Start with crisp foreground alpha (respecting any pre-existing transparency)
+    # Guard: if an object fills almost no pixels after keying (<4%), retry with stricter white threshold
+    if float(np.mean(~bg_connected)) < 0.04 and int(orig_alpha.min()) == 255:
+        strict_candidate = (min_rgb >= 248) & (spread <= 14)
+        bg_connected = _border_connected_bg_mask(strict_candidate)
+
+    # Start with crisp foreground alpha
     alpha = np.where(bg_connected, 0.0, 255.0).astype(np.float32)
 
     # Smooth transition ramp inside border-connected near-white pixels touching the object edge
@@ -150,7 +235,7 @@ def extract_paper_cutout(
         edge_bg = bg_connected & (min_rgb < white_threshold)
         if bool(edge_bg.any()):
             ramp = (float(white_threshold) - min_rgb[edge_bg].astype(np.float32)) / float(max(1, soft_band))
-            alpha[edge_bg] = np.clip(ramp * 160.0, 0.0, 160.0)
+            alpha[edge_bg] = np.clip(ramp * 155.0, 0.0, 155.0)
 
     # Apply subtle 1-2px anti-aliased feather ONLY around the exterior silhouette edge
     if feather_radius > 0:
@@ -170,18 +255,17 @@ def extract_paper_cutout(
     if int(orig_alpha.min()) < 255:
         alpha = alpha * (orig_alpha.astype(np.float32) / 255.0)
 
-    # Fringe decontamination: darken near-white halo on semi-transparent boundary pixels
+    # Fringe decontamination on semi-transparent boundary pixels
     semi_mask = (alpha > 2.0) & (alpha < 245.0) & (min_rgb >= soft_floor)
     rgb_clean = rgb.copy()
     if bool(semi_mask.any()):
-        a_norm = np.clip(alpha[semi_mask] / 255.0, 0.08, 1.0)[..., None]
-        # Blend out white background contribution (#FFFFFF -> dark neutral tone)
+        a_norm = np.clip(alpha[semi_mask] / 255.0, 0.12, 1.0)[..., None]
         fg_est = (rgb_clean[semi_mask].astype(np.float32) - (1.0 - a_norm) * 245.0) / a_norm
         rgb_clean[semi_mask] = np.clip(fg_est, 0.0, 255.0).round().astype(np.uint8)
 
     # Grade foreground subject according to requested mode
     if mode == "high_contrast_noir":
-        graded_rgb = _apply_high_contrast_noir(rgb_clean)
+        graded_rgb = _apply_silver_gelatin_bw(rgb_clean)
     elif mode == "editorial_color":
         graded_rgb = _apply_editorial_color(rgb_clean)
     else:
@@ -189,24 +273,61 @@ def extract_paper_cutout(
 
     alpha_u8 = np.clip(alpha.round(), 0, 255).astype(np.uint8)
     fg_rgba = np.dstack([graded_rgb, alpha_u8])
+    h_src, w_src = fg_rgba.shape[:2]
 
-    # Optional subtle hand-cut archival paper rim around silhouette
-    if rim_px > 0 and bool((alpha_u8 > 32).any()):
-        a_pil = Image.fromarray(alpha_u8, mode="L")
-        dilate_size = int(rim_px) * 2 + 1
-        rim_mask = a_pil.filter(ImageFilter.MaxFilter(size=dilate_size))
-        rim_mask = rim_mask.filter(ImageFilter.GaussianBlur(radius=0.6))
-        rim_arr = (np.array(rim_mask, dtype=np.float32) / 255.0) * (float(rim_alpha) / 255.0)
-        rim_canvas = Image.new("RGBA", (fg_rgba.shape[1], fg_rgba.shape[0]), (*rim_color, 0))
-        rim_canvas.putalpha(Image.fromarray(np.clip(rim_arr * 255.0, 0, 255).round().astype(np.uint8), mode="L"))
-        fg_pil = Image.fromarray(fg_rgba, mode="RGBA")
-        composed = Image.alpha_composite(rim_canvas, fg_pil)
+    # Expand canvas to safely hold baked sticker border + outer drop shadow without clipping edges
+    eff_rim = max(0, int(rim_px))
+    ox, oy = (int(shadow_offset[0]), int(shadow_offset[1])) if bake_drop_shadow else (0, 0)
+    blur_pad = int(round(shadow_blur_radius * 2.2)) if bake_drop_shadow else 0
+    pad_left = eff_rim + max(0, -ox) + blur_pad + 4
+    pad_right = eff_rim + max(0, ox) + blur_pad + 4
+    pad_top = eff_rim + max(0, -oy) + blur_pad + 4
+    pad_bottom = eff_rim + max(0, oy) + blur_pad + 4
+
+    cw = w_src + pad_left + pad_right
+    ch = h_src + pad_top + pad_bottom
+
+    fg_canvas = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
+    fg_pil_raw = Image.fromarray(fg_rgba, mode="RGBA")
+    fg_canvas.paste(fg_pil_raw, (pad_left, pad_top))
+
+    # Build sticker silhouette layer (crisp 3px #EAE4D7 warm cut-paper border)
+    padded_alpha = fg_canvas.getchannel("A")
+    has_visible = bool((np.array(padded_alpha, dtype=np.uint8) > 32).any())
+
+    if eff_rim > 0 and has_visible:
+        dilate_size = eff_rim * 2 + 1
+        rim_mask = padded_alpha.filter(ImageFilter.MaxFilter(size=dilate_size))
+        # Crisp anti-aliased cut-paper edge (no mushy halo)
+        rim_mask = rim_mask.filter(ImageFilter.GaussianBlur(radius=0.45))
+        rim_arr = np.clip((np.array(rim_mask, dtype=np.float32) / 255.0) * 1.18, 0.0, 1.0)
+        rim_alpha_img = Image.fromarray(
+            np.clip(rim_arr * float(rim_alpha), 0, 255).round().astype(np.uint8),
+            mode="L",
+        )
+        sticker_base = Image.new("RGBA", (cw, ch), (*rim_color, 0))
+        sticker_base.putalpha(rim_alpha_img)
+        silhouette_for_shadow = rim_alpha_img
+        subject_with_border = Image.alpha_composite(sticker_base, fg_canvas)
     else:
-        composed = Image.fromarray(fg_rgba, mode="RGBA")
+        silhouette_for_shadow = padded_alpha
+        subject_with_border = fg_canvas
+
+    # Bake subtle outer drop shadow ONCE in Pillow behind the sticker border
+    if bake_drop_shadow and has_visible:
+        shadow_mask = silhouette_for_shadow.filter(ImageFilter.GaussianBlur(radius=float(shadow_blur_radius)))
+        shadow_arr = (np.array(shadow_mask, dtype=np.float32) / 255.0) * float(shadow_alpha)
+        shadow_layer = Image.new("RGBA", (cw, ch), (4, 5, 7, 0))
+        shadow_layer.putalpha(Image.fromarray(np.clip(shadow_arr, 0, 255).round().astype(np.uint8), mode="L"))
+        shadow_shifted = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
+        shadow_shifted.paste(shadow_layer, (ox, oy))
+        composed = Image.alpha_composite(shadow_shifted, subject_with_border)
+    else:
+        composed = subject_with_border
 
     # Trim transparent margins cleanly (keeping a subtle safety padding)
     comp_alpha = np.array(composed.getchannel("A"), dtype=np.uint8)
-    ys, xs = np.where(comp_alpha > 10)
+    ys, xs = np.where(comp_alpha > 8)
     if ys.size > 0 and xs.size > 0:
         h, w = comp_alpha.shape
         x0 = max(0, int(xs.min()) - int(padding))
@@ -215,10 +336,10 @@ def extract_paper_cutout(
         y1 = min(h, int(ys.max()) + 1 + int(padding))
         composed = composed.crop((x0, y0, x1, y1))
 
-    # Crisp subtle edge sharpening on noir/editorial cutouts
+    # Crisp subtle edge sharpening solely on interior editorial tone
     if mode in ("high_contrast_noir", "editorial_color"):
         rgb_part = composed.convert("RGB").filter(
-            ImageFilter.UnsharpMask(radius=1.0, percent=110, threshold=4)
+            ImageFilter.UnsharpMask(radius=1.0, percent=105, threshold=4)
         )
         r, g, b = rgb_part.split()
         a = composed.getchannel("A")
@@ -233,14 +354,14 @@ def create_25d_blurred_backdrop(
     output_jpg_path: str | Path,
     blur_radius: float = 14.0,
     *,
-    darken_factor: float = 0.36,
-    saturation: float = 0.55,
+    darken_factor: float = 0.42,
+    saturation: float = 0.58,
     max_dim: int = 1280,
-    quality: int = 82,
-    charcoal_tint: Tuple[int, int, int] = (10, 11, 13),
-    tint_blend: float = 0.28,
+    quality: int = 84,
+    charcoal_tint: Tuple[int, int, int] = (14, 16, 20),
+    tint_blend: float = 0.24,
 ) -> Path:
-    """Pre-render a moody darkened + Gaussian-blurred JPEG backdrop for 60fps 2.5D depth.
+    """Pre-render a moody darkened + Gaussian-blurred JPEG backdrop for fast 2.5D depth.
 
     Generated once in Python so Remotion composites rich parallax depth with ZERO CSS blur().
     """
@@ -267,7 +388,7 @@ def create_25d_blurred_backdrop(
         ny = (yy - h * 0.5) / max(1.0, h * 0.5)
         nx = (xx - w * 0.5) / max(1.0, w * 0.5)
         dist = np.sqrt(nx * nx + ny * ny)
-        vignette = np.clip(1.0 - 0.38 * np.clip(dist - 0.25, 0.0, 1.25), 0.52, 1.0)[..., None]
+        vignette = np.clip(1.0 - 0.34 * np.clip(dist - 0.28, 0.0, 1.25), 0.56, 1.0)[..., None]
         final_arr = np.clip(mixed * vignette, 0.0, 255.0).round().astype(np.uint8)
 
     out_img = Image.fromarray(final_arr, mode="RGB")
@@ -276,6 +397,9 @@ def create_25d_blurred_backdrop(
 
 
 __all__ = [
+    "STICKER_BORDER_COLOR_RGB",
+    "STICKER_BORDER_PX",
+    "compute_image_luminance_stats",
     "create_25d_blurred_backdrop",
     "extract_paper_cutout",
 ]

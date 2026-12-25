@@ -91,21 +91,78 @@ export function resolveAccentHex(scene: VideoSceneSpec, index = 0): "gold" | "cr
   return index % 2 === 1 ? "crimson" : "gold";
 }
 
+export const ARABIC_HIGHLIGHT_STOP_WORDS: ReadonlySet<string> = new Set([
+  "في", "من", "إلى", "الى", "على", "عن", "أن", "ان", "إن", "بل", "لا", "ما",
+  "هو", "هي", "هم", "هذا", "هذه", "ذلك", "تلك", "التي", "الذي", "الذين",
+  "مع", "قد", "كان", "كانت", "لم", "لن", "أو", "او", "ثم", "كما", "كل",
+  "عند", "دون", "بعد", "قبل", "بين", "حتى", "حتي", "بها", "فيه", "منه", "له", "لها",
+  "به", "عنها", "عنه", "فيها", "عليها", "عليه", "إليها", "إليه", "منها", "لهم",
+  "هنا", "هناك", "أي", "اي", "إذا", "اذا", "لو", "كي", "لكن", "ولكن",
+]);
+
+function normalizeStopWordToken(raw: string): string {
+  return String(raw || "")
+    .replace(/[\u064B-\u065F\u0670\u06D6-\u06ED\u0640]/g, "")
+    .replace(/[أإآ]/g, "ا")
+    .replace(/ة/g, "ه")
+    .replace(/ى/g, "ي")
+    .replace(/[.,،؛:!؟"'«»()\-—–…\[\]{}]/g, "")
+    .trim();
+}
+
+const ARABIC_STOP_WORD_NORMS: ReadonlySet<string> = new Set(
+  Array.from(ARABIC_HIGHLIGHT_STOP_WORDS, normalizeStopWordToken),
+);
+
+export function isArabicHighlightStopWord(token: string): boolean {
+  const clean = String(token || "")
+    .replace(/[\u064B-\u065F\u0670\u06D6-\u06ED\u0640]/g, "")
+    .replace(/[.,،؛:!؟"'«»()\-—–…\[\]{}]/g, "")
+    .trim();
+  if (!clean) return true;
+  if (/\d/.test(clean)) return false;
+  const norm = normalizeStopWordToken(clean);
+  if (!norm || norm.length < 2) return true;
+  return ARABIC_HIGHLIGHT_STOP_WORDS.has(clean) || ARABIC_STOP_WORD_NORMS.has(norm);
+}
+
+export function filterHighlightWords(words: ReadonlyArray<string>): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of words) {
+    const clean = String(raw || "")
+      .replace(/[.,،؛:!؟"'«»()\-—–…\[\]{}]/g, "")
+      .trim();
+    if (!clean || isArabicHighlightStopWord(clean)) continue;
+    const key = normalizeStopWordToken(clean);
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(clean);
+    }
+  }
+  return out;
+}
+
 export function extractHighlightWords(scene: VideoSceneSpec): string[] {
   const fromStep2 = Array.isArray(scene.highlight_words) ? scene.highlight_words : [];
   const fromLegacy = Array.isArray(scene.highlightWords) ? scene.highlightWords : [];
-  const merged = [...fromStep2, ...fromLegacy]
-    .map((w) => String(w || "").trim())
-    .filter((w) => w.length >= 2);
-  if (merged.length > 0) {
-    return Array.from(new Set(merged)).slice(0, 4);
+  const filtered = filterHighlightWords([...fromStep2, ...fromLegacy]);
+  if (filtered.length > 0) {
+    return filtered.slice(0, 4);
   }
   const phrase = String(scene.highlightPhrase || scene.hookKeyword || "").trim();
   if (phrase) {
-    return phrase.split(/\s+/).filter((w) => w.length >= 2).slice(0, 3);
+    return filterHighlightWords(phrase.split(/\s+/)).slice(0, 3);
   }
   return [];
 }
+
+const DANGLING_STATION_END_WORDS = new Set([
+  "في", "من", "إلى", "الى", "على", "عن", "أن", "ان", "إن", "كيف", "لماذا", "هل",
+  "ما", "ماذا", "متى", "أين", "عندما", "بينما", "التي", "الذي", "الذين", "هذا", "هذه",
+  "ذلك", "تلك", "مع", "قد", "لم", "لن", "أو", "او", "ثم", "بل", "كما", "كل", "دون",
+  "بعد", "قبل", "بين", "حتى", "يسرق", "يجعل", "تجعلك", "بيئة",
+]);
 
 export function resolveStationLabel(
   scene: VideoSceneSpec,
@@ -113,19 +170,37 @@ export function resolveStationLabel(
   totalScenes: number,
   fallbackStation?: string,
 ): string {
-  const explicit = String(scene.station_label || "").trim();
-  if (explicit) return explicit;
-  const chTitle = String(scene.chapterTitle || "").trim();
   const chNum =
     scene.chapterNumber ??
     Math.min(5, Math.max(1, Math.floor((index * 5) / Math.max(1, totalScenes)) + 1));
-  if (chTitle) {
-    const shortTitle = chTitle.split(/\s+/).slice(0, 3).join(" ");
-    return `المحطة ${chNum}: ${shortTitle}`;
-  }
-  if (fallbackStation) return fallbackStation;
   const defaults = ["الفخ", "الدليل", "الآلية", "المثال", "الحسم"];
-  return `المحطة ${chNum}: ${defaults[(chNum - 1) % defaults.length]}`;
+  const fallback = fallbackStation || `المحطة ${chNum}: ${defaults[(chNum - 1) % defaults.length]}`;
+
+  const cleanCompleteBody = (raw: string): string => {
+    let body = String(raw || "")
+      .trim()
+      .replace(/^المحطة\s*\d+\s*[:\-—–]?\s*/, "")
+      .replace(/^(?:كيف|لماذا|ماذا|هل|متى)\s+/, "")
+      .trim();
+    const toks = body.split(/\s+/).filter(Boolean);
+    if (toks.length === 0 || toks.length > 4) return "";
+    while (toks.length > 0 && (DANGLING_STATION_END_WORDS.has(toks[toks.length - 1]) || isArabicHighlightStopWord(toks[toks.length - 1]))) {
+      toks.pop();
+    }
+    return toks.join(" ");
+  };
+
+  const explicit = String(scene.station_label || "").trim();
+  if (explicit) {
+    const body = cleanCompleteBody(explicit);
+    if (body) return `المحطة ${chNum}: ${body}`;
+  }
+  const chTitle = String(scene.chapterTitle || "").trim();
+  if (chTitle) {
+    const body = cleanCompleteBody(chTitle);
+    if (body) return `المحطة ${chNum}: ${body}`;
+  }
+  return fallback;
 }
 
 export function hasNumericStatCue(scene: VideoSceneSpec): boolean {
@@ -280,7 +355,10 @@ export function resolveCollageTransition(
 }
 
 /**
- * Splits episode scenes into crisp 3.5s–4.5s visual collage beats on the infinite canvas.
+ * Splits episode scenes into crisp 3.0s–4.5s visual collage beats on the infinite canvas.
+ * - Caps comparison beats strictly at <= 4.5s
+ * - Enforces anti-repetition: the exact same `stageKind` NEVER repeats more than twice consecutively
+ * - Alternates camera moves (`whip_pan`, `zoom_punch`, `zoom_out_grid`)
  */
 export function buildCollageBeatTimeline(
   scenes: ReadonlyArray<VideoSceneSpec>,
@@ -299,6 +377,13 @@ export function buildCollageBeatTimeline(
   let cursorFrame = 0;
   let lastTransition: CollageTransitionKind | null = null;
   let lastStation = "";
+  const antiRepeatRotation: CollageStageKind[] = [
+    "archival_doc",
+    "investigation_board",
+    "cutout_prop",
+    "broll_video",
+    "data_hud",
+  ];
 
   scenes.forEach((scene, sceneIdx) => {
     const found = timingMap.get(scene.id);
@@ -322,8 +407,15 @@ export function buildCollageBeatTimeline(
 
     const totalDurFrames = Math.max(1, endFrame - startFrame);
     const sceneDurSec = totalDurFrames / safeFps;
-    // Strict 3.5s–4.5s beat pacing: subdivide scenes longer than 5.2s
-    const subCount = sceneDurSec > 5.2 ? Math.max(2, Math.round(sceneDurSec / 4.0)) : 1;
+    const isComparisonScene =
+      Boolean(scene.comparisonData?.sideALabel && scene.comparisonData?.sideBLabel) ||
+      String(scene.template || "").trim().toLowerCase() === "comparison";
+    // Strict beat pacing: comparison beats <= 4.5s; general beats subdivided above 4.8s
+    const subCount = isComparisonScene
+      ? Math.max(1, Math.ceil(sceneDurSec / 4.5))
+      : sceneDurSec > 4.8
+        ? Math.max(2, Math.round(sceneDurSec / 3.9))
+        : 1;
     const urls = resolveSceneMediaUrls(scene);
     const accent = resolveAccentHex(scene, sceneIdx);
     const stationLabel = resolveStationLabel(scene, sceneIdx, scenes.length, lastStation || undefined);
@@ -338,6 +430,20 @@ export function buildCollageBeatTimeline(
       const transitionKind = resolveCollageTransition(scene, slices.length, lastTransition);
       lastTransition = transitionKind;
 
+      let stageKind = selectCollageStageKind(scene, sceneIdx, bi);
+      // Anti-repetition lock: same stage template NEVER repeats more than twice consecutively
+      const len = slices.length;
+      if (len >= 2 && slices[len - 1].stageKind === stageKind && slices[len - 2].stageKind === stageKind) {
+        const candidates = antiRepeatRotation.filter((cand) => {
+          if (cand === stageKind) return false;
+          if (cand === "broll_video" && !urls.videoUrl) return false;
+          if (cand === "cutout_prop" && !urls.cutoutUrl && !urls.mediaUrl) return false;
+          if (cand === "data_hud" && !hasNumericStatCue(scene)) return false;
+          return true;
+        });
+        stageKind = candidates[(sceneIdx + bi) % Math.max(1, candidates.length)] ?? "archival_doc";
+      }
+
       slices.push({
         id: `${scene.id}-b${bi}`,
         scene,
@@ -346,7 +452,7 @@ export function buildCollageBeatTimeline(
         startFrame: bStart,
         endFrame: Math.max(bStart + 1, bEnd),
         durationFrames: Math.max(1, bEnd - bStart),
-        stageKind: selectCollageStageKind(scene, sceneIdx, bi),
+        stageKind,
         transitionKind,
         accent,
         stationLabel,
