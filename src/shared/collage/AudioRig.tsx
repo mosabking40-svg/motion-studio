@@ -645,6 +645,34 @@ export function collectMotionBeatFoleyCues(params: {
       });
     }
 
+    // Bundled `paper_rustle.wav` + `ping.wav` cues synced sequentially across ChecklistBeatStage items
+    const checklistCount = Array.isArray(scene.checklist_items) && scene.checklist_items.length >= 3
+      ? Math.min(4, scene.checklist_items.length)
+      : Array.isArray(scene.dossier_items) && scene.dossier_items.length >= 3
+        ? Math.min(4, scene.dossier_items.length)
+        : 0;
+    if (checklistCount >= 3) {
+      for (let ci = 0; ci < checklistCount; ci += 1) {
+        const offsetF = Math.round((ci / checklistCount) * sceneDuration);
+        cues.push({
+          key: `${scene.id}-checklist-paper-${ci}`,
+          cue: "paper_rustle",
+          from: startFrame + offsetF,
+          durationFrames: Math.max(10, Math.round(0.38 * safeFps)),
+          volume: FOLEY_VOLUMES.paper,
+          reason: "checklist_item_slide",
+        });
+        cues.push({
+          key: `${scene.id}-checklist-ping-${ci}`,
+          cue: "ping",
+          from: startFrame + offsetF + Math.round(0.06 * safeFps),
+          durationFrames: Math.max(12, Math.round(0.5 * safeFps)),
+          volume: FOLEY_VOLUMES.ping * 0.78,
+          reason: "checklist_item_ping",
+        });
+      }
+    }
+
     // Bundled `sub_impact.wav` on WordSyncedDataHUD numeric pops
     if (scene.statData || scene.kineticAccent?.type === "counter") {
       cues.push({

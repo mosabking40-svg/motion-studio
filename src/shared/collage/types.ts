@@ -420,6 +420,8 @@ export interface VideoSceneSpec {
   stamp_text?: string | null;
   highlight_words?: string[];
   station_label?: string | null;
+  checklist_items?: string[];
+  checklist_title?: string | null;
   target_beat_sec?: number;
   collage_visual_mode?: "cutout_prop" | "broll_video" | "editorial_scene" | string;
   legacy_visual_mode?: string;

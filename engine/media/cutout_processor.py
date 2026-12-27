@@ -203,6 +203,36 @@ def compute_chroma_key_ratios(img_or_path: Image.Image | str | Path) -> Dict[str
     }
 
 
+def compute_cutout_bbox_metrics(alpha_mask: np.ndarray) -> Dict[str, float]:
+    """Compute subject bounding-box coverage & interior solidity ratio for a cutout mask.
+
+    Catches tiny unrecognizable dots inside huge canvases (`bbox_area_ratio` too small)
+    and sparse hollow rings (`bbox_fill_ratio` too sparse).
+    """
+    h, w = alpha_mask.shape[:2]
+    total_area = float(max(1, h * w))
+    ys, xs = np.where(alpha_mask > 20)
+    if ys.size == 0 or xs.size == 0:
+        return {
+            "bbox_w": 0.0,
+            "bbox_h": 0.0,
+            "bbox_area_ratio": 0.0,
+            "bbox_fill_ratio": 0.0,
+            "visible_ratio": 0.0,
+        }
+    bw = float(int(xs.max()) - int(xs.min()) + 1)
+    bh = float(int(ys.max()) - int(ys.min()) + 1)
+    bbox_area = max(1.0, bw * bh)
+    opaque_count = float(ys.size)
+    return {
+        "bbox_w": bw,
+        "bbox_h": bh,
+        "bbox_area_ratio": round(bbox_area / total_area, 4),
+        "bbox_fill_ratio": round(opaque_count / bbox_area, 4),
+        "visible_ratio": round(opaque_count / total_area, 4),
+    }
+
+
 def extract_paper_cutout(
     input_path: str | Path,
     output_png_path: str | Path,
@@ -223,6 +253,8 @@ def extract_paper_cutout(
     strict_sanity: bool = True,
     min_visible_ratio: float = 0.08,
     max_visible_ratio: float = 0.94,
+    min_bbox_area_ratio: float = 0.09,
+    min_bbox_fill_ratio: float = 0.12,
     min_mean_luminance: float = 24.0,
     max_mean_luminance: float = 235.0,
     min_std_dev: float = 12.0,
@@ -324,8 +356,37 @@ def extract_paper_cutout(
         graded_rgb = rgb_clean
 
     alpha_u8 = np.clip(alpha.round(), 0, 255).astype(np.uint8)
+
+    # Check pre-trim bounding box fill & solidity BEFORE cropping so tiny dots or sparse hollow rings get rejected
+    bbox_metrics = compute_cutout_bbox_metrics(alpha_u8)
+    if strict_sanity and (
+        bbox_metrics["bbox_area_ratio"] < float(min_bbox_area_ratio)
+        or bbox_metrics["bbox_fill_ratio"] < float(min_bbox_fill_ratio)
+    ):
+        if dst.is_file():
+            dst.unlink(missing_ok=True)
+        raise CutoutSanityError(
+            f"Cutout subject too tiny or sparse: bbox_area_ratio={bbox_metrics['bbox_area_ratio']:.4f} "
+            f"(min {min_bbox_area_ratio:.2f}), bbox_fill_ratio={bbox_metrics['bbox_fill_ratio']:.4f} "
+            f"(min {min_bbox_fill_ratio:.2f})"
+        )
+
     fg_rgba = np.dstack([graded_rgb, alpha_u8])
-    h_src, w_src = fg_rgba.shape[:2]
+    fg_pil_raw = Image.fromarray(fg_rgba, mode="RGBA")
+
+    # Tight auto-crop around the actual subject (alpha > 20) BEFORE adding the 3px #EAE4D7 sticker rim
+    # so the prop fills the sticker frame crisply instead of rendering as a tiny dot inside giant padding.
+    ys_fg, xs_fg = np.where(alpha_u8 > 20)
+    if ys_fg.size > 0 and xs_fg.size > 0:
+        crop_pad = 4
+        fh, fw = alpha_u8.shape[:2]
+        fx0 = max(0, int(xs_fg.min()) - crop_pad)
+        fy0 = max(0, int(ys_fg.min()) - crop_pad)
+        fx1 = min(fw, int(xs_fg.max()) + 1 + crop_pad)
+        fy1 = min(fh, int(ys_fg.max()) + 1 + crop_pad)
+        fg_pil_raw = fg_pil_raw.crop((fx0, fy0, fx1, fy1))
+
+    w_src, h_src = fg_pil_raw.size
 
     # Expand canvas to safely hold baked sticker border + outer drop shadow without clipping edges
     eff_rim = max(0, int(rim_px))
@@ -340,7 +401,6 @@ def extract_paper_cutout(
     ch = h_src + pad_top + pad_bottom
 
     fg_canvas = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
-    fg_pil_raw = Image.fromarray(fg_rgba, mode="RGBA")
     fg_canvas.paste(fg_pil_raw, (pad_left, pad_top))
 
     # Build sticker silhouette layer (crisp 3px #EAE4D7 warm cut-paper border)
@@ -473,6 +533,7 @@ __all__ = [
     "STICKER_BORDER_COLOR_RGB",
     "STICKER_BORDER_PX",
     "compute_chroma_key_ratios",
+    "compute_cutout_bbox_metrics",
     "compute_image_luminance_stats",
     "create_25d_blurred_backdrop",
     "extract_paper_cutout",

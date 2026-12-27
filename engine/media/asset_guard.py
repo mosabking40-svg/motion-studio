@@ -345,9 +345,122 @@ PIXABAY_MIN_HD_WIDTH_PX = 1280
 
 FLUX_CUTOUT_PROMPT_TEMPLATE = (
     "Single isolated physical object: {prompt}, centered on pure flat solid white background #FFFFFF, "
-    "clean studio silhouette, high contrast editorial photography, dramatic shadows, "
-    "zero text, no watermark, no frame, no extra background clutter"
+    "full iconic figure, unmistakable recognizable silhouette, bold clear edges, fills frame cleanly, "
+    "high contrast editorial photography, dramatic shadows, "
+    "zero text, no watermark, no frame, no extra background clutter, "
+    "NO abstract glowing circles, NO vague dots, NO minimal icons"
 )
+
+HOOK_CUTOUT_METAPHOR_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
+    (
+        re.compile(r"(?:دمية|دميه|ماريونيت|خيوط|محرك|puppet|marionette|strings)", re.IGNORECASE),
+        "wooden marionette puppet hanging from golden strings, full iconic figure, clear silhouette",
+    ),
+    (
+        re.compile(r"(?:شطرنج|ملك|بيادق|chess|king|pawn)", re.IGNORECASE),
+        "wooden chess king piece on dark walnut pedestal, crisp iconic silhouette",
+    ),
+    (
+        re.compile(r"(?:قناع|أقنعة|mask)", re.IGNORECASE),
+        "cracked ceramic theater mask, stark dramatic side lighting, clear iconic silhouette",
+    ),
+    (
+        re.compile(r"(?:بوصلة|اتجاه|طريق|compass)", re.IGNORECASE),
+        "antique open brass compass with visible needle, crisp iconic silhouette",
+    ),
+    (
+        re.compile(r"(?:ساعة|وقت|دقائق|ثوان|clock|watch|hourglass)", re.IGNORECASE),
+        "antique open brass pocket watch with visible gears, crisp iconic silhouette",
+    ),
+    (
+        re.compile(r"(?:ميزان|موازنة|scale|balance)", re.IGNORECASE),
+        "antique brass balance scale tilted asymmetrically, clear symmetrical silhouette",
+    ),
+    (
+        re.compile(r"(?:قفل|مفتاح|سجن|lock|padlock|key)", re.IGNORECASE),
+        "ornate antique brass padlock and skeleton key, clear iconic silhouette",
+    ),
+    (
+        re.compile(r"(?:مرآة|مرايا|انعكاس|mirror|reflection)", re.IGNORECASE),
+        "ornate antique hand mirror with cracked glass, clear iconic silhouette",
+    ),
+)
+
+_VAGUE_HOOK_PROMPT_RE = re.compile(
+    r"\b(?:glowing\s+(?:ring|circle|orb|dot|button|halo|icon)|white\s+button|bell\s+icon|"
+    r"minimal(?:ist)?\s+(?:dot|circle|ring|icon|shape|symbol)|abstract\s+(?:circle|ring|dot|orb|shape|glow)|"
+    r"neon\s+(?:ring|circle|dot)|geometric\s+(?:dot|circle|shape)|tiny\s+(?:dot|button|bell))\b",
+    re.IGNORECASE,
+)
+
+
+def enforce_hook_cutout_prompt(raw_prompt: str, spoken_text: str = "") -> str:
+    """Enforce concrete, unmistakable iconic silhouettes for Scene 0 Hook cutouts.
+
+    Matches spoken metaphors (e.g., `دمية` / puppet -> wooden marionette puppet hanging from
+    golden strings) and strictly replaces vague glowing circles, buttons, or abstract dots.
+    """
+    p = re.sub(r"\s+", " ", str(raw_prompt or "").strip())
+    ctx = f"{spoken_text} {p}"
+    is_vague = (not p) or len(p.split()) < 3 or bool(_VAGUE_HOOK_PROMPT_RE.search(p))
+
+    for pat, iconic_prompt in HOOK_CUTOUT_METAPHOR_RULES:
+        if pat.search(str(spoken_text or "")):
+            # If prompt is vague OR doesn't mention the concrete metaphor noun, upgrade it cleanly
+            key_words = [w for w in iconic_prompt.lower().split()[:3] if len(w) >= 4]
+            if is_vague or not any(kw in p.lower() for kw in key_words):
+                return iconic_prompt
+
+    if is_vague:
+        for pat, iconic_prompt in HOOK_CUTOUT_METAPHOR_RULES:
+            if pat.search(ctx):
+                return iconic_prompt
+        return "wooden marionette puppet hanging from golden strings, full iconic figure, clear silhouette"
+    return p
+
+
+def _asset_dedup_key(url: Any) -> str:
+    raw = str(url or "").strip().split("?", 1)[0].split("#", 1)[0].lower()
+    if not raw:
+        return ""
+    return re.sub(r"\.(?:mp4|webm|mov|png|jpg|jpeg|webp)$", "", raw)
+
+
+def enforce_no_consecutive_asset_reuse(scenes: Sequence[dict[str, Any]]) -> int:
+    """Hard deduplication guard: guarantee the same video_url / media_url / cutout_url
+    NEVER appears in two consecutive scenes (or 3x in a row!). Returns cleared count."""
+    cleared = 0
+    for idx in range(1, len(scenes)):
+        prev_sc = scenes[idx - 1]
+        cur_sc = scenes[idx]
+        if not isinstance(prev_sc, dict) or not isinstance(cur_sc, dict):
+            continue
+        prev_keys = {
+            _asset_dedup_key(prev_sc.get(k))
+            for k in ("video_url", "videoUrl", "brollUrl", "media_url", "mediaPath", "imageUrl", "mediaUrl", "cutout_url")
+            if _asset_dedup_key(prev_sc.get(k))
+        }
+        if not prev_keys:
+            continue
+        for field_group in (
+            ("video_url", "videoUrl", "brollUrl", "backgroundVideo"),
+            ("cutout_url",),
+            ("media_url", "mediaPath", "imageUrl", "mediaUrl", "photoUrl", "backgroundImage"),
+        ):
+            for k in field_group:
+                val = cur_sc.get(k)
+                if val and _asset_dedup_key(val) in prev_keys:
+                    cur_sc[k] = ""
+                    cleared += 1
+        for beat in cur_sc.get("motion_beats") or []:
+            if isinstance(beat, dict) and isinstance(beat.get("visual_payload"), dict):
+                pl = beat["visual_payload"]
+                for k in ("video_url", "videoUrl", "cutout_url", "media_url", "mediaUrl"):
+                    val = pl.get(k)
+                    if val and _asset_dedup_key(val) in prev_keys:
+                        pl[k] = ""
+                        cleared += 1
+    return cleared
 FLUX_EDITORIAL_SCENE_PROMPT_TEMPLATE = (
     "Moody dark charcoal chiaroscuro editorial documentary artwork of {prompt}, "
     "warm gold rim light, deep obsidian shadows, symbolic realism, "
@@ -2318,6 +2431,9 @@ def source_episode_visual_assets(
                 or sc.get("image_query")
                 or topic_anchors[sc_idx % len(topic_anchors)]
             ).strip()
+            if is_hook and sc_visual_mode == "cutout_prop":
+                prop_prompt = enforce_hook_cutout_prompt(prop_prompt, sc_text)
+                sc["literal_prop_prompt"] = prop_prompt
             broll_q = str(
                 sc.get("broll_query")
                 or sc.get("visual_search_query_en")
@@ -2717,6 +2833,14 @@ def source_episode_visual_assets(
         )
         running_sec += sc_dur
 
+    # Hard final deduplication pass: guarantee NO video_url / media_url / cutout_url repeats in consecutive scenes
+    consecutive_dedup_cleared = enforce_no_consecutive_asset_reuse(scenes)
+    if consecutive_dedup_cleared > 0:
+        print(
+            f"[asset-guard] Cleared {consecutive_dedup_cleared} consecutive duplicate asset reference(s).",
+            flush=True,
+        )
+
     empty_scenes = sum(
         1
         for entry in storyboard_entries
@@ -2826,7 +2950,10 @@ __all__ = [
     "compute_image_luminance_stats",
     "create_25d_blurred_backdrop",
     "derive_topic_anchor_queries",
+    "enforce_hook_cutout_prompt",
+    "enforce_no_consecutive_asset_reuse",
     "extract_paper_cutout",
+    "HOOK_CUTOUT_METAPHOR_RULES",
     "fetch_tier1_broll_candidates",
     "fetch_tier2_wikimedia_archival",
     "gemini_vision_quality_gate",

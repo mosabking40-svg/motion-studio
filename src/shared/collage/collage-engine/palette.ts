@@ -31,7 +31,14 @@ export type CollageStageKind =
   | "broll_video"
   | "archival_doc"
   | "investigation_board"
-  | "data_hud";
+  | "data_hud"
+  | "checklist_beat";
+
+export interface DetectedSpokenPercent {
+  value: number;
+  triggerPhrase: string;
+  unitLabel?: string;
+}
 
 export type CollageTransitionKind = "whip_pan" | "zoom_punch" | "zoom_out_grid";
 
@@ -58,6 +65,12 @@ export interface CollageBeatSlice {
   overrideDisplayText?: string;
   /** True on the dedicated kinetic outro question beat split off from a closing quote card */
   isClosingQuestion?: boolean;
+  /** Numbered archival checklist items when stageKind === "checklist_beat" */
+  checklistItems?: string[];
+  /** Concise header for checklist_beat (e.g., "ملف سري • 4 علامات") */
+  checklistTitle?: string;
+  /** Auto-detected spoken percentage/stat cue for non-obstructive word-synced HUD badge */
+  detectedPercent?: DetectedSpokenPercent | null;
 }
 
 /**
@@ -238,6 +251,242 @@ export function resolveStationLabel(
   return fallback;
 }
 
+/**
+ * Normalizes known Arabic editorial typos (e.g. `تاتخذه` -> `تتخذه`, `تاتخذ` -> `تتخذ`,
+ * `ياتخذ` -> `يتخذ`) across both display captions and archival document cards.
+ */
+export function normalizeArabicDisplayTypos(rawText: string): string {
+  if (!rawText) return "";
+  const diac = "[\\u064B-\\u065F\\u0670\\u06D6-\\u06ED\\u0640]*";
+  const makeRe = (stem: string) =>
+    new RegExp(`(^|[\\s،,.؛:!؟«»"'(\\-—–])([وفبكل]?)` + stem + `(?=[\\s،,.؛:!؟«»"')\\-—–]|$)`, "g");
+  return String(rawText)
+    .replace(makeRe(`ت${diac}[اأإآ]${diac}ت${diac}خ${diac}ذ(${diac}(?:ه|ها|هم|هما|هن|ك|كم|نا|ون|ين|ان)?)`), (_m, pre, proc, tail) => `${pre}${proc}تتخذ${tail || ""}`)
+    .replace(makeRe(`ي${diac}[اأإآ]${diac}ت${diac}خ${diac}ذ(${diac}(?:ه|ها|هم|هما|هن|ك|كم|نا|ون|ين|ان)?)`), (_m, pre, proc, tail) => `${pre}${proc}يتخذ${tail || ""}`)
+    .replace(makeRe(`ن${diac}[اأإآ]${diac}ت${diac}خ${diac}ذ(${diac}(?:ه|ها|هم|هما|هن|ك|كم|نا)?)`), (_m, pre, proc, tail) => `${pre}${proc}نتخذ${tail || ""}`)
+    .replace(makeRe(`ا${diac}[اأإآ]${diac}ت${diac}خ${diac}ذ(${diac}(?:ه|ها|هم)?)`), (_m, pre, proc, tail) => `${pre}${proc}أتخذ${tail || ""}`);
+}
+
+export const BANNED_GENERIC_CARD_TITLES: ReadonlySet<string> = new Set([
+  "الدليل",
+  "دليل",
+  "مشهد",
+  "المشهد",
+  "نص",
+  "النص",
+  "عنصر",
+  "العنصر",
+  "بطاقه",
+  "البطاقه",
+  "نقطه",
+  "النقطه",
+  "ملاحظه",
+  "الملاحظه",
+]);
+
+export function isGenericPlaceholderCardTitle(rawLabel: string | null | undefined): boolean {
+  const cleaned = String(rawLabel || "")
+    .replace(/^المحطة\s*\d+\s*[:\-—–]?\s*/i, "")
+    .replace(/^دليل\s*\d+\s*[:\-—–]?\s*/i, "")
+    .trim();
+  const norm = normalizeStopWordToken(cleaned);
+  if (!norm || norm.length < 2) return true;
+  return BANNED_GENERIC_CARD_TITLES.has(norm);
+}
+
+const AR_SPOKEN_ONES: Readonly<Record<string, number>> = {
+  واحد: 1, واحده: 1, اثنان: 2, اثنين: 2, ثلاثه: 3, ثلاث: 3,
+  اربعه: 4, اربع: 4, خمسه: 5, خمس: 5, سته: 6, ست: 6,
+  سبعه: 7, سبع: 7, ثمانيه: 8, ثماني: 8, تسعه: 9, تسع: 9,
+};
+
+const AR_SPOKEN_TEENS: Readonly<Record<string, number>> = {
+  عشره: 10, عشر: 10,
+  "احد عشر": 11, "احدى عشره": 11, "اثنا عشر": 12, "اثنتا عشره": 12,
+  "ثلاثه عشر": 13, "اربعه عشر": 14, "خمسه عشر": 15,
+  "سته عشر": 16, "سبعه عشر": 17, "ثمانيه عشر": 18, "تسعه عشر": 19,
+};
+
+const AR_SPOKEN_TENS: Readonly<Record<string, number>> = {
+  عشرون: 20, عشرين: 20,
+  ثلاثون: 30, ثلاثين: 30,
+  اربعون: 40, اربعين: 40,
+  خمسون: 50, خمسين: 50,
+  ستون: 60, ستين: 60,
+  سبعون: 70, سبعين: 70,
+  ثمانون: 80, ثمانين: 80,
+  تسعون: 90, تسعين: 90,
+};
+
+/**
+ * Extracts explicit numeric OR spelled-out Arabic percentages (e.g. `90%`, `43٪`,
+ * `90 بالمئة`, `تسعين بالمائة`, `ثلاثة وأربعين في المئة`).
+ */
+export function extractArabicSpokenPercentage(rawText: string | null | undefined): DetectedSpokenPercent | null {
+  const txt = String(rawText || "")
+    .replace(/[٠-٩]/g, (d) => String("٠١٢٣٤٥٦٧٨٩".indexOf(d)))
+    .replace(/٪/g, "%")
+    .trim();
+  if (!txt) return null;
+
+  // 1) Explicit digit percentage (e.g. "90%", "43.5%", "90 بالمئة", "90 في المئة", "90 بالمائة")
+  const digitMatch = txt.match(/(\d+(?:[.,]\d+)?)\s*(?:%|بالم[ئا]ة|في\s+الم[ئا]ة)/);
+  if (digitMatch) {
+    const val = Number(digitMatch[1].replace(",", "."));
+    if (Number.isFinite(val) && val > 0 && val <= 100) {
+      return { value: val, triggerPhrase: digitMatch[1], unitLabel: "من القرارات" };
+    }
+  }
+
+  // 2) Spelled-out Arabic percentage phrases (e.g. "تسعين بالمائة", "ثلاثة وأربعين بالمئة", "مئة بالمئة")
+  const norm = txt
+    .replace(/[\u064B-\u065F\u0670\u06D6-\u06ED\u0640]/g, "")
+    .replace(/[أإآ]/g, "ا")
+    .replace(/ة/g, "ه")
+    .replace(/[.,،؛:!؟"'«»()\-—–…]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  const pctIdxRe = /(?:^|\s)((?:(?:[وفب]?(?:مئه|مائه))|(?:[وفب]?[ا-ي]+\s+و[ا-ي]+)|(?:[وفب]?[ا-ي]+)))\s+(?:بالم[ئا]ه|بالمائه|بالميه|في\s+الم[ئا]ه|في\s+المائه|في\s+الميه)(?=\s|$)/g;
+  for (const m of norm.matchAll(pctIdxRe)) {
+    const rawPhrase = m[1].trim().replace(/^[وفب](?=(?:تسع|ثمان|سبع|ست|خمس|اربع|ثلاث|عشر|مئ|مائ))/, "");
+    const parts = rawPhrase.split(/\s+/);
+    let parsed: number | null = null;
+    if (rawPhrase === "مئه" || rawPhrase === "مائه") {
+      parsed = 100;
+    } else if (parts.length === 1) {
+      parsed = AR_SPOKEN_TENS[parts[0]] ?? AR_SPOKEN_TEENS[parts[0]] ?? AR_SPOKEN_ONES[parts[0]] ?? null;
+    } else if (parts.length === 2) {
+      const twoWord = `${parts[0]} ${parts[1]}`;
+      if (AR_SPOKEN_TEENS[twoWord] !== undefined) {
+        parsed = AR_SPOKEN_TEENS[twoWord];
+      } else {
+        const p1 = AR_SPOKEN_ONES[parts[0]];
+        const p2Clean = parts[1].replace(/^و/, "");
+        const p2 = AR_SPOKEN_TENS[p2Clean];
+        if (p1 !== undefined && p2 !== undefined && parts[1].startsWith("و")) {
+          parsed = p1 + p2;
+        }
+      }
+    }
+    if (parsed !== null && parsed > 0 && parsed <= 100) {
+      return { value: parsed, triggerPhrase: parts[0], unitLabel: "" };
+    }
+  }
+
+  // Also check bare standalone Arabic percentage token right before `المئة` split by spaces
+  const simpleMatch = norm.match(/(تسعون|تسعين|ثمانون|ثمانين|سبعون|سبعين|ستون|ستين|خمسون|خمسين|اربعون|اربعين|ثلاثون|ثلاثين|عشرون|عشرين)\s+(?:ب|في)\s*(?:ال)?م[ئا]ه/);
+  if (simpleMatch) {
+    const val = AR_SPOKEN_TENS[simpleMatch[1]];
+    if (val) {
+      return { value: val, triggerPhrase: simpleMatch[1], unitLabel: "" };
+    }
+  }
+
+  return null;
+}
+
+const AR_LIST_INTRO_RE =
+  /(?:أربع|اربعة|أربعة|4|ثلاث|ثلاثة|3|خمس|5)\s*(?:علامات|أسباب|اسباب|أخطاء|اخطاء|خطوات|إشارات|اشارات|قواعد|أسرار|اسرار|طرق|مراحل|دلائل|أمثلة|امثلة)|(?:أولاً|اولا).+(?:ثانياً|ثانيا)/i;
+
+/**
+ * Extracts 3–4 discrete checklist items from explicit structured fields (`checklist_items`,
+ * `dossier_items`, `steps`) OR from an enumerated Arabic comma/colon list in narration.
+ */
+export function extractChecklistItemsFromScene(scene: VideoSceneSpec): string[] {
+  const cleanItem = (raw: string): string =>
+    normalizeArabicDisplayTypos(String(raw || ""))
+      .replace(/^[\s\-–—•*\d.):]+/, "")
+      .replace(/^[وف](?=(?:ال|تكرار|نسيان|الشراء|الاعتقاد|تجاهل|عدم|فقدان|التفكير))/, "")
+      .replace(/[.،؛:!؟]+$/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+
+  if (Array.isArray(scene.checklist_items) && scene.checklist_items.length >= 3) {
+    return scene.checklist_items.map(cleanItem).filter(Boolean).slice(0, 4);
+  }
+  const tpl = String(scene.template || "").trim().toLowerCase();
+  if (Array.isArray(scene.dossier_items) && (scene.dossier_items.length >= 3 || (tpl === "pause_dossier" && scene.dossier_items.length >= 2))) {
+    return scene.dossier_items.map(cleanItem).filter(Boolean).slice(0, 4);
+  }
+  if (Array.isArray(scene.steps) && scene.steps.length >= 3) {
+    return scene.steps.map(cleanItem).filter(Boolean).slice(0, 4);
+  }
+
+  // Detect spoken 3–4 item Arabic enumeration (e.g., "الشراء التلقائي دون حاجة، تكرار نفس الأخطاء المهنية، نسيان تفاصيل الطريق، والاعتقاد بأنك تملك كل الأجوبة")
+  const txt = normalizeArabicDisplayTypos(
+    String(scene.display_text || scene.displayText || scene.narration || "").trim(),
+  );
+  if (!txt) return [];
+  const hasIntroCue = AR_LIST_INTRO_RE.test(txt) || /(?:علامات|أسباب|اسباب|خطوات|أخطاء|اخطاء)/.test(String(scene.hookHeadline || scene.dossierTag || scene.secondaryText || ""));
+  const bodyAfterColon = txt.includes(":") ? txt.split(":").slice(1).join(":") : txt;
+  const rawParts = bodyAfterColon
+    .split(/[،؛]+/)
+    .map((p) => p.trim())
+    .filter((p) => p.split(/\s+/).filter(Boolean).length >= 2 && p.split(/\s+/).filter(Boolean).length <= 12);
+
+  const expanded: string[] = [];
+  for (const part of rawParts) {
+    expanded.push(cleanItem(part));
+  }
+  if (expanded.length === 3) {
+    const last = expanded[2];
+    const mAnd = last.match(/^(.{8,}?)\s+و(ال[ا-ي]+(?:\s+[ا-ي]+){1,6})$/);
+    if (mAnd) {
+      expanded[2] = cleanItem(mAnd[1]);
+      expanded.push(cleanItem(mAnd[2]));
+    }
+  }
+  const uniqueItems = expanded.filter((it, idx) => it.length >= 5 && expanded.indexOf(it) === idx);
+  if (uniqueItems.length >= 3 && (hasIntroCue || uniqueItems.length >= 4 || bodyAfterColon !== txt)) {
+    return uniqueItems.slice(0, 4);
+  }
+  return [];
+}
+
+/**
+ * Extracts canonical asset stem so thumbnails/stills derived from the same video/image
+ * (e.g. `Scene04_book.mp4` vs `Scene04_book_thumb.jpg`) are caught by consecutive anti-reuse.
+ */
+export function extractAssetDedupKey(url: string | null | undefined): string {
+  const clean = String(url || "").trim().split("?")[0].split("#")[0].toLowerCase();
+  if (!clean) return "";
+  return clean.replace(/\.(?:mp4|webm|mov|png|jpg|jpeg|webp)$/i, "");
+}
+
+/**
+ * Re-indexes `stationLabel` strictly sequentially (`المحطة 1: ...`, `المحطة 2: ...`, `المحطة 3: ...`)
+ * across the distinct station bodies actually included in a Short, preventing jumps (`2 -> 4`)
+ * and carrying forward the last valid station label so the pill NEVER vanishes on the final beat.
+ */
+export function reindexShortStationLabels(slices: ReadonlyArray<CollageBeatSlice>): CollageBeatSlice[] {
+  if (slices.length === 0) return [];
+  let seqIdx = 0;
+  let lastBody = "";
+  let lastLabel = "";
+
+  return slices.map((sl) => {
+    const raw = String(sl.stationLabel || "").trim();
+    const body = raw
+      .replace(/^المحطة\s*\d+\s*[:\-—–]?\s*/i, "")
+      .trim();
+
+    if (!body) {
+      const carried = lastLabel || "المحطة 1: الفخ";
+      return { ...sl, stationLabel: carried };
+    }
+
+    const bodyKey = normalizeStopWordToken(body);
+    const lastKey = normalizeStopWordToken(lastBody);
+    if (!lastBody || bodyKey !== lastKey) {
+      seqIdx += 1;
+      lastBody = body;
+      lastLabel = `المحطة ${seqIdx}: ${body}`;
+    }
+    return { ...sl, stationLabel: lastLabel };
+  });
+}
+
 export function hasNumericStatCue(scene: VideoSceneSpec): boolean {
   if (scene.statData && (scene.statData.value !== undefined || scene.statData.to !== undefined || scene.statData.target !== undefined)) {
     return true;
@@ -248,7 +497,10 @@ export function hasNumericStatCue(scene: VideoSceneSpec): boolean {
   if (scene.comparisonData?.sideALabel && scene.comparisonData?.sideBLabel) {
     return true;
   }
-  const txt = String(scene.display_text || scene.displayText || "");
+  const txt = String(scene.display_text || scene.displayText || scene.narration || "");
+  if (extractArabicSpokenPercentage(txt) !== null) {
+    return true;
+  }
   return /\b\d+(?:[.,]\d+)?\s*(?:%|٪|x|X|×|\$|€|سنة|عام|يوم|ساعة|مليون|ألف)?/.test(txt);
 }
 
@@ -389,17 +641,25 @@ export function resolveCollageTransition(
   return next;
 }
 
+export interface BuildCollageBeatTimelineOptions {
+  /** When true (9:16 Shorts), strictly re-indexes station labels sequentially (1, 2, 3...) and carries forward the final pill */
+  isVertical?: boolean;
+}
+
 /**
  * Splits episode scenes into crisp 3.0s–4.5s visual collage beats on the infinite canvas.
- * - Caps comparison beats strictly at <= 4.5s
- * - Enforces anti-repetition: the exact same `stageKind` NEVER repeats more than twice consecutively
- * - Alternates camera moves (`whip_pan`, `zoom_punch`, `zoom_out_grid`)
+ * - Detects 3–4 item Arabic enumerations and emits a cohesive `checklist_beat` stage instead of looping B-roll
+ * - Strictly bans recycling the exact same `video_url` / `media_url` / `cutout_url` in 2 consecutive slices
+ * - Caps comparison & `archival_doc` beats strictly at <= 4.5s
+ * - Auto-detects spoken Arabic percentages (`90%`, `تسعين بالمائة`) for word-synced `WordSyncedPercentBadge`
+ * - Re-indexes Short station labels sequentially (`المحطة 1`, `المحطة 2`, `المحطة 3`) with zero gaps
  */
 export function buildCollageBeatTimeline(
   scenes: ReadonlyArray<VideoSceneSpec>,
   timings: Pick<VideoTimings, "scenes">,
   fps: number,
   durationInFrames: number,
+  options: BuildCollageBeatTimelineOptions = {},
 ): CollageBeatSlice[] {
   const safeFps = Math.max(1, fps);
   const timingMap = new Map(timings.scenes.map((s) => [s.sceneId, s]));
@@ -443,7 +703,61 @@ export function buildCollageBeatTimeline(
     const totalDurFrames = Math.max(1, endFrame - startFrame);
     const sceneDurSec = totalDurFrames / safeFps;
     const maxDocFrames = Math.max(1, Math.round(4.5 * safeFps));
-    const displayFull = String(scene.display_text || scene.displayText || scene.narration || "").trim();
+    const displayFull = normalizeArabicDisplayTypos(
+      String(scene.display_text || scene.displayText || scene.narration || "").trim(),
+    );
+    const checklistItems = extractChecklistItemsFromScene(scene);
+    const isChecklistScene = checklistItems.length >= 3 || (checklistItems.length >= 2 && String(scene.template || "").toLowerCase() === "pause_dossier");
+    const checklistTitle =
+      String(scene.checklist_title || scene.hookHeadline || scene.dossierTag || "").trim() ||
+      `ملف سري • ${checklistItems.length} علامات`;
+    const detectedPercent = extractArabicSpokenPercentage(displayFull) ?? (
+      scene.statData && (scene.statData.suffix === "%" || scene.statData.suffix === "٪") && Number(scene.statData.value ?? scene.statData.to) > 0
+        ? { value: Number(scene.statData.value ?? scene.statData.to), triggerPhrase: String(scene.statData.value ?? scene.statData.to), unitLabel: scene.statData.unitLabel }
+        : null
+    );
+
+    const urls = resolveSceneMediaUrls(scene);
+    const accent = resolveAccentHex(scene, sceneIdx);
+    const stationLabel = resolveStationLabel(scene, sceneIdx, scenes.length, lastStation || undefined);
+    lastStation = stationLabel;
+    const highlightWords = extractHighlightWords(scene);
+    const stampRaw = scene.stamp_text ?? scene.stampText ?? null;
+    const stampText = typeof stampRaw === "string" && stampRaw.trim().length > 0 ? stampRaw.trim() : null;
+
+    // Dedicated cohesive ChecklistBeatStage for 3–4 item Arabic enumerations (prevents 3x recycled book loops!)
+    if (isChecklistScene) {
+      const transitionKind = resolveCollageTransition(scene, slices.length, lastTransition);
+      lastTransition = transitionKind;
+      const prevSlice = slices[slices.length - 1];
+      const dupMedia = prevSlice && urls.mediaUrl && (urls.mediaUrl === prevSlice.mediaUrl || extractAssetDedupKey(urls.mediaUrl) === extractAssetDedupKey(prevSlice.mediaUrl));
+      const dupVideo = prevSlice && urls.videoUrl && urls.videoUrl === prevSlice.videoUrl;
+      slices.push({
+        id: `${scene.id}-cl0`,
+        scene,
+        sceneIndex: sceneIdx,
+        beatIndex: 0,
+        startFrame,
+        endFrame: Math.max(startFrame + 1, endFrame),
+        durationFrames: totalDurFrames,
+        stageKind: "checklist_beat",
+        transitionKind,
+        accent,
+        stationLabel,
+        highlightWords,
+        stampText,
+        cutoutUrl: null,
+        bgBlurUrl: urls.bgBlurUrl,
+        videoUrl: dupVideo ? null : urls.videoUrl,
+        mediaUrl: dupMedia ? null : urls.mediaUrl,
+        activeMotionBeat: scene.motion_beats?.[0],
+        checklistItems,
+        checklistTitle,
+        detectedPercent,
+      });
+      return;
+    }
+
     const combinedQuoteCandidate =
       scene.quoteText && displayFull && !displayFull.includes(scene.quoteText.replace(/[«»]/g, "").trim().slice(0, 12))
         ? `${scene.quoteText} ${displayFull}`
@@ -471,13 +785,6 @@ export function buildCollageBeatTimeline(
         : sceneDurSec > 4.8
           ? Math.max(2, Math.round(sceneDurSec / 3.9))
           : 1;
-    const urls = resolveSceneMediaUrls(scene);
-    const accent = resolveAccentHex(scene, sceneIdx);
-    const stationLabel = resolveStationLabel(scene, sceneIdx, scenes.length, lastStation || undefined);
-    lastStation = stationLabel;
-    const highlightWords = extractHighlightWords(scene);
-    const stampRaw = scene.stamp_text ?? scene.stampText ?? null;
-    const stampText = typeof stampRaw === "string" && stampRaw.trim().length > 0 ? stampRaw.trim() : null;
 
     // For a split quote + closing question beat, ensure Beat 0 (quote card) is <= 4.5s
     // and Beat 1+ transitions immediately to the closing rhetorical question!
@@ -524,17 +831,56 @@ export function buildCollageBeatTimeline(
         stageKind = urls.cutoutUrl || urls.mediaUrl ? "cutout_prop" : urls.videoUrl ? "broll_video" : "investigation_board";
       }
 
+      // Hard consecutive asset deduplication: NEVER repeat the exact same videoUrl / mediaUrl / cutoutUrl in 2 consecutive slices!
+      const prevSlice = slices.length > 0 ? slices[slices.length - 1] : null;
+      let effVideoUrl = urls.videoUrl;
+      let effMediaUrl = urls.mediaUrl;
+      let effCutoutUrl = urls.cutoutUrl;
+      if (prevSlice) {
+        const sameVideo = Boolean(
+          effVideoUrl && prevSlice.videoUrl && extractAssetDedupKey(effVideoUrl) === extractAssetDedupKey(prevSlice.videoUrl),
+        );
+        const sameMedia = Boolean(
+          effMediaUrl && prevSlice.mediaUrl && extractAssetDedupKey(effMediaUrl) === extractAssetDedupKey(prevSlice.mediaUrl),
+        );
+        const sameCutout = Boolean(
+          effCutoutUrl && prevSlice.cutoutUrl && extractAssetDedupKey(effCutoutUrl) === extractAssetDedupKey(prevSlice.cutoutUrl),
+        );
+        const cutoutMatchesPrevMedia = Boolean(
+          effCutoutUrl && (prevSlice.mediaUrl || prevSlice.videoUrl) &&
+            (extractAssetDedupKey(effCutoutUrl) === extractAssetDedupKey(prevSlice.mediaUrl) ||
+              extractAssetDedupKey(effCutoutUrl) === extractAssetDedupKey(prevSlice.videoUrl)),
+        );
+        if (sameVideo) effVideoUrl = null;
+        if (sameMedia) effMediaUrl = null;
+        if (sameCutout || cutoutMatchesPrevMedia) effCutoutUrl = null;
+
+        if (stageKind === "broll_video" && !effVideoUrl) {
+          stageKind = detectedPercent
+            ? "data_hud"
+            : effCutoutUrl
+              ? "cutout_prop"
+              : "investigation_board";
+        } else if (stageKind === "cutout_prop" && !effCutoutUrl && !effMediaUrl) {
+          stageKind = effVideoUrl
+            ? "broll_video"
+            : detectedPercent
+              ? "data_hud"
+              : "investigation_board";
+        }
+      }
+
       // Anti-repetition lock: same stage template NEVER repeats more than twice consecutively
       const len = slices.length;
       if (!isQuestionOutroBeat && len >= 2 && slices[len - 1].stageKind === stageKind && slices[len - 2].stageKind === stageKind) {
         const candidates = antiRepeatRotation.filter((cand) => {
           if (cand === stageKind) return false;
-          if (cand === "broll_video" && !urls.videoUrl) return false;
-          if (cand === "cutout_prop" && !urls.cutoutUrl && !urls.mediaUrl) return false;
+          if (cand === "broll_video" && !effVideoUrl) return false;
+          if (cand === "cutout_prop" && !effCutoutUrl && !effMediaUrl) return false;
           if (cand === "data_hud" && !hasNumericStatCue(scene)) return false;
           return true;
         });
-        stageKind = candidates[(sceneIdx + bi) % Math.max(1, candidates.length)] ?? "archival_doc";
+        stageKind = candidates[(sceneIdx + bi) % Math.max(1, candidates.length)] ?? "investigation_board";
       }
 
       // Final guard: cap any individual archival_doc beat strictly at <= 4.5s
@@ -554,15 +900,16 @@ export function buildCollageBeatTimeline(
           stationLabel,
           highlightWords,
           stampText: bi === 0 ? stampText : null,
-          cutoutUrl: urls.cutoutUrl,
+          cutoutUrl: effCutoutUrl,
           bgBlurUrl: urls.bgBlurUrl,
-          videoUrl: urls.videoUrl,
-          mediaUrl: urls.mediaUrl,
+          videoUrl: effVideoUrl,
+          mediaUrl: effMediaUrl,
           activeMotionBeat: scene.motion_beats?.[bi] ?? scene.motion_beats?.[0],
           overrideDisplayText: hasSplitClosingQuestion && bi === 0 ? splitClosing.quotePart : undefined,
+          detectedPercent,
         });
         const altStage: CollageStageKind =
-          urls.cutoutUrl || urls.mediaUrl ? "cutout_prop" : urls.videoUrl ? "broll_video" : "investigation_board";
+          effCutoutUrl || effMediaUrl ? "cutout_prop" : effVideoUrl ? "broll_video" : "investigation_board";
         slices.push({
           id: `${scene.id}-b${bi}-tail`,
           scene,
@@ -577,13 +924,14 @@ export function buildCollageBeatTimeline(
           stationLabel,
           highlightWords,
           stampText: null,
-          cutoutUrl: urls.cutoutUrl,
+          cutoutUrl: null,
           bgBlurUrl: urls.bgBlurUrl,
-          videoUrl: urls.videoUrl,
-          mediaUrl: urls.mediaUrl,
+          videoUrl: null,
+          mediaUrl: null,
           activeMotionBeat: scene.motion_beats?.[bi] ?? scene.motion_beats?.[0],
           overrideDisplayText: splitClosing.questionPart ?? undefined,
           isClosingQuestion: Boolean(splitClosing.questionPart),
+          detectedPercent,
         });
         continue;
       }
@@ -602,10 +950,10 @@ export function buildCollageBeatTimeline(
         stationLabel,
         highlightWords,
         stampText: bi === 0 ? stampText : null,
-        cutoutUrl: urls.cutoutUrl,
+        cutoutUrl: effCutoutUrl,
         bgBlurUrl: urls.bgBlurUrl,
-        videoUrl: urls.videoUrl,
-        mediaUrl: urls.mediaUrl,
+        videoUrl: effVideoUrl,
+        mediaUrl: effMediaUrl,
         activeMotionBeat: scene.motion_beats?.[bi] ?? scene.motion_beats?.[0],
         overrideDisplayText:
           hasSplitClosingQuestion
@@ -616,11 +964,24 @@ export function buildCollageBeatTimeline(
                 : undefined
             : undefined,
         isClosingQuestion: isQuestionOutroBeat,
+        detectedPercent,
       });
     }
   });
 
-  return slices;
+  // Always re-index Short station labels sequentially (1, 2, 3...) and carry forward the last valid label
+  if (options.isVertical) {
+    return reindexShortStationLabels(slices);
+  }
+  let carryStation = "المحطة 1: الفخ";
+  return slices.map((sl) => {
+    const clean = String(sl.stationLabel || "").trim();
+    if (clean) {
+      carryStation = clean;
+      return sl;
+    }
+    return { ...sl, stationLabel: carryStation };
+  });
 }
 
 export function shouldUseDarkPaperCollage(scenes: ReadonlyArray<VideoSceneSpec>): boolean {

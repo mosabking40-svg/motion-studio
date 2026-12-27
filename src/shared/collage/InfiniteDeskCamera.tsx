@@ -5,7 +5,14 @@ import { LivingCanvas } from "../../motion/LivingCanvas";
 import { MotionBeatStage } from "../../motion/MotionBeatStage";
 import { ATHAR_MOTION_PALETTE, type MotionBeatSpec, type ViralSpinoffBound } from "../../motion/palette";
 import { SilenceToRevealIntro } from "../../motion/SilenceToRevealIntro";
-import { CollageBeatRenderer, buildCollageBeatTimeline, DarkPaperCanvas, PaperCollageChrome, shouldUseDarkPaperCollage } from "./collage-engine";
+import {
+  CollageBeatRenderer,
+  buildCollageBeatTimeline,
+  DarkPaperCanvas,
+  extractAssetDedupKey,
+  PaperCollageChrome,
+  shouldUseDarkPaperCollage,
+} from "./collage-engine";
 import { SceneRenderer, resolveSceneAssetPaths } from "./SceneArchetypes";
 import { YoutubeWidescreenScene } from "./YoutubeWidescreenScene";
 import type { DeskPosition, VideoSceneSpec, VideoTimings } from "./types";
@@ -74,9 +81,11 @@ export const InfiniteDeskCamera: React.FC<InfiniteDeskCameraProps> = ({
   const collageTimeline = useMemo(
     () =>
       useCollage
-        ? buildCollageBeatTimeline(scenes, timings, safeFps, durationInFrames)
+        ? buildCollageBeatTimeline(scenes, timings, safeFps, durationInFrames, {
+            isVertical: !isLandscape,
+          })
         : [],
-    [useCollage, scenes, timings, safeFps, durationInFrames],
+    [useCollage, scenes, timings, safeFps, durationInFrames, isLandscape],
   );
 
   const sceneTimings = useMemo(() => {
@@ -179,6 +188,14 @@ export const InfiniteDeskCamera: React.FC<InfiniteDeskCameraProps> = ({
         <DarkPaperCanvas accent={activeCollageSlice.accent} bgBlurUrl={activeCollageSlice.bgBlurUrl}>
           {collageTimeline.map((slice, bIdx) => {
             if (frame < slice.startFrame || frame >= slice.endFrame) return null;
+            const prevSlice = bIdx > 0 ? collageTimeline[bIdx - 1] : null;
+            const prevAssetKeys = prevSlice
+              ? [
+                  extractAssetDedupKey(prevSlice.videoUrl),
+                  extractAssetDedupKey(prevSlice.mediaUrl),
+                  extractAssetDedupKey(prevSlice.cutoutUrl),
+                ].filter(Boolean)
+              : [];
             return (
               <Sequence
                 key={slice.id}
@@ -208,6 +225,7 @@ export const InfiniteDeskCamera: React.FC<InfiniteDeskCameraProps> = ({
                     sceneWords={activeSceneWords}
                     fps={safeFps}
                     fallbackMediaUrl={resolvedFallback.heroCutout || resolvedFallback.backdrop || null}
+                    prevAssetKeys={prevAssetKeys}
                   />
                 )}
               </Sequence>

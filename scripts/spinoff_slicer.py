@@ -18,10 +18,59 @@ import argparse
 import copy
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence
+
+_STATION_PREFIX_RE = re.compile(r"^المحطة\s*\d+\s*[:\-—–]?\s*")
+
+
+def _reindex_spinoff_stations(scenes: List[Dict[str, Any]]) -> None:
+    """Re-index station_label sequentially (المحطة 1, 2, 3...) and carry forward across Short scenes."""
+    seq = 0
+    last_body = ""
+    last_label = ""
+    for sc in scenes:
+        if not isinstance(sc, dict):
+            continue
+        raw = str(sc.get("station_label") or sc.get("chapterTitle") or "").strip()
+        body = _STATION_PREFIX_RE.sub("", raw).strip()
+        if not body:
+            sc["station_label"] = last_label or "المحطة 1: الفخ"
+            continue
+        if body != last_body:
+            seq += 1
+            last_body = body
+            last_label = f"المحطة {seq}: {body}"
+        sc["station_label"] = last_label
+
+
+def _dedupe_consecutive_scene_assets(scenes: List[Dict[str, Any]]) -> None:
+    """Ensure no consecutive Short scenes repeat the exact same video_url / media_url / cutout_url."""
+    def _stem(u: Any) -> str:
+        s = str(u or "").strip().split("?", 1)[0].split("#", 1)[0].lower()
+        return re.sub(r"\.(?:mp4|webm|mov|png|jpg|jpeg|webp)$", "", s) if s else ""
+
+    for idx in range(1, len(scenes)):
+        prev_sc, cur_sc = scenes[idx - 1], scenes[idx]
+        if not isinstance(prev_sc, dict) or not isinstance(cur_sc, dict):
+            continue
+        prev_keys = {
+            _stem(prev_sc.get(k))
+            for k in ("video_url", "videoUrl", "brollUrl", "media_url", "mediaPath", "imageUrl", "cutout_url")
+            if _stem(prev_sc.get(k))
+        }
+        for k_group in (
+            ("video_url", "videoUrl", "brollUrl"),
+            ("cutout_url",),
+            ("media_url", "mediaPath", "imageUrl", "mediaUrl"),
+        ):
+            for k in k_group:
+                val = cur_sc.get(k)
+                if val and _stem(val) in prev_keys:
+                    cur_sc[k] = ""
 
 SPINOFF_MIN_SEC = 25.0
 SPINOFF_MAX_SEC = 45.0
@@ -210,7 +259,47 @@ def slice_viral_spinoff_bundle(
         if parent_audio_path.is_file():
             slicer(parent_audio_path, sliced_audio_path, start_sec, end_sec)
 
-        # 2. Slice & rebase words to 0.0s
+        # 2. Slice & rebase words to 0.0s (first gather scene bounds so unmapped words assign by timestamp!)
+        selected_scenes: List[dict[str, Any]] = []
+        if sp_scene_ids:
+            selected_scenes = [copy.deepcopy(sc) for sc in scenes if str(sc.get("id")) in set(sp_scene_ids)]
+        if not selected_scenes:
+            for sc in scenes:
+                sid = str(sc.get("id") or "")
+                ms = scene_map.get(sid)
+                if ms and float(ms.get("end_sec") or 0.0) > start_sec and float(ms.get("start_sec") or 0.0) < end_sec:
+                    selected_scenes.append(copy.deepcopy(sc))
+        if not selected_scenes and scenes:
+            selected_scenes = [copy.deepcopy(scenes[0])]
+
+        # Pre-compute rebased scene ranges before slicing words so every word lands on a valid sceneId
+        selected_ids_set = {str(sc.get("id") or f"Scene{i + 1:02d}") for i, sc in enumerate(selected_scenes)}
+        num_sc = max(1, len(selected_scenes))
+        rebased_scene_bounds: List[tuple[str, float, float]] = []
+        for s_idx, sc in enumerate(selected_scenes):
+            sid = str(sc.get("id") or f"Scene{s_idx + 1:02d}")
+            ms = scene_map.get(sid)
+            if ms:
+                s_raw = max(start_sec, float(ms.get("start_sec") or start_sec)) - start_sec
+                e_raw = min(end_sec, float(ms.get("end_sec") or end_sec)) - start_sec
+                if e_raw <= s_raw:
+                    s_raw = (s_idx / num_sc) * clip_audio_dur
+                    e_raw = ((s_idx + 1) / num_sc) * clip_audio_dur
+            else:
+                s_raw = (s_idx / num_sc) * clip_audio_dur
+                e_raw = ((s_idx + 1) / num_sc) * clip_audio_dur
+            s_sec = round(max(0.0, s_raw), 3)
+            e_sec = round(clip_total_dur if s_idx == num_sc - 1 else min(clip_audio_dur, max(s_sec + 0.4, e_raw)), 3)
+            rebased_scene_bounds.append((sid, s_sec, e_sec))
+
+        def _resolve_rebased_scene_id(raw_sid: str, rel_start_sec: float) -> str:
+            if raw_sid and raw_sid in selected_ids_set:
+                return raw_sid
+            for b_sid, bs, be in rebased_scene_bounds:
+                if bs <= rel_start_sec < be:
+                    return b_sid
+            return rebased_scene_bounds[-1][0] if rebased_scene_bounds else raw_sid
+
         rebased_words: List[dict[str, Any]] = []
         timings_words: List[dict[str, Any]] = []
         for w in manifest_words:
@@ -222,10 +311,11 @@ def slice_viral_spinoff_bundle(
             ne = round(min(clip_audio_dur, max(ns + 0.04, we - start_sec)), 3)
             ns_ms = int(round(ns * 1000))
             ne_ms = int(round(ne * 1000))
-            sid = str(w.get("scene_id") or "")
+            sid = _resolve_rebased_scene_id(str(w.get("scene_id") or ""), ns)
             rebased_words.append(
                 {
                     **w,
+                    "scene_id": sid,
                     "start": ns,
                     "end": ne,
                     "start_ms": ns_ms,
@@ -243,37 +333,14 @@ def slice_viral_spinoff_bundle(
                 }
             )
 
-        # 3. Select & rebase scenes + motion_beats
-        selected_scenes: List[dict[str, Any]] = []
-        if sp_scene_ids:
-            selected_scenes = [copy.deepcopy(sc) for sc in scenes if str(sc.get("id")) in set(sp_scene_ids)]
-        if not selected_scenes:
-            for sc in scenes:
-                sid = str(sc.get("id") or "")
-                ms = scene_map.get(sid)
-                if ms and float(ms.get("end_sec") or 0.0) > start_sec and float(ms.get("start_sec") or 0.0) < end_sec:
-                    selected_scenes.append(copy.deepcopy(sc))
-        if not selected_scenes and scenes:
-            selected_scenes = [copy.deepcopy(scenes[0])]
+        # 3. Rebase scenes + motion_beats + sequential Short stations + anti-reuse
+        _reindex_spinoff_stations(selected_scenes)
+        _dedupe_consecutive_scene_assets(selected_scenes)
 
         rebased_manifest_scenes: List[dict[str, Any]] = []
         rebased_timing_scenes: List[dict[str, Any]] = []
-        num_sc = max(1, len(selected_scenes))
         for s_idx, sc in enumerate(selected_scenes):
-            sid = str(sc.get("id") or f"Scene{s_idx + 1:02d}")
-            ms = scene_map.get(sid)
-            if ms:
-                s_raw = max(start_sec, float(ms.get("start_sec") or start_sec)) - start_sec
-                e_raw = min(end_sec, float(ms.get("end_sec") or end_sec)) - start_sec
-                if e_raw <= s_raw:
-                    s_raw = (s_idx / num_sc) * clip_audio_dur
-                    e_raw = ((s_idx + 1) / num_sc) * clip_audio_dur
-            else:
-                s_raw = (s_idx / num_sc) * clip_audio_dur
-                e_raw = ((s_idx + 1) / num_sc) * clip_audio_dur
-
-            s_sec = round(max(0.0, s_raw), 3)
-            e_sec = round(clip_total_dur if s_idx == num_sc - 1 else min(clip_audio_dur, max(s_sec + 0.4, e_raw)), 3)
+            sid, s_sec, e_sec = rebased_scene_bounds[s_idx]
             s_frame = int(round(s_sec * SPINOFF_FPS))
             e_frame = clip_total_frames if s_idx == num_sc - 1 else max(s_frame + 6, int(round(e_sec * SPINOFF_FPS)))
 

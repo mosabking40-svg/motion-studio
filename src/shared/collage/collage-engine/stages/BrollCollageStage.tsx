@@ -3,7 +3,7 @@ import { AbsoluteFill, OffthreadVideo, interpolate, spring, useCurrentFrame, use
 import { ARABIC_FONT_FAMILIES } from "../../ArabicKineticText";
 import { SafeImg, resolvePublicStaticFile } from "../../SafeImg";
 import { ArchivalPushPin, DarkPaperCanvas } from "../DarkPaperCanvas";
-import { COLLAGE_PALETTE, resolveAccentColor } from "../palette";
+import { COLLAGE_PALETTE, normalizeArabicDisplayTypos, resolveAccentColor } from "../palette";
 
 export interface BrollCollageStageProps {
   /** Pixabay HD B-roll video URL */
@@ -161,25 +161,30 @@ export const BrollCollageStage: React.FC<BrollCollageStageProps> = ({
               }}
             />
 
-            {/* Minimal archival reel tag */}
+            {/* Minimal archival reel tag with safe TikTok/Reels margins (>=48px horizontal, >=64px vertical) */}
             {plateLabel ? (
               <div
+                data-layer="broll-plate-label"
                 dir="rtl"
                 lang="ar"
                 style={{
                   position: "absolute",
-                  bottom: 24,
-                  right: 26,
-                  padding: "7px 16px",
-                  backgroundColor: "rgba(14, 16, 20, 0.86)",
+                  bottom: isLandscape ? (framed ? 28 : 64) : framed ? 48 : 274,
+                  right: isLandscape ? (framed ? 32 : 56) : framed ? 48 : 64,
+                  maxWidth: isLandscape ? "72%" : framed ? "calc(100% - 96px)" : "calc(100% - 144px)",
+                  padding: "8px 18px",
+                  backgroundColor: "rgba(14, 16, 20, 0.90)",
                   borderRight: `4px solid ${accentHex}`,
+                  boxShadow: "0 10px 26px rgba(0, 0, 0, 0.65)",
                   color: COLLAGE_PALETTE.textPrimary,
                   fontFamily: ARABIC_FONT_FAMILIES.body,
                   fontSize: isLandscape ? 21 : 24,
                   fontWeight: 700,
+                  whiteSpace: "normal",
+                  overflowWrap: "break-word",
                 }}
               >
-                {plateLabel}
+                {normalizeArabicDisplayTypos(plateLabel)}
               </div>
             ) : null}
           </div>

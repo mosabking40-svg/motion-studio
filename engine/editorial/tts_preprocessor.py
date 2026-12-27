@@ -400,6 +400,22 @@ def build_display_text(raw_text: str) -> str:
     s = re.sub(r"(?<!\S)او(?=\s)", "أو", s)
     s = re.sub(r"(?<!\S)اذا(?=\s)", "إذا", s)
     s = re.sub(r"(?<!\S)ان(?=\s+(?:لم|كان|كانت|هذا|هذه))", "إن", s)
+    # Normalize alif/hamza insertion typos (تاتخذه -> تتخذه, تأتخذه -> تتخذه, ياتخذ -> يتخذ)
+    s = re.sub(
+        r"(^|[\s،,.؛:!؟«»\"'(\-—–])([وفبكل]?)ت[اأإآ]تخذ(ه|ها|هم|هما|هن|ك|كم|نا|ون|ين|ان)?(?=[\s،,.؛:!؟«»\"')\-—–]|$)",
+        lambda m: f"{m.group(1)}{m.group(2)}تتخذ{m.group(3) or ''}",
+        s,
+    )
+    s = re.sub(
+        r"(^|[\s،,.؛:!؟«»\"'(\-—–])([وفبكل]?)ي[اأإآ]تخذ(ه|ها|هم|هما|هن|ك|كم|نا|ون|ين|ان)?(?=[\s،,.؛:!؟«»\"')\-—–]|$)",
+        lambda m: f"{m.group(1)}{m.group(2)}يتخذ{m.group(3) or ''}",
+        s,
+    )
+    s = re.sub(
+        r"(^|[\s،,.؛:!؟«»\"'(\-—–])([وفبكل]?)ن[اأإآ]تخذ(ه|ها|هم|هما|هن|ك|كم|نا)?(?=[\s،,.؛:!؟«»\"')\-—–]|$)",
+        lambda m: f"{m.group(1)}{m.group(2)}نتخذ{m.group(3) or ''}",
+        s,
+    )
 
     # Preposition 'علي' -> 'على' ONLY in clear prepositional context (never mangling person 'علي')
     s = _ALA_PREPOSITION_CONTEXT_RE.sub(lambda m: f"على {m.group(1)}", s)
@@ -608,6 +624,18 @@ def build_tts_text(raw_tts: str, *, tone_hint: str = "narrative_steady") -> str:
     if not s:
         return ""
 
+    # Normalize alif/hamza insertion typos before TTS synthesis
+    _d = r"[\u064B-\u065F\u0670\u06D6-\u06ED\u0640]*"
+    s = re.sub(
+        rf"(^|[\s،,.؛:!؟«»\"'(\-—–])([وفبكل]?)ت{_d}[اأإآ]{_d}ت{_d}خ{_d}ذ({_d}(?:ه|ها|هم|هما|هن|ك|كم|نا|ون|ين|ان)?)(?=[\s،,.؛:!؟«»\"')\-—–]|$)",
+        r"\1\2تتخذ\3",
+        s,
+    )
+    s = re.sub(
+        rf"(^|[\s،,.؛:!؟«»\"'(\-—–])([وفبكل]?)ي{_d}[اأإآ]{_d}ت{_d}خ{_d}ذ({_d}(?:ه|ها|هم|هما|هن|ك|كم|نا|ون|ين|ان)?)(?=[\s،,.؛:!؟«»\"')\-—–]|$)",
+        r"\1\2يتخذ\3",
+        s,
+    )
     # Apply foreign proper noun phonetics first so Latin acronyms don't remain unpronounced
     for pat, repl in PHONETIC_PROPER_NOUN_MAP:
         s = pat.sub(repl, s)

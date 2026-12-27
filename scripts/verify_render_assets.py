@@ -522,6 +522,34 @@ def verify_script_assets(
         if isinstance(sc, dict):
             _check_and_repair_scene(sc, idx)
 
+    # Consecutive asset reuse guard (bans looping the same video_url / media_url / cutout_url back-to-back)
+    def _stem(u: str) -> str:
+        s = str(u or "").strip().split("?", 1)[0].split("#", 1)[0].lower()
+        for ext in (".mp4", ".webm", ".mov", ".png", ".jpg", ".jpeg", ".webp"):
+            if s.endswith(ext):
+                return s[: -len(ext)]
+        return s
+
+    for idx in range(1, len(scenes)):
+        prev_sc, cur_sc = scenes[idx - 1], scenes[idx]
+        if not isinstance(prev_sc, dict) or not isinstance(cur_sc, dict):
+            continue
+        prev_stems = {
+            _stem(str(prev_sc.get(k) or ""))
+            for k in ("video_url", "videoUrl", "brollUrl", "media_url", "mediaPath", "imageUrl", "cutout_url")
+            if _stem(str(prev_sc.get(k) or ""))
+        }
+        for fk in ("video_url", "cutout_url", "media_url"):
+            val = str(cur_sc.get(fk) or "").strip()
+            if val and _stem(val) in prev_stems:
+                if auto_repair:
+                    _clear_scene_field(cur_sc, fk)
+                    modified = True
+                else:
+                    fatal_errors.append(
+                        f"{cur_sc.get('id') or f'Scene{idx+1:02d}'}.{fk}: consecutive_asset_reuse ({val})"
+                    )
+
     if modified:
         script["_assets_verified_repaired"] = True
 

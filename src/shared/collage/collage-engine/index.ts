@@ -10,3 +10,4 @@ export * from "./stages/BrollCollageStage";
 export * from "./stages/ArchivalDocStage";
 export * from "./stages/InvestigationBoardStage";
 export * from "./stages/WordSyncedDataHUD";
+export * from "./stages/ChecklistBeatStage";

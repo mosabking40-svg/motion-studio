@@ -499,6 +499,27 @@ def repair_arabic_orthography(text: str) -> str:
     repaired = re.sub(r"(^|\s)تطبيق\s+العملي(?=\s|[،.؟!]|$)", r"\1التطبيق العملي", repaired)
     repaired = re.sub(r"(^|\s)مسؤلية(?=\s|[،.؟!]|$)", r"\1مسؤولية", repaired)
     repaired = re.sub(r"(^|\s)شئ(?=\s|[،.؟!]|$)", r"\1شيء", repaired)
+    # Fix common hamza/alif insertion typos (e.g. تاتخذه -> تتخذه, تأتخذه -> تتخذه, ياتخذ -> يتخذ)
+    repaired = re.sub(
+        rf"(^|[\s،,.؛:!؟«»\"'(\-—–])([وفبكل]?)ت{diac_opt}[اأإآ]{diac_opt}ت{diac_opt}خ{diac_opt}ذ({diac_opt}(?:ه|ها|هم|هما|هن|ك|كم|نا|ون|ين|ان)?)(?=[\s،,.؛:!؟«»\"')\-—–]|$)",
+        r"\1\2تتخذ\3",
+        repaired,
+    )
+    repaired = re.sub(
+        rf"(^|[\s،,.؛:!؟«»\"'(\-—–])([وفبكل]?)ي{diac_opt}[اأإآ]{diac_opt}ت{diac_opt}خ{diac_opt}ذ({diac_opt}(?:ه|ها|هم|هما|هن|ك|كم|نا|ون|ين|ان)?)(?=[\s،,.؛:!؟«»\"')\-—–]|$)",
+        r"\1\2يتخذ\3",
+        repaired,
+    )
+    repaired = re.sub(
+        rf"(^|[\s،,.؛:!؟«»\"'(\-—–])([وفبكل]?)ن{diac_opt}[اأإآ]{diac_opt}ت{diac_opt}خ{diac_opt}ذ({diac_opt}(?:ه|ها|هم|هما|هن|ك|كم|نا)?)(?=[\s،,.؛:!؟«»\"')\-—–]|$)",
+        r"\1\2نتخذ\3",
+        repaired,
+    )
+    repaired = re.sub(
+        rf"(^|[\s،,.؛:!؟«»\"'(\-—–])([وفبكل]?)ا{diac_opt}[اأإآ]{diac_opt}ت{diac_opt}خ{diac_opt}ذ({diac_opt}(?:ه|ها|هم)?)(?=[\s،,.؛:!؟«»\"')\-—–]|$)",
+        r"\1\2أتخذ\3",
+        repaired,
+    )
     repaired = normalize_arabic_ala_preposition(repaired)
     return repaired
 

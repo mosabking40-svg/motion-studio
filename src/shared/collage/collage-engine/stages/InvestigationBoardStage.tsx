@@ -4,7 +4,12 @@ import { ARABIC_FONT_FAMILIES } from "../../ArabicKineticText";
 import { SafeImg, resolvePublicStaticFile } from "../../SafeImg";
 import { ArchivalPushPin, DarkPaperCanvas } from "../DarkPaperCanvas";
 import { HandArrow } from "../HandDrawnMarks";
-import { COLLAGE_PALETTE, resolveAccentColor } from "../palette";
+import {
+  COLLAGE_PALETTE,
+  isGenericPlaceholderCardTitle,
+  normalizeArabicDisplayTypos,
+  resolveAccentColor,
+} from "../palette";
 
 export interface BoardEvidenceCard {
   id: string;
@@ -52,7 +57,26 @@ export const InvestigationBoardStage: React.FC<InvestigationBoardStageProps> = (
   });
   const [failedCardImgs, setFailedCardImgs] = useState<string[]>([]);
   const accentHex = resolveAccentColor(accent);
-  const safeCards = cards.length > 0 ? cards.slice(0, 3) : [{ id: "c1", label: "الدليل الأول" }];
+  const rawCards = cards.length > 0 ? cards.slice(0, 3) : [{ id: "c1", label: "خيط التحقيق" }];
+  const safeCards = rawCards.map((card, idx) => {
+    const cleanLbl = normalizeArabicDisplayTypos(String(card.label || "").trim());
+    const cleanSub = card.subtitle ? normalizeArabicDisplayTypos(String(card.subtitle).trim()) : undefined;
+    const finalLbl =
+      !isGenericPlaceholderCardTitle(cleanLbl)
+        ? cleanLbl
+        : cleanSub && !isGenericPlaceholderCardTitle(cleanSub)
+          ? cleanSub
+          : idx === 0
+            ? "الفرضية المركزية"
+            : idx === 1
+              ? "القراءة الخفية"
+              : "الخلاصة العملية";
+    return {
+      ...card,
+      label: finalLbl,
+      subtitle: cleanSub && cleanSub !== finalLbl ? cleanSub : undefined,
+    };
+  });
 
   // Coordinates inside logical SVG space (1920x1080 or 1080x1920)
   const positions = isLandscape

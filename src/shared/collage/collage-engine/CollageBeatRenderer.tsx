@@ -2,12 +2,24 @@ import React from "react";
 import { AbsoluteFill } from "remotion";
 import type { WordTiming } from "../types";
 import { CameraChoreography } from "./CameraChoreography";
-import { hasLocationOrHistoricalCue, type CollageBeatSlice } from "./palette";
+import {
+  extractAssetDedupKey,
+  hasLocationOrHistoricalCue,
+  isGenericPlaceholderCardTitle,
+  normalizeArabicDisplayTypos,
+  type CollageBeatSlice,
+} from "./palette";
 import { ArchivalDocStage } from "./stages/ArchivalDocStage";
 import { BrollCollageStage } from "./stages/BrollCollageStage";
+import { ChecklistBeatStage } from "./stages/ChecklistBeatStage";
 import { CutoutPropStage } from "./stages/CutoutPropStage";
 import { InvestigationBoardStage, type BoardEvidenceCard } from "./stages/InvestigationBoardStage";
-import { StampOverlay, WordSyncedDataHUD, resolveStampSlamFrame } from "./stages/WordSyncedDataHUD";
+import {
+  StampOverlay,
+  WordSyncedDataHUD,
+  WordSyncedPercentBadge,
+  resolveStampSlamFrame,
+} from "./stages/WordSyncedDataHUD";
 
 export interface CollageBeatRendererProps {
   slice: CollageBeatSlice;
@@ -15,6 +27,8 @@ export interface CollageBeatRendererProps {
   sceneWords: WordTiming[];
   fps: number;
   fallbackMediaUrl?: string | null;
+  /** Asset dedup keys from the immediately preceding collage slice so consecutive beats never repeat visuals */
+  prevAssetKeys?: ReadonlyArray<string>;
 }
 
 const DANGLING_EVIDENCE_TAIL_WORDS = new Set([
@@ -77,16 +91,77 @@ export function buildCompleteEvidenceHeadline(
   return pickFromWords(allWords) || (cleaned.split(/\s+/).length === 1 && cleaned.length >= 3 ? cleaned : fallback);
 }
 
-function buildEvidenceCardsFromScene(slice: CollageBeatSlice, fallbackMediaUrl?: string | null): BoardEvidenceCard[] {
+/**
+ * Synthesizes a concrete 2–4 word concept/author/stat evidence title (e.g. `تيموثي ويلسون • 90%`).
+ * Strictly rejects banned generic placeholders (`الدليل`, `دليل`, `مشهد`, `نص`, `عنصر`).
+ */
+export function buildConcreteEvidenceCardTitle(slice: CollageBeatSlice): string {
+  const { scene } = slice;
+  const rawText = normalizeArabicDisplayTypos(
+    String(slice.overrideDisplayText || scene.display_text || scene.displayText || scene.narration || "").trim(),
+  );
+  const pctBadge = slice.detectedPercent ? `${Math.round(slice.detectedPercent.value)}%` : "";
+
+  const candidates = [
+    scene.hookHeadline,
+    scene.secondaryText,
+    scene.authorName,
+    scene.bookTitle,
+    scene.station_label,
+  ];
+  for (const cand of candidates) {
+    const clean = normalizeArabicDisplayTypos(String(cand || "").trim())
+      .replace(/^المحطة\s*\d+\s*[:\-—–]?\s*/i, "")
+      .trim();
+    if (clean && !isGenericPlaceholderCardTitle(clean)) {
+      const built = buildCompleteEvidenceHeadline(clean, 4, "");
+      if (built && !isGenericPlaceholderCardTitle(built)) {
+        return pctBadge && !built.includes(pctBadge) ? `${built} • ${pctBadge}` : built;
+      }
+    }
+  }
+
+  // Extract explicit author/researcher name mentioned in narration (e.g. "تيموثي ويلسون")
+  const namedMatch = rawText.match(/(?:دراسة|تجربة|كتاب|العالم|الباحث|الدكتور)\s+([\u0600-\u06FF]{3,}(?:\s+[\u0600-\u06FF]{3,}){0,1})/);
+  if (namedMatch) {
+    const who = namedMatch[1].trim();
+    if (!isGenericPlaceholderCardTitle(who)) {
+      return pctBadge ? `${who} • ${pctBadge}` : who;
+    }
+  }
+
+  const fromText = buildCompleteEvidenceHeadline(rawText, 4, "");
+  if (fromText && !isGenericPlaceholderCardTitle(fromText)) {
+    return pctBadge && !fromText.includes(pctBadge) ? `${fromText} • ${pctBadge}` : fromText;
+  }
+  return pctBadge ? `مؤشر حاسم • ${pctBadge}` : "الفرضية المركزية";
+}
+
+function buildEvidenceCardsFromScene(
+  slice: CollageBeatSlice,
+  fallbackMediaUrl?: string | null,
+  prevAssetKeys: ReadonlyArray<string> = [],
+): BoardEvidenceCard[] {
   const { scene } = slice;
   const cards: BoardEvidenceCard[] = [];
-  const mainImg = slice.cutoutUrl || slice.mediaUrl || fallbackMediaUrl || null;
+  const prevSet = new Set(prevAssetKeys.filter(Boolean));
+  const pickDistinctImg = (...cands: Array<string | null | undefined>): string | null => {
+    for (const c of cands) {
+      const clean = String(c || "").trim();
+      if (!clean) continue;
+      if (prevSet.has(extractAssetDedupKey(clean))) continue;
+      return clean;
+    }
+    return null;
+  };
+  const mainImg = pickDistinctImg(slice.cutoutUrl, slice.mediaUrl, fallbackMediaUrl);
 
   if (scene.dossier_items && scene.dossier_items.length > 0) {
     scene.dossier_items.slice(0, 3).forEach((item, idx) => {
+      const h = buildCompleteEvidenceHeadline(item, 5, "محور أساسي");
       cards.push({
         id: `${scene.id}-d-${idx}`,
-        label: buildCompleteEvidenceHeadline(item, 5, "دليل محوري"),
+        label: isGenericPlaceholderCardTitle(h) ? `محور 0${idx + 1}` : h,
         imageUrl: idx === 0 ? mainImg : null,
       });
     });
@@ -95,9 +170,10 @@ function buildEvidenceCardsFromScene(slice: CollageBeatSlice, fallbackMediaUrl?:
 
   if (scene.steps && scene.steps.length > 0) {
     scene.steps.slice(0, 3).forEach((step, idx) => {
+      const h = buildCompleteEvidenceHeadline(step, 5, "خطوة عملية");
       cards.push({
         id: `${scene.id}-st-${idx}`,
-        label: buildCompleteEvidenceHeadline(step, 5, "خطوة عملية"),
+        label: isGenericPlaceholderCardTitle(h) ? `خطوة 0${idx + 1}` : h,
         imageUrl: idx === 0 ? mainImg : null,
       });
     });
@@ -111,26 +187,30 @@ function buildEvidenceCardsFromScene(slice: CollageBeatSlice, fallbackMediaUrl?:
     ];
   }
 
-  const headline = String(scene.hookHeadline || scene.secondaryText || scene.station_label || "نقطة التحول").trim();
-  const excerpt = String(slice.overrideDisplayText || scene.display_text || scene.displayText || scene.narration || "").trim();
+  const concreteTitle = buildConcreteEvidenceCardTitle(slice);
+  const excerpt = normalizeArabicDisplayTypos(
+    String(slice.overrideDisplayText || scene.display_text || scene.displayText || scene.narration || "").trim(),
+  );
   const parts = excerpt
     .split(/[،,.؛:!؟—–]/)
     .map((p) => p.trim())
-    .filter((p) => p.length >= 6);
+    .filter((p) => p.length >= 6 && !isGenericPlaceholderCardTitle(p));
 
   cards.push({
     id: `${scene.id}-ev-0`,
-    label: buildCompleteEvidenceHeadline(headline, 5, "نقطة التحول"),
+    label: concreteTitle,
     imageUrl: mainImg,
   });
+  const p1 = buildCompleteEvidenceHeadline(parts[0] || excerpt, 5, "القراءة الخفية");
   cards.push({
     id: `${scene.id}-ev-1`,
-    label: buildCompleteEvidenceHeadline(parts[0] || excerpt, 5, "القراءة الخفية"),
+    label: isGenericPlaceholderCardTitle(p1) ? "القراءة الخفية" : p1,
   });
   if (parts[1]) {
+    const p2 = buildCompleteEvidenceHeadline(parts[1], 5, "الخلاصة العملية");
     cards.push({
       id: `${scene.id}-ev-2`,
-      label: buildCompleteEvidenceHeadline(parts[1], 5, "الخلاصة"),
+      label: isGenericPlaceholderCardTitle(p2) ? "الخلاصة العملية" : p2,
     });
   }
   return cards;
@@ -138,8 +218,8 @@ function buildEvidenceCardsFromScene(slice: CollageBeatSlice, fallbackMediaUrl?:
 
 /**
  * Renders a single 3.5s–4.5s beat slice on Athar Studio's Dark Paper-Collage Engine.
- * Dispatches cleanly across all 5 specialized collage stages + overlays `StampOverlay`
- * and optional compact `WordSyncedDataHUD` chip over live visuals.
+ * Dispatches cleanly across all 6 specialized collage stages + overlays `StampOverlay`
+ * and non-obstructive word-synced `WordSyncedPercentBadge` over live visuals.
  */
 export const CollageBeatRenderer: React.FC<CollageBeatRendererProps> = ({
   slice,
@@ -147,21 +227,38 @@ export const CollageBeatRenderer: React.FC<CollageBeatRendererProps> = ({
   sceneWords,
   fps,
   fallbackMediaUrl,
+  prevAssetKeys = [],
 }) => {
   const { scene } = slice;
-  const displayText = String(
-    slice.overrideDisplayText || scene.display_text || scene.displayText || scene.narration || "",
-  ).trim();
+  const displayText = normalizeArabicDisplayTypos(
+    String(slice.overrideDisplayText || scene.display_text || scene.displayText || scene.narration || "").trim(),
+  );
   const shortPropLabel = slice.isClosingQuestion
     ? "السؤال الحاسم"
-    : String(scene.hookHeadline || scene.secondaryText || scene.bookTitle || "").trim() || null;
+    : normalizeArabicDisplayTypos(String(scene.hookHeadline || scene.secondaryText || scene.bookTitle || "").trim()) || null;
   const slamLocalFrame = slice.stampText
     ? resolveStampSlamFrame(slice.stampText, sceneWords, slice.startFrame, fps)
     : null;
-  const effectiveMedia = slice.mediaUrl || fallbackMediaUrl || null;
+  const prevSet = new Set(prevAssetKeys.filter(Boolean));
+  const rawEffectiveMedia = slice.mediaUrl || fallbackMediaUrl || null;
+  const effectiveMedia =
+    rawEffectiveMedia && prevSet.has(extractAssetDedupKey(rawEffectiveMedia)) ? null : rawEffectiveMedia;
 
   const renderStage = () => {
     switch (slice.stageKind) {
+      case "checklist_beat":
+        return (
+          <ChecklistBeatStage
+            items={slice.checklistItems ?? []}
+            title={slice.checklistTitle}
+            accent={slice.accent}
+            bgBlurUrl={slice.bgBlurUrl}
+            fallbackMediaUrl={effectiveMedia}
+            sceneWords={sceneWords}
+            sceneStartFrame={slice.startFrame}
+            durationFrames={slice.durationFrames}
+          />
+        );
       case "cutout_prop":
         return (
           <CutoutPropStage
@@ -205,7 +302,7 @@ export const CollageBeatRenderer: React.FC<CollageBeatRendererProps> = ({
       case "investigation_board":
         return (
           <InvestigationBoardStage
-            cards={buildEvidenceCardsFromScene(slice, effectiveMedia)}
+            cards={buildEvidenceCardsFromScene(slice, effectiveMedia, prevAssetKeys)}
             accent={slice.accent}
             bgBlurUrl={slice.bgBlurUrl}
             showMapPlate={hasLocationOrHistoricalCue(scene)}
@@ -255,6 +352,19 @@ export const CollageBeatRenderer: React.FC<CollageBeatRendererProps> = ({
       >
         {renderStage()}
       </CameraChoreography>
+
+      {/* Auto-triggered word-synced spoken percentage HUD badge (e.g. `90%` / `تسعين بالمائة`) */}
+      {slice.detectedPercent && slice.stageKind !== "data_hud" ? (
+        <WordSyncedPercentBadge
+          value={slice.detectedPercent.value}
+          triggerPhrase={slice.detectedPercent.triggerPhrase}
+          label={slice.detectedPercent.unitLabel}
+          sceneWords={sceneWords}
+          sceneStartFrame={slice.startFrame}
+          durationFrames={slice.durationFrames}
+          accent={slice.accent}
+        />
+      ) : null}
 
       {/* Bold Arabic Archival Stamp slammed OVER active collage visuals */}
       {slice.stampText ? (

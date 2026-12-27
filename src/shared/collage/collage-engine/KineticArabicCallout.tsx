@@ -9,7 +9,12 @@ import {
   type AlignedDisplayWord,
 } from "../ArabicKineticText";
 import type { WordTiming, WordTimingEntry } from "../types";
-import { COLLAGE_PALETTE, filterHighlightWords, resolveAccentColor } from "./palette";
+import {
+  COLLAGE_PALETTE,
+  filterHighlightWords,
+  normalizeArabicDisplayTypos,
+  resolveAccentColor,
+} from "./palette";
 
 export interface KaraokePhraseChunk {
   words: AlignedDisplayWord[];
@@ -139,7 +144,7 @@ export const KineticArabicCallout: React.FC<KineticArabicCalloutProps> = ({
   const alignedWords = useMemo(
     () =>
       alignDisplayWordsToTimings(
-        normalizeArabicQuestionPunctuation(displayText),
+        normalizeArabicQuestionPunctuation(normalizeArabicDisplayTypos(displayText)),
         effectiveSceneWords,
         sceneStartFrame,
         sceneDurationFrames,

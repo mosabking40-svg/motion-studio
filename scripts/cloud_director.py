@@ -74,6 +74,8 @@ from engine.editorial import (  # noqa: E402
 )
 from engine.audio.word_aligner import TTSInstructionLeakError, align_audio_to_manifest  # noqa: E402
 from engine.media.asset_guard import (  # noqa: E402
+    enforce_hook_cutout_prompt,
+    enforce_no_consecutive_asset_reuse,
     source_episode_visual_assets,
     synthesize_english_visual_query,
 )
@@ -526,7 +528,141 @@ def pre_normalize_arabic_for_tts(text: str) -> str:
     )
     for pat, repl in replacements:
         s = re.sub(pat, repl, s)
+    # 3. Fix alif/hamza insertion typos (تاتخذه -> تتخذه, تأتخذه -> تتخذه, ياتخذ -> يتخذ, ناتخذ -> نتخذ)
+    s = repair_arabic_orthography(s)
     return s
+
+
+BANNED_GENERIC_CARD_TITLES_AR: Set[str] = {
+    "الدليل",
+    "دليل",
+    "مشهد",
+    "المشهد",
+    "نص",
+    "النص",
+    "عنصر",
+    "العنصر",
+    "بطاقه",
+    "البطاقه",
+    "نقطه",
+    "النقطه",
+    "ملاحظه",
+    "الملاحظه",
+}
+
+_AR_PCT_ONES: Dict[str, int] = {
+    "واحد": 1, "واحده": 1, "اثنان": 2, "اثنين": 2, "ثلاثه": 3, "ثلاث": 3,
+    "اربعه": 4, "اربع": 4, "خمسه": 5, "خمس": 5, "سته": 6, "ست": 6,
+    "سبعه": 7, "سبع": 7, "ثمانيه": 8, "ثماني": 8, "تسعه": 9, "تسع": 9,
+}
+_AR_PCT_TEENS: Dict[str, int] = {
+    "عشره": 10, "عشر": 10,
+    "احد عشر": 11, "اثنا عشر": 12, "ثلاثه عشر": 13, "اربعه عشر": 14,
+    "خمسه عشر": 15, "سته عشر": 16, "سبعه عشر": 17, "ثمانيه عشر": 18, "تسعه عشر": 19,
+}
+_AR_PCT_TENS: Dict[str, int] = {
+    "عشرون": 20, "عشرين": 20, "ثلاثون": 30, "ثلاثين": 30,
+    "اربعون": 40, "اربعين": 40, "خمسون": 50, "خمسين": 50,
+    "ستون": 60, "ستين": 60, "سبعون": 70, "سبعين": 70,
+    "ثمانون": 80, "ثمانين": 80, "تسعون": 90, "تسعين": 90,
+}
+
+
+def is_generic_placeholder_card_title(label: str) -> bool:
+    """Return True when an evidence card title is a banned generic placeholder (e.g. 'الدليل', 'مشهد')."""
+    s = re.sub(r"^المحطة\s*\d+\s*[:\-—–]?\s*", "", str(label or "").strip())
+    s = re.sub(r"^دليل\s*\d+\s*[:\-—–]?\s*", "", s).strip()
+    norm = normalize_arabic(s)
+    return (not norm) or len(norm) < 2 or norm in BANNED_GENERIC_CARD_TITLES_AR
+
+
+def extract_arabic_spoken_percentage(text: str) -> Optional[Dict[str, Any]]:
+    """Detect explicit digit OR spelled-out Arabic percentages (`90%`, `تسعين بالمائة`, `43%`)."""
+    raw = strip_diacritics(str(text or "")).translate(ARABIC_INDIC_TRANS)
+    if not raw.strip():
+        return None
+    m_dig = re.search(r"(\d+(?:[.,]\d+)?)\s*(?:%|بالم[ئا]ة|في\s+الم[ئا]ة)", raw)
+    if m_dig:
+        val = float(m_dig.group(1).replace(",", "."))
+        if 0 < val <= 100:
+            return {"value": int(val) if val.is_integer() else val, "suffix": "%", "from": 0}
+    norm = re.sub(r"""[.,،؛:!؟"'«»()\-—–…]""", " ", normalize_arabic(raw))
+    norm = re.sub(r"\s+", " ", norm).strip()
+    for m in re.finditer(
+        r"(?:^|\s)([وفب]?(?:مئه|مائه)|[وفب]?[\u0621-\u064A]+\s+و[\u0621-\u064A]+|[وفب]?[\u0621-\u064A]+)\s+"
+        r"(?:بالم[ئا]ه|بالمائه|بالميه|في\s+الم[ئا]ه|في\s+المائه|في\s+الميه)(?=\s|$)",
+        norm,
+    ):
+        phrase = re.sub(r"^[وفب](?=(?:تسع|ثمان|سبع|ست|خمس|اربع|ثلاث|عشر|مئ|مائ))", "", m.group(1).strip())
+        parts = phrase.split()
+        val_num: Optional[int] = None
+        if phrase in ("مئه", "مائه"):
+            val_num = 100
+        elif len(parts) == 1:
+            val_num = _AR_PCT_TENS.get(parts[0]) or _AR_PCT_TEENS.get(parts[0]) or _AR_PCT_ONES.get(parts[0])
+        elif len(parts) == 2:
+            two = f"{parts[0]} {parts[1]}"
+            if two in _AR_PCT_TEENS:
+                val_num = _AR_PCT_TEENS[two]
+            elif parts[0] in _AR_PCT_ONES and parts[1].startswith("و") and parts[1][1:] in _AR_PCT_TENS:
+                val_num = _AR_PCT_ONES[parts[0]] + _AR_PCT_TENS[parts[1][1:]]
+        if val_num is not None and 0 < val_num <= 100:
+            return {"value": val_num, "suffix": "%", "from": 0}
+    return None
+
+
+def detect_checklist_items_ar(text: str) -> List[str]:
+    """Extract 3–4 enumerated Arabic items from a list-beat narration (comma/colon separated)."""
+    s = repair_arabic_orthography(strip_diacritics(str(text or "").strip()))
+    if not s:
+        return []
+    body = s.split(":", 1)[1].strip() if ":" in s else s
+    has_cue = bool(re.search(r"(?:أربع|اربعة|أربعة|4|ثلاث|ثلاثة|3|خمس|5)\s*(?:علامات|أسباب|اسباب|أخطاء|اخطاء|خطوات|إشارات|اشارات)", s))
+    raw_parts = [p.strip(" .،؛:!؟") for p in re.split(r"[،؛]+", body) if p.strip()]
+    cleaned_parts: List[str] = []
+    for p in raw_parts:
+        p_clean = re.sub(r"^[وف](?=(?:ال|تكرار|نسيان|الشراء|الاعتقاد|تجاهل|عدم|فقدان|التفكير))", "", p).strip()
+        wc = len(p_clean.split())
+        if 2 <= wc <= 12:
+            cleaned_parts.append(p_clean)
+    if len(cleaned_parts) == 3:
+        m_and = re.match(r"^(.{8,}?)\s+و(ال[\u0621-\u064A]+(?:\s+[\u0621-\u064A]+){1,6})$", cleaned_parts[2])
+        if m_and:
+            cleaned_parts[2] = m_and.group(1).strip()
+            cleaned_parts.append(m_and.group(2).strip())
+    unique_items = []
+    for it in cleaned_parts:
+        if len(it) >= 5 and it not in unique_items:
+            unique_items.append(it)
+    if len(unique_items) >= 3 and (has_cue or len(unique_items) >= 4 or ":" in s):
+        return unique_items[:4]
+    return []
+
+
+def reindex_short_stations(scenes: List[Dict[str, Any]]) -> None:
+    """Re-index `station_label` strictly sequentially (`المحطة 1`, `المحطة 2`, `المحطة 3`)
+    across the scenes actually included in a Short, carrying forward the last valid label."""
+    seq = 0
+    last_body_norm = ""
+    last_label = ""
+    for sc in scenes:
+        if not isinstance(sc, dict):
+            continue
+        raw = clean_label(str(sc.get("station_label") or sc.get("chapterTitle") or ""))
+        body = re.sub(r"^المحطة\s*\d+\s*[:\-—–]?\s*", "", raw).strip()
+        if not body:
+            sc["station_label"] = last_label or "المحطة 1: الفخ"
+            continue
+        b_norm = normalize_arabic(body)
+        if not last_label or b_norm != last_body_norm:
+            seq += 1
+            last_body_norm = b_norm
+            last_label = f"المحطة {seq}: {body}"
+        sc["station_label"] = last_label
+        # Keep motion_beat station_label aligned too
+        for beat in sc.get("motion_beats") or []:
+            if isinstance(beat, dict):
+                beat["station_label"] = last_label
 
 
 _MASC_SUBJECT_CUE_RE = re.compile(
@@ -800,6 +936,8 @@ def enrich_scene_collage_direction(
 
     raw_prop = sc.get("literal_prop_prompt") or sc.get("visual_search_query_en") or sc.get("image_query") or ""
     prop_prompt = sanitize_literal_prop_prompt(raw_prop, idx, is_editorial=(step2_mode == "editorial_scene"))
+    if idx == 0 and step2_mode == "cutout_prop":
+        prop_prompt = enforce_hook_cutout_prompt(prop_prompt, display_text)
     if used_prop_prompts is not None:
         if prop_prompt.lower() in used_prop_prompts:
             alt_fb = LITERAL_PROP_FALLBACKS[(idx + 3) % len(LITERAL_PROP_FALLBACKS)]
@@ -818,6 +956,29 @@ def enrich_scene_collage_direction(
 
     sc["stamp_text"] = pick_dramatic_stamp(display_text, sc.get("stamp_text") if "stamp_text" in sc else sc.get("stampText"), emotion=emotion)
     sc["highlight_words"] = _pick_beat_highlight_words(display_text, sc.get("highlight_words") or sc.get("highlightWords"))
+    # Auto-detect spoken percentages (e.g. `90%` / `تسعين بالمائة`) to populate statData HUD trigger
+    pct_hit = extract_arabic_spoken_percentage(display_text)
+    if pct_hit and not isinstance(sc.get("statData"), dict):
+        sc["statData"] = {
+            "value": pct_hit["value"],
+            "from": 0,
+            "suffix": "%",
+            "unitLabel": "",
+        }
+    # Auto-detect 3–4 item Arabic enumerations for ChecklistBeatStage
+    if not sc.get("checklist_items"):
+        cl_items = detect_checklist_items_ar(display_text)
+        if len(cl_items) >= 3:
+            sc["checklist_items"] = cl_items
+            sc.setdefault("checklist_title", sc.get("hookHeadline") or sc.get("dossierTag") or f"ملف سري • {len(cl_items)} علامات")
+    # Ban generic placeholder card titles (`الدليل`, `دليل`, `مشهد`, `نص`, `عنصر`)
+    for title_k in ("hookHeadline", "secondaryText"):
+        if isinstance(sc.get(title_k), str) and is_generic_placeholder_card_title(sc[title_k]):
+            if pct_hit:
+                author_hint = clean_label(str(sc.get("authorName") or sc.get("bookTitle") or ""))
+                sc[title_k] = f"{author_hint} • {pct_hit['value']}%" if author_hint else f"مؤشر حاسم • {pct_hit['value']}%"
+            else:
+                sc[title_k] = ensure_complete_evidence_headline(display_text, max_words=4, fallback="نقطة التحول")
     # Ensure evidence/dossier items & steps are short, complete 2-5 word Arabic headlines (never sliced mid-sentence)
     for list_key in ("dossier_items", "steps"):
         if isinstance(sc.get(list_key), list) and sc[list_key]:
@@ -2260,8 +2421,13 @@ def postprocess_director_output(
             archetype = "hook-card"
         if is_last:
             if platform != "youtube":
-                # Never emit a blank slow Q&A signature-outro card on 9:16 vertical videos
-                archetype = "peak_quote"
+                # Never emit a blank slow Q&A signature-outro card on 9:16 vertical videos,
+                # and never stamp `peak_quote` onto a checklist / pause_dossier / stat / comparison beat!
+                raw_last_tpl = str(sc.get("template") or "").strip().lower()
+                if raw_last_tpl not in ("pause_dossier", "practical", "checklist", "comparison", "stat_timeline"):
+                    archetype = "peak_quote"
+                elif archetype in ("signature-outro", "SignatureOutroScene"):
+                    archetype = "RealWorldCardScene"
             elif archetype not in ("signature-outro", "SignatureOutroScene", "LoopTakeawayScene", "peak_quote"):
                 archetype = "signature-outro"
 
@@ -3013,6 +3179,10 @@ def postprocess_director_output(
             used_broll_queries=_used_broll_qs,
             used_prop_prompts=_used_prop_ps,
         )
+    # Sequential station re-indexing & consecutive anti-reuse for Shorts
+    if platform != "youtube":
+        reindex_short_stations(scenes)
+    enforce_no_consecutive_asset_reuse(scenes)
 
     cover_asset = "cover-hero.png" if raw.get("coverPrompt") else (first_cutout_filename or "cover-hero.png")
     cover_prompt = str(raw.get("coverPrompt") or "").strip() or (
@@ -3718,6 +3888,8 @@ def extract_shorts_from_episode(parent_ep: Dict[str, Any], api_key: str) -> Dict
             channel_handle=channel_handle,
         )
         auto_tashkeel_scenes(meta["script_json"]["scenes"], api_key)
+        reindex_short_stations(meta["script_json"]["scenes"])
+        enforce_no_consecutive_asset_reuse(meta["script_json"]["scenes"])
         meta["script_json"]["voice"] = voice_cfg["gemini_tts_voice"]
         meta["script_json"]["voice_config"] = voice_cfg
         meta["script_json"]["seamless_loop"] = True
@@ -3960,6 +4132,10 @@ def sync_existing_episode(ep: Dict[str, Any], out_script_path: Path, out_meta_pa
         persist_to_supabase=False,
     )
     _sync_final_captions_and_punctuation(script_json)
+    if platform != "youtube" and isinstance(script_json.get("scenes"), list):
+        reindex_short_stations(script_json["scenes"])
+    if isinstance(script_json.get("scenes"), list):
+        enforce_no_consecutive_asset_reuse(script_json["scenes"])
     script_json["critic_council_report"] = council_report.to_dict()
     if not council_report.passed:
         print(

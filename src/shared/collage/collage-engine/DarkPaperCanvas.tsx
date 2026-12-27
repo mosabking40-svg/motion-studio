@@ -221,7 +221,7 @@ export const PaperCollageChrome: React.FC<PaperCollageChromeProps> = ({
   });
   const accentHex = resolveAccentColor(accent);
   const topOffset = isLandscape ? 26 : 162;
-  const sideOffset = isLandscape ? 38 : 34;
+  const sideOffset = isLandscape ? 38 : 52;
 
   const cleanTitle = (episodeTitle || "ملف أثر").trim();
   const shortTitle = cleanTitle.length > 44 ? `${cleanTitle.slice(0, 42).trim()}…` : cleanTitle;

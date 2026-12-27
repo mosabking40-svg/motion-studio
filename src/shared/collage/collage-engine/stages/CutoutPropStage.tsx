@@ -345,8 +345,9 @@ export const CutoutPropStage: React.FC<CutoutPropStageProps> = ({
               lang="ar"
               style={{
                 position: "absolute",
-                bottom: isLandscape ? 16 : 26,
-                right: isLandscape ? -28 : -8,
+                bottom: isLandscape ? 16 : 36,
+                right: isLandscape ? -28 : 12,
+                maxWidth: isLandscape ? undefined : "92%",
                 padding: "9px 20px",
                 backgroundColor: COLLAGE_PALETTE.canvasSurface,
                 border: `1.5px solid ${accentHex}`,

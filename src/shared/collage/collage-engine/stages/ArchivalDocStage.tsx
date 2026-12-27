@@ -4,7 +4,12 @@ import { ARABIC_FONT_FAMILIES, normalizeArabicToken } from "../../ArabicKineticT
 import type { WordTiming } from "../../types";
 import { ArchivalPushPin, DarkPaperCanvas } from "../DarkPaperCanvas";
 import { HandUnderline } from "../HandDrawnMarks";
-import { COLLAGE_PALETTE, filterHighlightWords, resolveAccentColor } from "../palette";
+import {
+  COLLAGE_PALETTE,
+  filterHighlightWords,
+  normalizeArabicDisplayTypos,
+  resolveAccentColor,
+} from "../palette";
 import { usePaperBoil } from "../paperBoil";
 
 export interface ParsedQuoteAttribution {
@@ -100,7 +105,7 @@ export const ArchivalDocStage: React.FC<ArchivalDocStageProps> = ({
   });
 
   const parsedQuote = useMemo(
-    () => parseQuoteAndAttribution(excerpt, authorName),
+    () => parseQuoteAndAttribution(normalizeArabicDisplayTypos(excerpt), authorName),
     [excerpt, authorName],
   );
 

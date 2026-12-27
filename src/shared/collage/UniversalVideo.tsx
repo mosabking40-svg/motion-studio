@@ -18,15 +18,55 @@ import { InfiniteDeskCamera } from "./InfiniteDeskCamera";
 import {
   KineticArabicCallout,
   buildCollageBeatTimeline,
+  normalizeArabicDisplayTypos,
   resolveAccentHex,
   shouldUseDarkPaperCollage,
+  type CollageStageKind,
 } from "./collage-engine";
 import { ThemeProvider } from "./ThemeContext";
 import { ChapterTransitionCard } from "./YoutubeChaptersBar";
 import { ATHAR_LOCKS, ATHAR_PALETTE, ATHAR_Z_INDEX } from "../../visual_engine/theme";
 import { enrichTrackAVisualScenes } from "../../visual_engine/verticalRtlAdapter";
 import { normalizeTimingsToFps } from "./timingUtils";
-import type { SceneTiming, UniversalVideoProps, VideoTimings } from "./types";
+import type { SceneTiming, UniversalVideoProps, VideoSceneSpec, VideoTimings } from "./types";
+
+/**
+ * Determines whether bottom karaoke captions must render for a scene.
+ * ROOT-CAUSE FIX (video_1.mp4 00:19-00:31):
+ * In Dark Paper-Collage mode, captions are ONLY hidden when `ArchivalDocStage` is active
+ * on screen (`stageKind === "archival_doc"`). NEVER suppress captions on the final vertical
+ * scene just because `postprocess_director_output` stamped `archetype: "peak_quote"`!
+ */
+export const shouldRenderBottomCaptionScene = (params: {
+  isLandscape: boolean;
+  useCollageCaptions: boolean;
+  stageKind?: CollageStageKind | null;
+  isClosingQuestion?: boolean;
+  scene: Pick<VideoSceneSpec, "template" | "archetype" | "type" | "quoteText">;
+  displayText: string;
+}): boolean => {
+  const { isLandscape, useCollageCaptions, stageKind, isClosingQuestion, scene, displayText } = params;
+  if (useCollageCaptions) {
+    return stageKind !== "archival_doc";
+  }
+  if (!isLandscape && !isClosingQuestion) {
+    const tpl = (scene.template || "").trim().toLowerCase();
+    const arch = (scene.archetype || scene.type || "").trim();
+    const quoteTextNorm = normalizeArabicToken(scene.quoteText || displayText);
+    const displayNorm = normalizeArabicToken(displayText);
+    const isCenteredPeakQuote =
+      (tpl === "peak_quote" || arch === "peak_quote") &&
+      (!scene.quoteText || quoteTextNorm === displayNorm);
+    const isCenteredSignatureOutro =
+      (arch === "signature-outro" || arch === "SignatureOutroScene") &&
+      tpl !== "comparison" &&
+      tpl !== "stat_timeline" &&
+      tpl !== "pause_dossier" &&
+      (!scene.quoteText || quoteTextNorm === displayNorm);
+    if (isCenteredPeakQuote || isCenteredSignatureOutro) return false;
+  }
+  return true;
+};
 
 /**
  * Clean visual hold tail (+15 frames / 0.5s baseline) added strictly to Track-A
@@ -347,7 +387,8 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
       (typeof sc.narration_text === "string" && sc.narration_text.trim()) ||
       (typeof sc.narration === "string" && sc.narration.trim()) ||
       "";
-    return /[\u0600-\u06FF]/.test(raw) ? raw.replace(/\?+/g, "؟").trim() : raw.trim();
+    const norm = /[\u0600-\u06FF]/.test(raw) ? raw.replace(/\?+/g, "؟").trim() : raw.trim();
+    return normalizeArabicDisplayTypos(norm);
   };
   void file_number;
   void visualOutroTailFrames;
@@ -377,19 +418,20 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
   const collageBeatTimeline = useMemo(
     () =>
       useCollageCaptions
-        ? buildCollageBeatTimeline(effectiveScenes, effectiveTimings, fps, durationInFrames)
+        ? buildCollageBeatTimeline(effectiveScenes, effectiveTimings, fps, durationInFrames, {
+            isVertical: !isLandscape,
+          })
         : [],
-    [useCollageCaptions, effectiveScenes, effectiveTimings, fps, durationInFrames],
+    [useCollageCaptions, effectiveScenes, effectiveTimings, fps, durationInFrames, isLandscape],
   );
   const activeCollageSlice = useMemo(() => {
     if (!useCollageCaptions || collageBeatTimeline.length === 0) return null;
-    return (
-      collageBeatTimeline.find((sl) => frame >= sl.startFrame && frame < sl.endFrame) ??
-      collageBeatTimeline[0]
-    );
+    const hit = collageBeatTimeline.find((sl) => frame >= sl.startFrame && frame < sl.endFrame);
+    if (hit) return hit;
+    const last = collageBeatTimeline[collageBeatTimeline.length - 1];
+    return frame >= last.endFrame ? last : collageBeatTimeline[0];
   }, [useCollageCaptions, collageBeatTimeline, frame]);
-  // Suppress bottom karaoke captions whenever ArchivalDocStage is active on screen
-  // so viewers never read two competing Arabic texts simultaneously!
+  // Suppress bottom karaoke captions strictly when ArchivalDocStage is active on screen
   const hideBottomCaptionsForArchivalDoc =
     activeCollageSlice?.stageKind === "archival_doc";
 
@@ -456,29 +498,31 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
             data-suppressed-for-doc="false"
             style={{ pointerEvents: "none", zIndex: ATHAR_Z_INDEX.unifiedSubtitles }}
           >
-            {script.scenes.map((sc, idx) => {
-              const st = effectiveTimings.scenes[idx];
+            {effectiveScenes.map((sc, idx) => {
+              const st =
+                effectiveTimings.scenes.find((t) => t.sceneId === sc.id) ??
+                effectiveTimings.scenes[idx];
               if (!st) return null;
-              const tpl = (sc.template || "").trim().toLowerCase();
-              const arch = (sc.archetype || sc.type || "").trim();
               const captionDisplayText = cleanSceneCaption(sc);
-              const quoteTextNorm = normalizeArabicToken(sc.quoteText || captionDisplayText);
-              const displayNorm = normalizeArabicToken(captionDisplayText);
-              if (!isLandscape && !activeCollageSlice?.isClosingQuestion) {
-                const isCenteredPeakQuote =
-                  (tpl === "peak_quote" || arch === "peak_quote") &&
-                  (!sc.quoteText || quoteTextNorm === displayNorm);
-                const isCenteredSignatureOutro =
-                  (arch === "signature-outro" || arch === "SignatureOutroScene") &&
-                  tpl !== "comparison" &&
-                  tpl !== "stat_timeline" &&
-                  tpl !== "pause_dossier" &&
-                  (!sc.quoteText || quoteTextNorm === displayNorm);
-                if (isCenteredPeakQuote || isCenteredSignatureOutro) return null;
+              if (
+                !shouldRenderBottomCaptionScene({
+                  isLandscape,
+                  useCollageCaptions,
+                  stageKind: activeCollageSlice?.stageKind ?? null,
+                  isClosingQuestion: activeCollageSlice?.isClosingQuestion,
+                  scene: sc,
+                  displayText: captionDisplayText,
+                })
+              ) {
+                return null;
               }
 
-              const isLast = idx === script.scenes.length - 1;
-              const nextSt = effectiveTimings.scenes[idx + 1];
+              const isLast = idx === effectiveScenes.length - 1;
+              const nextSc = effectiveScenes[idx + 1];
+              const nextSt = nextSc
+                ? effectiveTimings.scenes.find((t) => t.sceneId === nextSc.id) ??
+                  effectiveTimings.scenes[idx + 1]
+                : undefined;
               const naturalEnd = isLandscape
                 ? (isLast ? resolvedAudioEndFrame : Math.min(resolvedAudioEndFrame, nextSt?.startFrame ?? st.endFrame))
                 : isLast
