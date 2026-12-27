@@ -45,6 +45,23 @@ def render_spinoffs_manifest(manifest_path: Path, max_mb: float = 42.0) -> list[
         raw_mp4 = final_mp4.with_name(f"{final_mp4.stem}-raw.mp4")
         props_path = str(item["props_path"])
 
+        # Mandatory pre-render asset verification gate right before each vertical spinoff render
+        verify_script = Path(__file__).resolve().parent / "verify_render_assets.py"
+        if verify_script.is_file():
+            subprocess.run(
+                [
+                    os.environ.get("PYTHON_BIN", "python3" if os.name != "nt" else "python"),
+                    str(verify_script),
+                    "--props",
+                    props_path,
+                    "--public-dir",
+                    "public",
+                    "--auto-repair",
+                    "--strict",
+                ],
+                check=True,
+            )
+
         t_clip = time.monotonic()
         print(f"[timing] START spinoff {idx}/{total_items} {final_mp4.name} (1080x1920@60fps jpeg=92 concurrency=3)", flush=True)
         t_remotion = time.monotonic()

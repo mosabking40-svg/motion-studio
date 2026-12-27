@@ -70,6 +70,15 @@ export function chunkKaraokeCaptionPhrases(
     }
   }
 
+  // Never leave a lonely 1-word chunk (like "في") when it can safely merge or rebalance
+  for (let i = 0; i < chunks.length; i += 1) {
+    if (chunks[i].length === 1 && i + 1 < chunks.length && chunks[i + 1].length > 2) {
+      chunks[i].push(chunks[i + 1].shift()!);
+    } else if (chunks[i].length === 1 && i > 0 && chunks[i - 1].length > 2) {
+      chunks[i].unshift(chunks[i - 1].pop()!);
+    }
+  }
+
   return chunks.map((words, idx) => {
     const start = words[0].startFrame;
     const naturalEnd =

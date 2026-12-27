@@ -1,7 +1,7 @@
-import React from "react";
+import React, { useState } from "react";
 import { AbsoluteFill, interpolate, spring, useCurrentFrame, useVideoConfig } from "remotion";
 import { ARABIC_FONT_FAMILIES } from "../../ArabicKineticText";
-import { SafeImg } from "../../SafeImg";
+import { SafeImg, resolvePublicStaticFile } from "../../SafeImg";
 import { ArchivalPushPin, DarkPaperCanvas } from "../DarkPaperCanvas";
 import { HandCircle } from "../HandDrawnMarks";
 import { COLLAGE_PALETTE, resolveAccentColor, resolveAccentSoft } from "../palette";
@@ -79,11 +79,26 @@ export const CutoutPropStage: React.FC<CutoutPropStageProps> = ({
   const badgeX = basePanX * 1.45;
   const badgeY = basePanY * 1.45;
 
+  const [failedUrls, setFailedUrls] = useState<string[]>([]);
   const accentHex = resolveAccentColor(accent);
   const accentSoft = resolveAccentSoft(accent);
   const tiltDeg = seedIndex % 2 === 0 ? -2.2 : 2.1;
-  const activeSrc = cutoutUrl || fallbackMediaUrl || null;
-  const isCutoutPng = Boolean(cutoutUrl);
+
+  // Validate asset paths BEFORE deciding stage layout so we NEVER render an empty dotted box,
+  // blank cream/white square, or HandCircle drawn around missing imagery.
+  const resolvedCutoutUrl = cutoutUrl ? resolvePublicStaticFile(cutoutUrl) : undefined;
+  const resolvedFallbackUrl = fallbackMediaUrl ? resolvePublicStaticFile(fallbackMediaUrl) : undefined;
+  const validCutoutSrc =
+    cutoutUrl && resolvedCutoutUrl && !failedUrls.includes(cutoutUrl) ? cutoutUrl : null;
+  const validFallbackSrc =
+    fallbackMediaUrl && resolvedFallbackUrl && !failedUrls.includes(fallbackMediaUrl) ? fallbackMediaUrl : null;
+  const activeSrc = validCutoutSrc || validFallbackSrc || null;
+  const isCutoutPng = Boolean(validCutoutSrc);
+  const hasVisibleAsset = Boolean(activeSrc);
+
+  const markFailed = (badSrc: string) => {
+    setFailedUrls((prev) => (prev.includes(badSrc) ? prev : [...prev, badSrc]));
+  };
 
   const stageW = isLandscape ? 540 : 620;
   const stageH = isLandscape ? 560 : 660;
@@ -102,6 +117,7 @@ export const CutoutPropStage: React.FC<CutoutPropStageProps> = ({
         data-component="CutoutPropStage"
         data-accent={accent}
         data-has-cutout={isCutoutPng ? "true" : "false"}
+        data-has-visible-asset={hasVisibleAsset ? "true" : "false"}
         style={{
           display: "flex",
           alignItems: "center",
@@ -180,7 +196,7 @@ export const CutoutPropStage: React.FC<CutoutPropStageProps> = ({
               justifyContent: "center",
               transform: `translate3d(${(heroX + heroBoil.offsetX).toFixed(2)}px, ${(heroY + heroBoil.offsetY + (isPowerHook ? (1 - Math.min(1, enter)) * 18 : (1 - enter) * 42)).toFixed(2)}px, 0px) rotate(${(tiltDeg * 0.65 + heroBoil.rotateDeg).toFixed(3)}deg) scale(${isPowerHook ? (1.28 - Math.min(1, enter) * 0.28).toFixed(4) : (0.86 + enter * 0.14).toFixed(4)})`,
               opacity: isPowerHook ? 1 : Math.min(1, Math.max(0.92, enter * 1.35)),
-              zIndex: 5,
+              zIndex: 6,
             }}
           >
             {activeSrc ? (
@@ -188,12 +204,18 @@ export const CutoutPropStage: React.FC<CutoutPropStageProps> = ({
                 <SafeImg
                   src={activeSrc}
                   alt={propLabel || "cutout"}
+                  onImageFail={() => markFailed(activeSrc)}
                   style={{
+                    display: "block",
                     maxWidth: "100%",
                     maxHeight: "100%",
+                    minWidth: 160,
+                    minHeight: 160,
                     objectFit: "contain",
                     opacity: 1,
                     mixBlendMode: "normal",
+                    position: "relative",
+                    zIndex: 6,
                   }}
                 />
               ) : (
@@ -201,81 +223,118 @@ export const CutoutPropStage: React.FC<CutoutPropStageProps> = ({
                   style={{
                     width: "100%",
                     height: "100%",
-                    padding: 14,
-                    backgroundColor: COLLAGE_PALETTE.paperLight,
+                    padding: 8,
+                    backgroundColor: COLLAGE_PALETTE.canvasElevated,
+                    border: `4px solid ${COLLAGE_PALETTE.paperLight}`,
                     boxShadow: "0 20px 44px rgba(0,0,0,0.70)",
-                    borderBottom: `4px solid ${accentHex}`,
+                    borderBottom: `5px solid ${accentHex}`,
                     overflow: "hidden",
+                    position: "relative",
+                    zIndex: 6,
                   }}
                 >
                   <SafeImg
                     src={activeSrc}
                     alt={propLabel || "archival print"}
+                    onImageFail={() => markFailed(activeSrc)}
                     style={{
+                      display: "block",
                       width: "100%",
                       height: "100%",
                       objectFit: "cover",
                       opacity: 1,
                       mixBlendMode: "normal",
-                      filter: "brightness(1.06) contrast(1.08) saturate(0.58)",
+                      filter: "brightness(1.06) contrast(1.08) saturate(0.62)",
                     }}
                   />
                 </div>
               )
             ) : (
-              /* Pure typographic/archival silhouette plate if asset failed to fetch */
+              /* Deliberate typographic editorial plate when no image asset is available — NEVER an empty dotted box or blank white square */
               <div
+                data-fallback-plate="typographic"
                 style={{
-                  width: plateW - 44,
-                  height: plateH - 44,
-                  backgroundColor: COLLAGE_PALETTE.canvasElevated,
+                  width: plateW - 28,
+                  height: plateH - 28,
+                  backgroundColor: COLLAGE_PALETTE.canvasSurface,
+                  backgroundImage: `radial-gradient(circle at 50% 38%, ${accentSoft} 0%, transparent 66%)`,
                   border: `2px solid ${accentHex}`,
                   display: "flex",
                   flexDirection: "column",
                   alignItems: "center",
                   justifyContent: "center",
-                  gap: 16,
-                  padding: 32,
-                  boxShadow: "0 20px 46px rgba(0,0,0,0.72)",
+                  gap: 20,
+                  padding: 36,
+                  boxShadow: "0 20px 46px rgba(0,0,0,0.76)",
+                  position: "relative",
+                  zIndex: 6,
                 }}
               >
-                <svg width="86" height="86" viewBox="0 0 86 86" aria-hidden>
-                  <circle cx="43" cy="43" r="34" fill="none" stroke={accentHex} strokeWidth="2.5" strokeDasharray="6 6" />
-                  <polygon points="43,16 66,56 20,56" fill={accentSoft} stroke={COLLAGE_PALETTE.textPrimary} strokeWidth="2" />
-                  <circle cx="43" cy="43" r="6" fill={accentHex} />
-                </svg>
+                <div
+                  aria-hidden
+                  style={{
+                    width: 68,
+                    height: 4,
+                    backgroundColor: accentHex,
+                  }}
+                />
                 {propLabel ? (
                   <span
                     dir="rtl"
                     lang="ar"
                     style={{
                       fontFamily: ARABIC_FONT_FAMILIES.display,
-                      fontSize: 32,
-                      fontWeight: 800,
+                      fontSize: isLandscape ? 38 : 44,
+                      fontWeight: 900,
+                      lineHeight: 1.45,
                       color: COLLAGE_PALETTE.textPrimary,
                       textAlign: "center",
+                      whiteSpace: "normal",
+                      overflowWrap: "break-word",
                     }}
                   >
                     {propLabel}
                   </span>
-                ) : null}
+                ) : (
+                  <span
+                    style={{
+                      fontFamily: ARABIC_FONT_FAMILIES.display,
+                      fontSize: 64,
+                      fontWeight: 900,
+                      color: accentHex,
+                    }}
+                  >
+                    أَثَر
+                  </span>
+                )}
+                <div
+                  aria-hidden
+                  style={{
+                    width: 44,
+                    height: 2,
+                    backgroundColor: "rgba(242, 239, 233, 0.36)",
+                  }}
+                />
               </div>
             )}
 
-            {/* Animated hand-drawn SVG circle accent around key cutout */}
-            <HandCircle
-              color={accent}
-              startFrame={isPowerHook ? 4 : 10}
-              drawFrames={Math.round(0.45 * safeFps)}
-              strokeWidth={4.5}
-              style={{
-                position: "absolute",
-                inset: -18,
-                width: "calc(100% + 36px)",
-                height: "calc(100% + 36px)",
-                opacity: 0.72,
-              }}
-            />
+            {/* Animated hand-drawn SVG circle accent ONLY when a valid visible image asset is rendered */}
+            {hasVisibleAsset ? (
+              <HandCircle
+                color={accent}
+                startFrame={isPowerHook ? 4 : 10}
+                drawFrames={Math.round(0.45 * safeFps)}
+                strokeWidth={4.5}
+                style={{
+                  position: "absolute",
+                  inset: -18,
+                  width: "calc(100% + 36px)",
+                  height: "calc(100% + 36px)",
+                  opacity: 0.72,
+                  zIndex: 7,
+                }}
+              />
+            ) : null}
           </div>
 
           {/* Plane 4 (1.45x): Floating Archival Evidence Tag */}

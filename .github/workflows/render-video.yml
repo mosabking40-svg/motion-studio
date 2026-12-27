@@ -194,7 +194,20 @@ jobs:
               --timings "src/videos/${SLUG}/timings.json" \
               --write-props /tmp/draft-props.json
 
+            # Pre-render asset gate in draft: verify/repair all Flux cutouts & Pixabay clips BEFORE covers & bundle upload
+            python scripts/verify_render_assets.py \
+              --script "src/videos/${SLUG}/script.json" \
+              --props /tmp/draft-props.json \
+              --public-dir public \
+              --auto-repair \
+              --allow-network-repair \
+              --strict
+
             mkdir -p out/draft
+            # Persist ALL generated Flux PNG/JPG assets, cutouts, blurred backdrops & Pixabay clips for render + extract-shorts!
+            if [ -d "public/assets/${SLUG}" ]; then
+              tar -czf "out/draft/assets-bundle.tar.gz" -C public/assets "${SLUG}"
+            fi
             if [ "$VIRAL_MODE" = "youtube_master" ]; then
               npx remotion still ThumbnailA "out/draft/cover_a.png" --props="/tmp/draft-props.json"
               npx remotion still ThumbnailB "out/draft/cover_b.png" --props="/tmp/draft-props.json"
@@ -203,6 +216,9 @@ jobs:
             else
               npx remotion still AtharCover "out/draft/cover_a.png" --props="/tmp/draft-props.json"
               PREVIEW_FILES="public/assets/${SLUG}/voice.mp3 out/draft/cover_a.png"
+            fi
+            if [ -f "out/draft/assets-bundle.tar.gz" ]; then
+              PREVIEW_FILES="${PREVIEW_FILES} out/draft/assets-bundle.tar.gz"
             fi
             if [ -f "src/videos/${SLUG}/word_timings.json" ]; then
               PREVIEW_FILES="${PREVIEW_FILES} src/videos/${SLUG}/word_timings.json"
@@ -228,6 +244,15 @@ jobs:
             echo "episode_id=${EP_ID}" >> "$GITHUB_OUTPUT"
             echo "slug=${SLUG}" >> "$GITHUB_OUTPUT"
           } 2>&1 | tee /tmp/pipeline-error.log
+
+      - name: Upload draft Flux & Pixabay assets artifact
+        if: success() && steps.draft_run.outputs.slug != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: draft-assets-${{ steps.draft_run.outputs.slug }}
+          path: public/assets/${{ steps.draft_run.outputs.slug }}/
+          retention-days: 14
+          if-no-files-found: warn
 
       - name: Mark draft episode failed on error
         if: failure() && inputs.episode_id != ''
@@ -369,6 +394,15 @@ jobs:
             echo "slug=${SLUG}" >> "$GITHUB_OUTPUT"
           } 2>&1 | tee /tmp/pipeline-error.log
 
+      - name: Upload generated script media assets artifact
+        if: success() && steps.script_gate.outputs.slug != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: generated-assets-${{ steps.script_gate.outputs.slug }}
+          path: public/assets/
+          retention-days: 7
+          if-no-files-found: ignore
+
       - name: Mark episode failed in Supabase on error
         if: failure() && inputs.episode_id != ''
         shell: bash
@@ -388,6 +422,8 @@ jobs:
     timeout-minutes: 5
     env:
       PYTHONPATH: ${{ github.workspace }}
+      GH_TOKEN: ${{ github.token }}
+      GITHUB_TOKEN: ${{ github.token }}
       SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
       SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
@@ -411,18 +447,46 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Extract 3 vertical Shorts via Behavioral Director & save to Supabase
+      - name: Extract 3 vertical Shorts via Behavioral Director & verify media assets
         shell: bash
         run: |
           set -o pipefail
           {
-            python scripts/supabase_sync.py fetch --episode-id "${{ inputs.episode_id }}" --out /tmp/yt-episode.json
+            EP_ID="${{ inputs.episode_id }}"
+            python scripts/supabase_sync.py fetch --episode-id "${EP_ID}" --out /tmp/yt-episode.json
+            mkdir -p public/assets
+            for REL_TAG in "draft-${EP_ID}" "episode-${EP_ID}"; do
+              if gh release view "${REL_TAG}" >/dev/null 2>&1; then
+                echo "[extract-shorts] Downloading persisted assets-bundle.tar.gz from ${REL_TAG}..."
+                if gh release download "${REL_TAG}" -p "assets-bundle.tar.gz" -D /tmp --clobber 2>/dev/null; then
+                  tar -xzf /tmp/assets-bundle.tar.gz -C public/assets
+                  rm -f /tmp/assets-bundle.tar.gz
+                  break
+                fi
+              fi
+            done
             python scripts/cloud_director.py --extract-shorts /tmp/yt-episode.json --out-shorts /tmp/shorts-bundle.json
+            # Mandatory pre-render asset verification gate for extracted Shorts before persisting
+            python scripts/verify_render_assets.py \
+              --shorts-bundle /tmp/shorts-bundle.json \
+              --public-dir public \
+              --auto-repair \
+              --allow-network-repair \
+              --strict
             python scripts/supabase_sync.py save-shorts \
-              --parent-id "${{ inputs.episode_id }}" \
+              --parent-id "${EP_ID}" \
               --target-ids "${{ inputs.child_episode_ids }}" \
               --shorts-file /tmp/shorts-bundle.json
           } 2>&1 | tee /tmp/pipeline-error.log
+
+      - name: Upload verified Shorts assets artifact
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shorts-assets-${{ inputs.episode_id || github.run_id }}
+          path: public/assets/
+          retention-days: 14
+          if-no-files-found: ignore
 
       - name: Mark draft Shorts failed in Supabase on error
         if: failure() && inputs.child_episode_ids != ''
@@ -663,18 +727,45 @@ jobs:
             fi
           } 2>&1 | tee -a /tmp/pipeline-error.log
 
-      - name: Reuse approved draft audio/timings or generate Gemini TTS + faster-whisper
+      - name: Download media assets artifact from generate-script job (if run)
+        if: needs.generate-script.result == 'success' && needs.generate-script.outputs.slug != ''
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: generated-assets-${{ needs.generate-script.outputs.slug }}
+          path: public/assets/
+
+      - name: Reuse approved draft audio/timings/assets or generate Gemini TTS + faster-whisper
         run: |
           set -o pipefail
           {
             SLUG="${{ steps.detect.outputs.slug }}"
             EP_ARG="${{ steps.detect.outputs.episode_id }}"
             DRAFT_TAG="draft-${EP_ARG}"
+            PARENT_ID="$(python -c "import json; s=json.load(open('src/videos/${SLUG}/script.json', encoding='utf-8')); print((s.get('parentEpisodeId') or s.get('source_episode_id') or '').strip())" 2>/dev/null || true)"
             mkdir -p "public/assets/${SLUG}" "src/videos/${SLUG}"
             if gh release view "${DRAFT_TAG}" >/dev/null 2>&1; then
               echo "[render] Reusing approved draft assets from ${DRAFT_TAG} (ZERO regeneration waste)..."
               gh release download "${DRAFT_TAG}" -p "voice.mp3" -D "public/assets/${SLUG}" --clobber || true
               gh release download "${DRAFT_TAG}" -p "word_timings.json" -D "src/videos/${SLUG}" --clobber || true
+              if gh release download "${DRAFT_TAG}" -p "assets-bundle.tar.gz" -D /tmp --clobber 2>/dev/null; then
+                echo "[render] Extracting Flux/Pixabay assets-bundle.tar.gz from ${DRAFT_TAG} -> public/assets/..."
+                tar -xzf /tmp/assets-bundle.tar.gz -C public/assets
+                rm -f /tmp/assets-bundle.tar.gz
+              fi
+            fi
+            # Fallback for extracted Shorts: pull parent episode's persisted assets bundle
+            if [ -n "${PARENT_ID}" ]; then
+              for P_TAG in "draft-${PARENT_ID}" "episode-${PARENT_ID}"; do
+                if gh release view "${P_TAG}" >/dev/null 2>&1; then
+                  if gh release download "${P_TAG}" -p "assets-bundle.tar.gz" -D /tmp --clobber 2>/dev/null; then
+                    echo "[render] Extracting parent assets-bundle.tar.gz from ${P_TAG} -> public/assets/..."
+                    tar -xzf /tmp/assets-bundle.tar.gz -C public/assets
+                    rm -f /tmp/assets-bundle.tar.gz
+                    break
+                  fi
+                fi
+              done
             fi
             if [ ! -f "public/assets/${SLUG}/voice.mp3" ] || [ ! -f "src/videos/${SLUG}/timings.json" ]; then
               node scripts/generate-voice.mjs "${SLUG}" --force
@@ -683,18 +774,28 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
 
-      - name: Fetch vetted 3-tier visual assets (reusing approved manifest when present)
+      - name: Fetch vetted 3-tier visual assets (verifying files actually exist on disk!)
         run: |
           set -o pipefail
           {
             SLUG="${{ steps.detect.outputs.slug }}"
             EP_ARG="${{ steps.detect.outputs.episode_id }}"
-            HAS_AUDIT="$(python -c "import json; s=json.load(open('src/videos/${SLUG}/script.json', encoding='utf-8')); print('true' if isinstance(s.get('episode_asset_audit'), dict) and (s['episode_asset_audit'].get('unique_count') or 0) > 0 else 'false')")"
-            if [ "$HAS_AUDIT" = "true" ]; then
-              echo "[render] Reusing approved asset_guard manifest for ${SLUG}."
+            HAS_LOCAL_ASSETS="$(python scripts/verify_render_assets.py --script "src/videos/${SLUG}/script.json" --public-dir public --strict >/dev/null 2>&1 && echo true || echo false)"
+            if [ "$HAS_LOCAL_ASSETS" = "true" ]; then
+              echo "[render] Verified approved asset_guard files exist locally on disk for ${SLUG}."
             else
-              python scripts/media_fetcher.py --script "src/videos/${SLUG}/script.json" --episode-id "${EP_ARG}" || true
-              python scripts/cloud_director.py --source-assets-only --slug "${SLUG}" --out-script "src/videos/${SLUG}/script.json" --word-timings "src/videos/${SLUG}/word_timings.json"
+              echo "[render] Missing or unpersisted local assets detected for ${SLUG}; running auto-repair gate..."
+              if ! python scripts/verify_render_assets.py \
+                --script "src/videos/${SLUG}/script.json" \
+                --public-dir public \
+                --auto-repair \
+                --allow-network-repair \
+                --strict; then
+                echo "[render] Auto-repair left unresolved assets for ${SLUG}; re-sourcing via media_fetcher + asset_guard..."
+                python -c "import json; p='src/videos/${SLUG}/script.json'; d=json.load(open(p, encoding='utf-8')); d.pop('episode_asset_audit', None); open(p, 'w', encoding='utf-8').write(json.dumps(d, ensure_ascii=False, indent=2)+'\n')"
+                python scripts/media_fetcher.py --script "src/videos/${SLUG}/script.json" --episode-id "${EP_ARG}" || true
+                python scripts/cloud_director.py --source-assets-only --slug "${SLUG}" --out-script "src/videos/${SLUG}/script.json" --word-timings "src/videos/${SLUG}/word_timings.json"
+              fi
             fi
           } 2>&1 | tee -a /tmp/pipeline-error.log
 
@@ -718,6 +819,21 @@ jobs:
               --out-script "src/videos/${SLUG}/script.json" \
               --timings "src/videos/${SLUG}/timings.json" \
               --write-props /tmp/remotion-props.json
+
+            # MANDATORY pre-render CI asset verification gate right before npx remotion render
+            python scripts/verify_render_assets.py \
+              --script "src/videos/${SLUG}/script.json" \
+              --props /tmp/remotion-props.json \
+              --public-dir public \
+              --auto-repair \
+              --allow-network-repair \
+              --strict \
+              --out-json "out/${SLUG}-asset-check.json"
+
+            # Bundle verified assets so future extract-shorts / re-renders inherit every local Flux/Pixabay file
+            if [ -d "public/assets/${SLUG}" ]; then
+              tar -czf "out/assets-bundle.tar.gz" -C public/assets "${SLUG}"
+            fi
 
             if [ "$VIRAL_MODE" = "youtube_master" ]; then
               # 1) OOM-safe native 1920x1080 @ 30fps JPEG-92 render (NEVER raw 2560x1440 in Chromium!)
@@ -838,6 +954,7 @@ jobs:
             FILES="out/${SLUG}.mp4 out/${SLUG}-cover.png out/cover_a.png"
             if [ -f "out/cover_b.png" ]; then FILES="${FILES} out/cover_b.png"; fi
             if [ -f "out/cover_c.png" ]; then FILES="${FILES} out/cover_c.png"; fi
+            if [ -f "out/assets-bundle.tar.gz" ]; then FILES="${FILES} out/assets-bundle.tar.gz"; fi
             if [ -f "out/${SLUG}-qa-3x2.jpg" ]; then FILES="${FILES} out/${SLUG}-qa-3x2.jpg"; fi
             if [ -f "out/spinoffs/spinoffs_manifest.json" ]; then
               SPINOFF_MP4S="$(python -c "import json, os; items=json.load(open('out/spinoffs/spinoffs_manifest.json', encoding='utf-8')); print(' '.join(i['output_mp4'] for i in items if os.path.isfile(i.get('output_mp4',''))))")"
@@ -877,6 +994,15 @@ jobs:
               --script "src/videos/${SLUG}/script.json" \
               --actual-duration-sec "${ACTUAL_SEC}"
           } 2>&1 | tee -a /tmp/pipeline-error.log
+
+      - name: Upload generated script media assets artifact
+        if: success() && steps.script_gate.outputs.slug != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: generated-assets-${{ steps.script_gate.outputs.slug }}
+          path: public/assets/
+          retention-days: 7
+          if-no-files-found: ignore
 
       - name: Mark episode failed in Supabase on error
         if: (failure() || cancelled()) && github.event_name == 'workflow_dispatch'

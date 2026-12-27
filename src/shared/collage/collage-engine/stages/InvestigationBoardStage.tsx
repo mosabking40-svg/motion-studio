@@ -1,7 +1,7 @@
-import React from "react";
+import React, { useState } from "react";
 import { AbsoluteFill, interpolate, spring, useCurrentFrame, useVideoConfig } from "remotion";
 import { ARABIC_FONT_FAMILIES } from "../../ArabicKineticText";
-import { SafeImg } from "../../SafeImg";
+import { SafeImg, resolvePublicStaticFile } from "../../SafeImg";
 import { ArchivalPushPin, DarkPaperCanvas } from "../DarkPaperCanvas";
 import { HandArrow } from "../HandDrawnMarks";
 import { COLLAGE_PALETTE, resolveAccentColor } from "../palette";
@@ -50,6 +50,7 @@ export const InvestigationBoardStage: React.FC<InvestigationBoardStageProps> = (
     extrapolateLeft: "clamp",
     extrapolateRight: "clamp",
   });
+  const [failedCardImgs, setFailedCardImgs] = useState<string[]>([]);
   const accentHex = resolveAccentColor(accent);
   const safeCards = cards.length > 0 ? cards.slice(0, 3) : [{ id: "c1", label: "الدليل الأول" }];
 
@@ -181,6 +182,8 @@ export const InvestigationBoardStage: React.FC<InvestigationBoardStageProps> = (
             fps: safeFps,
             config: { damping: 14, stiffness: 190, mass: 0.72 },
           });
+          const resolvedCardImg = card.imageUrl ? resolvePublicStaticFile(card.imageUrl) : undefined;
+          const showCardThumb = Boolean(card.imageUrl && resolvedCardImg && !failedCardImgs.includes(card.id));
 
           return (
             <div
@@ -192,8 +195,8 @@ export const InvestigationBoardStage: React.FC<InvestigationBoardStageProps> = (
                 left: pos.x - cardW / 2,
                 top: pos.y - cardH / 2,
                 width: cardW,
-                minHeight: card.imageUrl ? cardH : undefined,
-                padding: card.imageUrl ? "14px 14px 18px" : "24px 26px",
+                minHeight: showCardThumb ? cardH : undefined,
+                padding: showCardThumb ? "14px 14px 18px" : "24px 26px",
                 backgroundColor: idx === 1 ? COLLAGE_PALETTE.paperLight : COLLAGE_PALETTE.canvasSurface,
                 color: idx === 1 ? COLLAGE_PALETTE.paperInk : COLLAGE_PALETTE.textPrimary,
                 border: `2px solid ${idx % 2 === 0 ? accentHex : COLLAGE_PALETTE.gold}`,
@@ -208,9 +211,12 @@ export const InvestigationBoardStage: React.FC<InvestigationBoardStageProps> = (
                 seed={`board-pin-${card.id}`}
                 style={{ position: "absolute", top: -11, left: "50%", marginLeft: -11 }}
               />
-              {card.imageUrl ? (
+              {showCardThumb && card.imageUrl ? (
                 <div
+                  data-card-thumb="true"
                   style={{
+                    position: "relative",
+                    zIndex: 2,
                     width: "100%",
                     height: isLandscape ? 165 : 150,
                     overflow: "hidden",
@@ -226,7 +232,11 @@ export const InvestigationBoardStage: React.FC<InvestigationBoardStageProps> = (
                   <SafeImg
                     src={card.imageUrl}
                     alt={card.label}
+                    onImageFail={() =>
+                      setFailedCardImgs((prev) => (prev.includes(card.id) ? prev : [...prev, card.id]))
+                    }
                     style={{
+                      display: "block",
                       width: "100%",
                       height: "100%",
                       objectFit: /_cutout\.png(?:[?#]|$)/i.test(card.imageUrl) ? "contain" : "cover",
@@ -248,15 +258,18 @@ export const InvestigationBoardStage: React.FC<InvestigationBoardStageProps> = (
                   marginBottom: 6,
                 }}
               >
-                دليل #{idx + 1}
+                {`دليل 0${idx + 1}`}
               </div>
               <div
                 style={{
                   fontFamily: ARABIC_FONT_FAMILIES.display,
                   fontSize: isLandscape ? 25 : 29,
                   fontWeight: 800,
-                  lineHeight: 1.38,
+                  lineHeight: 1.42,
                   paddingInline: 4,
+                  whiteSpace: "normal",
+                  overflowWrap: "break-word",
+                  wordBreak: "normal",
                 }}
               >
                 {card.label}
@@ -268,7 +281,10 @@ export const InvestigationBoardStage: React.FC<InvestigationBoardStageProps> = (
                     fontFamily: ARABIC_FONT_FAMILIES.body,
                     fontSize: isLandscape ? 17 : 20,
                     fontWeight: 600,
+                    lineHeight: 1.4,
                     opacity: 0.78,
+                    whiteSpace: "normal",
+                    overflowWrap: "break-word",
                   }}
                 >
                   {card.subtitle}

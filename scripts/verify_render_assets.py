@@ -1,0 +1,659 @@
+#!/usr/bin/env python3
+"""
+Mandatory Pre-Render CI Asset Verification Gate (`scripts/verify_render_assets.py`).
+
+Runs right before `npx remotion render` in BOTH `render` and `extract-shorts` / spinoff flows
+so Remotion can NEVER waste 15 minutes rendering empty dotted boxes, blank white squares,
+transparent cutouts, pitch-black images, or green-screen chroma-key B-roll clips.
+
+Checks for every scene in script.json / props.json / shorts-bundle.json:
+1. Local path exists on disk under `public/` (automatically strips accidental leading `public/`).
+2. File size > 2048 bytes (2 KB).
+3. For images/cutouts (`.png`, `.jpg`, `.jpeg`, `.webp`): Pillow/numpy verifies:
+   - NOT solid black (`mean_luminance >= 24.0`)
+   - NOT solid white / blank cream (`mean_luminance <= 235.0`)
+   - NOT low-contrast flat/blank (`std_dev >= 12.0`)
+   - NOT empty transparent (`visible_ratio >= 0.06`, alpha > 20)
+   - For `*_cutout.png` / `cutout_url`: NOT unkeyed opaque rectangle (`visible_ratio <= 0.94`)
+   - NOT green/blue chroma-key screen (`chroma_green_ratio <= 0.12` and `chroma_blue_ratio <= 0.12`)
+4. For local video files (`.mp4`, `.webm`): exists, size > 2048 bytes, and if OpenCV is available,
+   samples the first frame to reject chroma-key green/blue screens (`> 0.12`).
+
+Supports `--auto-repair` (regenerates missing `bg_blur_url` from valid `media_url`, swaps bad
+`cutout_url` cleanly to valid `media_url`, clears dangling unrecoverable local refs, and optionally
+re-sources missing scene assets via Cloudflare Flux / Unsplash / Pixabay when API keys exist)
+and `--strict` (fails non-zero if any required scene asset fails verification).
+"""
+
+from __future__ import annotations
+
+import argparse
+from dataclasses import asdict, dataclass
+import json
+import os
+from pathlib import Path
+import sys
+from typing import Any, Dict, List, Optional, Tuple
+
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+import numpy as np  # noqa: E402
+from PIL import Image  # noqa: E402
+
+from engine.media.cutout_processor import (  # noqa: E402
+    compute_chroma_key_ratios,
+    compute_image_luminance_stats,
+    create_25d_blurred_backdrop,
+)
+
+MIN_ASSET_FILE_BYTES = 2048
+MIN_IMAGE_DIM_PX = 64
+MIN_MEAN_LUMINANCE = 24.0
+MAX_MEAN_LUMINANCE = 235.0
+MIN_STD_DEV = 12.0
+MIN_VISIBLE_RATIO = 0.06
+MAX_CUTOUT_VISIBLE_RATIO = 0.94
+MAX_CHROMA_KEY_RATIO = 0.12
+
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp"}
+VIDEO_EXTS = {".mp4", ".webm", ".mov"}
+
+
+@dataclass
+class AssetCheckResult:
+    scene_id: str
+    field: str
+    ref_path: str
+    resolved_path: str
+    is_remote: bool
+    exists: bool
+    size_bytes: int
+    mean_luminance: float
+    std_dev: float
+    visible_ratio: float
+    chroma_green_ratio: float
+    chroma_blue_ratio: float
+    passed: bool
+    reason: str
+    repaired: bool = False
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+
+def is_remote_url(ref: str) -> bool:
+    low = str(ref or "").strip().lower()
+    return low.startswith(("http://", "https://", "data:", "blob:"))
+
+
+def normalize_public_rel(ref: str) -> str:
+    cleaned = str(ref or "").strip().replace("\\", "/").lstrip("/")
+    if cleaned.startswith("./"):
+        cleaned = cleaned[2:]
+    if cleaned.startswith("public/"):
+        cleaned = cleaned[len("public/"):]
+    return cleaned
+
+
+def resolve_local_asset_path(ref: str, public_dir: Path) -> Path:
+    raw = str(ref or "").strip()
+    if raw and Path(raw).is_absolute():
+        return Path(raw)
+    rel = normalize_public_rel(raw)
+    return public_dir / rel
+
+
+def _inspect_video_first_frame(path: Path) -> Tuple[Optional[Dict[str, float]], Optional[str]]:
+    try:
+        import cv2  # type: ignore
+    except Exception:
+        return None, None
+    cap = None
+    try:
+        cap = cv2.VideoCapture(str(path))
+        ok, frame = cap.read()
+        if not ok or frame is None:
+            return None, "unreadable_first_frame"
+        rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+        pil_im = Image.fromarray(rgb, mode="RGB")
+        stats = compute_image_luminance_stats(pil_im)
+        chroma = compute_chroma_key_ratios(pil_im)
+        return {**stats, **chroma}, None
+    except Exception as exc:
+        return None, f"video_probe_err:{type(exc).__name__}"
+    finally:
+        if cap is not None:
+            try:
+                cap.release()
+            except Exception:
+                pass
+
+
+def inspect_asset_file(
+    ref: str,
+    *,
+    scene_id: str,
+    field: str,
+    public_dir: Path,
+    min_bytes: int = MIN_ASSET_FILE_BYTES,
+    min_mean: float = MIN_MEAN_LUMINANCE,
+    max_mean: float = MAX_MEAN_LUMINANCE,
+    min_std: float = MIN_STD_DEV,
+    min_visible_ratio: float = MIN_VISIBLE_RATIO,
+    max_cutout_visible_ratio: float = MAX_CUTOUT_VISIBLE_RATIO,
+    max_chroma_ratio: float = MAX_CHROMA_KEY_RATIO,
+) -> AssetCheckResult:
+    """Validate a single scene asset reference (existence, size, luminance, contrast, alpha, chroma)."""
+    ref_str = str(ref or "").strip()
+    if is_remote_url(ref_str):
+        return AssetCheckResult(
+            scene_id=scene_id,
+            field=field,
+            ref_path=ref_str,
+            resolved_path=ref_str,
+            is_remote=True,
+            exists=True,
+            size_bytes=0,
+            mean_luminance=0.0,
+            std_dev=0.0,
+            visible_ratio=1.0,
+            chroma_green_ratio=0.0,
+            chroma_blue_ratio=0.0,
+            passed=True,
+            reason="remote_url_ok",
+        )
+
+    fpath = resolve_local_asset_path(ref_str, public_dir)
+    if not fpath.is_file():
+        return AssetCheckResult(
+            scene_id=scene_id,
+            field=field,
+            ref_path=ref_str,
+            resolved_path=str(fpath),
+            is_remote=False,
+            exists=False,
+            size_bytes=0,
+            mean_luminance=0.0,
+            std_dev=0.0,
+            visible_ratio=0.0,
+            chroma_green_ratio=0.0,
+            chroma_blue_ratio=0.0,
+            passed=False,
+            reason="missing_file",
+        )
+
+    size_bytes = int(fpath.stat().st_size)
+    if size_bytes <= min_bytes:
+        return AssetCheckResult(
+            scene_id=scene_id,
+            field=field,
+            ref_path=ref_str,
+            resolved_path=str(fpath),
+            is_remote=False,
+            exists=True,
+            size_bytes=size_bytes,
+            mean_luminance=0.0,
+            std_dev=0.0,
+            visible_ratio=0.0,
+            chroma_green_ratio=0.0,
+            chroma_blue_ratio=0.0,
+            passed=False,
+            reason=f"file_too_small({size_bytes}B<={min_bytes}B)",
+        )
+
+    ext = fpath.suffix.lower()
+    if ext in VIDEO_EXTS:
+        v_stats, v_err = _inspect_video_first_frame(fpath)
+        if v_stats is not None:
+            cg = float(v_stats.get("chroma_green_ratio") or 0.0)
+            cb = float(v_stats.get("chroma_blue_ratio") or 0.0)
+            mean_l = float(v_stats.get("mean_luminance") or 0.0)
+            std_d = float(v_stats.get("std_dev") or 0.0)
+            if cg > max_chroma_ratio or cb > max_chroma_ratio:
+                return AssetCheckResult(
+                    scene_id=scene_id,
+                    field=field,
+                    ref_path=ref_str,
+                    resolved_path=str(fpath),
+                    is_remote=False,
+                    exists=True,
+                    size_bytes=size_bytes,
+                    mean_luminance=mean_l,
+                    std_dev=std_d,
+                    visible_ratio=1.0,
+                    chroma_green_ratio=cg,
+                    chroma_blue_ratio=cb,
+                    passed=False,
+                    reason=f"chroma_key_video(g={cg:.3f},b={cb:.3f})",
+                )
+            return AssetCheckResult(
+                scene_id=scene_id,
+                field=field,
+                ref_path=ref_str,
+                resolved_path=str(fpath),
+                is_remote=False,
+                exists=True,
+                size_bytes=size_bytes,
+                mean_luminance=mean_l,
+                std_dev=std_d,
+                visible_ratio=1.0,
+                chroma_green_ratio=cg,
+                chroma_blue_ratio=cb,
+                passed=True,
+                reason="ok",
+            )
+        return AssetCheckResult(
+            scene_id=scene_id,
+            field=field,
+            ref_path=ref_str,
+            resolved_path=str(fpath),
+            is_remote=False,
+            exists=True,
+            size_bytes=size_bytes,
+            mean_luminance=0.0,
+            std_dev=0.0,
+            visible_ratio=1.0,
+            chroma_green_ratio=0.0,
+            chroma_blue_ratio=0.0,
+            passed=True,
+            reason=f"video_size_ok({v_err or 'no_cv2'})",
+        )
+
+    if ext not in IMAGE_EXTS:
+        return AssetCheckResult(
+            scene_id=scene_id,
+            field=field,
+            ref_path=ref_str,
+            resolved_path=str(fpath),
+            is_remote=False,
+            exists=True,
+            size_bytes=size_bytes,
+            mean_luminance=0.0,
+            std_dev=0.0,
+            visible_ratio=1.0,
+            chroma_green_ratio=0.0,
+            chroma_blue_ratio=0.0,
+            passed=True,
+            reason="ok_non_image",
+        )
+
+    try:
+        with Image.open(fpath) as im:
+            im.load()
+            stats = compute_image_luminance_stats(im)
+            chroma = compute_chroma_key_ratios(im)
+    except Exception as exc:
+        return AssetCheckResult(
+            scene_id=scene_id,
+            field=field,
+            ref_path=ref_str,
+            resolved_path=str(fpath),
+            is_remote=False,
+            exists=True,
+            size_bytes=size_bytes,
+            mean_luminance=0.0,
+            std_dev=0.0,
+            visible_ratio=0.0,
+            chroma_green_ratio=0.0,
+            chroma_blue_ratio=0.0,
+            passed=False,
+            reason=f"corrupt_image({type(exc).__name__})",
+        )
+
+    w = int(stats["width"])
+    h = int(stats["height"])
+    mean_l = float(stats["mean_luminance"])
+    std_d = float(stats["std_dev"])
+    vis_r = float(stats["visible_ratio"])
+    cg = float(chroma["chroma_green_ratio"])
+    cb = float(chroma["chroma_blue_ratio"])
+    is_cutout = field == "cutout_url" or ref_str.lower().endswith("_cutout.png")
+    is_blur_bg = field == "bg_blur_url" or ref_str.lower().endswith("_bg_blur.jpg")
+
+    # Pre-darkened 2.5D backdrops legitimately sit darker (brightness 0.42x), so use gentler black/std bounds for them
+    eff_min_mean = 6.0 if is_blur_bg else min_mean
+    eff_min_std = 4.0 if is_blur_bg else min_std
+
+    reason = "ok"
+    passed = True
+    if w < MIN_IMAGE_DIM_PX or h < MIN_IMAGE_DIM_PX:
+        passed, reason = False, f"tiny_dims({w}x{h})"
+    elif vis_r < min_visible_ratio:
+        passed, reason = False, f"transparent_blank(vis={vis_r:.3f}<{min_visible_ratio:.2f})"
+    elif is_cutout and vis_r > max_cutout_visible_ratio:
+        passed, reason = False, f"unkeyed_cutout(vis={vis_r:.3f}>{max_cutout_visible_ratio:.2f})"
+    elif mean_l < eff_min_mean:
+        passed, reason = False, f"solid_black(mean={mean_l:.1f}<{eff_min_mean:.1f})"
+    elif mean_l > max_mean:
+        passed, reason = False, f"blank_white(mean={mean_l:.1f}>{max_mean:.1f})"
+    elif cg > max_chroma_ratio or cb > max_chroma_ratio:
+        passed, reason = False, f"chroma_key_screen(g={cg:.3f},b={cb:.3f})"
+    elif std_d < eff_min_std:
+        passed, reason = False, f"low_contrast_blank(std={std_d:.1f}<{eff_min_std:.1f})"
+
+    return AssetCheckResult(
+        scene_id=scene_id,
+        field=field,
+        ref_path=ref_str,
+        resolved_path=str(fpath),
+        is_remote=False,
+        exists=True,
+        size_bytes=size_bytes,
+        mean_luminance=mean_l,
+        std_dev=std_d,
+        visible_ratio=vis_r,
+        chroma_green_ratio=cg,
+        chroma_blue_ratio=cb,
+        passed=passed,
+        reason=reason,
+    )
+
+
+def _scene_expects_visual(sc: Dict[str, Any]) -> bool:
+    vmode = str(sc.get("visual_mode") or sc.get("collage_visual_mode") or "").strip().lower()
+    if vmode in ("cutout_prop", "broll_video", "editorial_scene", "photo", "archival_person"):
+        return True
+    for k in ("cutout_url", "media_url", "mediaPath", "imageUrl", "mediaUrl", "photoUrl", "video_url", "videoUrl", "brollUrl"):
+        if str(sc.get(k) or "").strip():
+            return True
+    return False
+
+
+def verify_script_assets(
+    script: Dict[str, Any],
+    *,
+    public_dir: Path = Path("public"),
+    auto_repair: bool = False,
+    allow_network_repair: bool = False,
+    strict: bool = True,
+) -> Tuple[bool, List[AssetCheckResult], List[str]]:
+    """Verify (and optionally auto-repair) every visual asset referenced by `script['scenes']`."""
+    scenes = script.get("scenes") if isinstance(script.get("scenes"), list) else []
+    slug = str(script.get("slug") or "episode").strip()
+    results: List[AssetCheckResult] = []
+    fatal_errors: List[str] = []
+    modified = False
+
+    def _clear_scene_field(sc: Dict[str, Any], field_name: str) -> None:
+        aliases = {
+            "cutout_url": ("cutout_url",),
+            "bg_blur_url": ("bg_blur_url",),
+            "video_url": ("video_url", "videoUrl", "brollUrl", "backgroundVideo"),
+            "media_url": ("media_url", "mediaPath", "imageUrl", "mediaUrl", "photoUrl", "backgroundImage"),
+        }
+        for key in aliases.get(field_name, (field_name,)):
+            if key in sc:
+                sc[key] = ""
+        for beat in sc.get("motion_beats") or []:
+            if isinstance(beat, dict) and isinstance(beat.get("visual_payload"), dict):
+                pl = beat["visual_payload"]
+                for key in aliases.get(field_name, (field_name,)):
+                    if key in pl:
+                        pl[key] = ""
+
+    def _check_and_repair_scene(sc: Dict[str, Any], sc_idx: int) -> None:
+        nonlocal modified
+        sid = str(sc.get("id") or f"Scene{sc_idx + 1:02d}")
+        fields_to_check: List[Tuple[str, str]] = []
+        for canonical, keys in (
+            ("cutout_url", ("cutout_url",)),
+            ("media_url", ("media_url", "mediaPath", "imageUrl", "mediaUrl", "photoUrl")),
+            ("bg_blur_url", ("bg_blur_url",)),
+            ("video_url", ("video_url", "videoUrl", "brollUrl")),
+        ):
+            val = ""
+            for k in keys:
+                cand = str(sc.get(k) or "").strip()
+                if cand:
+                    val = cand
+                    break
+            if val:
+                fields_to_check.append((canonical, val))
+
+        sc_results: Dict[str, AssetCheckResult] = {}
+        for field_name, ref_val in fields_to_check:
+            res = inspect_asset_file(
+                ref_val,
+                scene_id=sid,
+                field=field_name,
+                public_dir=public_dir,
+            )
+            results.append(res)
+            sc_results[field_name] = res
+
+            # Auto-repair normalization: strip leading public/ prefix on disk-valid refs
+            if res.passed and not res.is_remote and ref_val.replace("\\", "/").lstrip("/").startswith("public/"):
+                norm_rel = normalize_public_rel(ref_val)
+                sc[field_name] = norm_rel
+                if field_name == "media_url":
+                    sc["mediaPath"] = norm_rel
+                    sc["imageUrl"] = norm_rel
+                modified = True
+
+        if auto_repair:
+            # 1) Bad cutout_url -> drop cutout_url so CutoutPropStage falls back to valid media_url (or repairs)
+            if "cutout_url" in sc_results and not sc_results["cutout_url"].passed:
+                _clear_scene_field(sc, "cutout_url")
+                sc_results["cutout_url"].repaired = True
+                modified = True
+            # 2) Bad video_url -> drop broken/green-screen video_url so BrollCollageStage uses valid fallback image
+            if "video_url" in sc_results and not sc_results["video_url"].passed:
+                _clear_scene_field(sc, "video_url")
+                sc_results["video_url"].repaired = True
+                modified = True
+            # 3) Bad media_url -> drop broken/blank media_url
+            if "media_url" in sc_results and not sc_results["media_url"].passed:
+                _clear_scene_field(sc, "media_url")
+                sc_results["media_url"].repaired = True
+                modified = True
+            # 4) Bad/missing bg_blur_url -> regenerate locally from valid media_url when available
+            valid_media_ref = str(sc.get("media_url") or sc.get("mediaPath") or sc.get("imageUrl") or "").strip()
+            if (
+                "bg_blur_url" in sc_results
+                and not sc_results["bg_blur_url"].passed
+            ):
+                rebuilt = False
+                if valid_media_ref and not is_remote_url(valid_media_ref):
+                    src_p = resolve_local_asset_path(valid_media_ref, public_dir)
+                    if src_p.is_file():
+                        blur_dst = public_dir / "assets" / slug / f"{sid}_repaired_bg_blur.jpg"
+                        try:
+                            create_25d_blurred_backdrop(src_p, blur_dst, blur_radius=14)
+                            rel = normalize_public_rel(f"assets/{slug}/{blur_dst.name}")
+                            sc["bg_blur_url"] = rel
+                            sc_results["bg_blur_url"].repaired = True
+                            modified = True
+                            rebuilt = True
+                        except Exception:
+                            pass
+                if not rebuilt:
+                    _clear_scene_field(sc, "bg_blur_url")
+                    sc_results["bg_blur_url"].repaired = True
+                    modified = True
+
+            # 5) Check if scene still lacks ANY valid hero visual
+            has_any_valid_hero = any(
+                sc_results.get(k) is not None and sc_results[k].passed
+                for k in ("cutout_url", "media_url", "video_url")
+            )
+            if not has_any_valid_hero and _scene_expects_visual(sc) and allow_network_repair:
+                try:
+                    from engine.media.asset_guard import source_episode_visual_assets
+                    single_script = {
+                        "slug": slug,
+                        "title": script.get("title") or slug,
+                        "platform": script.get("platform") or "tiktok",
+                        "pillar_tag": script.get("pillar_tag") or "",
+                        "scenes": [sc],
+                    }
+                    source_episode_visual_assets(
+                        single_script,
+                        output_dir=public_dir / "assets" / slug,
+                    )
+                    modified = True
+                    # Re-check repaired hero fields
+                    for k in ("cutout_url", "media_url", "video_url"):
+                        new_v = str(sc.get(k) or "").strip()
+                        if new_v:
+                            re_res = inspect_asset_file(new_v, scene_id=sid, field=k, public_dir=public_dir)
+                            results.append(re_res)
+                            sc_results[k] = re_res
+                except Exception as exc:
+                    print(f"[verify-assets] Network auto-repair failed for {sid}: {exc}", flush=True)
+
+        # Evaluate failures
+        for field_name, res in sc_results.items():
+            if not res.passed and not (auto_repair and res.repaired):
+                fatal_errors.append(f"{sid}.{field_name}: {res.reason} ({res.ref_path})")
+        if strict and _scene_expects_visual(sc):
+            has_valid_hero_now = any(
+                k in sc_results and sc_results[k].passed
+                for k in ("cutout_url", "media_url", "video_url")
+            )
+            if not has_valid_hero_now:
+                # Avoid duplicate message if already recorded above
+                msg = f"{sid}: no valid visible hero asset (cutout/media/video)"
+                if not any(e.startswith(f"{sid}:") for e in fatal_errors):
+                    fatal_errors.append(msg)
+
+    for idx, sc in enumerate(scenes):
+        if isinstance(sc, dict):
+            _check_and_repair_scene(sc, idx)
+
+    if modified:
+        script["_assets_verified_repaired"] = True
+
+    return (len(fatal_errors) == 0), results, fatal_errors
+
+
+def print_verification_table(results: List[AssetCheckResult]) -> None:
+    print("\n[verify-assets] Pre-Render Asset Verification Table", flush=True)
+    header = (
+        f"{'Scene':<9} | {'Field':<12} | {'Size':>8} | {'Mean':>5} | {'Std':>5} | "
+        f"{'Vis%':>5} | {'ChromaG':>7} | {'Status':<10} | Path"
+    )
+    sep = "-" * len(header)
+    print(header, flush=True)
+    print(sep, flush=True)
+    for r in results:
+        status = "REPAIRED" if (not r.passed and r.repaired) else ("PASS" if r.passed else f"FAIL:{r.reason}")
+        size_label = "remote" if r.is_remote else f"{r.size_bytes}B"
+        print(
+            f"{r.scene_id:<9} | {r.field:<12} | {size_label:>8} | "
+            f"{r.mean_luminance:>5.1f} | {r.std_dev:>5.1f} | {r.visible_ratio * 100:>4.0f}% | "
+            f"{r.chroma_green_ratio:>7.3f} | {status:<10} | {r.ref_path}",
+            flush=True,
+        )
+    print(sep, flush=True)
+
+
+def _sync_props_with_script(props_path: Path, script: Dict[str, Any]) -> None:
+    if not props_path.is_file():
+        return
+    props = json.loads(props_path.read_text(encoding="utf-8"))
+    props["script"] = script
+    props_path.write_text(json.dumps(props, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(description="Mandatory pre-render asset verification gate for Athar Studio")
+    p.add_argument("--script", default="", help="Path to script.json")
+    p.add_argument("--props", default="", help="Optional Remotion props JSON (synced when --auto-repair modifies script)")
+    p.add_argument("--shorts-bundle", default="", help="Optional extracted shorts bundle JSON")
+    p.add_argument("--public-dir", default="public", help="Remotion public/ directory root")
+    p.add_argument("--auto-repair", action="store_true", help="Strip/rebuild broken asset references before render")
+    p.add_argument("--allow-network-repair", action="store_true", help="Re-source empty scenes via Flux/Unsplash/Pixabay when keys exist")
+    p.add_argument("--strict", action="store_true", help="Exit non-zero if any required scene lacks a valid visible asset")
+    p.add_argument("--out-json", default="", help="Optional JSON report path")
+    args = p.parse_args()
+
+    public_dir = Path(args.public_dir)
+    all_results: List[AssetCheckResult] = []
+    all_errors: List[str] = []
+
+    if args.shorts_bundle:
+        sb_path = Path(args.shorts_bundle)
+        bundle = json.loads(sb_path.read_text(encoding="utf-8"))
+        shorts = bundle.get("shorts") if isinstance(bundle.get("shorts"), list) else []
+        for idx, sh in enumerate(shorts):
+            if not isinstance(sh, dict) or not isinstance(sh.get("script_json"), dict):
+                continue
+            ok, res, errs = verify_script_assets(
+                sh["script_json"],
+                public_dir=public_dir,
+                auto_repair=args.auto_repair,
+                allow_network_repair=args.allow_network_repair,
+                strict=args.strict,
+            )
+            all_results.extend(res)
+            all_errors.extend([f"short[{idx+1}].{e}" for e in errs])
+        if args.auto_repair:
+            sb_path.write_text(json.dumps(bundle, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    elif args.script:
+        sc_path = Path(args.script)
+        script = json.loads(sc_path.read_text(encoding="utf-8"))
+        ok, res, errs = verify_script_assets(
+            script,
+            public_dir=public_dir,
+            auto_repair=args.auto_repair,
+            allow_network_repair=args.allow_network_repair,
+            strict=args.strict,
+        )
+        all_results.extend(res)
+        all_errors.extend(errs)
+        if args.auto_repair and script.pop("_assets_verified_repaired", False):
+            sc_path.write_text(json.dumps(script, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            if args.props:
+                _sync_props_with_script(Path(args.props), script)
+    elif args.props:
+        pr_path = Path(args.props)
+        props = json.loads(pr_path.read_text(encoding="utf-8"))
+        script = props.get("script") if isinstance(props.get("script"), dict) else {}
+        ok, res, errs = verify_script_assets(
+            script,
+            public_dir=public_dir,
+            auto_repair=args.auto_repair,
+            allow_network_repair=args.allow_network_repair,
+            strict=args.strict,
+        )
+        all_results.extend(res)
+        all_errors.extend(errs)
+        if args.auto_repair and script.pop("_assets_verified_repaired", False):
+            props["script"] = script
+            pr_path.write_text(json.dumps(props, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    else:
+        p.error("Must specify one of --script, --props, or --shorts-bundle")
+
+    print_verification_table(all_results)
+
+    if args.out_json:
+        out_p = Path(args.out_json)
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        out_p.write_text(
+            json.dumps(
+                {
+                    "passed": len(all_errors) == 0,
+                    "checked_count": len(all_results),
+                    "error_count": len(all_errors),
+                    "errors": all_errors,
+                    "results": [r.to_dict() for r in all_results],
+                },
+                ensure_ascii=False,
+                indent=2,
+            ) + "\n",
+            encoding="utf-8",
+        )
+
+    if all_errors:
+        print("\n[verify-assets] FAILED:", flush=True)
+        for err in all_errors:
+            print(f"  - {err}", file=sys.stderr, flush=True)
+        sys.exit(1)
+
+    print(f"[verify-assets] PASSED ({len(all_results)} asset check(s) verified clean).", flush=True)
+
+
+if __name__ == "__main__":
+    main()

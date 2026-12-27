@@ -27,6 +27,10 @@ SHADOW_BLUR_RADIUS: float = 5.5
 SHADOW_ALPHA: int = 128
 
 
+class CutoutSanityError(ValueError):
+    """Raised when a keyed cutout fails pixel-sanity checks (blank, transparent, or unkeyed)."""
+
+
 def _border_connected_bg_mask(candidate_mask: np.ndarray) -> np.ndarray:
     """Return boolean mask of pixels in `candidate_mask` connected to any image border.
 
@@ -174,6 +178,31 @@ def compute_image_luminance_stats(img_or_path: Image.Image | str | Path) -> Dict
     }
 
 
+def compute_chroma_key_ratios(img_or_path: Image.Image | str | Path) -> Dict[str, float]:
+    """Return fraction of pixels matching saturated green-screen or blue-screen chroma key colors."""
+    if isinstance(img_or_path, Image.Image):
+        rgb = np.array(img_or_path.convert("RGB"), dtype=np.int16)
+    else:
+        with Image.open(Path(img_or_path)) as im:
+            rgb = np.array(im.convert("RGB"), dtype=np.int16)
+
+    total = float(rgb.shape[0] * rgb.shape[1])
+    if total <= 0:
+        return {"chroma_green_ratio": 0.0, "chroma_blue_ratio": 0.0}
+
+    r = rgb[..., 0]
+    g = rgb[..., 1]
+    b = rgb[..., 2]
+    # Pure green-screen dominance (avoids flagging muted foliage or dark teal cinema tones)
+    green_mask = (g >= 105) & ((g - r) >= 42) & ((g - b) >= 42) & ((g - np.minimum(r, b)) >= 60)
+    # Pure blue-screen dominance (avoids flagging dark navy skies)
+    blue_mask = (b >= 105) & ((b - r) >= 48) & ((b - g) >= 48) & ((b - np.minimum(r, g)) >= 60)
+    return {
+        "chroma_green_ratio": round(float(np.mean(green_mask)), 4),
+        "chroma_blue_ratio": round(float(np.mean(blue_mask)), 4),
+    }
+
+
 def extract_paper_cutout(
     input_path: str | Path,
     output_png_path: str | Path,
@@ -191,6 +220,12 @@ def extract_paper_cutout(
     shadow_blur_radius: float = SHADOW_BLUR_RADIUS,
     shadow_alpha: int = SHADOW_ALPHA,
     padding: int = 16,
+    strict_sanity: bool = True,
+    min_visible_ratio: float = 0.08,
+    max_visible_ratio: float = 0.94,
+    min_mean_luminance: float = 24.0,
+    max_mean_luminance: float = 235.0,
+    min_std_dev: float = 12.0,
 ) -> Path:
     """Extract an isolated object on pure white (#FFFFFF) into a crisp RGBA paper cutout PNG.
 
@@ -222,10 +257,27 @@ def extract_paper_cutout(
     bg_candidate = (min_rgb >= soft_floor) & (spread <= int(max_chroma_spread))
     bg_connected = _border_connected_bg_mask(bg_candidate)
 
-    # Guard: if an object fills almost no pixels after keying (<4%), retry with stricter white threshold
-    if float(np.mean(~bg_connected)) < 0.04 and int(orig_alpha.min()) == 255:
+    # Guard: if an object fills almost no pixels after keying (<8%), retry with stricter white threshold
+    pre_trim_fg_ratio = float(np.mean(~bg_connected))
+    if pre_trim_fg_ratio < float(min_visible_ratio) and int(orig_alpha.min()) == 255:
         strict_candidate = (min_rgb >= 248) & (spread <= 14)
         bg_connected = _border_connected_bg_mask(strict_candidate)
+        pre_trim_fg_ratio = float(np.mean(~bg_connected))
+
+    # Reject completely erased transparent subjects or unkeyed solid rectangles before wasting work
+    if strict_sanity and int(orig_alpha.min()) == 255:
+        if pre_trim_fg_ratio < float(min_visible_ratio):
+            if dst.is_file():
+                dst.unlink(missing_ok=True)
+            raise CutoutSanityError(
+                f"Cutout foreground erased/too tiny before trim: visible_ratio={pre_trim_fg_ratio:.4f} < {min_visible_ratio:.2f}"
+            )
+        if pre_trim_fg_ratio > float(max_visible_ratio):
+            if dst.is_file():
+                dst.unlink(missing_ok=True)
+            raise CutoutSanityError(
+                f"Cutout background failed to key (unkeyed opaque block): visible_ratio={pre_trim_fg_ratio:.4f} > {max_visible_ratio:.2f}"
+            )
 
     # Start with crisp foreground alpha
     alpha = np.where(bg_connected, 0.0, 255.0).astype(np.float32)
@@ -345,6 +397,26 @@ def extract_paper_cutout(
         a = composed.getchannel("A")
         composed = Image.merge("RGBA", (r, g, b, a))
 
+    # Mandatory final pixel-sanity check: NEVER write a blank white, solid black, flat, or transparent PNG
+    if strict_sanity:
+        stats = compute_image_luminance_stats(composed)
+        vis_r = float(stats["visible_ratio"])
+        mean_l = float(stats["mean_luminance"])
+        std_d = float(stats["std_dev"])
+        if (
+            vis_r < float(min_visible_ratio)
+            or vis_r > float(max_visible_ratio)
+            or mean_l < float(min_mean_luminance)
+            or mean_l > float(max_mean_luminance)
+            or std_d < float(min_std_dev)
+        ):
+            if dst.is_file():
+                dst.unlink(missing_ok=True)
+            raise CutoutSanityError(
+                f"Cutout output failed pixel-sanity check: visible={vis_r:.3f}, "
+                f"mean={mean_l:.1f}, std={std_d:.1f}, size={stats['width']}x{stats['height']}"
+            )
+
     composed.save(dst, format="PNG", optimize=True)
     return dst
 
@@ -397,8 +469,10 @@ def create_25d_blurred_backdrop(
 
 
 __all__ = [
+    "CutoutSanityError",
     "STICKER_BORDER_COLOR_RGB",
     "STICKER_BORDER_PX",
+    "compute_chroma_key_ratios",
     "compute_image_luminance_stats",
     "create_25d_blurred_backdrop",
     "extract_paper_cutout",

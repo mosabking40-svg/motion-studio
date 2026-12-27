@@ -54,6 +54,41 @@ export interface CollageBeatSlice {
   videoUrl: string | null;
   mediaUrl: string | null;
   activeMotionBeat?: MotionBeatSpec;
+  /** Optional text override when a long closing quote + rhetorical question is split into two distinct beats */
+  overrideDisplayText?: string;
+  /** True on the dedicated kinetic outro question beat split off from a closing quote card */
+  isClosingQuestion?: boolean;
+}
+
+/**
+ * Splits a closing quote/statement from a trailing rhetorical question (e.g.,
+ * `"«...» هل أنت سيد قرارك أم عبد لراحتك؟"`) so the quote card never freezes past 4.5s.
+ */
+export function splitQuoteAndClosingQuestion(rawText: string): {
+  quotePart: string;
+  questionPart: string | null;
+} {
+  const txt = String(rawText || "").replace(/\s+/g, " ").trim();
+  if (!txt) return { quotePart: "", questionPart: null };
+
+  // Match trailing Arabic/English question sentence starting with a question lead word or after a clause break
+  const qMatch = txt.match(
+    /^(.{10,}?)(?:[\s.!…—–]+)((?:هل|لماذا|ماذا|كيف|من|أين|متى|أتعتقد|أتظن|أليست|أليس)\s+[^؟?]{6,}[؟?])$/,
+  );
+  if (qMatch) {
+    return {
+      quotePart: qMatch[1].trim(),
+      questionPart: qMatch[2].trim(),
+    };
+  }
+  const guillemetMatch = txt.match(/^(«[^»]{6,}»(?:\s*[—–\-]\s*[\u0600-\u06FFA-Za-z\s]{2,40})?)\s+([^«»]{6,}[؟?])$/);
+  if (guillemetMatch) {
+    return {
+      quotePart: guillemetMatch[1].trim(),
+      questionPart: guillemetMatch[2].trim(),
+    };
+  }
+  return { quotePart: txt, questionPart: null };
 }
 
 /**
@@ -407,15 +442,35 @@ export function buildCollageBeatTimeline(
 
     const totalDurFrames = Math.max(1, endFrame - startFrame);
     const sceneDurSec = totalDurFrames / safeFps;
+    const maxDocFrames = Math.max(1, Math.round(4.5 * safeFps));
+    const displayFull = String(scene.display_text || scene.displayText || scene.narration || "").trim();
+    const combinedQuoteCandidate =
+      scene.quoteText && displayFull && !displayFull.includes(scene.quoteText.replace(/[«»]/g, "").trim().slice(0, 12))
+        ? `${scene.quoteText} ${displayFull}`
+        : displayFull || scene.quoteText || "";
+    const splitClosing = isLastScene || Boolean(scene.quoteText)
+      ? splitQuoteAndClosingQuestion(combinedQuoteCandidate)
+      : { quotePart: combinedQuoteCandidate, questionPart: null };
+    const hasSplitClosingQuestion = Boolean(splitClosing.questionPart && sceneDurSec > 4.2);
+
     const isComparisonScene =
       Boolean(scene.comparisonData?.sideALabel && scene.comparisonData?.sideBLabel) ||
       String(scene.template || "").trim().toLowerCase() === "comparison";
-    // Strict beat pacing: comparison beats <= 4.5s; general beats subdivided above 4.8s
-    const subCount = isComparisonScene
-      ? Math.max(1, Math.ceil(sceneDurSec / 4.5))
-      : sceneDurSec > 4.8
-        ? Math.max(2, Math.round(sceneDurSec / 3.9))
-        : 1;
+    const isQuoteOrDocScene =
+      Boolean(scene.quoteText) ||
+      String(scene.template || "").trim().toLowerCase() === "peak_quote" ||
+      String(scene.template || "").trim().toLowerCase() === "document_highlighter";
+
+    // Strict beat pacing:
+    // - Closing quote + rhetorical question ALWAYS splits so quote card never freezes 7s
+    // - ArchivalDocStage & comparison beats strictly capped at <= 4.5s
+    const subCount = hasSplitClosingQuestion
+      ? Math.max(2, Math.ceil(sceneDurSec / 4.5))
+      : isComparisonScene || isQuoteOrDocScene
+        ? Math.max(1, Math.ceil(sceneDurSec / 4.5))
+        : sceneDurSec > 4.8
+          ? Math.max(2, Math.round(sceneDurSec / 3.9))
+          : 1;
     const urls = resolveSceneMediaUrls(scene);
     const accent = resolveAccentHex(scene, sceneIdx);
     const stationLabel = resolveStationLabel(scene, sceneIdx, scenes.length, lastStation || undefined);
@@ -424,16 +479,54 @@ export function buildCollageBeatTimeline(
     const stampRaw = scene.stamp_text ?? scene.stampText ?? null;
     const stampText = typeof stampRaw === "string" && stampRaw.trim().length > 0 ? stampRaw.trim() : null;
 
+    // For a split quote + closing question beat, ensure Beat 0 (quote card) is <= 4.5s
+    // and Beat 1+ transitions immediately to the closing rhetorical question!
+    const splitFrames = hasSplitClosingQuestion
+      ? (() => {
+          const totalWords = Math.max(
+            2,
+            splitClosing.quotePart.split(/\s+/).filter(Boolean).length +
+              (splitClosing.questionPart || "").split(/\s+/).filter(Boolean).length,
+          );
+          const qWords = splitClosing.quotePart.split(/\s+/).filter(Boolean).length;
+          const propQuoteFrames = Math.round((qWords / totalWords) * totalDurFrames);
+          const quoteEnd = Math.min(
+            endFrame - Math.max(18, Math.round(1.4 * safeFps)),
+            startFrame + Math.min(maxDocFrames, Math.max(Math.round(1.8 * safeFps), propQuoteFrames)),
+          );
+          return Math.max(startFrame + 1, quoteEnd);
+        })()
+      : null;
+
     for (let bi = 0; bi < subCount; bi += 1) {
-      const bStart = startFrame + Math.round((bi / subCount) * totalDurFrames);
-      const bEnd = bi === subCount - 1 ? endFrame : startFrame + Math.round(((bi + 1) / subCount) * totalDurFrames);
+      let bStart: number;
+      let bEnd: number;
+      if (hasSplitClosingQuestion && subCount === 2 && splitFrames !== null) {
+        bStart = bi === 0 ? startFrame : splitFrames;
+        bEnd = bi === 0 ? splitFrames : endFrame;
+      } else {
+        bStart = startFrame + Math.round((bi / subCount) * totalDurFrames);
+        bEnd = bi === subCount - 1 ? endFrame : startFrame + Math.round(((bi + 1) / subCount) * totalDurFrames);
+      }
+
       const transitionKind = resolveCollageTransition(scene, slices.length, lastTransition);
       lastTransition = transitionKind;
 
-      let stageKind = selectCollageStageKind(scene, sceneIdx, bi);
+      const isQuestionOutroBeat = hasSplitClosingQuestion && bi === subCount - 1;
+      let stageKind = hasSplitClosingQuestion && bi === 0
+        ? "archival_doc"
+        : isQuestionOutroBeat
+          ? (urls.cutoutUrl || urls.mediaUrl ? "cutout_prop" : urls.videoUrl ? "broll_video" : "investigation_board")
+          : selectCollageStageKind(scene, sceneIdx, bi);
+
+      // Hard anti-freeze cap: never leave archival_doc running past 4.5s or repeating back-to-back on split closing beats
+      if (bi > 0 && isQuoteOrDocScene && stageKind === "archival_doc") {
+        stageKind = urls.cutoutUrl || urls.mediaUrl ? "cutout_prop" : urls.videoUrl ? "broll_video" : "investigation_board";
+      }
+
       // Anti-repetition lock: same stage template NEVER repeats more than twice consecutively
       const len = slices.length;
-      if (len >= 2 && slices[len - 1].stageKind === stageKind && slices[len - 2].stageKind === stageKind) {
+      if (!isQuestionOutroBeat && len >= 2 && slices[len - 1].stageKind === stageKind && slices[len - 2].stageKind === stageKind) {
         const candidates = antiRepeatRotation.filter((cand) => {
           if (cand === stageKind) return false;
           if (cand === "broll_video" && !urls.videoUrl) return false;
@@ -442,6 +535,57 @@ export function buildCollageBeatTimeline(
           return true;
         });
         stageKind = candidates[(sceneIdx + bi) % Math.max(1, candidates.length)] ?? "archival_doc";
+      }
+
+      // Final guard: cap any individual archival_doc beat strictly at <= 4.5s
+      if (stageKind === "archival_doc" && bEnd - bStart > maxDocFrames) {
+        const docEnd = bStart + maxDocFrames;
+        slices.push({
+          id: `${scene.id}-b${bi}`,
+          scene,
+          sceneIndex: sceneIdx,
+          beatIndex: bi,
+          startFrame: bStart,
+          endFrame: docEnd,
+          durationFrames: Math.max(1, docEnd - bStart),
+          stageKind: "archival_doc",
+          transitionKind,
+          accent,
+          stationLabel,
+          highlightWords,
+          stampText: bi === 0 ? stampText : null,
+          cutoutUrl: urls.cutoutUrl,
+          bgBlurUrl: urls.bgBlurUrl,
+          videoUrl: urls.videoUrl,
+          mediaUrl: urls.mediaUrl,
+          activeMotionBeat: scene.motion_beats?.[bi] ?? scene.motion_beats?.[0],
+          overrideDisplayText: hasSplitClosingQuestion && bi === 0 ? splitClosing.quotePart : undefined,
+        });
+        const altStage: CollageStageKind =
+          urls.cutoutUrl || urls.mediaUrl ? "cutout_prop" : urls.videoUrl ? "broll_video" : "investigation_board";
+        slices.push({
+          id: `${scene.id}-b${bi}-tail`,
+          scene,
+          sceneIndex: sceneIdx,
+          beatIndex: bi,
+          startFrame: docEnd,
+          endFrame: bEnd,
+          durationFrames: Math.max(1, bEnd - docEnd),
+          stageKind: altStage,
+          transitionKind: resolveCollageTransition(scene, slices.length, transitionKind),
+          accent: accent === "gold" ? "crimson" : "gold",
+          stationLabel,
+          highlightWords,
+          stampText: null,
+          cutoutUrl: urls.cutoutUrl,
+          bgBlurUrl: urls.bgBlurUrl,
+          videoUrl: urls.videoUrl,
+          mediaUrl: urls.mediaUrl,
+          activeMotionBeat: scene.motion_beats?.[bi] ?? scene.motion_beats?.[0],
+          overrideDisplayText: splitClosing.questionPart ?? undefined,
+          isClosingQuestion: Boolean(splitClosing.questionPart),
+        });
+        continue;
       }
 
       slices.push({
@@ -454,7 +598,7 @@ export function buildCollageBeatTimeline(
         durationFrames: Math.max(1, bEnd - bStart),
         stageKind,
         transitionKind,
-        accent,
+        accent: isQuestionOutroBeat ? (accent === "gold" ? "crimson" : "gold") : accent,
         stationLabel,
         highlightWords,
         stampText: bi === 0 ? stampText : null,
@@ -463,6 +607,15 @@ export function buildCollageBeatTimeline(
         videoUrl: urls.videoUrl,
         mediaUrl: urls.mediaUrl,
         activeMotionBeat: scene.motion_beats?.[bi] ?? scene.motion_beats?.[0],
+        overrideDisplayText:
+          hasSplitClosingQuestion
+            ? bi === 0
+              ? splitClosing.quotePart
+              : isQuestionOutroBeat
+                ? splitClosing.questionPart ?? undefined
+                : undefined
+            : undefined,
+        isClosingQuestion: isQuestionOutroBeat,
       });
     }
   });

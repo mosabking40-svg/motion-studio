@@ -529,6 +529,64 @@ def pre_normalize_arabic_for_tts(text: str) -> str:
     return s
 
 
+_MASC_SUBJECT_CUE_RE = re.compile(
+    r"(?:الطيار\s+الآلي|الدماغ|العقل|اللاوعي|اللاواعي|الوهم|الفخ|النظام|التفكير|السلوك|التحيز|الانحياز)"
+)
+_EVIDENCE_DANGLING_TAIL_WORDS: Set[str] = {
+    "في", "من", "إلى", "الى", "على", "عن", "أن", "ان", "إن", "بأن", "كيف", "لماذا",
+    "هل", "ما", "ماذا", "متى", "أين", "عندما", "بينما", "التي", "الذي", "الذين",
+    "هذا", "هذه", "ذلك", "تلك", "مع", "قد", "كان", "كانت", "لم", "لن", "أو", "او", "أم", "ام",
+    "ثم", "بل", "كما", "كل", "دون", "بعد", "قبل", "بين", "حتى", "عند", "إلا", "الا", "حين",
+    "غير", "مثل", "نحو", "حول", "ضد", "لأن", "لان", "إذا", "اذا", "لو", "يسرق",
+    "تسرق", "يهرب", "يكشف", "يجعل", "تجعلك", "يمنع", "يبدأ", "تبدأ",
+}
+
+
+def repair_arabic_title_grammar(title: str, topic_context: str = "") -> str:
+    """Fix subject-verb gender slips in Arabic documentary titles (e.g. `الطيار الآلي: كيف تسرق قراراتك` -> `كيف يسرق قراراتك`)."""
+    s = str(title or "").strip()
+    if not s:
+        return s
+    ctx = f"{s} {topic_context}".strip()
+    # When referring to masculine subjects like الطيار الآلي / الدماغ / العقل, fix feminine `كيف تسرق <noun>ك` -> `كيف يسرق <noun>ك`
+    if _MASC_SUBJECT_CUE_RE.search(ctx):
+        s = re.sub(
+            r"(كيف|لماذا|هكذا)\s+تسرق\s+(قراراتك|وقتك|تركيزك|انتباهك|طاقتك|يومك|عقلك|عمرك|حياتك|أيامك)",
+            r"\1 يسرق \2",
+            s,
+        )
+        s = re.sub(
+            r"(الطيار\s+الآلي[^:]{0,20}?)تسرق\s+(قراراتك|وقتك|تركيزك|انتباهك|طاقتك|يومك|عقلك|عمرك|حياتك)",
+            r"\1يسرق \2",
+            s,
+        )
+    s = pre_normalize_arabic_for_tts(s)
+    return s
+
+
+def ensure_complete_evidence_headline(raw_text: str, max_words: int = 5, fallback: str = "نقطة التحول") -> str:
+    """Ensure Arabic evidence card items are complete 2–5 word phrases, never truncated mid-sentence."""
+    cleaned = clean_label(str(raw_text or ""))
+    cleaned = re.sub(r"^(?:هذا الكتاب يكشف|في الحقيقة|تخيل أن|تخيل ان)\s+", "", cleaned).strip()
+    if not cleaned:
+        return fallback
+    clauses = [c.strip() for c in re.split(r"[،,.؛:!؟—–…]+", cleaned) if len(c.strip().split()) >= 2]
+    for cl in clauses or [cleaned]:
+        words = cl.split()
+        cand = words[:max_words]
+        while cand and cand[-1] in _EVIDENCE_DANGLING_TAIL_WORDS:
+            cand.pop()
+        if len(cand) >= 2:
+            return " ".join(cand)
+        if len(words) <= 8:
+            trimmed = list(words)
+            while trimmed and trimmed[-1] in _EVIDENCE_DANGLING_TAIL_WORDS:
+                trimmed.pop()
+            if len(trimmed) >= 2:
+                return " ".join(trimmed)
+    return fallback
+
+
 def _is_highlight_stop_word(token: str) -> bool:
     clean = re.sub(r"""[.,،؛:!؟"'«»()\-—–…\[\]{}]""", "", strip_diacritics(str(token or ""))).strip()
     if not clean:
@@ -760,6 +818,14 @@ def enrich_scene_collage_direction(
 
     sc["stamp_text"] = pick_dramatic_stamp(display_text, sc.get("stamp_text") if "stamp_text" in sc else sc.get("stampText"), emotion=emotion)
     sc["highlight_words"] = _pick_beat_highlight_words(display_text, sc.get("highlight_words") or sc.get("highlightWords"))
+    # Ensure evidence/dossier items & steps are short, complete 2-5 word Arabic headlines (never sliced mid-sentence)
+    for list_key in ("dossier_items", "steps"):
+        if isinstance(sc.get(list_key), list) and sc[list_key]:
+            sc[list_key] = [
+                ensure_complete_evidence_headline(str(item), max_words=5, fallback="دليل محوري")
+                for item in sc[list_key]
+                if str(item or "").strip()
+            ]
 
     # Keep visual beats targeting 3.5s-4.5s pacing and mirror structured direction fields onto each beat
     est_dur = float(sc.get("estimatedDurationSec") or 4.0)
@@ -2070,7 +2136,10 @@ def postprocess_director_output(
 
     raw_pk = raw.get("publish_kit") if isinstance(raw.get("publish_kit"), dict) else {}
 
-    title = clean_label(raw_pk.get("title") or raw.get("title")) or clean_label(user_prompt)[:60] or "حلقة أثر"
+    title = repair_arabic_title_grammar(
+        clean_label(raw_pk.get("title") or raw.get("title")) or clean_label(user_prompt)[:60] or "حلقة أثر",
+        topic_context=user_prompt,
+    )
     thumbnail_hook = build_curiosity_gap_thumbnail_hook(
         title,
         subtitle=clean_label(raw.get("subtitle")),

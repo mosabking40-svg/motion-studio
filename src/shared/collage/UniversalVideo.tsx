@@ -15,7 +15,12 @@ import {
 import { AudioRig, useVoiceEnergy } from "./AudioRig";
 import { FilmAtmosphere } from "./FilmAtmosphere";
 import { InfiniteDeskCamera } from "./InfiniteDeskCamera";
-import { KineticArabicCallout, resolveAccentHex, shouldUseDarkPaperCollage } from "./collage-engine";
+import {
+  KineticArabicCallout,
+  buildCollageBeatTimeline,
+  resolveAccentHex,
+  shouldUseDarkPaperCollage,
+} from "./collage-engine";
 import { ThemeProvider } from "./ThemeContext";
 import { ChapterTransitionCard } from "./YoutubeChaptersBar";
 import { ATHAR_LOCKS, ATHAR_PALETTE, ATHAR_Z_INDEX } from "../../visual_engine/theme";
@@ -367,6 +372,27 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
       : 0;
   const loopZoomScale = 1 + loopBridgeT * 0.032;
 
+  const useCollageCaptions =
+    script.collage_engine !== false && shouldUseDarkPaperCollage(effectiveScenes);
+  const collageBeatTimeline = useMemo(
+    () =>
+      useCollageCaptions
+        ? buildCollageBeatTimeline(effectiveScenes, effectiveTimings, fps, durationInFrames)
+        : [],
+    [useCollageCaptions, effectiveScenes, effectiveTimings, fps, durationInFrames],
+  );
+  const activeCollageSlice = useMemo(() => {
+    if (!useCollageCaptions || collageBeatTimeline.length === 0) return null;
+    return (
+      collageBeatTimeline.find((sl) => frame >= sl.startFrame && frame < sl.endFrame) ??
+      collageBeatTimeline[0]
+    );
+  }, [useCollageCaptions, collageBeatTimeline, frame]);
+  // Suppress bottom karaoke captions whenever ArchivalDocStage is active on screen
+  // so viewers never read two competing Arabic texts simultaneously!
+  const hideBottomCaptionsForArchivalDoc =
+    activeCollageSlice?.stageKind === "archival_doc";
+
   const resolvedAudioEndFrame =
     typeof rawAudioDurationSec === "number" && Number.isFinite(rawAudioDurationSec) && rawAudioDurationSec > 0
       ? Math.min(durationInFrames, Math.ceil(rawAudioDurationSec * fps))
@@ -421,100 +447,111 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
         </AbsoluteFill>
 
         {/* Single Unified Kinetic RTL Callout / Subtitle Layer (zIndex: 40):
+            - Suppressed whenever `ArchivalDocStage` is active (zero double-text!)
             - Uses KineticArabicCallout highlighter sweep for Dark Paper-Collage Engine
             - Falls back cleanly to WordPopCaptionStage documentary subtitles when collage_engine === false */}
-        <AbsoluteFill style={{ pointerEvents: "none", zIndex: ATHAR_Z_INDEX.unifiedSubtitles }}>
-          {script.scenes.map((sc, idx) => {
-            const st = effectiveTimings.scenes[idx];
-            if (!st) return null;
-            const tpl = (sc.template || "").trim().toLowerCase();
-            const arch = (sc.archetype || sc.type || "").trim();
-            const captionDisplayText = cleanSceneCaption(sc);
-            const quoteTextNorm = normalizeArabicToken(sc.quoteText || captionDisplayText);
-            const displayNorm = normalizeArabicToken(captionDisplayText);
-            if (!isLandscape) {
-              const isCenteredPeakQuote =
-                (tpl === "peak_quote" || arch === "peak_quote") &&
-                (!sc.quoteText || quoteTextNorm === displayNorm);
-              const isCenteredSignatureOutro =
-                (arch === "signature-outro" || arch === "SignatureOutroScene") &&
-                tpl !== "comparison" &&
-                tpl !== "stat_timeline" &&
-                tpl !== "pause_dossier" &&
-                (!sc.quoteText || quoteTextNorm === displayNorm);
-              if (isCenteredPeakQuote || isCenteredSignatureOutro) return null;
-            }
+        {!hideBottomCaptionsForArchivalDoc ? (
+          <AbsoluteFill
+            data-layer="bottom-captions"
+            data-suppressed-for-doc="false"
+            style={{ pointerEvents: "none", zIndex: ATHAR_Z_INDEX.unifiedSubtitles }}
+          >
+            {script.scenes.map((sc, idx) => {
+              const st = effectiveTimings.scenes[idx];
+              if (!st) return null;
+              const tpl = (sc.template || "").trim().toLowerCase();
+              const arch = (sc.archetype || sc.type || "").trim();
+              const captionDisplayText = cleanSceneCaption(sc);
+              const quoteTextNorm = normalizeArabicToken(sc.quoteText || captionDisplayText);
+              const displayNorm = normalizeArabicToken(captionDisplayText);
+              if (!isLandscape && !activeCollageSlice?.isClosingQuestion) {
+                const isCenteredPeakQuote =
+                  (tpl === "peak_quote" || arch === "peak_quote") &&
+                  (!sc.quoteText || quoteTextNorm === displayNorm);
+                const isCenteredSignatureOutro =
+                  (arch === "signature-outro" || arch === "SignatureOutroScene") &&
+                  tpl !== "comparison" &&
+                  tpl !== "stat_timeline" &&
+                  tpl !== "pause_dossier" &&
+                  (!sc.quoteText || quoteTextNorm === displayNorm);
+                if (isCenteredPeakQuote || isCenteredSignatureOutro) return null;
+              }
 
-            const isLast = idx === script.scenes.length - 1;
-            const nextSt = effectiveTimings.scenes[idx + 1];
-            const naturalEnd = isLandscape
-              ? (isLast ? resolvedAudioEndFrame : Math.min(resolvedAudioEndFrame, nextSt?.startFrame ?? st.endFrame))
-              : isLast
-                ? durationInFrames
-                : nextSt
-                  ? nextSt.startFrame
-                  : st.startFrame + st.durationFrames;
-            const seqDur = Math.max(1, naturalEnd - st.startFrame);
-            if (seqDur <= 1) return null;
+              const isLast = idx === script.scenes.length - 1;
+              const nextSt = effectiveTimings.scenes[idx + 1];
+              const naturalEnd = isLandscape
+                ? (isLast ? resolvedAudioEndFrame : Math.min(resolvedAudioEndFrame, nextSt?.startFrame ?? st.endFrame))
+                : isLast
+                  ? durationInFrames
+                  : nextSt
+                    ? nextSt.startFrame
+                    : st.startFrame + st.durationFrames;
+              const seqDur = Math.max(1, naturalEnd - st.startFrame);
+              if (seqDur <= 1) return null;
 
-            const sceneWords = (effectiveTimings.words || []).filter((w) => w.sceneId === sc.id);
-            const sceneHighlightPhrase = [
-              sc.highlightPhrase,
-              sc.strikeWord,
-              sc.hookKeyword,
-              script.timeline_map?.[idx]?.highlighted_phrase,
-            ]
-              .filter(Boolean)
-              .join(" ");
-            const mergedHighlights = Array.from(
-              new Set([
-                ...(sc.highlight_words ?? []),
-                ...(sc.highlightWords ?? []),
-                ...(sceneHighlightPhrase ? sceneHighlightPhrase.split(/\s+/) : []),
-              ].filter((w) => w && w.length >= 2)),
-            );
-            const useCollageCallout = script.collage_engine !== false && shouldUseDarkPaperCollage(effectiveScenes);
+              const sceneWords = (effectiveTimings.words || []).filter((w) => w.sceneId === sc.id);
+              const sceneHighlightPhrase = [
+                sc.highlightPhrase,
+                sc.strikeWord,
+                sc.hookKeyword,
+                script.timeline_map?.[idx]?.highlighted_phrase,
+              ]
+                .filter(Boolean)
+                .join(" ");
+              const mergedHighlights = Array.from(
+                new Set([
+                  ...(sc.highlight_words ?? []),
+                  ...(sc.highlightWords ?? []),
+                  ...(sceneHighlightPhrase ? sceneHighlightPhrase.split(/\s+/) : []),
+                ].filter((w) => w && w.length >= 2)),
+              );
+              const useCollageCallout = script.collage_engine !== false && shouldUseDarkPaperCollage(effectiveScenes);
 
-            return (
-              <Sequence
-                key={`fixed-cap-${sc.id}`}
-                from={st.startFrame}
-                durationInFrames={seqDur}
-                layout="none"
-                name={`FixedCaption-${sc.id}`}
-              >
-                {useCollageCallout ? (
-                  <KineticArabicCallout
-                    displayText={captionDisplayText}
-                    sceneWords={sceneWords}
-                    wordTimings={sc.word_timings ?? st.word_timings}
-                    sceneId={sc.id}
-                    sceneStartFrame={st.startFrame}
-                    sceneDurationFrames={seqDur}
-                    highlightWords={mergedHighlights}
-                    accent={resolveAccentHex(sc, idx)}
-                    isHookScene={idx === 0}
-                  />
-                ) : (
-                  <WordPopCaptionStage
-                    isFixedOverlay
-                    subtitleVariant="documentary"
-                    displayText={captionDisplayText}
-                    sceneWords={sceneWords}
-                    wordTimings={sc.word_timings ?? st.word_timings}
-                    sceneId={sc.id}
-                    sceneStartFrame={st.startFrame}
-                    sceneDurationFrames={seqDur}
-                    highlightWords={sc.highlightWords}
-                    highlightedPhrase={sceneHighlightPhrase || undefined}
-                    fontRole="body"
-                    fontSize={isLandscape ? 36 : captionDisplayText.split(/\s+/).filter(Boolean).length > 8 ? 48 : 54}
-                  />
-                )}
-              </Sequence>
-            );
-          })}
-        </AbsoluteFill>
+              return (
+                <Sequence
+                  key={`fixed-cap-${sc.id}`}
+                  from={st.startFrame}
+                  durationInFrames={seqDur}
+                  layout="none"
+                  name={`FixedCaption-${sc.id}`}
+                >
+                  {useCollageCallout ? (
+                    <KineticArabicCallout
+                      displayText={
+                        activeCollageSlice?.isClosingQuestion && activeCollageSlice.scene.id === sc.id && activeCollageSlice.overrideDisplayText
+                          ? activeCollageSlice.overrideDisplayText
+                          : captionDisplayText
+                      }
+                      sceneWords={sceneWords}
+                      wordTimings={sc.word_timings ?? st.word_timings}
+                      sceneId={sc.id}
+                      sceneStartFrame={st.startFrame}
+                      sceneDurationFrames={seqDur}
+                      highlightWords={mergedHighlights}
+                      accent={resolveAccentHex(sc, idx)}
+                      isHookScene={idx === 0}
+                    />
+                  ) : (
+                    <WordPopCaptionStage
+                      isFixedOverlay
+                      subtitleVariant="documentary"
+                      displayText={captionDisplayText}
+                      sceneWords={sceneWords}
+                      wordTimings={sc.word_timings ?? st.word_timings}
+                      sceneId={sc.id}
+                      sceneStartFrame={st.startFrame}
+                      sceneDurationFrames={seqDur}
+                      highlightWords={sc.highlightWords}
+                      highlightedPhrase={sceneHighlightPhrase || undefined}
+                      fontRole="body"
+                      fontSize={isLandscape ? 36 : captionDisplayText.split(/\s+/).filter(Boolean).length > 8 ? 48 : 54}
+                    />
+                  )}
+                </Sequence>
+              );
+            })}
+          </AbsoluteFill>
+        ) : null}
 
         {loopBridgeT > 0.001 ? (
           <AbsoluteFill

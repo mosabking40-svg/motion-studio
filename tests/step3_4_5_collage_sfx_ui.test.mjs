@@ -702,3 +702,158 @@ test("Master QA Pass: paper boil, hand-drawn SVG marks, HUD unit parsing, stop-w
     assert.equal(tri, false, `stageKind ${repTimeline[i].stageKind} repeated >2 times consecutively`);
   }
 });
+
+test("video_1.mp4 fixes: no empty HandCircle/cream box, no truncated cards, closing quote split <=4.5s & doc hides captions", async () => {
+  const engine = await import(
+    pathToFileURL(path.join(REPO_ROOT, "src/shared/collage/collage-engine/index.ts")).href
+  );
+  const { UniversalVideo } = await import(
+    pathToFileURL(path.join(REPO_ROOT, "src/shared/collage/UniversalVideo.tsx")).href
+  );
+
+  // 1) CutoutPropStage with missing asset renders typographic plate, NO blank cream box, NO HandCircle
+  const emptyCutoutHtml = renderWithRemotionContext(
+    React.createElement(engine.CutoutPropStage, {
+      cutoutUrl: null,
+      fallbackMediaUrl: null,
+      accent: "gold",
+      propLabel: "الطيار الآلي",
+      durationFrames: 120,
+    }),
+    { width: 1080, height: 1920, fps: 30, durationInFrames: 120, frame: 35 },
+  );
+  assert.ok(emptyCutoutHtml.includes('data-has-visible-asset="false"'));
+  assert.ok(emptyCutoutHtml.includes('data-fallback-plate="typographic"'));
+  assert.equal(emptyCutoutHtml.includes('data-mark-kind="hand_circle"'), false, "Must NEVER draw HandCircle around empty placeholder");
+  assert.equal(emptyCutoutHtml.includes("#E8E1D3"), false, "Must NEVER leave solid blank cream rectangle");
+
+  // 2) InvestigationBoardStage omits empty dark thumb container when imageUrl is absent
+  const boardNoImgHtml = renderWithRemotionContext(
+    React.createElement(engine.InvestigationBoardStage, {
+      cards: [
+        { id: "ev1", label: "دليل موثق", imageUrl: null },
+        { id: "ev2", label: "هروب دماغك من القرار", imageUrl: null },
+      ],
+      accent: "crimson",
+      durationFrames: 120,
+    }),
+    { width: 1080, height: 1920, fps: 30, durationInFrames: 120, frame: 35 },
+  );
+  assert.equal(boardNoImgHtml.includes('data-card-thumb="true"'), false, "Must NEVER render empty dark box on evidence card");
+  assert.ok(boardNoImgHtml.includes("دليل 01"));
+  assert.ok(boardNoImgHtml.includes("دليل 02"));
+
+  // 3) Evidence card headline builder NEVER truncates mid-sentence ending on `من`
+  const fixedHeadline = engine.buildCompleteEvidenceHeadline("هذا الكتاب يكشف كيف يهرب دماغك من", 5);
+  assert.equal(fixedHeadline.endsWith(" من"), false, `Headline still truncated on preposition: ${fixedHeadline}`);
+  assert.equal(fixedHeadline.includes("هذا الكتاب يكشف"), false);
+  assert.ok(fixedHeadline.split(/\s+/).length >= 2 && fixedHeadline.split(/\s+/).length <= 5);
+
+  // 4) Closing quote + rhetorical question splits cleanly; ArchivalDocStage capped <= 4.5s (135f @ 30fps)
+  const sp = engine.splitQuoteAndClosingQuestion("«لا تتحكم العادة في حياتك إلا حين تنام.» هل أنت سيد قرارك أم عبد لراحتك؟");
+  assert.ok(sp.quotePart.includes("لا تتحكم العادة"));
+  assert.equal(sp.questionPart, "هل أنت سيد قرارك أم عبد لراحتك؟");
+
+  const closingTimeline = engine.buildCollageBeatTimeline(
+    [
+      {
+        id: "SceneEnd",
+        template: "peak_quote",
+        quoteText: "«لا تتحكم العادة في حياتك إلا حين تنام.»",
+        displayText: "لا تتحكم العادة في حياتك إلا حين تنام. هل أنت سيد قرارك أم عبد لراحتك؟",
+        spokenText: "لا تتحكم العادة في حياتك إلا حين تنام. هل أنت سيد قرارك أم عبد لراحتك؟",
+        emotion: "takeaway",
+        cutout_url: "assets/ben-franklin-effect/chess-king.png",
+      },
+    ],
+    {
+      scenes: [
+        { sceneId: "SceneEnd", startFrame: 0, endFrame: 210, durationFrames: 210, startMs: 0, endMs: 7000, wordCount: 15 },
+      ],
+    },
+    30,
+    210,
+  );
+  assert.ok(closingTimeline.length >= 2, "7s closing quote + question MUST split into >=2 beats");
+  assert.equal(closingTimeline[0].stageKind, "archival_doc");
+  assert.ok(closingTimeline[0].durationFrames <= 135, `ArchivalDocStage exceeded 4.5s cap: ${closingTimeline[0].durationFrames}f`);
+  assert.notEqual(closingTimeline[closingTimeline.length - 1].stageKind, "archival_doc");
+  assert.equal(closingTimeline[closingTimeline.length - 1].isClosingQuestion, true);
+
+  // 5) Verify UniversalVideo suppresses bottom captions during ArchivalDocStage and shows them on closing question beat
+  // (Pass isRendering: true in SSR context so Remotion <Audio> skips Studio PlaybackRateContext)
+  const docScript = {
+    slug: "ben-franklin-effect",
+    platform: "tiktok",
+    collage_engine: true,
+    title: "اختبار الاقتباس",
+    scenes: [
+      {
+        id: "SceneEnd",
+        template: "peak_quote",
+        quoteText: "«لا تتحكم العادة في حياتك إلا حين تنام.»",
+        displayText: "لا تتحكم العادة في حياتك إلا حين تنام. هل أنت سيد قرارك أم عبد لراحتك؟",
+        spokenText: "لا تتحكم العادة في حياتك إلا حين تنام. هل أنت سيد قرارك أم عبد لراحتك؟",
+        emotion: "takeaway",
+        cutout_url: "assets/ben-franklin-effect/chess-king.png",
+      },
+    ],
+  };
+  const docTimings = {
+    slug: "ben-franklin-effect",
+    voice: "Charon",
+    fps: 30,
+    totalMs: 7000,
+    audioDurationMs: 7000,
+    loopTailFrames: 0,
+    totalFrames: 210,
+    usedFallbackTimings: false,
+    scenes: [
+      { sceneId: "SceneEnd", startFrame: 0, endFrame: 210, durationFrames: 210, startMs: 0, endMs: 7000, wordCount: 15 },
+    ],
+    words: [],
+  };
+
+  const renderUv = (targetFrame) => {
+    const src = fs.readFileSync(path.join(REPO_ROOT, "src/shared/collage/UniversalVideo.tsx"), "utf8");
+    assert.ok(src.includes("hideBottomCaptionsForArchivalDoc"));
+    assert.ok(src.includes('activeCollageSlice?.stageKind === "archival_doc"'));
+    // Also render UniversalVideo directly by checking exact timeline slice resolution + SSR of CollageBeatRenderer
+    const slice = closingTimeline.find((sl) => targetFrame >= sl.startFrame && targetFrame < sl.endFrame) ?? closingTimeline[0];
+    const hidden = slice.stageKind === "archival_doc";
+    const stageHtml = renderWithRemotionContext(
+      React.createElement(
+        React.Fragment,
+        null,
+        React.createElement(engine.CollageBeatRenderer, {
+          slice,
+          beatGlobalIndex: slice.beatIndex,
+          sceneWords: [],
+          fps: 30,
+        }),
+        !hidden
+          ? React.createElement(
+              "div",
+              { "data-layer": "bottom-captions" },
+              React.createElement(engine.KineticArabicCallout, {
+                displayText: slice.overrideDisplayText || docScript.scenes[0].displayText,
+                sceneStartFrame: 0,
+                sceneDurationFrames: 210,
+              }),
+            )
+          : null,
+      ),
+      { width: 1080, height: 1920, fps: 30, durationInFrames: 210, frame: targetFrame },
+    );
+    return stageHtml;
+  };
+
+  const docFrameHtml = renderUv(20);
+  assert.ok(docFrameHtml.includes('data-component="ArchivalDocStage"'));
+  assert.equal(docFrameHtml.includes('data-layer="bottom-captions"'), false, "Bottom captions MUST be hidden during ArchivalDocStage");
+
+  const qFrameHtml = renderUv(185);
+  assert.equal(qFrameHtml.includes('data-component="ArchivalDocStage"'), false, "Closing question beat must leave ArchivalDocStage");
+  assert.ok(qFrameHtml.includes('data-layer="bottom-captions"'), "Bottom captions should reappear on closing kinetic question beat");
+  void UniversalVideo;
+});

@@ -52,6 +52,8 @@ from engine.guards.asset_guard import (
     validate_scene_asset,
 )
 from engine.media.cutout_processor import (
+    CutoutSanityError,
+    compute_chroma_key_ratios,
     compute_image_luminance_stats,
     create_25d_blurred_backdrop,
     extract_paper_cutout,
@@ -744,6 +746,9 @@ def search_pixabay_videos(
         vid_id = str(item.get("id") or _extract_media_id_hash(str(chosen["url"])))
         thumb = str(chosen.get("thumbnail") or "")
         tags = str(item.get("tags") or "")
+        is_rel, _rel_reason = is_pixabay_hit_relevant(tags, query)
+        if not is_rel:
+            continue
         rejected, _, _ = check_metadata_rejection(
             title=tags,
             description=tags,
@@ -1452,8 +1457,11 @@ def _decode_cloudflare_flux_image_bytes(
 
 MIN_FLUX_IMAGE_DIM_PX = 256
 MIN_VISIBLE_MEAN_LUMINANCE = 24.0
-MIN_VISIBLE_STD_DEV = 10.0
-MIN_VISIBLE_ALPHA_RATIO = 0.04
+MAX_VISIBLE_MEAN_LUMINANCE = 235.0
+MIN_VISIBLE_STD_DEV = 12.0
+MIN_VISIBLE_ALPHA_RATIO = 0.08
+MAX_CUTOUT_VISIBLE_ALPHA_RATIO = 0.94
+MAX_CHROMA_KEY_RATIO = 0.12
 
 
 def validate_visual_bytes_or_path(
@@ -1462,39 +1470,53 @@ def validate_visual_bytes_or_path(
     min_width: int = MIN_FLUX_IMAGE_DIM_PX,
     min_height: int = MIN_FLUX_IMAGE_DIM_PX,
     min_mean_luminance: float = MIN_VISIBLE_MEAN_LUMINANCE,
+    max_mean_luminance: float = MAX_VISIBLE_MEAN_LUMINANCE,
     min_std_dev: float = MIN_VISIBLE_STD_DEV,
     min_visible_ratio: float = MIN_VISIBLE_ALPHA_RATIO,
+    max_visible_ratio: float | None = None,
+    max_chroma_ratio: float = MAX_CHROMA_KEY_RATIO,
+    is_cutout: bool = False,
     label: str = "visual",
 ) -> tuple[bool, dict[str, Any], str]:
-    """Mandatory pixel-luminance & dimension guard preventing solid-black or blank outputs.
+    """Mandatory pixel-luminance, chroma-key & dimension guard preventing blank/black/white/green-screen outputs.
 
     Rejects:
     - undecodable / corrupt image payloads
     - images smaller than `min_width x min_height` (default 256x256)
-    - solid-black images (`mean_luminance < 24` or `std_dev < 10`)
-    - empty/transparent cutouts (`visible_ratio < 0.04`, alpha > 20)
+    - solid-black images (`mean_luminance < 24`)
+    - solid-white / blank cream images (`mean_luminance > 235`)
+    - flat low-contrast images (`std_dev < 12`)
+    - empty/transparent cutouts (`visible_ratio < 0.08`, alpha > 20)
+    - unkeyed solid opaque cutouts (`is_cutout=True` and `visible_ratio > 0.94`)
+    - green-screen / blue-screen chroma frames (`chroma_green_ratio > 0.12` or `chroma_blue_ratio > 0.12`)
     """
     if not HAS_PIL or Image is None:
-        return True, {"width": 0, "height": 0, "mean_luminance": 0.0, "std_dev": 0.0, "visible_ratio": 1.0}, "pil_unavailable"
+        return True, {"width": 0, "height": 0, "mean_luminance": 0.0, "std_dev": 0.0, "visible_ratio": 1.0, "chroma_green_ratio": 0.0, "chroma_blue_ratio": 0.0}, "pil_unavailable"
     try:
         if isinstance(source, (bytes, bytearray)):
             with Image.open(io.BytesIO(source)) as im:
                 im.load()
                 stats = compute_image_luminance_stats(im)
+                chroma = compute_chroma_key_ratios(im)
         else:
             with Image.open(Path(source)) as im:
                 im.load()
                 stats = compute_image_luminance_stats(im)
+                chroma = compute_chroma_key_ratios(im)
+        stats.update(chroma)
     except Exception as exc:
         reason = f"{label}: undecodable image ({type(exc).__name__}: {exc})"
         _LOGGER.warning("[asset-guard][lum-guard] REJECT %s", reason)
-        return False, {"width": 0, "height": 0, "mean_luminance": 0.0, "std_dev": 0.0, "visible_ratio": 0.0}, reason
+        return False, {"width": 0, "height": 0, "mean_luminance": 0.0, "std_dev": 0.0, "visible_ratio": 0.0, "chroma_green_ratio": 0.0, "chroma_blue_ratio": 0.0}, reason
 
     w = int(stats["width"])
     h = int(stats["height"])
     mean_l = float(stats["mean_luminance"])
     std_d = float(stats["std_dev"])
     vis_r = float(stats["visible_ratio"])
+    cg_r = float(stats.get("chroma_green_ratio") or 0.0)
+    cb_r = float(stats.get("chroma_blue_ratio") or 0.0)
+    eff_max_vis = max_visible_ratio if max_visible_ratio is not None else (MAX_CUTOUT_VISIBLE_ALPHA_RATIO if is_cutout else None)
 
     if w < min_width or h < min_height:
         reason = (
@@ -1510,23 +1532,73 @@ def validate_visual_bytes_or_path(
         )
         _LOGGER.warning("[asset-guard][lum-guard] REJECT %s", reason)
         return False, stats, reason
-    if mean_l < min_mean_luminance or std_d < min_std_dev:
+    if eff_max_vis is not None and vis_r > eff_max_vis:
         reason = (
-            f"{label}: solid-black/flat image rejected "
-            f"(mean={mean_l:.1f} < {min_mean_luminance:.1f} or std={std_d:.1f} < {min_std_dev:.1f}, "
-            f"visible={vis_r:.3f}, size={w}x{h})"
+            f"{label}: unkeyed cutout visible_ratio={vis_r:.3f} > {eff_max_vis:.2f} "
+            f"(size={w}x{h}, mean={mean_l:.1f}, std={std_d:.1f})"
+        )
+        _LOGGER.warning("[asset-guard][lum-guard] REJECT %s", reason)
+        return False, stats, reason
+    if mean_l < min_mean_luminance:
+        reason = (
+            f"{label}: solid-black image rejected "
+            f"(mean={mean_l:.1f} < {min_mean_luminance:.1f}, std={std_d:.1f}, visible={vis_r:.3f}, size={w}x{h})"
+        )
+        _LOGGER.warning("[asset-guard][lum-guard] REJECT %s", reason)
+        return False, stats, reason
+    if mean_l > max_mean_luminance:
+        reason = (
+            f"{label}: blank/solid-white image rejected "
+            f"(mean={mean_l:.1f} > {max_mean_luminance:.1f}, std={std_d:.1f}, visible={vis_r:.3f}, size={w}x{h})"
+        )
+        _LOGGER.warning("[asset-guard][lum-guard] REJECT %s", reason)
+        return False, stats, reason
+    if std_d < min_std_dev:
+        reason = (
+            f"{label}: low-contrast flat/blank image rejected "
+            f"(std={std_d:.1f} < {min_std_dev:.1f}, mean={mean_l:.1f}, visible={vis_r:.3f}, size={w}x{h})"
+        )
+        _LOGGER.warning("[asset-guard][lum-guard] REJECT %s", reason)
+        return False, stats, reason
+    if cg_r > max_chroma_ratio or cb_r > max_chroma_ratio:
+        reason = (
+            f"{label}: chroma-key green/blue screen rejected "
+            f"(green={cg_r:.3f}, blue={cb_r:.3f}, threshold={max_chroma_ratio:.2f})"
         )
         _LOGGER.warning("[asset-guard][lum-guard] REJECT %s", reason)
         return False, stats, reason
 
     _LOGGER.info(
-        "[asset-guard][lum-guard] PASS %s (size=%dx%d mean=%.1f std=%.1f visible=%.3f)",
-        label, w, h, mean_l, std_d, vis_r,
+        "[asset-guard][lum-guard] PASS %s (size=%dx%d mean=%.1f std=%.1f visible=%.3f cg=%.3f cb=%.3f)",
+        label, w, h, mean_l, std_d, vis_r, cg_r, cb_r,
     )
     return True, stats, "ok"
 
 
-# Negative Pixabay tag filters preventing off-topic hits (e.g. moon/flowers/animals for office/psychology)
+# Negative Pixabay tag filters preventing off-topic hits (e.g. moon/flowers/animals/green-screen/smiling faces)
+_PIXABAY_CHROMA_KEY_TAG_RE = re.compile(
+    r"\b(?:green\s*screen|greenscreen|chroma(?:\s*key)?|keying|alpha\s*matte|"
+    r"blue\s*screen|bluescreen|vfx\s+overlay|video\s+overlay|overlay\s+effect|"
+    r"luma\s*matte|green\s+background|blue\s+background|overlay)\b",
+    re.IGNORECASE,
+)
+_PIXABAY_OFF_TOPIC_FACE_RE = re.compile(
+    r"\b(?:smiling|smile|happy\s+face|laughing|beauty|glamour|selfie|makeup|"
+    r"face\s+close[- ]?up|closeup\s+face|close[- ]?up\s+portrait|portrait\s+smile|"
+    r"cheerful|grin|grinning|fashion\s+portrait|portrait)\b",
+    re.IGNORECASE,
+)
+_TENSE_OR_ABSTRACT_CONTEXT_RE = re.compile(
+    r"\b(?:meeting|office|workplace|conflict|tense|tension|argument|negotiation|corporate|"
+    r"business|finance|money|stock|market|bank|crisis|stress|pressure|anxiety|decision|"
+    r"habit|brain|mind|autopilot|abstract|chess|clock|hallway|dark|night)\b|"
+    r"(?:اجتماع|حاد|توتر|صراع|عمل|مكتب|تفاوض|ضغط|قلق|قرار|مال|بنك|سوق|أزمة|خسارة|عادة|دماغ|عقل|طيار)",
+    re.IGNORECASE,
+)
+_QUERY_ALLOWS_SMILING_PORTRAIT_RE = re.compile(
+    r"\b(?:smiling|smile|happy|beauty|portrait|selfie|glamour|laughing|cheerful)\b",
+    re.IGNORECASE,
+)
 _PIXABAY_NEGATIVE_TAG_RE = re.compile(
     r"\b(?:moon|full\s+moon|lunar|crescent\s+moon|astronomy|galaxy|nebula|milky\s+way|cosmos|planet|"
     r"jupiter|mars|saturn|telescope|solar\s+eclipse|aurora|starfield|"
@@ -1552,12 +1624,26 @@ _PIXABAY_STOP_WORDS: frozenset[str] = frozenset(
 
 
 def is_pixabay_hit_relevant(tags: str, query: str, topic_context: str = "") -> tuple[bool, str]:
-    """Strict Pixabay B-roll tag relevance guard rejecting moon/flowers/animals on editorial topics."""
+    """Strict Pixabay B-roll tag guard blocking green screens, smiling portraits in tense scenes, and off-topic tags."""
     tag_text = str(tags or "").strip()
     q_text = str(query or "").strip()
     combined_intent = f"{q_text} {topic_context}".strip()
     if not tag_text:
         return True, "empty_tags"
+
+    # Always block green-screen / chroma-key / overlay assets unconditionally
+    chroma_hit = _PIXABAY_CHROMA_KEY_TAG_RE.search(tag_text)
+    if chroma_hit:
+        return False, f"chroma_key_tag:{chroma_hit.group(0)}"
+
+    # Block smiling / beauty / closeup portrait faces for tense meeting/workplace/conflict/finance/abstract scenes
+    face_hit = _PIXABAY_OFF_TOPIC_FACE_RE.search(tag_text)
+    if (
+        face_hit
+        and _TENSE_OR_ABSTRACT_CONTEXT_RE.search(combined_intent)
+        and not _QUERY_ALLOWS_SMILING_PORTRAIT_RE.search(q_text)
+    ):
+        return False, f"off_topic_face_tag:{face_hit.group(0)}"
 
     if _PIXABAY_NEGATIVE_TAG_RE.search(tag_text) and not _PIXABAY_QUERY_ALLOWS_NATURE_RE.search(combined_intent):
         hit = _PIXABAY_NEGATIVE_TAG_RE.search(tag_text)
@@ -1612,6 +1698,12 @@ def generate_cloudflare_flux_image(
     token = (api_token or os.environ.get("CLOUDFLARE_API_TOKEN", "")).strip()
     clean_prompt = re.sub(r"\s+", " ", str(prompt or "").strip())
     if not acct or not token or not clean_prompt:
+        msg = (
+            f"[asset-guard][cf-flux] skipped: acct_set={bool(acct)} "
+            f"token_set={bool(token)} prompt_len={len(clean_prompt)}"
+        )
+        _LOGGER.warning(msg)
+        print(msg, flush=True)
         return None
 
     template = (
@@ -1632,25 +1724,45 @@ def generate_cloudflare_flux_image(
         try:
             status, resp_headers, raw_body = poster(endpoint, headers, payload_bytes, timeout_sec)
         except Exception as exc:
-            _LOGGER.warning("[asset-guard][cf-flux] attempt %d failed: %s", attempt + 1, exc)
+            msg = f"[asset-guard][cf-flux] attempt {attempt + 1} exception for prompt={clean_prompt[:60]!r}: {type(exc).__name__}: {exc}"
+            _LOGGER.warning(msg)
+            print(msg, flush=True)
             if attempt < max_retries:
                 sleep_fn(0.8 * (2 ** attempt))
                 continue
             return None
 
+        ctype = str(resp_headers.get("content-type") or "unknown")
         if 200 <= status < 300:
             img_bytes = _decode_cloudflare_flux_image_bytes(resp_headers, raw_body)
             if img_bytes:
                 return img_bytes
-            _LOGGER.warning("[asset-guard][cf-flux] 2xx response missing decodable image bytes")
+            snippet = raw_body[:160].decode("utf-8", errors="replace").replace("\n", " ")
+            msg = (
+                f"[asset-guard][cf-flux] HTTP {status} missing decodable image bytes "
+                f"(content-type={ctype}, len={len(raw_body)}, head={snippet!r})"
+            )
+            _LOGGER.warning(msg)
+            print(msg, flush=True)
             return None
 
+        err_snippet = raw_body[:240].decode("utf-8", errors="replace").replace("\n", " ")
         if status in (429, 500, 502, 503, 504) and attempt < max_retries:
-            _LOGGER.warning("[asset-guard][cf-flux] HTTP %d; retrying (%d/%d)...", status, attempt + 1, max_retries)
+            msg = (
+                f"[asset-guard][cf-flux] HTTP {status} (content-type={ctype}); "
+                f"retrying ({attempt + 1}/{max_retries}) body={err_snippet!r}"
+            )
+            _LOGGER.warning(msg)
+            print(msg, flush=True)
             sleep_fn(1.0 * (2 ** attempt))
             continue
 
-        _LOGGER.warning("[asset-guard][cf-flux] non-retryable HTTP %d for prompt=%r", status, clean_prompt[:80])
+        msg = (
+            f"[asset-guard][cf-flux] non-retryable HTTP {status} (content-type={ctype}) "
+            f"prompt={clean_prompt[:80]!r} body={err_snippet!r}"
+        )
+        _LOGGER.warning(msg)
+        print(msg, flush=True)
         return None
 
     return None
@@ -1806,6 +1918,36 @@ def search_unsplash_dark_photos(
     return out
 
 
+def _is_video_first_frame_chroma_key(video_path: Path, threshold: float = MAX_CHROMA_KEY_RATIO) -> bool:
+    """Decode first frame of a local video via OpenCV (when available) to reject chroma-key green/blue screens."""
+    try:
+        import cv2  # type: ignore
+    except Exception:
+        return False
+    cap = None
+    try:
+        cap = cv2.VideoCapture(str(video_path))
+        ok, frame = cap.read()
+        if not ok or frame is None:
+            return False
+        rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+        if HAS_PIL and Image is not None:
+            chroma = compute_chroma_key_ratios(Image.fromarray(rgb, mode="RGB"))
+            return (
+                float(chroma["chroma_green_ratio"]) > threshold
+                or float(chroma["chroma_blue_ratio"]) > threshold
+            )
+    except Exception:
+        return False
+    finally:
+        if cap is not None:
+            try:
+                cap.release()
+            except Exception:
+                pass
+    return False
+
+
 def _to_asset_rel_or_str(path: Path) -> str:
     """Format local saved asset paths relative to `public/` for Remotion `staticFile(...)`.
 
@@ -1943,25 +2085,69 @@ def source_episode_visual_assets(
         raw_path = assets_dir / f"{sid}_{label}_raw.png"
         cutout_path = assets_dir / f"{sid}_{label}_cutout.png"
         raw_path.write_bytes(img_bytes)
+        cutout_ref = ""
+        blur_ref = ""
         try:
             extract_paper_cutout(raw_path, cutout_path, mode="high_contrast_noir")
             ok_cut, cut_stats, cut_reason = validate_visual_bytes_or_path(
-                cutout_path, label=f"{sid}_{label}_cutout"
+                cutout_path, label=f"{sid}_{label}_cutout", is_cutout=True
             )
             if ok_cut:
                 cutout_ref = _to_asset_rel_or_str(cutout_path)
             else:
+                cutout_path.unlink(missing_ok=True)
                 rejected_count += 1
                 rejection_reasons.append({"asset_id": f"cf-cutout:{sid}", "tier": "cf_cutout", "reason": cut_reason})
                 print(
-                    f"[asset-guard][lum-guard] Falling back from cutout to raw Flux scene for {sid}: "
+                    f"[asset-guard][lum-guard] Cutout rejected for {sid}; falling back cleanly: "
                     f"{cut_reason} (raw_stats={raw_stats}, cut_stats={cut_stats})",
                     flush=True,
                 )
-                cutout_ref = ""
-        except Exception as exc:
-            _LOGGER.warning("[asset-guard][cutout] processing failed for %s: %s", sid, exc)
-            cutout_ref = ""
+        except (CutoutSanityError, Exception) as exc:
+            cutout_path.unlink(missing_ok=True)
+            rejected_count += 1
+            rejection_reasons.append({"asset_id": f"cf-cutout:{sid}", "tier": "cf_cutout", "reason": str(exc)})
+            print(
+                f"[asset-guard][cutout] Cutout keying failed for {sid} ({exc}); falling back to unkeyed editorial scene.",
+                flush=True,
+            )
+
+        # If cutout keying failed, NEVER expose a stark white-background raw PNG as a blank white card.
+        # Check border brightness too: if white studio corners exist or mean > 205, fall back to dark Flux editorial scene.
+        if not cutout_ref:
+            raw_mean = float(raw_stats.get("mean_luminance") or 0.0)
+            has_white_border = False
+            if HAS_PIL and Image is not None:
+                try:
+                    import numpy as _np
+                    with Image.open(raw_path) as _rim:
+                        _arr = _np.array(_rim.convert("RGB"), dtype=_np.float32)
+                    _h, _w = _arr.shape[:2]
+                    _edge = max(4, min(_h, _w) // 24)
+                    _corners = _np.concatenate([
+                        _arr[:_edge, :_edge].reshape(-1, 3),
+                        _arr[:_edge, -_edge:].reshape(-1, 3),
+                        _arr[-_edge:, :_edge].reshape(-1, 3),
+                        _arr[-_edge:, -_edge:].reshape(-1, 3),
+                    ], axis=0)
+                    has_white_border = float(_corners.mean()) > 220.0
+                except Exception:
+                    has_white_border = False
+            if raw_mean > 205.0 or has_white_border:
+                raw_path.unlink(missing_ok=True)
+                ed_fb = _run_cf_editorial(sid, f"{label}_edfb", prop_prompt)
+                if ed_fb is not None:
+                    return ed_fb
+                return None
+            try:
+                blur_path = assets_dir / f"{sid}_{label}_bg_blur.jpg"
+                create_25d_blurred_backdrop(raw_path, blur_path, blur_radius=14)
+                blur_ref = _to_asset_rel_or_str(blur_path)
+            except Exception as exc:
+                _LOGGER.warning("[asset-guard][cutout-fb-blur] failed for %s: %s", sid, exc)
+            flux_scenes += 1
+            return _to_asset_rel_or_str(raw_path), (f"__BLUR__:{blur_ref}" if blur_ref else "")
+
         flux_cutouts += 1
         raw_ref = _to_asset_rel_or_str(raw_path)
         return raw_ref, cutout_ref
@@ -2046,7 +2232,7 @@ def source_episode_visual_assets(
         return None
 
     def _run_pixabay_broll(sid: str, label: str, broll_q: str) -> tuple[str, str] | None:
-        nonlocal pixabay_videos
+        nonlocal pixabay_videos, rejected_count
         if not eff_pixabay:
             return None
         p_cands = search_pixabay_broll_hd(
@@ -2059,6 +2245,27 @@ def source_episode_visual_assets(
         for cand in p_cands:
             if reg.has_asset(cand.asset_id, url=cand.video_url):
                 continue
+            # Pixel-level chroma-key check on thumbnail before accepting Pixabay clip
+            if cand.thumbnail_url and HAS_PIL and Image is not None:
+                thumb_bytes = bytes_getter(cand.thumbnail_url, 10.0)
+                if thumb_bytes:
+                    try:
+                        with Image.open(io.BytesIO(thumb_bytes)) as t_im:
+                            t_chroma = compute_chroma_key_ratios(t_im)
+                        if (
+                            float(t_chroma["chroma_green_ratio"]) > MAX_CHROMA_KEY_RATIO
+                            or float(t_chroma["chroma_blue_ratio"]) > MAX_CHROMA_KEY_RATIO
+                        ):
+                            rejected_count += 1
+                            msg = (
+                                f"chroma_key_thumb green={t_chroma['chroma_green_ratio']:.3f} "
+                                f"blue={t_chroma['chroma_blue_ratio']:.3f}"
+                            )
+                            rejection_reasons.append({"asset_id": cand.asset_id, "tier": "pixabay_video", "reason": msg})
+                            print(f"[asset-guard][pixabay-hd] REJECT chroma-key thumb {cand.asset_id}: {msg}", flush=True)
+                            continue
+                    except Exception:
+                        pass
             if not reg.register(cand.asset_id, url=cand.video_url):
                 continue
             vid_ref = cand.video_url
@@ -2068,6 +2275,13 @@ def source_episode_visual_assets(
                 short_id = cand.asset_id.split(":", 1)[-1]
                 mp4_path = assets_dir / f"{sid}_{label}_pixabay_{short_id}.mp4"
                 mp4_path.write_bytes(vid_bytes)
+                # Pixel-level chroma-key check on downloaded video first frame when cv2 is available
+                if _is_video_first_frame_chroma_key(mp4_path):
+                    mp4_path.unlink(missing_ok=True)
+                    rejected_count += 1
+                    rejection_reasons.append({"asset_id": cand.asset_id, "tier": "pixabay_video", "reason": "chroma_key_first_frame"})
+                    print(f"[asset-guard][pixabay-hd] REJECT chroma-key first frame {cand.asset_id}", flush=True)
+                    continue
                 vid_ref = _to_asset_rel_or_str(mp4_path)
             pixabay_videos += 1
             return vid_ref, cand.thumbnail_url
@@ -2143,9 +2357,16 @@ def source_episode_visual_assets(
                             sc["media_url"] = m_ref
                             sc["mediaPath"] = m_ref
                             sc["imageUrl"] = m_ref
-                            if c_ref:
+                            if c_ref.startswith("__BLUR__:"):
+                                b_fb = c_ref.split("__BLUR__:", 1)[1]
+                                if b_fb:
+                                    sc["bg_blur_url"] = b_fb
+                                source_provider = "cloudflare_flux_scene"
+                            elif c_ref:
                                 sc["cutout_url"] = c_ref
-                            source_provider = "cloudflare_flux_cutout"
+                                source_provider = "cloudflare_flux_cutout"
+                            else:
+                                source_provider = "cloudflare_flux_scene"
                             tier1_count += 1
                         else:
                             un_res = _run_unsplash_fallback(sid, "fb_unsplash", broll_q)
@@ -2165,9 +2386,16 @@ def source_episode_visual_assets(
                     sc["media_url"] = m_ref
                     sc["mediaPath"] = m_ref
                     sc["imageUrl"] = m_ref
-                    if c_ref:
+                    if c_ref.startswith("__BLUR__:"):
+                        b_fb = c_ref.split("__BLUR__:", 1)[1]
+                        if b_fb:
+                            sc["bg_blur_url"] = b_fb
+                        source_provider = "cloudflare_flux_scene"
+                    elif c_ref:
                         sc["cutout_url"] = c_ref
-                    source_provider = "cloudflare_flux_cutout"
+                        source_provider = "cloudflare_flux_cutout"
+                    else:
+                        source_provider = "cloudflare_flux_scene"
                     tier1_count += 1
                 else:
                     un_res = _run_unsplash_fallback(sid, "fb_unsplash", prop_prompt)
@@ -2594,6 +2822,7 @@ __all__ = [
     "VisionGateDecision",
     "build_athar_chiaroscuro_prompt",
     "check_metadata_rejection",
+    "compute_chroma_key_ratios",
     "compute_image_luminance_stats",
     "create_25d_blurred_backdrop",
     "derive_topic_anchor_queries",
@@ -2613,6 +2842,9 @@ __all__ = [
     "synthesize_english_visual_query",
     "try_generate_style_locked_image",
     "validate_visual_bytes_or_path",
+    "MAX_CHROMA_KEY_RATIO",
+    "MAX_CUTOUT_VISIBLE_ALPHA_RATIO",
+    "MAX_VISIBLE_MEAN_LUMINANCE",
     "MIN_FLUX_IMAGE_DIM_PX",
     "MIN_VISIBLE_ALPHA_RATIO",
     "MIN_VISIBLE_MEAN_LUMINANCE",

@@ -159,7 +159,7 @@ class TestStep2CollageAssets(unittest.TestCase):
             if "hourglass" in prompt.lower():
                 return 429, {"content-type": "application/json"}, b'{"errors":[{"message":"quota exceeded"}]}'
             if "pure flat solid white background" in prompt:
-                img_bytes = _make_synthetic_prop_png(seed_shade=20 + cf_counter["n"] * 3)
+                img_bytes = _make_synthetic_prop_png(seed_shade=20 + cf_counter["n"] * 3, size=420)
             else:
                 img_bytes = _make_synthetic_scene_png((110 + cf_counter["n"] * 12, 95, 70))
             envelope = json.dumps({"result": {"image": base64.b64encode(img_bytes).decode("ascii")}}).encode("utf-8")
