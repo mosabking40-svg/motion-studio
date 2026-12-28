@@ -21,6 +21,7 @@ import {
   normalizeArabicDisplayTypos,
   resolveAccentHex,
   shouldUseDarkPaperCollage,
+  stripCaptionQuoteMarks,
   type CollageStageKind,
 } from "./collage-engine";
 import { ThemeProvider } from "./ThemeContext";
@@ -388,7 +389,7 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
       (typeof sc.narration === "string" && sc.narration.trim()) ||
       "";
     const norm = /[\u0600-\u06FF]/.test(raw) ? raw.replace(/\?+/g, "؟").trim() : raw.trim();
-    return normalizeArabicDisplayTypos(norm);
+    return stripCaptionQuoteMarks(normalizeArabicDisplayTypos(norm));
   };
   void file_number;
   void visualOutroTailFrames;

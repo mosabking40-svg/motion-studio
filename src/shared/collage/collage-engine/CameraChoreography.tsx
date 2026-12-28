@@ -1,6 +1,6 @@
 import React from "react";
 import { AbsoluteFill, interpolate, spring, useCurrentFrame, useVideoConfig } from "remotion";
-import { COLLAGE_PALETTE, type CollageTransitionKind } from "./palette";
+import { COLLAGE_PALETTE, type CollageShotSize, type CollageTransitionKind } from "./palette";
 
 /**
  * Crisp 6–8 frame transition window (6 frames @ 30fps, 8 frames @ 60fps).
@@ -8,9 +8,16 @@ import { COLLAGE_PALETTE, type CollageTransitionKind } from "./palette";
 export const getCollageTransitionFrames = (fps: number): number =>
   fps >= 50 ? 8 : 6;
 
+const SHOT_SIZE_SCALE_MAP: Record<CollageShotSize, number> = {
+  wide: 0.94,
+  medium: 1.0,
+  close: 1.085,
+};
+
 export interface CameraChoreographyProps {
   beatIndex: number;
   transitionKind: CollageTransitionKind;
+  shotSize?: CollageShotSize;
   durationFrames: number;
   accent?: "gold" | "crimson";
   /** Optional subtle impact micro-shake offset frame relative to beat start */
@@ -20,13 +27,17 @@ export interface CameraChoreographyProps {
 
 /**
  * Infinite-Canvas Camera Choreography:
- * - Crisp 6–8 frame `whip_pan`, `zoom_punch`, or `zoom_out_grid` cut between beats
+ * - Default crisp direct `cut` between sentence beats (clean editor rhythm!)
+ * - `whip_pan` reserved strictly for major chapter/station shifts
+ * - `zoom_punch` reserved strictly for surprises/twists/stamps
+ * - Alternating `shotSize` (`wide` | `medium` | `close`) scale across consecutive beats
  * - Continuous subtle camera drift so zero static frozen frames ever exist
  * - ZERO live CSS `filter: blur()` overhead (fast CPU-safe GPU/software compositing)
  */
 export const CameraChoreography: React.FC<CameraChoreographyProps> = ({
   beatIndex,
   transitionKind,
+  shotSize = "medium",
   durationFrames,
   accent = "gold",
   shakeFrame = null,
@@ -64,7 +75,7 @@ export const CameraChoreography: React.FC<CameraChoreographyProps> = ({
   let showGridPullback = false;
   let streakOpacity = 0;
 
-  if (beatIndex === 0 && localFrame < Math.max(8, transFrames)) {
+  if (beatIndex === 0 && transitionKind === "zoom_punch" && localFrame < Math.max(8, transFrames)) {
     // 3-Second Power Hook Rule: instant elastic zoom_punch slam (frames 0..8), ZERO dark fade-in
     const hookSp = spring({
       frame: localFrame,
@@ -77,7 +88,7 @@ export const CameraChoreography: React.FC<CameraChoreographyProps> = ({
       extrapolateLeft: "clamp",
       extrapolateRight: "clamp",
     });
-  } else if (beatIndex > 0 && localFrame < transFrames) {
+  } else if (beatIndex > 0 && transitionKind !== "cut" && localFrame < transFrames) {
     const rawT = interpolate(localFrame, [0, transFrames], [0, 1], {
       extrapolateLeft: "clamp",
       extrapolateRight: "clamp",
@@ -118,17 +129,19 @@ export const CameraChoreography: React.FC<CameraChoreographyProps> = ({
     }
   }
 
+  const shotScale = SHOT_SIZE_SCALE_MAP[shotSize] ?? 1.0;
   const accentHex = accent === "crimson" ? COLLAGE_PALETTE.crimson : COLLAGE_PALETTE.gold;
 
   return (
     <AbsoluteFill
       data-component="CameraChoreography"
       data-transition={transitionKind}
+      data-shot-size={shotSize}
       style={{ overflow: "hidden" }}
     >
       <AbsoluteFill
         style={{
-          transform: `translate3d(${(driftX + transX + shakeX).toFixed(1)}px, ${(driftY + transY + shakeY).toFixed(1)}px, 0px) scale(${(driftScale * transScale).toFixed(4)}) rotate(${driftRot.toFixed(2)}deg)`,
+          transform: `translate3d(${(driftX + transX + shakeX).toFixed(1)}px, ${(driftY + transY + shakeY).toFixed(1)}px, 0px) scale(${(driftScale * transScale * shotScale).toFixed(4)}) rotate(${driftRot.toFixed(2)}deg)`,
           transformOrigin: "50% 48%",
           willChange: "transform",
         }}

@@ -121,6 +121,228 @@ def normalize_align_token(token: str | None) -> str:
     return s
 
 
+ALLOWED_TRIGGER_EVENT_ACTIONS: frozenset[str] = frozenset(
+    {
+        "reveal_prop",
+        "highlight_word",
+        "draw_circle",
+        "cross_out",
+        "pop_number",
+        "stamp",
+        "music_dip",
+    }
+)
+
+_NUM_ONES_NORM: dict[str, int] = {
+    "صفر": 0, "واحد": 1, "واحده": 1, "اثنان": 2, "اثنين": 2,
+    "ثلاث": 3, "ثلاثه": 3, "اربع": 4, "اربعه": 4,
+    "خمس": 5, "خمسه": 5, "ست": 6, "سته": 6,
+    "سبع": 7, "سبعه": 7, "ثمان": 8, "ثماني": 8, "ثمانيه": 8,
+    "تسع": 9, "تسعه": 9,
+}
+_NUM_TEENS_NORM: dict[str, int] = {
+    "عشر": 10, "عشره": 10,
+    "احد عشر": 11, "احدي عشره": 11, "اثنا عشر": 12, "اثني عشر": 12,
+    "ثلاثه عشر": 13, "اربعه عشر": 14, "خمسه عشر": 15,
+    "سته عشر": 16, "سبعه عشر": 17, "ثمانيه عشر": 18, "تسعه عشر": 19,
+}
+_NUM_TENS_NORM: dict[str, int] = {
+    "عشرون": 20, "عشرين": 20, "ثلاثون": 30, "ثلاثين": 30,
+    "اربعون": 40, "اربعين": 40, "خمسون": 50, "خمسين": 50,
+    "ستون": 60, "ستين": 60, "سبعون": 70, "سبعين": 70,
+    "ثمانون": 80, "ثمانين": 80, "تسعون": 90, "تسعين": 90,
+}
+_NUM_HUNDREDS_NORM: dict[str, int] = {
+    "ميه": 100, "مئه": 100, "مائه": 100,
+    "ميتان": 200, "مئتان": 200, "مائتان": 200, "ميتين": 200, "مئتين": 200, "مائتين": 200,
+    "ثلاثمئه": 300, "ثلاثمائه": 300, "ثلاثميه": 300,
+    "اربعمئه": 400, "اربعمائه": 400, "خمسمئه": 500, "خمسمائه": 500,
+    "ستمئه": 600, "ستمائه": 600, "سبعمئه": 700, "سبعمائه": 700,
+    "ثمانمئه": 800, "ثمانمائه": 800, "تسعمئه": 900, "تسعمائه": 900,
+    "الف": 1000, "الفان": 2000, "الفين": 2000,
+}
+_SINGLE_AR_NUM_WORD_MAP: dict[str, int] = {
+    **_NUM_ONES_NORM,
+    "عشر": 10,
+    "عشره": 10,
+    **_NUM_TENS_NORM,
+    **_NUM_HUNDREDS_NORM,
+}
+
+
+def strip_arabic_trigger_prefixes(norm_token: str) -> str:
+    """Strip common Arabic proclitics (`و`, `ف`, `ب`, `ل`, `ك`) and definite article (`ال`) safely."""
+    s = norm_token
+    # Strip single proclitic before `ال` (e.g., `والفخ` -> `الفخ` -> `فخ`, `بالقرار` -> `قرار`)
+    if len(s) >= 5 and s[0] in ("و", "ف", "ب", "ل", "ك") and s[1:3] == "ال":
+        s = s[3:]
+    elif len(s) >= 4 and s.startswith("ال"):
+        s = s[2:]
+    elif len(s) >= 4 and s[0] in ("و", "ف", "ب", "ل") and not s.startswith(("لا", "لي", "لم", "لن")):
+        # Strip proclitic `و` / `ف` / `ب` on non-trivial stems (preserve 2-letter roots & `لا`)
+        if s[0] in ("و", "ف") or (s[0] == "ب" and len(s) >= 4):
+            s = s[1:]
+    # Also handle `لل` (e.g. `للقرار` -> `قرار`)
+    if len(s) >= 4 and s.startswith("لل"):
+        s = s[2:]
+    return s
+
+
+def _token_to_int_if_numeric(token: str) -> int | None:
+    norm = normalize_align_token(token).replace("%", "").replace("٪", "").replace(",", "")
+    if not norm:
+        return None
+    if re.fullmatch(r"\d+", norm):
+        try:
+            return int(norm)
+        except ValueError:
+            return None
+    stripped = strip_arabic_trigger_prefixes(norm)
+    for cand in (norm, stripped):
+        if cand in _SINGLE_AR_NUM_WORD_MAP:
+            return _SINGLE_AR_NUM_WORD_MAP[cand]
+    # Also strip leading `و`/`ف`/`ب` on short number words like `ومئتين`, `بتسعين`
+    if len(norm) >= 4 and norm[0] in ("و", "ف", "ب"):
+        tail = norm[1:]
+        if tail in _SINGLE_AR_NUM_WORD_MAP:
+            return _SINGLE_AR_NUM_WORD_MAP[tail]
+    return None
+
+
+def trigger_tokens_match(query_word: str, spoken_word: str) -> bool:
+    """Robust Arabic keyword matching: strips diacritics, `ال`, `و`/`ف`/`ب`, and matches digits <-> Arabic number words."""
+    qn = normalize_align_token(query_word)
+    sn = normalize_align_token(spoken_word)
+    if not qn or not sn:
+        return False
+    if qn == sn:
+        return True
+    qs = strip_arabic_trigger_prefixes(qn)
+    ss = strip_arabic_trigger_prefixes(sn)
+    if qs and ss and qs == ss:
+        return True
+    # Digits <-> Arabic number words (e.g. "200" <-> "مئتين"/"مئتان", "90" <-> "تسعين"/"تسعون")
+    q_num = _token_to_int_if_numeric(query_word)
+    s_num = _token_to_int_if_numeric(spoken_word)
+    if q_num is not None and s_num is not None and q_num == s_num:
+        return True
+    # Tolerate proclitic/suffix attachment for roots >= 3 chars (never match tiny 1-2 char particles loosely)
+    if len(qs) >= 3 and len(ss) >= 3 and (qs in ss or ss in qs):
+        return True
+    return False
+
+
+def resolve_trigger_word_events(
+    scenes: Sequence[dict[str, Any]],
+    word_timings: Sequence[WordTiming],
+    *,
+    fps: int = 30,
+) -> int:
+    """Resolve optional `events` arrays on scenes & motion_beats via `trigger_word` (NEVER `word_index`).
+
+    Each event restricts `action` to `{ reveal_prop, highlight_word, draw_circle, cross_out, pop_number, stamp, music_dip }`,
+    matches normalized Arabic words (diacritics, `ال`, `و`, digits <-> Arabic words), and sets:
+        trigger_frame = max(0, round(matched_start_sec * fps) - lead_frames)
+    Returns count of resolved events.
+    """
+    safe_fps = max(1, int(fps))
+    words_by_scene: dict[str, list[WordTiming]] = {}
+    for wt in word_timings:
+        words_by_scene.setdefault(wt.scene_id, []).append(wt)
+
+    resolved_count = 0
+
+    def _resolve_event_list(
+        raw_events: Any,
+        sc_words: list[WordTiming],
+        fallback_start_sec: float,
+    ) -> list[dict[str, Any]]:
+        nonlocal resolved_count
+        if not isinstance(raw_events, list):
+            return []
+        out_events: list[dict[str, Any]] = []
+        for ev in raw_events:
+            if not isinstance(ev, dict):
+                continue
+            action = str(ev.get("action") or "").strip().lower()
+            trig = str(ev.get("trigger_word") or "").strip()
+            if not trig or action not in ALLOWED_TRIGGER_EVENT_ACTIONS:
+                continue
+            try:
+                lead_frames = max(0, min(6, int(ev.get("lead_frames", 2))))
+            except Exception:
+                lead_frames = 2
+
+            trig_tokens = [t for t in trig.split() if normalize_align_token(t)]
+            matched_wt: WordTiming | None = None
+
+            # 1) Multi-word or single-word scan inside current scene first
+            pool = sc_words if sc_words else list(word_timings)
+            if len(trig_tokens) == 1:
+                for wt in pool:
+                    if trigger_tokens_match(trig_tokens[0], wt.word):
+                        matched_wt = wt
+                        break
+            elif len(trig_tokens) > 1:
+                for i in range(len(pool) - len(trig_tokens) + 1):
+                    if all(trigger_tokens_match(trig_tokens[k], pool[i + k].word) for k in range(len(trig_tokens))):
+                        matched_wt = pool[i]
+                        break
+                if matched_wt is None:
+                    for wt in pool:
+                        if trigger_tokens_match(trig_tokens[0], wt.word):
+                            matched_wt = wt
+                            break
+
+            if matched_wt is not None:
+                trig_sec = round(matched_wt.start, 3)
+                raw_frame = int(round(trig_sec * safe_fps))
+                trig_frame = max(0, raw_frame - lead_frames)
+                resolved_ev = {
+                    **ev,
+                    "trigger_word": trig,
+                    "action": action,
+                    "lead_frames": lead_frames,
+                    "trigger_sec": trig_sec,
+                    "trigger_ms": int(round(trig_sec * 1000)),
+                    "trigger_frame": trig_frame,
+                    "matched_word": matched_wt.word,
+                    "matched_exactly": True,
+                }
+            else:
+                raw_frame = int(round(max(0.0, fallback_start_sec) * safe_fps))
+                trig_frame = max(0, raw_frame - lead_frames)
+                resolved_ev = {
+                    **ev,
+                    "trigger_word": trig,
+                    "action": action,
+                    "lead_frames": lead_frames,
+                    "trigger_sec": round(max(0.0, fallback_start_sec), 3),
+                    "trigger_ms": int(round(max(0.0, fallback_start_sec) * 1000)),
+                    "trigger_frame": trig_frame,
+                    "matched_word": None,
+                    "matched_exactly": False,
+                }
+            out_events.append(resolved_ev)
+            resolved_count += 1
+        return out_events
+
+    for idx, sc in enumerate(scenes):
+        if not isinstance(sc, dict):
+            continue
+        sid = str(sc.get("id") or f"Scene{idx + 1:02d}")
+        sc_words = words_by_scene.get(sid, [])
+        sc_start = sc_words[0].start if sc_words else 0.0
+        if isinstance(sc.get("events"), list):
+            sc["events"] = _resolve_event_list(sc["events"], sc_words, sc_start)
+        for beat in sc.get("motion_beats") or []:
+            if isinstance(beat, dict) and isinstance(beat.get("events"), list):
+                b_start = float(beat.get("trigger_sec") if isinstance(beat.get("trigger_sec"), (int, float)) else sc_start)
+                beat["events"] = _resolve_event_list(beat["events"], sc_words, b_start)
+
+    return resolved_count
+
+
 def _token_sim(a: str, b: str) -> float:
     if not a or not b:
         return 0.0
@@ -580,6 +802,12 @@ def align_audio_to_manifest(
 
     music_drop_sec = compute_music_drop_sec(scenes, word_timings)
     scene_outputs = bind_motion_beat_triggers(scenes, word_timings)
+    resolved_fps = int(script.get("fps") or (30 if str(script.get("platform") or "").lower() == "youtube" else 60))
+    resolve_trigger_word_events(scenes, word_timings, fps=resolved_fps)
+    # Mirror resolved scene events cleanly onto scene_outputs too
+    for sc, so in zip(scenes, scene_outputs):
+        if isinstance(sc, dict) and isinstance(sc.get("events"), list):
+            so["events"] = sc["events"]
     spinoffs_out = compute_spinoff_bounds(script.get("viral_spinoffs") or [], scene_outputs)
 
     manifest: dict[str, Any] = {

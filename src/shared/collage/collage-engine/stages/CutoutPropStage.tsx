@@ -3,8 +3,8 @@ import { AbsoluteFill, interpolate, spring, useCurrentFrame, useVideoConfig } fr
 import { ARABIC_FONT_FAMILIES } from "../../ArabicKineticText";
 import { SafeImg, resolvePublicStaticFile } from "../../SafeImg";
 import { ArchivalPushPin, DarkPaperCanvas } from "../DarkPaperCanvas";
-import { HandCircle } from "../HandDrawnMarks";
-import { COLLAGE_PALETTE, resolveAccentColor, resolveAccentSoft } from "../palette";
+import { HandCircle, HandCrossX } from "../HandDrawnMarks";
+import { COLLAGE_PALETTE, resolveAccentColor, resolveAccentSoft, type CollageShotSize } from "../palette";
 import { usePaperBoil } from "../paperBoil";
 
 export interface CutoutPropStageProps {
@@ -24,6 +24,14 @@ export interface CutoutPropStageProps {
   seedIndex?: number;
   /** True on Scene 0 (frames 0..105) for instant elastic hook slam with zero slow fade-in */
   isPowerHook?: boolean;
+  /** Alternating shot scale ("wide" | "medium" | "close") */
+  shotSize?: CollageShotSize;
+  /** Single-accent arbitration: show HandCircle only when no higher-priority accent is active */
+  showHandCircle?: boolean;
+  /** Single-accent arbitration: show HandCrossX when event action === "cross_out" */
+  showHandCrossX?: boolean;
+  /** Optional trigger_word-resolved local frame for micro-accent entrance */
+  accentStartFrame?: number;
 }
 
 /**
@@ -45,6 +53,10 @@ export const CutoutPropStage: React.FC<CutoutPropStageProps> = ({
   durationFrames,
   seedIndex = 0,
   isPowerHook = false,
+  shotSize = "medium",
+  showHandCircle = true,
+  showHandCrossX = false,
+  accentStartFrame,
 }) => {
   const frame = useCurrentFrame();
   const { fps, width, height } = useVideoConfig();
@@ -52,12 +64,14 @@ export const CutoutPropStage: React.FC<CutoutPropStageProps> = ({
   const safeFps = Math.max(1, fps);
   const t = frame / safeFps;
 
+  // Snappy 8–12 frame spring entrance for vivid editorial cutouts
   const enter = spring({
     frame,
     fps: safeFps,
+    durationInFrames: isPowerHook ? 8 : 10,
     config: isPowerHook
-      ? { damping: 11, stiffness: 320, mass: 0.58 }
-      : { damping: 14, stiffness: 175, mass: 0.78 },
+      ? { damping: 12, stiffness: 320, mass: 0.56 }
+      : { damping: 14, stiffness: 240, mass: 0.68 },
   });
   const progress = interpolate(frame, [0, Math.max(1, durationFrames)], [0, 1], {
     extrapolateLeft: "clamp",
@@ -100,10 +114,12 @@ export const CutoutPropStage: React.FC<CutoutPropStageProps> = ({
     setFailedUrls((prev) => (prev.includes(badSrc) ? prev : [...prev, badSrc]));
   };
 
-  const stageW = isLandscape ? 540 : 620;
-  const stageH = isLandscape ? 560 : 660;
-  const plateW = isLandscape ? 430 : 490;
-  const plateH = isLandscape ? 450 : 520;
+  const sizeScale = shotSize === "wide" ? 0.94 : shotSize === "close" ? 1.07 : 1.0;
+  const stageW = Math.round((isLandscape ? 540 : 620) * sizeScale);
+  const stageH = Math.round((isLandscape ? 560 : 660) * sizeScale);
+  const plateW = Math.round((isLandscape ? 430 : 490) * sizeScale);
+  const plateH = Math.round((isLandscape ? 450 : 520) * sizeScale);
+  const effectiveAccentStart = accentStartFrame ?? (isPowerHook ? 4 : 8);
 
   return (
     <DarkPaperCanvas
@@ -244,7 +260,7 @@ export const CutoutPropStage: React.FC<CutoutPropStageProps> = ({
                       objectFit: "cover",
                       opacity: 1,
                       mixBlendMode: "normal",
-                      filter: "brightness(1.06) contrast(1.08) saturate(0.62)",
+                      filter: "brightness(1.06) contrast(1.08) saturate(0.95)",
                     }}
                   />
                 </div>
@@ -318,11 +334,26 @@ export const CutoutPropStage: React.FC<CutoutPropStageProps> = ({
               </div>
             )}
 
-            {/* Animated hand-drawn SVG circle accent ONLY when a valid visible image asset is rendered */}
-            {hasVisibleAsset ? (
+            {/* Max 1 hand-drawn micro-accent ONLY when a valid visible image asset is rendered */}
+            {hasVisibleAsset && showHandCrossX ? (
+              <HandCrossX
+                color="crimson"
+                startFrame={effectiveAccentStart}
+                drawFrames={Math.round(0.32 * safeFps)}
+                strokeWidth={9}
+                width="74%"
+                height="74%"
+                style={{
+                  position: "absolute",
+                  inset: "13%",
+                  opacity: 0.84,
+                  zIndex: 7,
+                }}
+              />
+            ) : hasVisibleAsset && showHandCircle ? (
               <HandCircle
                 color={accent}
-                startFrame={isPowerHook ? 4 : 10}
+                startFrame={effectiveAccentStart}
                 drawFrames={Math.round(0.45 * safeFps)}
                 strokeWidth={4.5}
                 style={{

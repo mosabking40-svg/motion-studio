@@ -3,7 +3,7 @@ import { AbsoluteFill, OffthreadVideo, interpolate, spring, useCurrentFrame, use
 import { ARABIC_FONT_FAMILIES } from "../../ArabicKineticText";
 import { SafeImg, resolvePublicStaticFile } from "../../SafeImg";
 import { ArchivalPushPin, DarkPaperCanvas } from "../DarkPaperCanvas";
-import { COLLAGE_PALETTE, normalizeArabicDisplayTypos, resolveAccentColor } from "../palette";
+import { COLLAGE_PALETTE, MAX_BROLL_CLIP_SEC, normalizeArabicDisplayTypos, resolveAccentColor } from "../palette";
 
 export interface BrollCollageStageProps {
   /** Pixabay HD B-roll video URL */
@@ -17,14 +17,16 @@ export interface BrollCollageStageProps {
   plateLabel?: string | null;
   /** Duration in frames */
   durationFrames: number;
+  /** Hard cap on single B-roll clip playback seconds (default <= 4.0s, never 9s loop!) */
+  clipMaxSec?: number;
   /** Full-bleed vs framed archival plate style */
   framed?: boolean;
 }
 
 /**
  * Specialized Stage 2: `BrollCollageStage`
- * Plays Pixabay HD `video_url` inside a framed archival collage plate or full-bleed
- * dark-graded viewport with continuous camera drift & active foreground accents.
+ * Plays Pixabay HD `video_url` capped strictly at `<= 4.0s` inside a framed archival collage plate
+ * or full-bleed warm-graded viewport with continuous camera drift & active foreground accents.
  * ZERO live CSS `filter: blur()`!
  */
 export const BrollCollageStage: React.FC<BrollCollageStageProps> = ({
@@ -34,12 +36,16 @@ export const BrollCollageStage: React.FC<BrollCollageStageProps> = ({
   accent = "gold",
   plateLabel,
   durationFrames,
+  clipMaxSec = MAX_BROLL_CLIP_SEC,
   framed = true,
 }) => {
   const frame = useCurrentFrame();
   const { fps, width, height } = useVideoConfig();
   const isLandscape = width > height;
   const safeFps = Math.max(1, fps);
+  const clampedClipMaxSec = Math.max(1.0, Math.min(MAX_BROLL_CLIP_SEC, clipMaxSec));
+  const maxClipFrames = Math.max(1, Math.round(clampedClipMaxSec * safeFps));
+  const effectiveEndAt = Math.min(maxClipFrames, Math.max(1, durationFrames));
 
   const enter = spring({
     frame,
@@ -65,6 +71,7 @@ export const BrollCollageStage: React.FC<BrollCollageStageProps> = ({
         data-component="BrollCollageStage"
         data-accent={accent}
         data-has-video={resolvedVideo ? "true" : "false"}
+        data-clip-max-sec={String(clampedClipMaxSec)}
         style={{
           display: "flex",
           alignItems: "center",
@@ -101,12 +108,13 @@ export const BrollCollageStage: React.FC<BrollCollageStageProps> = ({
               <OffthreadVideo
                 src={resolvedVideo}
                 muted
+                endAt={effectiveEndAt}
                 style={{
                   width: "100%",
                   height: "100%",
                   objectFit: "cover",
                   transform: `scale(${driftScale.toFixed(4)}) translate3d(${driftX.toFixed(1)}px, 0px, 0px)`,
-                  filter: "contrast(1.08) saturate(0.68) brightness(0.86)",
+                  filter: "contrast(1.06) saturate(0.84) brightness(0.92)",
                 }}
               />
             ) : fallbackImg ? (
@@ -118,7 +126,7 @@ export const BrollCollageStage: React.FC<BrollCollageStageProps> = ({
                   height: "100%",
                   objectFit: "cover",
                   transform: `scale(${driftScale.toFixed(4)}) translate3d(${driftX.toFixed(1)}px, 0px, 0px)`,
-                  filter: "contrast(1.08) saturate(0.65) brightness(0.82)",
+                  filter: "contrast(1.06) saturate(0.82) brightness(0.90)",
                 }}
               />
             ) : null}

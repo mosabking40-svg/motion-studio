@@ -72,6 +72,79 @@ def _dedupe_consecutive_scene_assets(scenes: List[Dict[str, Any]]) -> None:
                 if val and _stem(val) in prev_keys:
                     cur_sc[k] = ""
 
+
+def _sanitize_spinoff_title(raw_title: str, scenes: Sequence[dict[str, Any]], max_words: int = 6) -> str:
+    """Build a crisp Short title (<= 6 words), ZERO ellipsis truncation, and strip unspoken stats."""
+    cleaned = re.sub(r"[…\.]{2,}|\.{3}|[«»\"']", " ", str(raw_title or "")).strip()
+    cleaned = re.sub(r"\s+", " ", cleaned)
+    corpus = " ".join(
+        str(s.get("displayText") or s.get("display_text") or s.get("narration") or "")
+        for s in scenes
+        if isinstance(s, dict)
+    )
+    corpus_low = re.sub(r"[\u064B-\u065F\u0670\u0640]", "", corpus)
+    # Check spelled-out or digit percentage in title vs spoken corpus
+    pct_pat = re.compile(
+        r"(?:\d+(?:[.,]\d+)?\s*(?:%|٪|بالم[ئا]ة|في\s+الم[ئا]ة)|"
+        r"(?:تسع(?:ين|ون)|ثمان(?:ين|ون)|سبع(?:ين|ون)|ست(?:ين|ون)|خمس(?:ين|ون)|"
+        r"أربع(?:ين|ون)|ثلاث(?:ين|ون)|عشر(?:ين|ون)|مئ[ةه]|مائ[ةه])\s+(?:بالم[ئا]ة|بالمائة|في\s+الم[ئا]ة))"
+    )
+    title_no_diac = re.sub(r"[\u064B-\u065F\u0670\u0640]", "", cleaned)
+    for m in pct_pat.finditer(title_no_diac):
+        tok = m.group(0).strip()
+        if tok not in corpus_low:
+            # Drop unverified stat claim from Short title!
+            cleaned = ""
+            break
+    if not cleaned:
+        first_txt = str(scenes[0].get("displayText") or scenes[0].get("display_text") or "") if scenes else ""
+        cleaned = re.sub(r"[،,.؛:!؟«»\"'…]+", " ", first_txt).strip()
+        cleaned = re.sub(r"\s+", " ", cleaned)
+    words = [w for w in cleaned.split() if w]
+    dangling = {"في", "من", "على", "إلى", "الى", "عن", "أن", "ان", "إن", "و", "ثم", "أو", "او", "مع", "بين"}
+    if len(words) > max_words:
+        words = words[:max_words]
+    while len(words) > 2 and words[-1] in dangling:
+        words.pop()
+    return " ".join(words) or "ملف أثر"
+
+
+def _apply_shot_size_and_transition_rhythm(scenes: List[Dict[str, Any]]) -> None:
+    """Enforce `cut` default, >= 8s gap between heavy transitions, and alternating shot_size."""
+    cycle = ("wide", "medium", "close")
+    prev_size = ""
+    prev_station = ""
+    elapsed = 0.0
+    last_heavy = -999.0
+    for idx, sc in enumerate(scenes):
+        if not isinstance(sc, dict):
+            continue
+        dur = float(sc.get("estimatedDurationSec") or 3.2)
+        station = str(sc.get("station_label") or "").strip()
+        is_shift = idx > 0 and bool(station and prev_station and station != prev_station)
+        is_twist = bool(str(sc.get("stamp_text") or sc.get("stampText") or "").strip()) or str(sc.get("emotion") or "").lower() in ("shock", "twist", "revelation")
+        chosen_t = "zoom_punch" if (idx == 0 and str(sc.get("emotion") or "").lower() in ("hook", "shock")) else ("whip_pan" if is_shift else ("zoom_punch" if is_twist else "cut"))
+        if idx > 0 and chosen_t in ("whip_pan", "zoom_punch"):
+            if (elapsed - last_heavy) < 8.0:
+                chosen_t = "cut"
+            else:
+                last_heavy = elapsed
+        elif idx == 0 and chosen_t in ("whip_pan", "zoom_punch"):
+            last_heavy = 0.0
+        sc["transition"] = chosen_t
+        if sc.get("video_url"):
+            sc["clip_max_sec"] = 4.0
+            sc["trim_end_sec"] = 4.0
+        # Alternating shot_size
+        raw_s = str(sc.get("shot_size") or "").lower()
+        size = raw_s if (raw_s in cycle and raw_s != prev_size) else cycle[idx % 3]
+        if size == prev_size:
+            size = cycle[(cycle.index(size) + 1) % 3]
+        sc["shot_size"] = size
+        prev_size = size
+        prev_station = station or prev_station
+        elapsed += max(0.5, dur)
+
 SPINOFF_MIN_SEC = 25.0
 SPINOFF_MAX_SEC = 45.0
 SPINOFF_OUTRO_SEC = 1.5
@@ -333,9 +406,10 @@ def slice_viral_spinoff_bundle(
                 }
             )
 
-        # 3. Rebase scenes + motion_beats + sequential Short stations + anti-reuse
+        # 3. Rebase scenes + motion_beats + sequential Short stations + anti-reuse + shot_size/cut rhythm
         _reindex_spinoff_stations(selected_scenes)
         _dedupe_consecutive_scene_assets(selected_scenes)
+        _apply_shot_size_and_transition_rhythm(selected_scenes)
 
         rebased_manifest_scenes: List[dict[str, Any]] = []
         rebased_timing_scenes: List[dict[str, Any]] = []
@@ -431,6 +505,8 @@ def slice_viral_spinoff_bundle(
             "viral_spinoffs": [],
         }
 
+        raw_sp_title = str(sp.get("title") or script.get("title") or sp_slug)
+        clean_sp_title = _sanitize_spinoff_title(raw_sp_title, selected_scenes, max_words=6)
         sp_script = {
             **{k: v for k, v in script.items() if k not in ("scenes", "viral_spinoffs", "lockedTotalFrames", "probedAudioDurationSec")},
             "slug": sp_slug,
@@ -439,8 +515,8 @@ def slice_viral_spinoff_bundle(
             "production_mode": "standard_30s",
             "fps": SPINOFF_FPS,
             "seamless_loop": False,
-            "title": str(sp.get("title") or script.get("title") or sp_slug),
-            "coverHeadline": str(sp.get("contrarian_truth") or sp.get("title") or script.get("coverHeadline") or "")[:50],
+            "title": clean_sp_title,
+            "coverHeadline": _sanitize_spinoff_title(str(sp.get("contrarian_truth") or clean_sp_title), selected_scenes, max_words=6),
             "targetDurationSec": int(round(clip_total_dur)),
             "probedAudioDurationSec": clip_audio_dur,
             "lockedTotalFrames": clip_total_frames,

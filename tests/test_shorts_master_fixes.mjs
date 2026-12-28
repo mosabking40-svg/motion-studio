@@ -482,7 +482,7 @@ test("Fix 4: Spoken تسعين بالمائة / 90% auto-triggers WordSyncedPerc
     }),
     { width: 1080, height: 1920, fps: 30, durationInFrames: 120, frame: 35 },
   );
-  assert.equal(/>الدليل<\/div>/.test(boardHtml), false, "Board must NEVER render bare generic الدليل title");
+  assert.equal(boardHtml, "", "Board must refuse bare generic / empty text-only cards");
 });
 
 test("Fix 5: Vertical Short station pills are strictly sequential (1, 2, 3) with zero gaps & Broll safe margins >=48x64", async () => {

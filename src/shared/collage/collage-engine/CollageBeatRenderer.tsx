@@ -13,7 +13,11 @@ import { ArchivalDocStage } from "./stages/ArchivalDocStage";
 import { BrollCollageStage } from "./stages/BrollCollageStage";
 import { ChecklistBeatStage } from "./stages/ChecklistBeatStage";
 import { CutoutPropStage } from "./stages/CutoutPropStage";
-import { InvestigationBoardStage, type BoardEvidenceCard } from "./stages/InvestigationBoardStage";
+import {
+  InvestigationBoardStage,
+  filterValidBoardEvidenceCards,
+  type BoardEvidenceCard,
+} from "./stages/InvestigationBoardStage";
 import {
   StampOverlay,
   WordSyncedDataHUD,
@@ -137,89 +141,74 @@ export function buildConcreteEvidenceCardTitle(slice: CollageBeatSlice): string 
   return pctBadge ? `مؤشر حاسم • ${pctBadge}` : "الفرضية المركزية";
 }
 
+/**
+ * Builds verified InvestigationBoard evidence cards ONLY from explicit structured evidence
+ * objects carrying REAL distinct `imageUrl`s + complete 2–4 word concept labels.
+ * PERMANENTLY BANS slicing normal sentences into empty text-only fragments (`بسرعة وببطء`, etc.)!
+ */
 function buildEvidenceCardsFromScene(
   slice: CollageBeatSlice,
-  fallbackMediaUrl?: string | null,
   prevAssetKeys: ReadonlyArray<string> = [],
 ): BoardEvidenceCard[] {
   const { scene } = slice;
-  const cards: BoardEvidenceCard[] = [];
   const prevSet = new Set(prevAssetKeys.filter(Boolean));
-  const pickDistinctImg = (...cands: Array<string | null | undefined>): string | null => {
-    for (const c of cands) {
-      const clean = String(c || "").trim();
-      if (!clean) continue;
-      if (prevSet.has(extractAssetDedupKey(clean))) continue;
-      return clean;
-    }
-    return null;
+  const rawList = Array.isArray(scene.evidence_cards) ? scene.evidence_cards : [];
+  if (rawList.length < 2) return [];
+
+  const mapped: BoardEvidenceCard[] = rawList
+    .map((item, idx) => ({
+      id: String(item.id || `${scene.id}-ev-${idx}`),
+      label: buildCompleteEvidenceHeadline(item.label || "", 4, ""),
+      subtitle: item.subtitle,
+      imageUrl: String(item.imageUrl || item.image_url || "").trim() || null,
+    }))
+    .filter((c) => Boolean(c.imageUrl && !prevSet.has(extractAssetDedupKey(c.imageUrl))));
+
+  return filterValidBoardEvidenceCards(mapped);
+}
+
+export type ActiveMicroAccent = "none" | "stamp" | "pop_number" | "cross_out" | "draw_circle";
+
+/**
+ * Enforces max 1 micro-accent (`stamp` OR `pop_number` OR `cross_out` OR `draw_circle`)
+ * on screen at any instant using strict priority arbitration.
+ */
+export function resolveActiveMicroAccent(
+  slice: CollageBeatSlice,
+  hasVisibleCutoutAsset: boolean,
+): { kind: ActiveMicroAccent; triggerLocalFrame?: number } {
+  const events = Array.isArray(slice.events) ? slice.events : [];
+  const findEventFrame = (action: string): number | undefined => {
+    const ev = events.find((e) => e.action === action);
+    if (!ev || typeof ev.trigger_frame !== "number") return undefined;
+    return Math.max(0, ev.trigger_frame - slice.startFrame);
   };
-  const mainImg = pickDistinctImg(slice.cutoutUrl, slice.mediaUrl, fallbackMediaUrl);
 
-  if (scene.dossier_items && scene.dossier_items.length > 0) {
-    scene.dossier_items.slice(0, 3).forEach((item, idx) => {
-      const h = buildCompleteEvidenceHeadline(item, 5, "محور أساسي");
-      cards.push({
-        id: `${scene.id}-d-${idx}`,
-        label: isGenericPlaceholderCardTitle(h) ? `محور 0${idx + 1}` : h,
-        imageUrl: idx === 0 ? mainImg : null,
-      });
-    });
-    return cards;
+  if (slice.stampText) {
+    return { kind: "stamp", triggerLocalFrame: findEventFrame("stamp") };
   }
-
-  if (scene.steps && scene.steps.length > 0) {
-    scene.steps.slice(0, 3).forEach((step, idx) => {
-      const h = buildCompleteEvidenceHeadline(step, 5, "خطوة عملية");
-      cards.push({
-        id: `${scene.id}-st-${idx}`,
-        label: isGenericPlaceholderCardTitle(h) ? `خطوة 0${idx + 1}` : h,
-        imageUrl: idx === 0 ? mainImg : null,
-      });
-    });
-    return cards;
+  if (slice.detectedPercent && slice.stageKind !== "data_hud") {
+    return { kind: "pop_number", triggerLocalFrame: findEventFrame("pop_number") };
   }
-
-  if (scene.comparisonData?.sideALabel && scene.comparisonData?.sideBLabel) {
-    return [
-      { id: `${scene.id}-a`, label: buildCompleteEvidenceHeadline(scene.comparisonData.sideALabel, 5), subtitle: scene.comparisonData.sideAText, imageUrl: mainImg },
-      { id: `${scene.id}-b`, label: buildCompleteEvidenceHeadline(scene.comparisonData.sideBLabel, 5), subtitle: scene.comparisonData.sideBText },
-    ];
+  const crossFrame = findEventFrame("cross_out");
+  if (crossFrame !== undefined) {
+    return { kind: "cross_out", triggerLocalFrame: crossFrame };
   }
-
-  const concreteTitle = buildConcreteEvidenceCardTitle(slice);
-  const excerpt = normalizeArabicDisplayTypos(
-    String(slice.overrideDisplayText || scene.display_text || scene.displayText || scene.narration || "").trim(),
-  );
-  const parts = excerpt
-    .split(/[،,.؛:!؟—–]/)
-    .map((p) => p.trim())
-    .filter((p) => p.length >= 6 && !isGenericPlaceholderCardTitle(p));
-
-  cards.push({
-    id: `${scene.id}-ev-0`,
-    label: concreteTitle,
-    imageUrl: mainImg,
-  });
-  const p1 = buildCompleteEvidenceHeadline(parts[0] || excerpt, 5, "القراءة الخفية");
-  cards.push({
-    id: `${scene.id}-ev-1`,
-    label: isGenericPlaceholderCardTitle(p1) ? "القراءة الخفية" : p1,
-  });
-  if (parts[1]) {
-    const p2 = buildCompleteEvidenceHeadline(parts[1], 5, "الخلاصة العملية");
-    cards.push({
-      id: `${scene.id}-ev-2`,
-      label: isGenericPlaceholderCardTitle(p2) ? "الخلاصة العملية" : p2,
-    });
+  const circleFrame = findEventFrame("draw_circle");
+  if (circleFrame !== undefined && hasVisibleCutoutAsset && slice.stageKind === "cutout_prop") {
+    return { kind: "draw_circle", triggerLocalFrame: circleFrame };
   }
-  return cards;
+  if (hasVisibleCutoutAsset && slice.stageKind === "cutout_prop") {
+    return { kind: "draw_circle" };
+  }
+  return { kind: "none" };
 }
 
 /**
- * Renders a single 3.5s–4.5s beat slice on Athar Studio's Dark Paper-Collage Engine.
- * Dispatches cleanly across all 6 specialized collage stages + overlays `StampOverlay`
- * and non-obstructive word-synced `WordSyncedPercentBadge` over live visuals.
+ * Renders a single 2.5s–4.0s sentence-level beat slice on Athar Studio's Dark Paper-Collage Engine.
+ * - Routes empty/invalid `checklist_beat` or `investigation_board` slices straight to `CutoutPropStage` / `BrollCollageStage`
+ * - Enforces max 1 micro-accent (`stamp` OR `pop_number` OR `cross_out` OR `draw_circle`) per beat
+ * - Never renders mid-screen frozen spoken phrases
  */
 export const CollageBeatRenderer: React.FC<CollageBeatRendererProps> = ({
   slice,
@@ -233,9 +222,10 @@ export const CollageBeatRenderer: React.FC<CollageBeatRendererProps> = ({
   const displayText = normalizeArabicDisplayTypos(
     String(slice.overrideDisplayText || scene.display_text || scene.displayText || scene.narration || "").trim(),
   );
+  // Keep prop tag minimal (never freeze a spoken narration phrase in the middle of the screen!)
   const shortPropLabel = slice.isClosingQuestion
     ? "السؤال الحاسم"
-    : normalizeArabicDisplayTypos(String(scene.hookHeadline || scene.secondaryText || scene.bookTitle || "").trim()) || null;
+    : normalizeArabicDisplayTypos(String(scene.bookTitle || "").trim()) || null;
   const slamLocalFrame = slice.stampText
     ? resolveStampSlamFrame(slice.stampText, sceneWords, slice.startFrame, fps)
     : null;
@@ -244,12 +234,30 @@ export const CollageBeatRenderer: React.FC<CollageBeatRendererProps> = ({
   const effectiveMedia =
     rawEffectiveMedia && prevSet.has(extractAssetDedupKey(rawEffectiveMedia)) ? null : rawEffectiveMedia;
 
+  const validBoardCards = buildEvidenceCardsFromScene(slice, prevAssetKeys);
+  const validChecklistItems = Array.isArray(slice.checklistItems) ? slice.checklistItems : [];
+  const hasVisibleCutoutAsset = Boolean(slice.cutoutUrl || effectiveMedia);
+  const effectiveStageKind =
+    slice.stageKind === "checklist_beat" && validChecklistItems.length < 2
+      ? slice.videoUrl
+        ? "broll_video"
+        : "cutout_prop"
+      : slice.stageKind === "investigation_board" && validBoardCards.length < 2
+        ? slice.videoUrl
+          ? "broll_video"
+          : "cutout_prop"
+        : slice.stageKind;
+  const microAccent = resolveActiveMicroAccent(
+    { ...slice, stageKind: effectiveStageKind },
+    hasVisibleCutoutAsset,
+  );
+
   const renderStage = () => {
-    switch (slice.stageKind) {
+    switch (effectiveStageKind) {
       case "checklist_beat":
         return (
           <ChecklistBeatStage
-            items={slice.checklistItems ?? []}
+            items={validChecklistItems}
             title={slice.checklistTitle}
             accent={slice.accent}
             bgBlurUrl={slice.bgBlurUrl}
@@ -270,6 +278,10 @@ export const CollageBeatRenderer: React.FC<CollageBeatRendererProps> = ({
             durationFrames={slice.durationFrames}
             seedIndex={beatGlobalIndex}
             isPowerHook={beatGlobalIndex === 0 || Boolean(slice.isClosingQuestion)}
+            shotSize={slice.shotSize}
+            showHandCircle={microAccent.kind === "draw_circle"}
+            showHandCrossX={microAccent.kind === "cross_out"}
+            accentStartFrame={microAccent.triggerLocalFrame}
           />
         );
       case "broll_video":
@@ -281,6 +293,7 @@ export const CollageBeatRenderer: React.FC<CollageBeatRendererProps> = ({
             accent={slice.accent}
             plateLabel={shortPropLabel}
             durationFrames={slice.durationFrames}
+            clipMaxSec={slice.clipMaxSec}
             framed={beatGlobalIndex % 2 === 1}
           />
         );
@@ -302,7 +315,7 @@ export const CollageBeatRenderer: React.FC<CollageBeatRendererProps> = ({
       case "investigation_board":
         return (
           <InvestigationBoardStage
-            cards={buildEvidenceCardsFromScene(slice, effectiveMedia, prevAssetKeys)}
+            cards={validBoardCards}
             accent={slice.accent}
             bgBlurUrl={slice.bgBlurUrl}
             showMapPlate={hasLocationOrHistoricalCue(scene)}
@@ -327,25 +340,35 @@ export const CollageBeatRenderer: React.FC<CollageBeatRendererProps> = ({
         );
       default:
         return (
-          <ArchivalDocStage
-            docTitle="ملف أثر الأرشيفي"
-            excerpt={displayText}
-            highlightWords={slice.highlightWords}
-            sceneWords={sceneWords}
-            sceneStartFrame={slice.startFrame}
-            accent={slice.accent}
+          <CutoutPropStage
+            cutoutUrl={slice.cutoutUrl}
+            fallbackMediaUrl={effectiveMedia}
             bgBlurUrl={slice.bgBlurUrl}
+            accent={slice.accent}
+            propLabel={shortPropLabel}
             durationFrames={slice.durationFrames}
+            seedIndex={beatGlobalIndex}
+            shotSize={slice.shotSize}
+            showHandCircle={microAccent.kind === "draw_circle"}
+            showHandCrossX={microAccent.kind === "cross_out"}
+            accentStartFrame={microAccent.triggerLocalFrame}
           />
         );
     }
   };
 
   return (
-    <AbsoluteFill data-collage-beat-id={slice.id} data-stage-kind={slice.stageKind}>
+    <AbsoluteFill
+      data-collage-beat-id={slice.id}
+      data-stage-kind={effectiveStageKind}
+      data-active-micro-accent={microAccent.kind}
+      data-shot-size={slice.shotSize}
+      data-transition={slice.transitionKind}
+    >
       <CameraChoreography
         beatIndex={beatGlobalIndex}
         transitionKind={slice.transitionKind}
+        shotSize={slice.shotSize}
         durationFrames={slice.durationFrames}
         accent={slice.accent}
         shakeFrame={slamLocalFrame}
@@ -353,8 +376,8 @@ export const CollageBeatRenderer: React.FC<CollageBeatRendererProps> = ({
         {renderStage()}
       </CameraChoreography>
 
-      {/* Auto-triggered word-synced spoken percentage HUD badge (e.g. `90%` / `تسعين بالمائة`) */}
-      {slice.detectedPercent && slice.stageKind !== "data_hud" ? (
+      {/* Auto-triggered word-synced spoken percentage HUD badge (max 1 micro-accent at a time!) */}
+      {microAccent.kind === "pop_number" && slice.detectedPercent ? (
         <WordSyncedPercentBadge
           value={slice.detectedPercent.value}
           triggerPhrase={slice.detectedPercent.triggerPhrase}
@@ -366,13 +389,14 @@ export const CollageBeatRenderer: React.FC<CollageBeatRendererProps> = ({
         />
       ) : null}
 
-      {/* Bold Arabic Archival Stamp slammed OVER active collage visuals */}
-      {slice.stampText ? (
+      {/* Bold Arabic Archival Stamp slammed OVER active collage visuals (max 1 micro-accent at a time!) */}
+      {microAccent.kind === "stamp" && slice.stampText ? (
         <StampOverlay
           stampText={slice.stampText}
           accent={slice.stampText === "حقيقة" || slice.stampText === "مؤكد" || slice.stampText === "دليل" ? "gold" : "crimson"}
           sceneWords={sceneWords}
           sceneStartFrame={slice.startFrame}
+          fallbackLocalFrame={microAccent.triggerLocalFrame}
         />
       ) : null}
     </AbsoluteFill>

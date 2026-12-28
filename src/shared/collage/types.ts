@@ -84,7 +84,7 @@ export type SfxCueName =
   | "highlighter"
   | "ping";
 
-export type TransitionKind = "whip_pan" | "light_leak" | "paper_rip" | "punch_zoom";
+export type TransitionKind = "whip_pan" | "light_leak" | "paper_rip" | "punch_zoom" | "cut" | "zoom_punch";
 
 export type SceneArchetypeName =
   | "HookImpactScene"
@@ -427,6 +427,27 @@ export interface VideoSceneSpec {
   legacy_visual_mode?: string;
   custom_override_url?: string | null;
   custom_override_type?: "image" | "video" | null;
+  shot_size?: "wide" | "medium" | "close";
+  clip_max_sec?: number;
+  trim_end_sec?: number;
+  events?: Array<{
+    trigger_word: string;
+    action: "reveal_prop" | "highlight_word" | "draw_circle" | "cross_out" | "pop_number" | "stamp" | "music_dip";
+    sfx?: string;
+    lead_frames?: number;
+    trigger_frame?: number;
+    trigger_sec?: number;
+    trigger_ms?: number;
+    matched_word?: string | null;
+    matched_exactly?: boolean;
+  }>;
+  evidence_cards?: Array<{
+    id?: string;
+    label: string;
+    subtitle?: string;
+    imageUrl?: string | null;
+    image_url?: string | null;
+  }>;
 }
 
 export interface AnalystJuryDecision {

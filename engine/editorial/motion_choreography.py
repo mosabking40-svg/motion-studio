@@ -94,6 +94,18 @@ _PSYCHOLOGY_CUE_RE = re.compile(
 )
 MAX_FLYING_DOCUMENTS_PER_EPISODE: int = 2
 MAX_ANIMATED_SCALE_PER_EPISODE: int = 2
+VALID_SHOT_SIZES: tuple[str, ...] = ("wide", "medium", "close")
+VALID_TRANSITION_KINDS: tuple[str, ...] = ("cut", "whip_pan", "zoom_punch")
+VALID_TRIGGER_EVENT_ACTIONS: tuple[str, ...] = (
+    "reveal_prop",
+    "highlight_word",
+    "draw_circle",
+    "cross_out",
+    "pop_number",
+    "stamp",
+    "music_dip",
+)
+HEAVY_TRANSITION_MIN_GAP_SEC: float = 8.0
 DEFAULT_NEUTRAL_VISUAL_QUERY: str = "vintage library study desk dramatic shadow"
 DEFAULT_PSYCHOLOGY_VISUAL_QUERY: str = "moody study desk vintage pocket watch shadow"
 DEFAULT_FINANCE_VISUAL_QUERY: str = "historical stock exchange architecture engraving"
@@ -1185,7 +1197,163 @@ def choreograph_episode_motion_beats(
         prev_modes = [str(b.get("visual_mode") or "") for b in beats[:2]]
         out_scenes.append(sc)
     enforce_anti_repetition_choreography(out_scenes, max_consecutive=2)
+    choreograph_transitions_and_shot_sizes(out_scenes)
     return out_scenes
+
+
+def sanitize_beat_events(raw_events: Any) -> list[dict[str, Any]]:
+    """Validate optional lightweight trigger_word micro-events (NEVER fragile word_index)."""
+    if not isinstance(raw_events, list):
+        return []
+    allowed_actions = frozenset(VALID_TRIGGER_EVENT_ACTIONS)
+    out: list[dict[str, Any]] = []
+    for ev in raw_events:
+        if not isinstance(ev, dict):
+            continue
+        trig = str(ev.get("trigger_word") or "").strip()
+        action = str(ev.get("action") or "").strip().lower()
+        if not trig or action not in allowed_actions:
+            continue
+        raw_lead = ev.get("lead_frames", 2)
+        try:
+            lead_f = max(0, min(6, int(raw_lead)))
+        except Exception:
+            lead_f = 2
+        cleaned: dict[str, Any] = {
+            "trigger_word": trig,
+            "action": action,
+            "lead_frames": lead_f,
+        }
+        sfx = str(ev.get("sfx") or "").strip()
+        if sfx:
+            cleaned["sfx"] = sfx
+        for pass_key in ("trigger_frame", "trigger_sec", "trigger_ms", "matched_word", "matched_exactly", "label"):
+            if ev.get(pass_key) is not None:
+                cleaned[pass_key] = ev[pass_key]
+        out.append(cleaned)
+    return out
+
+
+def enforce_shot_size_alternation(scenes: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Guarantee no two consecutive beats/scenes share the exact same `shot_size` (wide | medium | close)."""
+    cycle = VALID_SHOT_SIZES
+    prev_size = ""
+    cycle_idx = 0
+    out: list[dict[str, Any]] = []
+
+    for sc in scenes:
+        if not isinstance(sc, dict):
+            continue
+        raw = str(sc.get("shot_size") or sc.get("shotSize") or "").strip().lower()
+        if raw in cycle and raw != prev_size:
+            chosen = raw
+            cycle_idx = (cycle.index(chosen) + 1) % len(cycle)
+        else:
+            chosen = cycle[cycle_idx % len(cycle)]
+            if chosen == prev_size:
+                cycle_idx = (cycle_idx + 1) % len(cycle)
+                chosen = cycle[cycle_idx % len(cycle)]
+            cycle_idx = (cycle_idx + 1) % len(cycle)
+        sc["shot_size"] = chosen
+        prev_size = chosen
+
+        # Also alternate nested motion_beats shot_size cleanly
+        mbeats = sc.get("motion_beats")
+        if isinstance(mbeats, list) and mbeats:
+            prev_b_size = ""
+            b_idx = cycle.index(chosen)
+            for beat in mbeats:
+                if not isinstance(beat, dict):
+                    continue
+                b_raw = str(beat.get("shot_size") or "").strip().lower()
+                if b_raw in cycle and b_raw != prev_b_size:
+                    b_chosen = b_raw
+                    b_idx = (cycle.index(b_chosen) + 1) % len(cycle)
+                else:
+                    b_chosen = cycle[b_idx % len(cycle)]
+                    if b_chosen == prev_b_size:
+                        b_idx = (b_idx + 1) % len(cycle)
+                        b_chosen = cycle[b_idx % len(cycle)]
+                    b_idx = (b_idx + 1) % len(cycle)
+                beat["shot_size"] = b_chosen
+                prev_b_size = b_chosen
+        out.append(sc)
+    return out
+
+
+def choreograph_transitions_and_shot_sizes(
+    scenes: Sequence[dict[str, Any]],
+    *,
+    min_heavy_gap_sec: float = HEAVY_TRANSITION_MIN_GAP_SEC,
+) -> list[dict[str, Any]]:
+    """Enforce clean editor rhythm:
+    - Default transition is crisp direct `cut`.
+    - `whip_pan` strictly reserved for major chapter/station shifts.
+    - `zoom_punch` strictly reserved for surprises/twists/stamps.
+    - NEVER two heavy transitions (`whip_pan` or `zoom_punch`) within `min_heavy_gap_sec` (8.0s).
+    - Alternates `shot_size` (`wide` | `medium` | `close`) across consecutive beats.
+    - Validates optional `events` trigger_word actions.
+    """
+    elapsed_sec = 0.0
+    last_heavy_sec = -999.0
+    prev_station = ""
+    prev_chapter = None
+    out: list[dict[str, Any]] = []
+
+    for idx, sc in enumerate(scenes):
+        if not isinstance(sc, dict):
+            continue
+        dur_sec = float(sc.get("estimatedDurationSec") or 3.2)
+        station = str(sc.get("station_label") or sc.get("chapterTitle") or "").strip()
+        chapter = sc.get("chapterNumber")
+        is_chapter_shift = idx > 0 and (
+            sc.get("isChapterStart") is True
+            or (station and prev_station and station != prev_station)
+            or (chapter is not None and prev_chapter is not None and chapter != prev_chapter)
+        )
+        emotion = str(sc.get("emotion") or sc.get("emotion_tone") or "").strip().lower()
+        is_surprise_twist = (
+            emotion in ("shock", "twist", "revelation")
+            or bool(str(sc.get("stamp_text") or sc.get("stampText") or "").strip())
+            or sc.get("re_hook") is True
+        )
+        raw_trans = str(sc.get("transition") or "").strip().lower()
+        if raw_trans == "punch_zoom":
+            raw_trans = "zoom_punch"
+
+        if idx == 0:
+            chosen_trans = "zoom_punch" if emotion in ("hook", "shock") else "cut"
+        elif is_chapter_shift:
+            chosen_trans = "whip_pan"
+        elif is_surprise_twist or raw_trans == "zoom_punch":
+            chosen_trans = "zoom_punch"
+        elif raw_trans == "whip_pan" and is_chapter_shift:
+            chosen_trans = "whip_pan"
+        else:
+            chosen_trans = "cut"
+
+        # Hard spacing lock: never two heavy transitions within min_heavy_gap_sec (8.0s)
+        if idx > 0 and chosen_trans in ("whip_pan", "zoom_punch"):
+            if (elapsed_sec - last_heavy_sec) < float(min_heavy_gap_sec):
+                chosen_trans = "cut"
+            else:
+                last_heavy_sec = elapsed_sec
+        elif idx == 0 and chosen_trans in ("whip_pan", "zoom_punch"):
+            last_heavy_sec = 0.0
+
+        sc["transition"] = chosen_trans
+        if "events" in sc:
+            sc["events"] = sanitize_beat_events(sc.get("events"))
+        for beat in sc.get("motion_beats") or []:
+            if isinstance(beat, dict) and "events" in beat:
+                beat["events"] = sanitize_beat_events(beat.get("events"))
+
+        prev_station = station or prev_station
+        prev_chapter = chapter if chapter is not None else prev_chapter
+        elapsed_sec += max(0.5, dur_sec)
+        out.append(sc)
+
+    return enforce_shot_size_alternation(out)
 
 
 def enforce_anti_repetition_choreography(

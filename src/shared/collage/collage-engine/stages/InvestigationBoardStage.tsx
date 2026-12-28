@@ -6,6 +6,7 @@ import { ArchivalPushPin, DarkPaperCanvas } from "../DarkPaperCanvas";
 import { HandArrow } from "../HandDrawnMarks";
 import {
   COLLAGE_PALETTE,
+  extractAssetDedupKey,
   isGenericPlaceholderCardTitle,
   normalizeArabicDisplayTypos,
   resolveAccentColor,
@@ -16,6 +17,50 @@ export interface BoardEvidenceCard {
   label: string;
   subtitle?: string;
   imageUrl?: string | null;
+}
+
+const FRAGMENT_TAIL_WORDS = new Set([
+  "في", "من", "إلى", "الى", "على", "عن", "أن", "ان", "إن", "و", "ف", "ثم", "أو", "او", "مع", "بين",
+]);
+
+/**
+ * Strictly validates InvestigationBoard cards:
+ * - Each card MUST carry a real non-empty, DISTINCT `imageUrl` (no empty text-only boxes, no duplicate images!)
+ * - Each card MUST carry a complete 2–4 word concept label (not generic placeholder, not dangling fragment)
+ */
+export function filterValidBoardEvidenceCards(
+  rawCards: ReadonlyArray<BoardEvidenceCard>,
+  failedCardImgs: ReadonlyArray<string> = [],
+): BoardEvidenceCard[] {
+  const seenKeys = new Set<string>();
+  const out: BoardEvidenceCard[] = [];
+  for (const card of rawCards) {
+    if (!card || failedCardImgs.includes(card.id)) continue;
+    const rawImg = String(card.imageUrl || "").trim();
+    if (!rawImg || !resolvePublicStaticFile(rawImg)) continue;
+    const imgKey = extractAssetDedupKey(rawImg);
+    if (!imgKey || seenKeys.has(imgKey)) continue;
+
+    const cleanLbl = normalizeArabicDisplayTypos(String(card.label || "").trim())
+      .replace(/[«»""''“”]/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!cleanLbl || isGenericPlaceholderCardTitle(cleanLbl)) continue;
+    const toks = cleanLbl.split(/\s+/).filter(Boolean);
+    if (toks.length < 2 || toks.length > 4) continue;
+    if (FRAGMENT_TAIL_WORDS.has(toks[toks.length - 1])) continue;
+
+    const cleanSub = card.subtitle ? normalizeArabicDisplayTypos(String(card.subtitle).trim()) : undefined;
+    seenKeys.add(imgKey);
+    out.push({
+      ...card,
+      label: cleanLbl,
+      subtitle: cleanSub && cleanSub !== cleanLbl ? cleanSub : undefined,
+      imageUrl: rawImg,
+    });
+    if (out.length >= 3) break;
+  }
+  return out;
 }
 
 export interface InvestigationBoardStageProps {
@@ -57,26 +102,12 @@ export const InvestigationBoardStage: React.FC<InvestigationBoardStageProps> = (
   });
   const [failedCardImgs, setFailedCardImgs] = useState<string[]>([]);
   const accentHex = resolveAccentColor(accent);
-  const rawCards = cards.length > 0 ? cards.slice(0, 3) : [{ id: "c1", label: "خيط التحقيق" }];
-  const safeCards = rawCards.map((card, idx) => {
-    const cleanLbl = normalizeArabicDisplayTypos(String(card.label || "").trim());
-    const cleanSub = card.subtitle ? normalizeArabicDisplayTypos(String(card.subtitle).trim()) : undefined;
-    const finalLbl =
-      !isGenericPlaceholderCardTitle(cleanLbl)
-        ? cleanLbl
-        : cleanSub && !isGenericPlaceholderCardTitle(cleanSub)
-          ? cleanSub
-          : idx === 0
-            ? "الفرضية المركزية"
-            : idx === 1
-              ? "القراءة الخفية"
-              : "الخلاصة العملية";
-    return {
-      ...card,
-      label: finalLbl,
-      subtitle: cleanSub && cleanSub !== finalLbl ? cleanSub : undefined,
-    };
-  });
+  // HARD GUARD: NEVER slice sentences into empty text-only evidence boxes!
+  // Only render when >= 2 cards each carry a REAL distinct image asset + complete 2–4 word concept label.
+  const safeCards = filterValidBoardEvidenceCards(cards, failedCardImgs);
+  if (safeCards.length < 2) {
+    return null;
+  }
 
   // Coordinates inside logical SVG space (1920x1080 or 1080x1920)
   const positions = isLandscape

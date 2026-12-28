@@ -14,6 +14,7 @@ import {
   filterHighlightWords,
   normalizeArabicDisplayTypos,
   resolveAccentColor,
+  stripCaptionQuoteMarks,
 } from "./palette";
 
 export interface KaraokePhraseChunk {
@@ -141,16 +142,21 @@ export const KineticArabicCallout: React.FC<KineticArabicCalloutProps> = ({
     [sceneWords, wordTimings, sceneId, sceneStartFrame, safeFps],
   );
 
+  const sanitizedDisplayText = useMemo(
+    () => stripCaptionQuoteMarks(normalizeArabicQuestionPunctuation(normalizeArabicDisplayTypos(displayText))),
+    [displayText],
+  );
+
   const alignedWords = useMemo(
     () =>
       alignDisplayWordsToTimings(
-        normalizeArabicQuestionPunctuation(normalizeArabicDisplayTypos(displayText)),
+        sanitizedDisplayText,
         effectiveSceneWords,
         sceneStartFrame,
         sceneDurationFrames,
         safeFps,
       ),
-    [displayText, effectiveSceneWords, sceneStartFrame, sceneDurationFrames, safeFps],
+    [sanitizedDisplayText, effectiveSceneWords, sceneStartFrame, sceneDurationFrames, safeFps],
   );
 
   const beats = useMemo(

@@ -123,17 +123,16 @@ export const ArchivalDocStage: React.FC<ArchivalDocStageProps> = ({
     [sanitizedHighlights],
   );
 
-  // Resolve exact frame when each highlighted word is spoken
-  const wordTriggerMap = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const sw of sceneWords) {
-      const n = normalizeArabicToken(sw.word);
-      if (n && !map.has(n)) {
-        map.set(n, sw.startFrame);
-      }
-    }
-    return map;
-  }, [sceneWords]);
+  // Resolve exact frame when each highlighted word is spoken (proclitic-aware across ALL target words!)
+  const wordTriggerList = useMemo(
+    () =>
+      sceneWords.map((sw) => ({
+        norm: normalizeArabicToken(sw.word),
+        stripped: normalizeArabicToken(sw.word).replace(/^(?:و|ف|ب|ل)?ال/, "").replace(/^[وفبل]/, ""),
+        startFrame: sw.startFrame,
+      })),
+    [sceneWords],
+  );
 
   const tokens = useMemo(
     () =>
@@ -143,6 +142,58 @@ export const ArchivalDocStage: React.FC<ArchivalDocStageProps> = ({
         .filter(Boolean),
     [parsedQuote.body],
   );
+
+  // Pre-compute ordered sweep start frames across ALL matching highlight_words so EVERY word finishes cleanly
+  const highlightSweepStarts = useMemo(() => {
+    const targetIndices: number[] = [];
+    tokens.forEach((tok, idx) => {
+      const norm = normalizeArabicToken(tok);
+      const stripped = norm.replace(/^(?:و|ف|ب|ل)?ال/, "").replace(/^[وفبل]/, "");
+      const isTarget =
+        norm.length >= 2 &&
+        highlightNorms.some((h) => {
+          const hs = h.replace(/^(?:و|ف|ب|ل)?ال/, "").replace(/^[وفبل]/, "");
+          return (
+            h === norm ||
+            (hs.length >= 2 && stripped.length >= 2 && hs === stripped) ||
+            (norm.length >= 4 && h.length >= 4 && (norm.includes(h) || h.includes(norm)))
+          );
+        });
+      if (isTarget) targetIndices.push(idx);
+    });
+
+    const sweepDur = Math.max(8, Math.round(0.28 * safeFps));
+    const maxStartLocal = Math.max(1, durationFrames - sweepDur - 2);
+    const map = new Map<number, number>();
+    let searchCursor = 0;
+
+    targetIndices.forEach((tokIdx, orderIdx) => {
+      const tokNorm = normalizeArabicToken(tokens[tokIdx]);
+      const tokStripped = tokNorm.replace(/^(?:و|ف|ب|ل)?ال/, "").replace(/^[وفبل]/, "");
+      let matchedGlobal: number | undefined;
+      for (let wi = searchCursor; wi < wordTriggerList.length; wi += 1) {
+        const sw = wordTriggerList[wi];
+        if (
+          sw.norm === tokNorm ||
+          (tokStripped.length >= 2 && sw.stripped === tokStripped) ||
+          (tokNorm.length >= 4 && sw.norm.length >= 4 && (sw.norm.includes(tokNorm) || tokNorm.includes(sw.norm)))
+        ) {
+          matchedGlobal = sw.startFrame;
+          searchCursor = wi + 1;
+          break;
+        }
+      }
+      // Evenly spread across [0.06 .. 0.64] so ALL highlight_words (not just the first 3!) finish smoothly
+      const frac = targetIndices.length <= 1 ? 0.12 : 0.06 + (orderIdx / (targetIndices.length - 1)) * 0.58;
+      const fallbackGlobal = sceneStartFrame + Math.min(maxStartLocal, Math.round(frac * durationFrames));
+      const clampedStart =
+        matchedGlobal !== undefined
+          ? Math.max(sceneStartFrame, Math.min(sceneStartFrame + maxStartLocal, matchedGlobal))
+          : fallbackGlobal;
+      map.set(tokIdx, clampedStart);
+    });
+    return map;
+  }, [tokens, highlightNorms, wordTriggerList, sceneStartFrame, durationFrames, safeFps]);
 
   const accentHex = resolveAccentColor(accent);
   const markerBg =
@@ -249,18 +300,11 @@ export const ArchivalDocStage: React.FC<ArchivalDocStageProps> = ({
           >
             {parsedQuote.isQuote ? <span style={{ color: accentHex }}>« </span> : null}
             {tokens.map((tok, idx) => {
-              const norm = normalizeArabicToken(tok);
-              const isTarget =
-                norm.length >= 2 &&
-                highlightNorms.some((h) => h === norm || (norm.length >= 4 && h.length >= 4 && (norm.includes(h) || h.includes(norm))));
-              if (!isTarget) {
+              const trigStart = highlightSweepStarts.get(idx);
+              if (trigStart === undefined) {
                 return <span key={`${idx}-${tok}`}>{tok}{idx < tokens.length - 1 ? " " : ""}</span>;
               }
-              const matchedStart = wordTriggerMap.get(norm);
-              const fallbackStart =
-                sceneStartFrame + Math.round((0.18 + (idx / Math.max(1, tokens.length)) * 0.45) * durationFrames);
-              const trigStart = matchedStart !== undefined ? matchedStart : fallbackStart;
-              const sweepDur = Math.max(8, Math.round(0.32 * safeFps));
+              const sweepDur = Math.max(8, Math.round(0.28 * safeFps));
               const sweep = interpolate(globalFrame, [trigStart, trigStart + sweepDur], [0, 1], {
                 extrapolateLeft: "clamp",
                 extrapolateRight: "clamp",
@@ -270,6 +314,7 @@ export const ArchivalDocStage: React.FC<ArchivalDocStageProps> = ({
                 <React.Fragment key={`${idx}-${tok}`}>
                   <span
                     data-highlighted="true"
+                    data-highlight-sweep={sweep.toFixed(2)}
                     style={{
                       position: "relative",
                       display: "inline-block",

@@ -3,7 +3,7 @@ import { AbsoluteFill, interpolate, spring, useCurrentFrame, useVideoConfig } fr
 import { ARABIC_FONT_FAMILIES } from "../ArabicKineticText";
 import { PAPER_GRAIN_PNG_DATA_URI } from "../paperGrain";
 import { SafeImg } from "../SafeImg";
-import { COLLAGE_PALETTE, resolveAccentColor } from "./palette";
+import { COLLAGE_PALETTE, resolveAccentColor, sanitizeShortTitleStrip } from "./palette";
 import { usePaperBoil } from "./paperBoil";
 
 export interface DarkPaperCanvasProps {
@@ -185,6 +185,8 @@ export const ArchivalPushPin: React.FC<PushPinProps> = ({
 export interface PaperCollageChromeProps {
   /** Episode title pinned on the top-right torn-paper strip */
   episodeTitle: string;
+  /** Optional full narration corpus so vertical Short titles NEVER claim unspoken stats */
+  narrationContext?: string;
   /** Active chapter/station label taped on the top-left pill (e.g., "المحطة 1: الفخ") */
   stationLabel: string;
   /** Accent mode synced to current scene */
@@ -200,6 +202,7 @@ export interface PaperCollageChromeProps {
  */
 export const PaperCollageChrome: React.FC<PaperCollageChromeProps> = ({
   episodeTitle,
+  narrationContext,
   stationLabel,
   accent = "gold",
   stationChangeFrame = 0,
@@ -223,8 +226,14 @@ export const PaperCollageChrome: React.FC<PaperCollageChromeProps> = ({
   const topOffset = isLandscape ? 26 : 162;
   const sideOffset = isLandscape ? 38 : 52;
 
-  const cleanTitle = (episodeTitle || "ملف أثر").trim();
-  const shortTitle = cleanTitle.length > 44 ? `${cleanTitle.slice(0, 42).trim()}…` : cleanTitle;
+  // NEVER truncate with `...` or `…`, and strip unspoken statistics on vertical Shorts
+  const shortTitle = sanitizeShortTitleStrip(
+    episodeTitle || "ملف أثر",
+    isLandscape ? undefined : narrationContext,
+    isLandscape ? 8 : 6,
+  );
+  const titleFontSize =
+    shortTitle.length > 34 ? (isLandscape ? 18 : 18) : isLandscape ? 20 : 21;
   const cleanStation = (stationLabel || "المحطة 1: الفخ").trim();
   const stationFontSize =
     cleanStation.length > 28 ? (isLandscape ? 18 : 19) : isLandscape ? 21 : 22;
@@ -340,14 +349,13 @@ export const PaperCollageChrome: React.FC<PaperCollageChromeProps> = ({
           <span
             style={{
               fontFamily: ARABIC_FONT_FAMILIES.display,
-              fontSize: isLandscape ? 20 : 21,
+              fontSize: titleFontSize,
               fontWeight: 800,
-              lineHeight: 1.3,
+              lineHeight: 1.32,
               display: "block",
               paddingInline: 4,
-              whiteSpace: "nowrap",
-              overflow: "hidden",
-              textOverflow: "ellipsis",
+              whiteSpace: "normal",
+              overflowWrap: "break-word",
             }}
           >
             {shortTitle}

@@ -4,8 +4,8 @@ Pure Pillow + numpy implementation (<0.25s per image on CPU; zero rembg / onnxru
 Designed for Athar Studio's Dark Paper-Collage Documentary Engine:
 - Border-connected white background flood-fill removal preserving internal white highlights.
 - 1-2px anti-aliased edge feathering + fringe decontamination for dark charcoal canvases.
-- High-contrast **editorial silver-gelatin B&W tone curve** with lifted shadows so dark props
-  read unmistakably against `#0E1014` dark paper (never crushed to `#000000`).
+- Rich, muted warm editorial/vintage illustration colors with lifted shadows so props
+  pop vividly with expressive storytelling detail against `#0E1014` dark paper (never crushed B&W).
 - Baked **3px warm off-white cut-paper sticker border (`#EAE4D7`)** around the alpha silhouette
   + subtle offset outer drop shadow generated ONCE in Pillow (zero Remotion CPU cost).
 - Pre-rendered darkened + Gaussian-blurred 2.5D JPEG backdrop so Remotion runs fast
@@ -132,18 +132,72 @@ def _apply_high_contrast_noir(
 def _apply_editorial_color(
     rgb: np.ndarray,
     *,
-    saturation: float = 0.62,
-    contrast: float = 1.14,
+    saturation: float = 0.96,
+    contrast: float = 1.12,
     shadow_floor: float = 0.14,
+    midtone_gamma: float = 0.86,
+    highlight_ceiling: float = 0.98,
+    warm_tint: Tuple[float, float, float] = (1.03, 1.00, 0.94),
 ) -> np.ndarray:
-    """Muted moody editorial color grading with lifted shadows & crisp highlights."""
+    """Rich, muted warm editorial/vintage illustration color grading.
+
+    Preserves expressive color hue & saturation (NEVER crushes subjects to B&W or dark shadows),
+    gently lifts overly dark inputs uniformly across RGB channels, applies warm archival paper balance,
+    and keeps crisp highlights so cutouts pop vividly off `#0E1014`.
+    """
     f = rgb.astype(np.float32) / 255.0
-    luma = (0.299 * f[..., 0] + 0.587 * f[..., 1] + 0.114 * f[..., 2])[..., None]
-    desat = luma + (f - luma) * saturation
-    lifted = np.power(np.clip(desat, 0.0, 1.0), 0.86)
-    graded = np.clip((lifted - 0.48) * contrast + 0.52, 0.0, 1.0)
-    final_rgb = shadow_floor + graded * (0.98 - shadow_floor)
-    return (final_rgb * 255.0).round().astype(np.uint8)
+    luma = 0.299 * f[..., 0] + 0.587 * f[..., 1] + 0.114 * f[..., 2]
+
+    # Uniform luminance lift when raw illustration sits too dark (preserves hue ratios!)
+    p2, p98 = float(np.percentile(luma, 2)), float(np.percentile(luma, 98))
+    if p98 - p2 > 0.06 and p98 < 0.74:
+        target_luma = np.clip((luma - p2) / max(0.08, p98 - p2), 0.0, 1.0)
+        gain = np.clip(target_luma / np.maximum(luma, 0.04), 0.65, 2.2)[..., None]
+        f = np.clip(f * gain, 0.0, 1.0)
+        luma = 0.299 * f[..., 0] + 0.587 * f[..., 1] + 0.114 * f[..., 2]
+
+    luma_3 = luma[..., None]
+    sat_rgb = np.clip(luma_3 + (f - luma_3) * saturation, 0.0, 1.0)
+    lifted = np.power(sat_rgb, midtone_gamma)
+    graded = np.clip((lifted - 0.46) * contrast + 0.51, 0.0, 1.0)
+    final_rgb = shadow_floor + graded * (highlight_ceiling - shadow_floor)
+
+    out = np.empty_like(final_rgb)
+    out[..., 0] = np.clip(final_rgb[..., 0] * warm_tint[0], 0.0, 1.0)
+    out[..., 1] = np.clip(final_rgb[..., 1] * warm_tint[1], 0.0, 1.0)
+    out[..., 2] = np.clip(final_rgb[..., 2] * warm_tint[2], 0.0, 1.0)
+    return (out * 255.0).round().astype(np.uint8)
+
+
+def compute_color_saturation_stats(img_or_path: Image.Image | str | Path) -> Dict[str, float]:
+    """Measure visible subject color richness (RGB chroma spread & HSV saturation) to prevent B&W regressions."""
+    if isinstance(img_or_path, Image.Image):
+        rgba = np.array(img_or_path.convert("RGBA"), dtype=np.uint8)
+    else:
+        with Image.open(Path(img_or_path)) as im:
+            rgba = np.array(im.convert("RGBA"), dtype=np.uint8)
+
+    alpha = rgba[..., 3]
+    rgb = rgba[..., :3].astype(np.float32)
+    # Exclude transparent exterior & baked #EAE4D7 sticker border pixels from subject saturation stats
+    rim_target = np.array(STICKER_BORDER_COLOR_RGB, dtype=np.float32)
+    is_rim = np.max(np.abs(rgb - rim_target), axis=2) <= 16.0
+    subject_mask = (alpha > 180) & (~is_rim)
+    if not bool(subject_mask.any()):
+        subject_mask = alpha > 20
+    if not bool(subject_mask.any()):
+        return {"mean_chroma": 0.0, "mean_saturation": 0.0, "colored_pixel_ratio": 0.0}
+
+    sub_rgb = rgb[subject_mask]
+    cmax = sub_rgb.max(axis=1)
+    cmin = sub_rgb.min(axis=1)
+    chroma = cmax - cmin
+    sat = np.where(cmax > 1.0, chroma / np.maximum(cmax, 1.0), 0.0)
+    return {
+        "mean_chroma": round(float(np.mean(chroma)), 2),
+        "mean_saturation": round(float(np.mean(sat)), 4),
+        "colored_pixel_ratio": round(float(np.mean(chroma >= 16.0)), 4),
+    }
 
 
 def compute_image_luminance_stats(img_or_path: Image.Image | str | Path) -> Dict[str, Any]:
@@ -236,7 +290,7 @@ def compute_cutout_bbox_metrics(alpha_mask: np.ndarray) -> Dict[str, float]:
 def extract_paper_cutout(
     input_path: str | Path,
     output_png_path: str | Path,
-    mode: str = "high_contrast_noir",
+    mode: str = "editorial_color",
     *,
     white_threshold: int = 236,
     soft_band: int = 26,
@@ -533,6 +587,7 @@ __all__ = [
     "STICKER_BORDER_COLOR_RGB",
     "STICKER_BORDER_PX",
     "compute_chroma_key_ratios",
+    "compute_color_saturation_stats",
     "compute_cutout_bbox_metrics",
     "compute_image_luminance_stats",
     "create_25d_blurred_backdrop",

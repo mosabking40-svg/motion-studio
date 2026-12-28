@@ -204,11 +204,12 @@ const SAFE_SFX_FALLBACK: Partial<Record<SfxCueName, SfxCueName>> = {
   sfx_whoosh: "whoosh",
 };
 
-const TRANSITION_SFX_MAP: Record<TransitionKind, SfxCueName> = {
+const TRANSITION_SFX_MAP: Partial<Record<TransitionKind, SfxCueName>> = {
   whip_pan: "whoosh",
   light_leak: "ping",
   paper_rip: "paper_rustle",
   punch_zoom: "stamp_slam",
+  zoom_punch: "stamp_slam",
 };
 
 // ============================================================================
@@ -387,9 +388,24 @@ export function computeDeadSilenceWindows(params: {
   const windows: DeadSilenceWindow[] = [];
 
   scenes.forEach((sc, idx) => {
-    if (idx === 0) return; // never mute opening scene arbitrarily
     const st = timingMap.get(sc.id);
     if (!st) return;
+    // Support explicit trigger_word `music_dip` events directly
+    if (Array.isArray(sc.events)) {
+      sc.events.forEach((ev) => {
+        if (ev && ev.action === "music_dip" && typeof ev.trigger_frame === "number") {
+          const dipStart = Math.max(0, ev.trigger_frame);
+          const dipEnd = dipStart + Math.round(0.85 * safeFps);
+          windows.push({
+            startFrame: dipStart,
+            endFrame: dipEnd,
+            revealFrame: dipEnd,
+            sceneId: sc.id,
+          });
+        }
+      });
+    }
+    if (idx === 0) return; // never mute opening scene arbitrarily
     const stampVal = String(sc.stamp_text || sc.stampText || "").trim();
     const isMajorReveal =
       Boolean(stampVal) ||
@@ -555,9 +571,17 @@ export function collectMotionBeatFoleyCues(params: {
     const sceneDuration = st ? st.durationFrames : Math.round(8 * safeFps);
     const sceneStartSec = startFrame / safeFps;
 
-    // Bundled `whoosh.wav` (via `sfx_whoosh` cue alias) on every whip_pan / scene transition
-    if (idx > 0) {
-      const transitionFrom = Math.max(0, startFrame - Math.round(0.06 * safeFps));
+    // Bundled `whoosh.wav` starts STRICTLY 4–6 frames (5f) BEFORE `whip_pan` transitions ONLY (never on crisp `cut`)
+    const sceneTrans = String(scene.transition || "").trim().toLowerCase();
+    const prevStationForWhoosh = idx > 0 ? String(scenes[idx - 1].station_label || scenes[idx - 1].chapterTitle || "") : "";
+    const curStationForWhoosh = String(scene.station_label || scene.chapterTitle || "");
+    const isWhipPanTransition =
+      idx > 0 &&
+      (sceneTrans === "whip_pan" ||
+        (sceneTrans === "" && Boolean(curStationForWhoosh && curStationForWhoosh !== prevStationForWhoosh)));
+    if (isWhipPanTransition) {
+      const leadFrames = Math.min(6, Math.max(4, 5)); // exact 5 frames before whip_pan
+      const transitionFrom = Math.max(0, startFrame - leadFrames);
       if (dropFrame === 0 || transitionFrom >= dropFrame) {
         cues.push({
           key: `${scene.id}-transition-whoosh`,
@@ -565,9 +589,25 @@ export function collectMotionBeatFoleyCues(params: {
           from: transitionFrom,
           durationFrames: Math.max(10, Math.round(0.46 * safeFps)),
           volume: FOLEY_VOLUMES.whoosh,
-          reason: "camera_rig_transition",
+          reason: "whip_pan_pre_roll",
         });
       }
+    }
+
+    // Optional trigger_word-synced micro-event SFX (never fragile word_index)
+    if (Array.isArray(scene.events)) {
+      scene.events.forEach((ev, evIdx) => {
+        if (!ev || typeof ev.trigger_frame !== "number" || !ev.sfx) return;
+        const cueName = ev.sfx as SfxCueName;
+        cues.push({
+          key: `${scene.id}-ev-${evIdx}-${ev.action}`,
+          cue: cueName,
+          from: Math.max(0, ev.trigger_frame),
+          durationFrames: Math.max(10, Math.round(0.42 * safeFps)),
+          volume: ev.action === "stamp" ? FOLEY_VOLUMES.stamp : FOLEY_VOLUMES.ping,
+          reason: `event_${ev.action}`,
+        });
+      });
     }
 
     // Bundled `ping.wav` when station_label / chapter changes
@@ -1145,7 +1185,7 @@ export const AudioRig: React.FC<AudioRigProps> = ({
 
             return (
               <React.Fragment key={scene.id}>
-                {idx > 0 && transitionSfx !== "sfx_whoosh" ? (
+                {idx > 0 && transitionSfx && transitionSfx !== "sfx_whoosh" ? (
                   <SfxTrigger
                     cue={transitionSfx}
                     from={Math.max(0, startFrame - Math.round(0.06 * safeFps))}

@@ -236,6 +236,7 @@ export const InfiniteDeskCamera: React.FC<InfiniteDeskCameraProps> = ({
         {/* Persistent Documentary Chrome: Top-Right torn-paper title strip & Top-Left taped station pill */}
         <PaperCollageChrome
           episodeTitle={episodeTitle}
+          narrationContext={scenes.map((s) => s.display_text || s.displayText || s.narration || "").join(" ")}
           stationLabel={activeCollageSlice.stationLabel}
           accent={activeCollageSlice.accent}
           stationChangeFrame={stationStartFrame}

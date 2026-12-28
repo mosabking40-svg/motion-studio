@@ -264,8 +264,8 @@ test("Step 3: Dark Paper-Collage palette, chrome, camera choreography, and all 5
       name: "InvestigationBoardStage",
       el: React.createElement(engine.InvestigationBoardStage, {
         cards: [
-          { id: "c1", label: "بداية الصفقة", subtitle: "أمستردام 1634" },
-          { id: "c2", label: "المزاد الصامت", subtitle: "هارلم 1637" },
+          { id: "c1", label: "بداية الصفقة", subtitle: "أمستردام 1634", imageUrl: "https://example.com/ev1.png" },
+          { id: "c2", label: "المزاد الصامت", subtitle: "هارلم 1637", imageUrl: "https://example.com/ev2.png" },
         ],
         accent: "crimson",
         showMapPlate: true,
@@ -727,21 +727,19 @@ test("video_1.mp4 fixes: no empty HandCircle/cream box, no truncated cards, clos
   assert.equal(emptyCutoutHtml.includes('data-mark-kind="hand_circle"'), false, "Must NEVER draw HandCircle around empty placeholder");
   assert.equal(emptyCutoutHtml.includes("#E8E1D3"), false, "Must NEVER leave solid blank cream rectangle");
 
-  // 2) InvestigationBoardStage omits empty dark thumb container when imageUrl is absent
+  // 2) InvestigationBoardStage strictly REFUSES empty text-only evidence boxes & sentence fragments
   const boardNoImgHtml = renderWithRemotionContext(
     React.createElement(engine.InvestigationBoardStage, {
       cards: [
-        { id: "ev1", label: "دليل موثق", imageUrl: null },
-        { id: "ev2", label: "هروب دماغك من القرار", imageUrl: null },
+        { id: "ev1", label: "بسرعة وببطء", imageUrl: null },
+        { id: "ev2", label: "يوضح عالم النفس", imageUrl: null },
       ],
       accent: "crimson",
       durationFrames: 120,
     }),
     { width: 1080, height: 1920, fps: 30, durationInFrames: 120, frame: 35 },
   );
-  assert.equal(boardNoImgHtml.includes('data-card-thumb="true"'), false, "Must NEVER render empty dark box on evidence card");
-  assert.ok(boardNoImgHtml.includes("دليل 01"));
-  assert.ok(boardNoImgHtml.includes("دليل 02"));
+  assert.equal(boardNoImgHtml, "", "InvestigationBoardStage MUST refuse empty text-only evidence boxes");
 
   // 3) Evidence card headline builder NEVER truncates mid-sentence ending on `من`
   const fixedHeadline = engine.buildCompleteEvidenceHeadline("هذا الكتاب يكشف كيف يهرب دماغك من", 5);
@@ -856,4 +854,204 @@ test("video_1.mp4 fixes: no empty HandCircle/cream box, no truncated cards, clos
   assert.equal(qFrameHtml.includes('data-component="ArchivalDocStage"'), false, "Closing question beat must leave ArchivalDocStage");
   assert.ok(qFrameHtml.includes('data-layer="bottom-captions"'), "Bottom captions should reappear on closing kinetic question beat");
   void UniversalVideo;
+});
+
+test("Vivid Collage Upgrades: purge filler templates, cut/shot-size rhythm, 5f whoosh lead, max-1 accent, title/caption/highlighter hygiene", async () => {
+  const engine = await import(
+    pathToFileURL(path.join(REPO_ROOT, "src/shared/collage/collage-engine/index.ts")).href
+  );
+  const { collectMotionBeatFoleyCues } = await import(
+    pathToFileURL(path.join(REPO_ROOT, "src/shared/collage/AudioRig.tsx")).href
+  );
+
+  // 1) ChecklistBeatStage refuses empty lists & banned hallucinated advice strings
+  const bannedChecklistHtml = renderWithRemotionContext(
+    React.createElement(engine.ChecklistBeatStage, {
+      items: ["راقب أفعالك التلقائية", "توقف عند مفارق الطرق", "فعل التفكير التحليلي"],
+      durationFrames: 180,
+    }),
+    { width: 1080, height: 1920, fps: 30, durationInFrames: 180, frame: 30 },
+  );
+  assert.equal(bannedChecklistHtml, "", "ChecklistBeatStage must refuse banned hallucinated advice strings");
+
+  const emptyChecklistHtml = renderWithRemotionContext(
+    React.createElement(engine.ChecklistBeatStage, { items: [], durationFrames: 180 }),
+    { width: 1080, height: 1920, fps: 30, durationInFrames: 180, frame: 30 },
+  );
+  assert.equal(emptyChecklistHtml, "", "ChecklistBeatStage must refuse empty checklist");
+
+  assert.deepEqual(
+    engine.extractChecklistItemsFromScene({
+      id: "FakeCL",
+      displayText: "عقلك يتخذ معظم القرارات بسرعة تلقائية",
+      spokenText: "عقلك يتخذ معظم القرارات بسرعة تلقائية",
+      checklist_items: ["راقب أفعالك التلقائية", "توقف عند مفارق الطرق", "فعل التفكير التحليلي"],
+    }),
+    [],
+    "Non-verbatim / banned checklist items must be rejected",
+  );
+
+  // 2) InvestigationBoardStage refuses duplicate imageUrl or single-card or empty text-only cards
+  const dupImgBoardHtml = renderWithRemotionContext(
+    React.createElement(engine.InvestigationBoardStage, {
+      cards: [
+        { id: "c1", label: "الفخ الأول", imageUrl: "https://example.com/same.png" },
+        { id: "c2", label: "القرار الخاطئ", imageUrl: "https://example.com/same.png" },
+      ],
+      durationFrames: 120,
+    }),
+    { width: 1080, height: 1920, fps: 30, durationInFrames: 120, frame: 30 },
+  );
+  assert.equal(dupImgBoardHtml, "", "InvestigationBoardStage must reject cards sharing duplicate images");
+
+  const validBoardHtml = renderWithRemotionContext(
+    React.createElement(engine.InvestigationBoardStage, {
+      cards: [
+        { id: "c1", label: "ساعة المنبه المحطمة", imageUrl: "https://example.com/clock.png" },
+        { id: "c2", label: "عربة تسوق مزدحمة", imageUrl: "https://example.com/cart.png" },
+      ],
+      durationFrames: 120,
+    }),
+    { width: 1080, height: 1920, fps: 30, durationInFrames: 120, frame: 30 },
+  );
+  assert.ok(validBoardHtml.includes('data-component="InvestigationBoardStage"'));
+  assert.ok(validBoardHtml.includes('data-card-thumb="true"'));
+
+  // 3) Short title strip: <= 6 words, zero `...`/`…`, rejects unspoken statistic
+  const badTitle = engine.sanitizeShortTitleStrip(
+    "كيف يبتلع الطيار الآلي تسعين بالمائة من حياتك...",
+    "دماغك يتخذ قرارات تلقائية عند التعب",
+    6,
+  );
+  assert.equal(badTitle.includes("..."), false);
+  assert.equal(badTitle.includes("…"), false);
+  assert.equal(badTitle.includes("تسعين"), false, "Must strip unspoken statistic from Short title");
+  assert.ok(badTitle.split(/\s+/).length <= 6);
+
+  // 4) Strict highlighter stop-word banlist includes Arabic pronouns
+  const cleanHl = engine.filterHighlightWords(["هو", "هي", "هم", "هن", "أنا", "نحن", "أنت", "الفخ", "القرار", "في", "من"]);
+  assert.deepEqual(cleanHl, ["الفخ", "القرار"]);
+
+  // 5) Stray quote marks stripped from bottom karaoke captions
+  assert.equal(engine.stripCaptionQuoteMarks('«لا تريد» "أبداً"'), "لا تريد أبداً");
+  const capNoQuotes = renderWithRemotionContext(
+    React.createElement(engine.KineticArabicCallout, {
+      displayText: '«لا تريد» هذا الفخ اليوم',
+      sceneStartFrame: 0,
+      sceneDurationFrames: 90,
+    }),
+    { width: 1080, height: 1920, fps: 30, durationInFrames: 90, frame: 10 },
+  );
+  assert.equal(capNoQuotes.includes("»"), false, "Stray » must be stripped from captions");
+  assert.equal(capNoQuotes.includes("«"), false, "Stray « must be stripped from captions");
+
+  // 6) ArchivalDocStage animates smoothly across ALL 5+ highlight_words (not stalling after 3!)
+  const allDocHtml = renderWithRemotionContext(
+    React.createElement(engine.ArchivalDocStage, {
+      docTitle: "وثيقة التجربة",
+      excerpt: "العقل يتخذ قرارات تلقائية يومية سريعة خطيرة دون وعي كامل",
+      highlightWords: ["العقل", "قرارات", "تلقائية", "يومية", "سريعة", "خطيرة"],
+      durationFrames: 120,
+    }),
+    { width: 1080, height: 1920, fps: 30, durationInFrames: 120, frame: 118 },
+  );
+  const sweeps = [...allDocHtml.matchAll(/data-highlight-sweep="([0-9.]+)"/g)].map((m) => Number(m[1]));
+  assert.ok(sweeps.length >= 5, `Expected >= 5 highlighted words, got ${sweeps.length}`);
+  assert.ok(sweeps.every((s) => s >= 0.99), `Expected ALL highlight words to finish sweeping by frame 118, got ${JSON.stringify(sweeps)}`);
+
+  // 7) Clean cut default, >= 8s spacing between heavy transitions, alternating shotSize
+  const rhythmTimeline = engine.buildCollageBeatTimeline(
+    [
+      { id: "S1", displayText: "الخطاف الأول", spokenText: "الخطاف الأول", emotion: "hook", cutout_url: "a.png", station_label: "المحطة 1: الفخ" },
+      { id: "S2", displayText: "الجملة الثانية", spokenText: "الجملة الثانية", emotion: "calm", video_url: "b.mp4", station_label: "المحطة 1: الفخ" },
+      { id: "S3", displayText: "الجملة الثالثة", spokenText: "الجملة الثالثة", emotion: "twist", cutout_url: "c.png", station_label: "المحطة 2: الدليل" },
+      { id: "S4", displayText: "الجملة الرابعة", spokenText: "الجملة الرابعة", emotion: "calm", cutout_url: "d.png", station_label: "المحطة 3: الحسم" },
+      { id: "S5", displayText: "الجملة الخامسة", spokenText: "الجملة الخامسة", emotion: "takeaway", cutout_url: "e.png", station_label: "المحطة 3: الحسم" },
+    ],
+    {
+      scenes: [
+        { sceneId: "S1", startFrame: 0, endFrame: 96, durationFrames: 96, startMs: 0, endMs: 3200, wordCount: 2 },
+        { sceneId: "S2", startFrame: 96, endFrame: 192, durationFrames: 96, startMs: 3200, endMs: 6400, wordCount: 2 },
+        { sceneId: "S3", startFrame: 192, endFrame: 288, durationFrames: 96, startMs: 6400, endMs: 9600, wordCount: 2 },
+        { sceneId: "S4", startFrame: 288, endFrame: 384, durationFrames: 96, startMs: 9600, endMs: 12800, wordCount: 2 },
+        { sceneId: "S5", startFrame: 384, endFrame: 480, durationFrames: 96, startMs: 12800, endMs: 16000, wordCount: 2 },
+      ],
+    },
+    30,
+    480,
+    { isVertical: true },
+  );
+  let lastHeavyStart = -99999;
+  for (let i = 0; i < rhythmTimeline.length; i += 1) {
+    const sl = rhythmTimeline[i];
+    if (i > 0) {
+      assert.notEqual(sl.shotSize, rhythmTimeline[i - 1].shotSize, `Adjacent identical shotSize at ${sl.id}`);
+    }
+    if (sl.transitionKind !== "cut") {
+      if (i > 0) {
+        assert.ok(sl.startFrame - lastHeavyStart >= 240, `Two heavy transitions within 8s (240f) at ${sl.id}`);
+      }
+      lastHeavyStart = sl.startFrame;
+    }
+  }
+  assert.ok(rhythmTimeline.some((s) => s.transitionKind === "cut"), "Default cut transition must be used");
+
+  // 8) Max 1 micro-accent priority arbitration
+  assert.equal(
+    engine.resolveActiveMicroAccent(
+      { ...rhythmTimeline[0], stageKind: "cutout_prop", stampText: "فخ", detectedPercent: { value: 90, triggerPhrase: "تسعين" } },
+      true,
+    ).kind,
+    "stamp",
+  );
+  assert.equal(
+    engine.resolveActiveMicroAccent(
+      { ...rhythmTimeline[0], stageKind: "cutout_prop", stampText: null, detectedPercent: { value: 90, triggerPhrase: "تسعين" } },
+      true,
+    ).kind,
+    "pop_number",
+  );
+  assert.equal(
+    engine.resolveActiveMicroAccent(
+      { ...rhythmTimeline[0], stageKind: "cutout_prop", stampText: null, detectedPercent: null, events: [{ trigger_word: "مشطوب", action: "cross_out", trigger_frame: 20 }] },
+      true,
+    ).kind,
+    "cross_out",
+  );
+
+  // 9) AudioRig starts whoosh.wav 4–6 frames (5f) BEFORE whip_pan transitions ONLY (not direct cuts)
+  const cues = collectMotionBeatFoleyCues({
+    scenes: [
+      { id: "S1", displayText: "بداية", transition: "zoom_punch" },
+      { id: "S2", displayText: "قطع مباشر", transition: "cut" },
+      { id: "S3", displayText: "انتقال فصل", transition: "whip_pan", isChapterStart: true },
+    ],
+    timings: {
+      scenes: [
+        { sceneId: "S1", startFrame: 0, endFrame: 120, durationFrames: 120, startMs: 0, endMs: 4000, wordCount: 1 },
+        { sceneId: "S2", startFrame: 120, endFrame: 240, durationFrames: 120, startMs: 4000, endMs: 8000, wordCount: 2 },
+        { sceneId: "S3", startFrame: 240, endFrame: 360, durationFrames: 120, startMs: 8000, endMs: 12000, wordCount: 2 },
+      ],
+    },
+    fps: 30,
+  });
+  const whooshes = cues.filter((c) => c.cue === "sfx_whoosh");
+  assert.equal(whooshes.length, 1, "whoosh.wav must fire on whip_pan ONLY, never on direct cut");
+  assert.equal(whooshes[0].from, 235, "whoosh.wav must start 5 frames (4-6f) before whip_pan at frame 240");
+
+  // 10) BrollCollageStage exposes <= 4.0s clip cap and enforces endAt on <OffthreadVideo>
+  const brollHtml = renderWithRemotionContext(
+    React.createElement(engine.BrollCollageStage, {
+      fallbackMediaUrl: "https://example.com/blur.jpg",
+      durationFrames: 270,
+    }),
+    { width: 1080, height: 1920, fps: 30, durationInFrames: 270, frame: 10 },
+  );
+  assert.ok(brollHtml.includes('data-clip-max-sec="4"'));
+  const brollSrc = fs.readFileSync(
+    path.join(REPO_ROOT, "src/shared/collage/collage-engine/stages/BrollCollageStage.tsx"),
+    "utf8",
+  );
+  assert.ok(brollSrc.includes("endAt={effectiveEndAt}"), "BrollCollageStage must pass endAt cap to <OffthreadVideo>");
+  assert.ok(brollSrc.includes("Math.min(MAX_BROLL_CLIP_SEC, clipMaxSec)"), "BrollCollageStage must clamp clipMaxSec <= 4.0s");
 });

@@ -19,7 +19,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from factory_paths import build_episode_dna, build_timeline_map, derive_book_slug, write_episode_workspace
 
@@ -56,9 +56,11 @@ from engine.editorial import (  # noqa: E402
     build_source_dossier,
     build_thumbnail_concept_blueprint,
     choreograph_episode_motion_beats,
+    choreograph_transitions_and_shot_sizes,
     classify_comparison_polarity,
     count_script_narration_words,
     deduplicate_list_title_from_items,
+    enforce_shot_size_alternation,
     hunt_rare_facts,
     is_generic_self_help_topic,
     preprocess_script_dual_track,
@@ -68,14 +70,25 @@ from engine.editorial import (  # noqa: E402
     restore_spelled_years_to_digits,
     run_adversarial_viral_loop,
     run_pitch_court_and_gate,
+    sanitize_beat_events,
     synthesize_scene_motion_beats,
     validate_athar_tiktok_script,
     validate_pillar_tag,
 )
-from engine.audio.word_aligner import TTSInstructionLeakError, align_audio_to_manifest  # noqa: E402
+from engine.audio.word_aligner import (  # noqa: E402
+    TTSInstructionLeakError,
+    WordTiming as AlignedWordTiming,
+    align_audio_to_manifest,
+    normalize_align_token,
+    resolve_trigger_word_events,
+)
 from engine.media.asset_guard import (  # noqa: E402
+    MAX_YOUTUBE_FLUX_IMAGES,
+    TIER1_MAX_CLIP_PLAY_SEC,
+    VIVID_PROP_FALLBACKS,
     enforce_hook_cutout_prompt,
     enforce_no_consecutive_asset_reuse,
+    is_banned_vague_dark_prompt,
     source_episode_visual_assets,
     synthesize_english_visual_query,
 )
@@ -426,18 +439,24 @@ CONCRETE_BROLL_FALLBACKS = (
     "city traffic night",
     "rain dark window",
     "hands typing laptop",
-    "empty dark hallway",
     "turning book pages",
+    "pouring hot coffee mug",
 )
 LITERAL_PROP_FALLBACKS = (
-    "antique brass balance scale",
-    "stack of weathered archival books",
-    "vintage pocket watch with open lid",
-    "wooden chess king piece on dark slate",
-    "leather executive armchair with dramatic shadows",
-    "brass airplane cockpit throttle lever",
-    "old fountain pen on aged parchment",
-    "brass compass with cracked glass",
+    "vintage red brass alarm clock smashing apart with flying springs, warm editorial illustration",
+    "person pushing overflowing metal shopping cart stacked with cardboard boxes, warm vintage editorial illustration",
+    "ornate hand-carved wooden chess king falling sideways with scattered gold pawns, warm editorial illustration",
+    "worn chestnut leather wallet leaking shiny gold coins across its stitched seam, warm editorial illustration",
+    "antique brass compass with crimson painted needle and cracked glass face, warm editorial illustration",
+    "wooden marionette puppet hanging from golden strings with expressive painted face, warm editorial illustration",
+    "old fountain pen spilling warm gold ink across aged parchment journal, warm editorial illustration",
+    "antique brass balance scale tilted dramatically between gold coins and paper receipts, warm editorial illustration",
+)
+BANNED_HALLUCINATED_CHECKLIST_PHRASES: Tuple[str, ...] = (
+    "راقب أفعالك التلقائية",
+    "توقف عند مفارق الطرق",
+    "فعل التفكير التحليلي",
+    "فعّل التفكير التحليلي",
 )
 DRAMATIC_STAMP_RULES: Tuple[Tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(?:فخ|مصيدة|كمين|شَرَك)"), "فخ"),
@@ -452,11 +471,15 @@ STATION_LABELS_FALLBACK = ("الفخ", "الدليل", "الآلية", "المث
 # Strict Arabic stop-word ban list for highlighter (`highlight_words` / ArchivalDocStage / captions)
 HIGHLIGHT_STOP_WORDS_RAW: Tuple[str, ...] = (
     "في", "من", "إلى", "الى", "على", "عن", "أن", "ان", "إن", "بل", "لا", "ما",
-    "هو", "هي", "هم", "هذا", "هذه", "ذلك", "تلك", "التي", "الذي", "الذين",
-    "مع", "قد", "كان", "كانت", "لم", "لن", "أو", "او", "ثم", "كما", "كل",
+    "هو", "هي", "هم", "هن", "هما", "أنا", "انا", "نحن", "أنت", "انت", "أنتِ", "أنتم", "انتم", "أنتن", "انتن",
+    "إياه", "إياك", "إياها", "إياهم", "هذا", "هذه", "ذلك", "تلك", "التي", "الذي", "الذين", "اللذان", "اللتان", "اللائي", "اللاتي",
+    "مع", "قد", "كان", "كانت", "كانوا", "لم", "لن", "أو", "او", "أم", "ام", "ثم", "كما", "كل",
     "عند", "دون", "بعد", "قبل", "بين", "حتى", "حتي", "بها", "فيه", "منه", "له", "لها",
-    "به", "عنها", "عنه", "فيها", "عليها", "عليه", "إليها", "إليه", "منها", "لهم",
-    "هنا", "هناك", "أي", "اي", "إذا", "اذا", "لو", "كي", "لكن", "ولكن", "التى",
+    "به", "عنها", "عنه", "فيها", "عليها", "عليه", "إليها", "إليه", "منها", "لهم", "لهن",
+    "منهم", "منهن", "عنهم", "عنهن", "بهم", "بهن", "فيهم", "فيهن", "عليهم", "عليهن", "إليهم", "إليهن",
+    "لنا", "لك", "لكم", "منا", "منك", "منكم", "فينا", "فيك", "فيكم", "بنا", "بك", "بكم", "عنا", "عنك", "عنكم",
+    "علينا", "عليك", "عليكم", "إلينا", "إليك", "إليكم", "معنا", "معك", "معهم",
+    "هنا", "هناك", "أي", "اي", "إذا", "اذا", "لو", "كي", "لكي", "لكن", "ولكن", "التى", "فقط", "مثل", "نحو", "حول", "ضد", "لأن", "لان", "أنه", "انه", "أنها", "انها", "أنهم", "انهم",
 )
 
 _DANGLING_STATION_END_WORDS: Set[str] = {
@@ -612,10 +635,15 @@ def extract_arabic_spoken_percentage(text: str) -> Optional[Dict[str, Any]]:
 
 
 def detect_checklist_items_ar(text: str) -> List[str]:
-    """Extract 3–4 enumerated Arabic items from a list-beat narration (comma/colon separated)."""
+    """Extract 3–4 enumerated Arabic items ONLY when explicitly spoken verbatim in `text`.
+
+    Strictly rejects banned hallucinated advice fallbacks (`راقب أفعالك التلقائية`, etc.).
+    """
     s = repair_arabic_orthography(strip_diacritics(str(text or "").strip()))
     if not s:
         return []
+    s_norm = normalize_arabic(s)
+    banned_norms = {normalize_arabic(p) for p in BANNED_HALLUCINATED_CHECKLIST_PHRASES}
     body = s.split(":", 1)[1].strip() if ":" in s else s
     has_cue = bool(re.search(r"(?:أربع|اربعة|أربعة|4|ثلاث|ثلاثة|3|خمس|5)\s*(?:علامات|أسباب|اسباب|أخطاء|اخطاء|خطوات|إشارات|اشارات)", s))
     raw_parts = [p.strip(" .،؛:!؟") for p in re.split(r"[،؛]+", body) if p.strip()]
@@ -630,13 +658,153 @@ def detect_checklist_items_ar(text: str) -> List[str]:
         if m_and:
             cleaned_parts[2] = m_and.group(1).strip()
             cleaned_parts.append(m_and.group(2).strip())
-    unique_items = []
+    unique_items: List[str] = []
     for it in cleaned_parts:
-        if len(it) >= 5 and it not in unique_items:
+        it_norm = normalize_arabic(it)
+        if not it_norm or it_norm in banned_norms:
+            continue
+        if len(it) >= 5 and it_norm in s_norm and it not in unique_items:
             unique_items.append(it)
     if len(unique_items) >= 3 and (has_cue or len(unique_items) >= 4 or ":" in s):
         return unique_items[:4]
     return []
+
+
+def sanitize_short_title_claims(
+    raw_title: str,
+    scenes: Sequence[Dict[str, Any]],
+    *,
+    max_words: int = 6,
+) -> str:
+    """Guarantee a crisp Short title (`<= 6` words) with:
+    - ZERO `...` or `…` truncation
+    - ZERO unverified statistics/percentages (e.g., `تسعين بالمائة`, `90%`) not spoken in that Short.
+    """
+    cleaned = re.sub(r"[…\.]{2,}|\.{3}|[«»\"'“”]", " ", str(raw_title or "")).strip()
+    cleaned = re.sub(r"\s+", " ", cleaned)
+    narration_blob = " ".join(
+        str(sc.get("displayText") or sc.get("display_text") or sc.get("narration") or "")
+        for sc in scenes
+        if isinstance(sc, dict)
+    )
+    narr_no_diac = strip_diacritics(narration_blob).translate(ARABIC_INDIC_TRANS)
+    narr_norm = normalize_arabic(narr_no_diac)
+    narr_pct = extract_arabic_spoken_percentage(narration_blob)
+    narr_pct_val = narr_pct["value"] if narr_pct else None
+
+    title_pct = extract_arabic_spoken_percentage(cleaned)
+    if title_pct is not None:
+        t_val = title_pct["value"]
+        # Reject title if it claims a percentage NOT actually spoken in that Short
+        if narr_pct_val is None or float(narr_pct_val) != float(t_val):
+            cleaned = ""
+
+    # Also reject stray digit claims in title (e.g., "7 أخطاء") not appearing in the Short narration
+    if cleaned:
+        t_no_diac = strip_diacritics(cleaned).translate(ARABIC_INDIC_TRANS)
+        for m_num in re.finditer(r"\b(\d{1,4})\b", t_no_diac):
+            num_tok = m_num.group(1)
+            num_word = arabic_int_to_words(int(num_tok)) if int(num_tok) <= 9999 else ""
+            if num_tok not in narr_no_diac and (not num_word or normalize_arabic(num_word) not in narr_norm):
+                cleaned = ""
+                break
+
+    if not cleaned:
+        fallback_src = ""
+        if scenes and isinstance(scenes[0], dict):
+            fallback_src = str(scenes[0].get("hookHeadline") or scenes[0].get("displayText") or scenes[0].get("display_text") or "")
+        cleaned = re.sub(r"[،,.؛:!؟«»\"'“”…]+", " ", fallback_src).strip()
+        cleaned = re.sub(r"\s+", " ", cleaned)
+
+    words = [w for w in cleaned.split() if w]
+    if len(words) > max_words:
+        words = words[:max_words]
+    while len(words) > 2 and (words[-1] in _EVIDENCE_DANGLING_TAIL_WORDS or _is_highlight_stop_word(words[-1])):
+        words.pop()
+    return " ".join(words) or "ملف أثر"
+
+
+def split_narration_into_sentence_beats(
+    scenes: List[Dict[str, Any]],
+    *,
+    target_beat_sec: float = 3.2,
+    max_beat_sec: float = 4.0,
+    max_words_per_beat: int = 10,
+    wps: float = 2.5,
+) -> List[Dict[str, Any]]:
+    """Split oversized scenes into crisp sentence/clause visual beats targeting **2.5s–4.0s per beat**.
+
+    Preserves checklist beats and scenes that already fit inside `<= 4.0s`.
+    Ensures every sentence gets its own concrete visual (banning 9-second stagnant clips!).
+    """
+    out: List[Dict[str, Any]] = []
+    for idx, sc in enumerate(scenes):
+        if not isinstance(sc, dict):
+            continue
+        disp = str(sc.get("displayText") or sc.get("display_text") or sc.get("narration") or "").strip()
+        spoken = str(sc.get("spokenText") or sc.get("narration_tashkeel") or disp).strip()
+        wc = len([t for t in disp.split() if _is_word_token(t)])
+        est_sec = float(sc.get("estimatedDurationSec") or max(2.5, wc / max(0.5, wps)))
+        has_checklist = isinstance(sc.get("checklist_items"), list) and len(sc["checklist_items"]) >= 3
+        # Keep short beats & checklist enumerations intact
+        if has_checklist or (est_sec <= max_beat_sec and wc <= max_words_per_beat):
+            sc["estimatedDurationSec"] = round(min(max_beat_sec, max(2.2, est_sec)) if not has_checklist else est_sec, 2)
+            out.append(sc)
+            continue
+
+        clauses = slice_arabic_sentences(disp, max_words_per_slice=max_words_per_beat, min_words_per_slice=3)
+        if len(clauses) < 2:
+            # Force balanced split at comma/conjunction if still > max_beat_sec
+            comma_parts = [c.strip() for c in re.split(r"[،؛.!؟—–]+", disp) if len(c.strip().split()) >= 3]
+            if len(comma_parts) >= 2:
+                clauses = comma_parts
+        if len(clauses) < 2:
+            out.append(sc)
+            continue
+
+        spoken_tokens = [t for t in spoken.split() if t]
+        disp_tokens = [t for t in disp.split() if t]
+        use_exact_token_slice = len(spoken_tokens) == len(disp_tokens) and len(spoken_tokens) > 0
+        tok_cursor = 0
+
+        for ci, cl_text in enumerate(clauses):
+            cl_disp = cl_text.strip()
+            cl_wc = max(1, len([t for t in cl_disp.split() if _is_word_token(t)]))
+            if use_exact_token_slice:
+                raw_len = len(cl_disp.split())
+                if ci == len(clauses) - 1:
+                    cl_sp = " ".join(spoken_tokens[tok_cursor:])
+                else:
+                    cl_sp = " ".join(spoken_tokens[tok_cursor : tok_cursor + raw_len])
+                    tok_cursor += raw_len
+            else:
+                cl_sp = cl_disp
+
+            cl_dur = round(max(2.5, min(max_beat_sec, cl_wc / max(0.5, wps) + 0.15)), 2)
+            sub_sc = dict(sc)
+            sub_sc["id"] = f"{sc.get('id') or f'Scene{idx + 1:02d}'}" if len(clauses) == 1 else f"Scene{len(out) + 1:02d}"
+            sub_sc["displayText"] = cl_disp
+            sub_sc["display_text"] = cl_disp
+            sub_sc["narration"] = cl_disp
+            sub_sc["spokenText"] = cl_sp or cl_disp
+            sub_sc["narration_tashkeel"] = cl_sp or cl_disp
+            sub_sc["estimatedDurationSec"] = cl_dur
+            sub_sc["target_beat_sec"] = target_beat_sec
+            # Clear duplicated media on subsequent clauses so each sentence gets its own distinct visual
+            if ci > 0:
+                for mk in ("video_url", "videoUrl", "brollUrl", "media_url", "mediaPath", "imageUrl", "cutout_url", "bg_blur_url"):
+                    sub_sc.pop(mk, None)
+                sub_sc.pop("stamp_text", None)
+                sub_sc.pop("stampText", None)
+                sub_sc.pop("motion_beats", None)
+            sub_sc["highlight_words"] = _pick_beat_highlight_words(cl_disp, sc.get("highlight_words") or sc.get("highlightWords"))
+            sub_sc["highlightWords"] = sub_sc["highlight_words"]
+            out.append(sub_sc)
+
+    for i_re, item in enumerate(out):
+        if isinstance(item, dict):
+            item["id"] = f"Scene{i_re + 1:02d}"
+    return out
 
 
 def reindex_short_stations(scenes: List[Dict[str, Any]]) -> None:
@@ -849,8 +1017,10 @@ def sanitize_literal_prop_prompt(
     *,
     is_editorial: bool = False,
 ) -> str:
-    """Ensure a concrete literal English visual prompt with ZERO text, letters, or abstract words."""
+    """Ensure a concrete, vivid, clearly lit physical subject prompt (ZERO text, abstract words, or dark silhouettes)."""
     cleaned = str(raw_prompt or "").strip()
+    if is_banned_vague_dark_prompt(cleaned):
+        return VIVID_PROP_FALLBACKS[fallback_idx % len(VIVID_PROP_FALLBACKS)]
     cleaned = re.sub(r"\b(?:with\s+text|text|letters|words|caption|title|label|logo|watermark|typography|quote)\b", " ", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"[^A-Za-z0-9\s,\-']", " ", cleaned)
     words = [
@@ -859,10 +1029,10 @@ def sanitize_literal_prop_prompt(
         if w.lower().strip(",-'") not in BANNED_BROLL_ABSTRACT_WORDS or len(w) > 12
     ]
     cand = " ".join(words).strip(" ,-")
-    if len(cand.split()) < 3:
+    if len(cand.split()) < 3 or is_banned_vague_dark_prompt(cand):
         cand = LITERAL_PROP_FALLBACKS[fallback_idx % len(LITERAL_PROP_FALLBACKS)]
         if is_editorial:
-            cand = f"dramatic documentary scene featuring {cand}"
+            cand = f"warm vintage editorial illustration of {cand}"
     return cand
 
 
@@ -881,18 +1051,22 @@ def pick_dramatic_stamp(display_text: str, raw_stamp: Any = None, *, emotion: st
     return None
 
 
-def _pick_beat_highlight_words(spoken_or_display: str, candidates: Any = None) -> List[str]:
-    """Select 1-3 exact high-signal Arabic content words (strictly banning stop-words)."""
+def _pick_beat_highlight_words(spoken_or_display: str, candidates: Any = None, *, is_doc_or_quote: bool = False) -> List[str]:
+    """Select exact high-signal Arabic content words (strictly banning pronouns/prepositions/stop-words).
+
+    On doc/quote beats, preserves ALL valid non-stop-word `highlight_words` so the highlighter
+    sweeps smoothly across every target word instead of stalling after word #3.
+    """
     base = strip_diacritics(str(spoken_or_display or ""))
-    picked = pick_highlight_words(base, candidates)
-    out = [w for w in picked if w and w in base and not _is_highlight_stop_word(w)][:3]
+    picked = pick_highlight_words(base, candidates, max_words=(12 if is_doc_or_quote else 6))
+    out = [w for w in picked if w and w in base and not _is_highlight_stop_word(w)]
     if not out:
         raw_toks = [
-            re.sub(r"""[.,،؛:!؟"'«»()\-—–…]""", "", t).strip()
+            re.sub(r"""[.,،؛:!؟"'«»()\-—–…“”]""", "", t).strip()
             for t in base.split()
         ]
-        out = [t for t in raw_toks if len(t) >= 3 and not _is_highlight_stop_word(t)][:2]
-    return out[:3]
+        out = [t for t in raw_toks if len(t) >= 3 and not _is_highlight_stop_word(t)][:3]
+    return out[:12] if is_doc_or_quote else out[:3]
 
 
 def enrich_scene_collage_direction(
@@ -902,11 +1076,15 @@ def enrich_scene_collage_direction(
     *,
     used_broll_queries: Set[str],
     used_prop_prompts: Optional[Set[str]] = None,
+    is_short_or_fast_test: bool = False,
 ) -> Dict[str, Any]:
     """Populate Step 2 Dark Paper-Collage literal visual direction fields on a scene & its beats.
 
-    Preserves all existing fields intact for full backward compatibility.
-    Targets 3.5s-4.5s visual beat pacing with complete station labels & stop-word-free highlights.
+    - Targets crisp **2.5s–4.0s** sentence-level visual beat pacing (target 3.2s).
+    - Quota-aware default sourcing:
+      * Shorts & `fast_test_45s` (`<= 16` beats): ~80% Flux cutouts/scenes + ~20% Pixabay accents.
+      * Long-form `youtube_master`: balanced Flux (capped `<= 32`/ep in `asset_guard.py`) + short-cut Pixabay HD (`<= 4.0s`).
+    - Bans vague dark silhouettes and preserves complete station labels & stop-word-free highlights.
     """
     display_text = str(sc.get("displayText") or sc.get("display_text") or sc.get("narration") or "").strip()
     emotion = str(sc.get("emotion") or sc.get("emotion_tone") or "").lower()
@@ -921,15 +1099,26 @@ def enrich_scene_collage_direction(
     elif raw_mode == "archival_person" and (sc.get("allow_wikimedia") is True or sc.get("is_historical_archival") is True):
         step2_mode = "archival_person"
     else:
-        # Rotate cleanly across cutout_prop / broll_video / editorial_scene for fast collage pacing
-        if idx == 0 or emotion in ("hook", "revelation"):
-            step2_mode = "cutout_prop"
-        elif emotion in ("tension", "action") or (idx % 3 == 1):
-            step2_mode = "broll_video"
-        elif idx % 3 == 2:
-            step2_mode = "editorial_scene"
+        if is_short_or_fast_test:
+            # 80% Flux (4/5 beats: cutout_prop/editorial_scene) + 20% Pixabay broll_video accents!
+            if idx == 0 or emotion in ("hook", "revelation"):
+                step2_mode = "cutout_prop"
+            elif idx % 5 == 3:
+                step2_mode = "broll_video"
+            elif idx % 5 == 2:
+                step2_mode = "editorial_scene"
+            else:
+                step2_mode = "cutout_prop"
         else:
-            step2_mode = "cutout_prop"
+            # Long-form youtube_master: keep expressive Flux balanced with short-cut Pixabay HD
+            if idx == 0 or emotion in ("hook", "revelation"):
+                step2_mode = "cutout_prop"
+            elif idx >= MAX_YOUTUBE_FLUX_IMAGES or emotion in ("tension", "action") or (idx % 3 == 1):
+                step2_mode = "broll_video"
+            elif idx % 3 == 2:
+                step2_mode = "editorial_scene"
+            else:
+                step2_mode = "cutout_prop"
         if raw_mode and raw_mode not in STEP2_VISUAL_MODES:
             sc.setdefault("legacy_visual_mode", raw_mode)
     sc["visual_mode"] = step2_mode
@@ -947,6 +1136,9 @@ def enrich_scene_collage_direction(
 
     raw_bq = sc.get("broll_query") or sc.get("visual_search_query_en") or sc.get("image_query") or ""
     sc["broll_query"] = sanitize_broll_query(raw_bq, idx, used_broll_queries)
+    if step2_mode == "broll_video":
+        sc["clip_max_sec"] = TIER1_MAX_CLIP_PLAY_SEC
+        sc["trim_end_sec"] = TIER1_MAX_CLIP_PLAY_SEC
 
     raw_accent = str(sc.get("collage_accent") or "").strip().lower()
     if raw_accent in ("gold", "crimson"):
@@ -955,7 +1147,14 @@ def enrich_scene_collage_direction(
         sc["collage_accent"] = "crimson" if emotion in ("hook", "tension", "shock", "twist") or (idx % 2 == 1 and re.search(r"فخ|خطأ|خسار|انهار|وهم|تحذير", display_text)) else "gold"
 
     sc["stamp_text"] = pick_dramatic_stamp(display_text, sc.get("stamp_text") if "stamp_text" in sc else sc.get("stampText"), emotion=emotion)
-    sc["highlight_words"] = _pick_beat_highlight_words(display_text, sc.get("highlight_words") or sc.get("highlightWords"))
+    is_doc_or_quote = bool(sc.get("quoteText")) or str(sc.get("template") or "").lower() in ("peak_quote", "document_highlighter", "archival_doc")
+    sc["highlight_words"] = _pick_beat_highlight_words(
+        display_text,
+        sc.get("highlight_words") or sc.get("highlightWords"),
+        is_doc_or_quote=is_doc_or_quote,
+    )
+    if isinstance(sc.get("events"), list):
+        sc["events"] = sanitize_beat_events(sc["events"])
     # Auto-detect spoken percentages (e.g. `90%` / `تسعين بالمائة`) to populate statData HUD trigger
     pct_hit = extract_arabic_spoken_percentage(display_text)
     if pct_hit and not isinstance(sc.get("statData"), dict):
@@ -965,8 +1164,20 @@ def enrich_scene_collage_direction(
             "suffix": "%",
             "unitLabel": "",
         }
-    # Auto-detect 3–4 item Arabic enumerations for ChecklistBeatStage
-    if not sc.get("checklist_items"):
+    # Auto-detect 3–4 item Arabic enumerations ONLY when verbatim spoken in this exact beat
+    if sc.get("checklist_items"):
+        narr_norm = normalize_arabic(strip_diacritics(display_text))
+        banned_norms = {normalize_arabic(p) for p in BANNED_HALLUCINATED_CHECKLIST_PHRASES}
+        verified_items = [
+            it for it in sc["checklist_items"]
+            if normalize_arabic(strip_diacritics(str(it))) not in banned_norms
+            and normalize_arabic(strip_diacritics(str(it))) in narr_norm
+        ]
+        if len(verified_items) >= 2:
+            sc["checklist_items"] = verified_items[:4]
+        else:
+            sc.pop("checklist_items", None)
+    elif not sc.get("checklist_items"):
         cl_items = detect_checklist_items_ar(display_text)
         if len(cl_items) >= 3:
             sc["checklist_items"] = cl_items
@@ -988,12 +1199,12 @@ def enrich_scene_collage_direction(
                 if str(item or "").strip()
             ]
 
-    # Keep visual beats targeting 3.5s-4.5s pacing and mirror structured direction fields onto each beat
-    est_dur = float(sc.get("estimatedDurationSec") or 4.0)
-    sc["target_beat_sec"] = 4.0
+    # Target crisp 2.5s–4.0s visual beats and mirror structured direction fields onto each beat
+    est_dur = float(sc.get("estimatedDurationSec") or 3.2)
+    sc["target_beat_sec"] = 3.2
     motion_beats = sc.get("motion_beats")
     if isinstance(motion_beats, list) and motion_beats:
-        beat_span = max(3.5, min(4.5, est_dur / max(1, len(motion_beats))))
+        beat_span = max(2.5, min(4.0, est_dur / max(1, len(motion_beats))))
         for bi, beat in enumerate(motion_beats):
             if not isinstance(beat, dict):
                 continue
@@ -1015,9 +1226,12 @@ def enrich_scene_collage_direction(
                 beat["highlight_words"] = _pick_beat_highlight_words(
                     str(beat.get("spoken_text") or display_text),
                     [beat.get("trigger_word")] if beat.get("trigger_word") else sc["highlight_words"],
+                    is_doc_or_quote=is_doc_or_quote,
                 )
             if not beat.get("station_label"):
                 beat["station_label"] = sc["station_label"]
+            if isinstance(beat.get("events"), list):
+                beat["events"] = sanitize_beat_events(beat["events"])
             beat.setdefault("target_duration_sec", round(beat_span, 2))
     return sc
 
@@ -1901,13 +2115,16 @@ NON-NEGOTIABLE DUAL-TRACK ARABIC & FULL TASHKEEL RULES:
    - {archetype_guide}
    - Top-level book & visual-world metadata (required when discussing any book or thinker):
      * `book_title_ar`, `book_title_en`, `author_ar`, `author_en`, `cover_search_query_en`, `episode_visual_world` (`{{"setting": str, "concrete_motifs": [str], "forbidden_motifs": [str]}}`).
-   - Every scene (Scene01..Final) MUST include Step 2 Dark Paper-Collage literal visual direction fields (targeting **3.5s–4.5s** visual beat pacing) PLUS backward-compatible fields:
-     * `"visual_mode"`: `"cutout_prop"` (single isolated physical prop/object matching exact spoken line — e.g., sleeping executive in leather chair, stack of archival books, airplane cockpit autopilot lever, antique brass scale) | `"broll_video"` (real concrete moving footage — e.g., driving car at night, ticking wall clock, chess pieces, city traffic night) | `"editorial_scene"` (full moody dark chiaroscuro illustration for historical/abstract scenes).
-     * `"literal_prop_prompt"`: concrete, literal English visual prompt describing ONE clear physical subject matching the exact spoken line (ZERO text, ZERO letters, ZERO abstract words).
-     * `"broll_query"`: concise 2–4 word concrete English query for Pixabay Video API (STRICTLY BAN abstract words like `"autopilot"`, `"control"`, `"danger"`, `"habit"`, `"psychology"`).
+   - Every scene (Scene01..Final) MUST include Step 2 Dark Paper-Collage literal visual direction fields (targeting **2.5s–4.0s** sentence-level visual beat pacing — NEVER 9-second stagnant clips!) PLUS backward-compatible fields:
+     * `"visual_mode"`: `"cutout_prop"` (vivid warm vintage editorial illustrated object/character matching the exact spoken sentence — e.g., red alarm clock smashing apart, person pushing overflowing shopping cart, wooden chess king falling, leather wallet leaking gold coins; 70%–85% Flux in Shorts/`fast_test_45s`, capped <=32 Flux in long-form YouTube) | `"broll_video"` (real concrete moving footage capped <=4s — e.g., driving car night, ticking wall clock, hands typing laptop; NO corridors/hallways, NO foreign signs/text/logos/billboards) | `"editorial_scene"` (vivid warm muted editorial illustration harmonized for `#0E1014` dark paper canvas).
+     * `"literal_prop_prompt"`: concrete, clearly lit, immediately recognizable physical subject matching the exact Arabic sentence (warm muted vintage editorial colors, expressive faces/objects, ZERO text/letters, STRICTLY BAN `silhouette`, `shadow head`, `dark figure from behind`, `abstract glowing orb`, `minimalist dot`).
+     * `"broll_query"`: concise 2–4 word concrete English query for Pixabay Video API (STRICTLY BAN abstract words like `"autopilot"`, `"control"`, `"danger"`, `"habit"`, `"psychology"` AND ban `"sign"`, `"corridor"`, `"hallway"`, `"text"`, `"logo"`, `"billboard"`).
      * `"collage_accent"`: `"gold"` or `"crimson"`.
+     * `"shot_size"`: `"wide"` | `"medium"` | `"close"` (alternate cleanly across consecutive beats — NEVER repeat the same `shot_size` back-to-back).
+     * `"transition"`: default `"cut"` (reserve `"whip_pan"` strictly for major chapter shifts, `"zoom_punch"` strictly for surprises/twists; NEVER two heavy transitions within 8s).
+     * `"events"`: optional lightweight trigger-word micro-events (NEVER `word_index`): `[{{"trigger_word": "الفخ", "action": "stamp"|"draw_circle"|"cross_out"|"pop_number"|"reveal_prop"|"highlight_word"|"music_dip", "sfx": "stamp_slam", "lead_frames": 2}}]`.
      * `"stamp_text"`: optional short 1–2 word Arabic stamp when narratively dramatic (e.g., `"فخ"`, `"وهم"`, `"حقيقة"`, `"مؤكد"`), otherwise `null`.
-     * `"highlight_words"`: list of 1–3 exact Arabic words from that beat's spoken text.
+     * `"highlight_words"`: list of exact Arabic content words from that beat's spoken text (STRICTLY BAN pronouns/prepositions like `هو`, `هي`, `هم`, `هن`, `أنا`, `نحن`, `أنت`, `في`, `من`).
      * `"station_label"`: short Arabic chapter pill label (e.g., `"المحطة 1: الفخ"`, `"المحطة 2: الدليل"`).
      * Backward-compatible `"image_query"` / `"visual_search_query_en"` (concrete 3-5 word English query), optional `"entity_name"`, AND 1-2 `assets` (`[]` if `youtube` `signature-outro`):
      `id` (kebab-case ASCII), `filename` (`<id>.png`), `prompt`, `type` (`"cutout"`), `motif` (`bust`, `watch`, `hourglass`, `compass`, `scale`, `book`, `chess`, `handshake`, `pen`, `brain`, `pillar`, `lantern`, `key`, `crown`, `scroll`, `ship`, `mirror`, `mountain`, `eye`, `heart`).
@@ -2071,7 +2288,7 @@ SOURCE YOUTUBE SCRIPT SCENES:
 CAMPAIGN REQUIREMENTS FOR ALL 3 EXTRACTED SHORTS:
 1. Return JSON strictly matching `{{"shorts": [ <Short 1>, <Short 2>, <Short 3> ]}}` (exact length: 3 distinct Shorts).
 2. Each Short MUST follow the exact single-episode JSON schema (`theme`, `title`, `cover_headline`, `cover_a_headline`, `cover_b_headline`, `subtitle`, `book_title_ar`, `book_title_en`, `author_ar`, `author_en`, `cover_search_query_en`, `episode_visual_world`, `caption`, `pinned_comment`, `hashtags`, `publish_kit`, `coverPrompt`, `scenes`) with `"seamless_loop": true`.
-3. Every Short targets `28-35 seconds` at urgent `150 WPM` documentary pace: **7-9 rapid scenes (Scene01..Scene08/09)** and **68-85 Arabic narration words total** (~8-11 words/scene, ~3.0-3.8s/scene — zero 5-6s sluggish scenes!). Include ONE crisp 1-line real-world practical example sentence and ZERO generic filler card copy.
+3. Every Short targets `28-35 seconds` at urgent `150 WPM` documentary pace: **8-12 sentence-level visual beats (2.5s–4.0s each — EVERY spoken sentence gets its own vivid visual!)** and **68-90 Arabic narration words total** (~6-10 words/beat — strictly NO 9-second stagnant clips!). Keep the Short `title` crisp, complete, and **<= 6 words** (NEVER truncate with `...`, NEVER claim any statistic like `تسعين بالمائة` unless actually spoken in that Short!). Prefer vivid warm vintage editorial Flux `cutout_prop` / `editorial_scene` visuals (70%-85% of beats, ZERO dark silhouettes or shadow heads) plus short-cut Pixabay accents (`<= 4s`, zero corridors/foreign signage). NEVER invent fake checklist items or generic filler advice!
 4. Each Short MUST stand completely on its own with a tight complete closing arc:
    - Scene01 (`template: "hook"`, `visual_mode: "photo"` or `"archival_person"`, `archetype: "hook-card"`, `sfxCue: "bass-boom"`): unique mid-consequence Loss-Aversion / Zeigarnik paradox hook (NO `"في كتاب..."` opening).
    - Scene02 (`template: "book_reveal"`, `visual_mode: "graphic_only"`, `archetype: "book-card"`): inherits authentic `book_title_ar`, `book_title_en`, `author_ar`, `author_en`.
@@ -2182,7 +2399,7 @@ def call_gemini_flash(prompt: str, api_key: str, max_output_tokens: int | None =
     return call_gemini_json(prompt, api_key, require_script_keys=True, max_output_tokens=max_output_tokens)
 
 
-def pick_highlight_words(display_text: str, candidate_words: Any) -> List[str]:
+def pick_highlight_words(display_text: str, candidate_words: Any, *, max_words: int = 4) -> List[str]:
     """Pick high-signal Arabic nouns, numbers, percentages, and thesis concepts ONLY.
 
     Strictly strips all Arabic prepositions, conjunctions, pronouns, and stop-words.
@@ -2200,7 +2417,7 @@ def pick_highlight_words(display_text: str, candidate_words: Any) -> List[str]:
             if not cand_norm:
                 continue
             for tok in tokens:
-                clean_tok = re.sub(r"""[.,،؛:!؟"'«»()\-—–…]""", "", tok).strip()
+                clean_tok = re.sub(r"""[.,،؛:!؟"'«»()\-—–…“”]""", "", tok).strip()
                 if not clean_tok or _is_highlight_stop_word(clean_tok):
                     continue
                 if normalize_arabic(clean_tok) == cand_norm and clean_tok not in picked:
@@ -2208,11 +2425,11 @@ def pick_highlight_words(display_text: str, candidate_words: Any) -> List[str]:
                     break
 
     if len(picked) >= 2:
-        return picked[:4]
+        return picked[:max_words]
 
     # Prefer numbers/percentages first, then strong non-stop-word nouns (>= 4 chars)
     clean_tokens = [
-        re.sub(r"""[.,،؛:!؟"'«»()\-—–…]""", "", t).strip()
+        re.sub(r"""[.,،؛:!؟"'«»()\-—–…“”]""", "", t).strip()
         for t in tokens
     ]
     non_stop = [t for t in clean_tokens if t and not _is_highlight_stop_word(t)]
@@ -2220,11 +2437,11 @@ def pick_highlight_words(display_text: str, candidate_words: Any) -> List[str]:
     long_tokens = [t for t in non_stop if len(normalize_arabic(t)) >= 4 and t not in num_tokens]
     source = num_tokens + (long_tokens if long_tokens else [t for t in non_stop if t not in num_tokens])
     for tok in source:
-        if len(picked) >= 3:
+        if len(picked) >= min(3, max_words):
             break
         if tok not in picked:
             picked.append(tok)
-    return picked[:4]
+    return picked[:max_words]
 
 
 def sanitize_asset_id(raw_id: str, fallback: str) -> str:
@@ -3168,7 +3385,9 @@ def postprocess_director_output(
         )
         scenes.append(sc)
 
-    # Step 2 Dark Paper-Collage literal visual direction enrichment (3.5s-4.5s beat pacing)
+    # Sentence-level 2.5s–4.0s beat splitting + vivid literal direction + clean cut/shot_size choreography
+    scenes = split_narration_into_sentence_beats(scenes, target_beat_sec=3.2, max_beat_sec=4.0)
+    _is_short_or_fast = (platform != "youtube") or bool(raw.get("fast_test_45s"))
     _used_broll_qs: Set[str] = set()
     _used_prop_ps: Set[str] = set()
     for _si, _sc in enumerate(scenes):
@@ -3178,10 +3397,15 @@ def postprocess_director_output(
             len(scenes),
             used_broll_queries=_used_broll_qs,
             used_prop_prompts=_used_prop_ps,
+            is_short_or_fast_test=_is_short_or_fast,
         )
-    # Sequential station re-indexing & consecutive anti-reuse for Shorts
+    choreograph_transitions_and_shot_sizes(scenes)
+    # Sequential station re-indexing, crisp <= 6 word Short title (zero `...` / unspoken stats) & anti-reuse
     if platform != "youtube":
         reindex_short_stations(scenes)
+        title = sanitize_short_title_claims(title, scenes, max_words=6)
+        publish_kit["title"] = title
+        cover_headline = sanitize_short_title_claims(cover_headline, scenes, max_words=6)
     enforce_no_consecutive_asset_reuse(scenes)
 
     cover_asset = "cover-hero.png" if raw.get("coverPrompt") else (first_cutout_filename or "cover-hero.png")
@@ -3889,7 +4113,15 @@ def extract_shorts_from_episode(parent_ep: Dict[str, Any], api_key: str) -> Dict
         )
         auto_tashkeel_scenes(meta["script_json"]["scenes"], api_key)
         reindex_short_stations(meta["script_json"]["scenes"])
+        choreograph_transitions_and_shot_sizes(meta["script_json"]["scenes"])
         enforce_no_consecutive_asset_reuse(meta["script_json"]["scenes"])
+        clean_short_t = sanitize_short_title_claims(meta["title"], meta["script_json"]["scenes"], max_words=6)
+        meta["title"] = clean_short_t
+        meta["script_json"]["title"] = clean_short_t
+        if isinstance(meta.get("publish_kit"), dict):
+            meta["publish_kit"]["title"] = clean_short_t
+        if isinstance(meta["script_json"].get("publish_kit"), dict):
+            meta["script_json"]["publish_kit"]["title"] = clean_short_t
         meta["script_json"]["voice"] = voice_cfg["gemini_tts_voice"]
         meta["script_json"]["voice_config"] = voice_cfg
         meta["script_json"]["seamless_loop"] = True
@@ -4407,6 +4639,7 @@ def source_and_wire_episode_assets(
         pass
 
     # Enrich Step 2 Dark Paper-Collage literal direction fields before asset sourcing
+    is_short_or_fast = (str(script.get("platform") or "").lower() != "youtube") or bool(script.get("fast_test_45s"))
     used_bq_set: Set[str] = set()
     used_pp_set: Set[str] = set()
     for s_idx, s_obj in enumerate(scenes):
@@ -4417,7 +4650,9 @@ def source_and_wire_episode_assets(
                 len(scenes),
                 used_broll_queries=used_bq_set,
                 used_prop_prompts=used_pp_set,
+                is_short_or_fast_test=is_short_or_fast,
             )
+    choreograph_transitions_and_shot_sizes(scenes)
 
     slug_for_storyboard = str(script.get("slug") or "episode").strip()
     storyboard_out = storyboard_out_path if storyboard_out_path is not None else (Path("out") / f"{slug_for_storyboard}-storyboard.json")
@@ -4677,7 +4912,7 @@ def write_remotion_props(
         script["viral_spinoffs"] = word_manifest["viral_spinoffs"]
     script["wordTimingsManifest"] = word_manifest
 
-    # Hydrate motion_beats `trigger_sec` directly onto script scenes
+    # Hydrate motion_beats `trigger_sec` AND resolve trigger_word `events` -> exact `trigger_frame`
     manifest_scene_map = {
         str(ms.get("scene_id")): ms
         for ms in (word_manifest.get("scenes") or [])
@@ -4689,6 +4924,29 @@ def write_remotion_props(
         ms_hit = manifest_scene_map.get(str(sc.get("id") or ""))
         if ms_hit and isinstance(ms_hit.get("motion_beats"), list) and ms_hit["motion_beats"]:
             sc["motion_beats"] = ms_hit["motion_beats"]
+    wm_words: List[AlignedWordTiming] = []
+    for raw_w in word_manifest.get("words") or []:
+        if not isinstance(raw_w, dict):
+            continue
+        w_txt = str(raw_w.get("word") or "")
+        w_s = float(raw_w.get("start") if raw_w.get("start") is not None else float(raw_w.get("start_ms") or 0) / 1000.0)
+        w_e = float(raw_w.get("end") if raw_w.get("end") is not None else max(w_s + 0.05, float(raw_w.get("end_ms") or 0) / 1000.0))
+        wm_words.append(
+            AlignedWordTiming(
+                word=w_txt,
+                normalized=normalize_align_token(w_txt),
+                scene_id=str(raw_w.get("scene_id") or ""),
+                word_index=int(raw_w.get("word_index") or 0),
+                start=w_s,
+                end=w_e,
+                start_ms=int(round(w_s * 1000)),
+                end_ms=int(round(w_e * 1000)),
+                probability=raw_w.get("probability"),
+            )
+        )
+    if wm_words:
+        resolve_trigger_word_events(script.get("scenes") or [], wm_words, fps=resolved_fps)
+    choreograph_transitions_and_shot_sizes(script.get("scenes") or [])
 
     # Wire Prompt 3 `engine/media/asset_guard.py` (3-tier B-roll + Wikimedia archival + Vision gate)
     if not skip_asset_sourcing and not script.get("episode_asset_audit"):
@@ -5217,10 +5475,11 @@ def main() -> None:
         director_prompt += (
             "\n\nFAST TEST MODE (`fast_test_45s=true` — OVERRIDES LONG DURATION & WORD BUDGET): "
             "Produce a tight, high-impact **45-second** Dark Paper-Collage documentary test script "
-            "with **10 to 12 rapid visual scenes/beats (3.5s–4.5s each)** and **105–135 Arabic words total**. "
-            "Exercise ALL visual modes across the 10–12 beats: `cutout_prop` (isolated literal objects), "
-            "`broll_video` (concrete 2-4 word physical scenes), `editorial_scene` (archival clipping with `highlight_words`), "
-            "at least 2 dramatic `stamp_text` hits (e.g. `فخ`, `وهم`, `حقيقة`), and 1 numeric stat/counter reveal. "
+            "with **12 to 15 vivid sentence-level beats (2.5s–4.0s each)** and **105–135 Arabic words total**. "
+            "Default primarily to expressive warm editorial **Cloudflare Flux `cutout_prop` / `editorial_scene`** visuals (70%–85% of beats, ZERO dark silhouettes or shadow heads) "
+            "plus short-cut Pixabay `broll_video` accents (`<= 4s`, zero corridors/foreign signs). "
+            "Include at least 2 dramatic `stamp_text` hits (e.g. `فخ`, `وهم`, `حقيقة`), 1 numeric stat/counter reveal, "
+            "alternating `shot_size` (`wide`|`medium`|`close`), default `cut` transitions, and optional `trigger_word` `events`. "
             "Output concise Arabic `station_label` pills transitioning across 3 short stations."
         )
     print(

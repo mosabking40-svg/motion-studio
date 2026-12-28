@@ -195,8 +195,11 @@ def synthesize_english_visual_query(
 
 TIER1_MIN_VIDEO_DURATION_SEC: float = 5.0
 TIER1_MAX_VIDEO_DURATION_SEC: float = 15.0
+TIER1_MAX_CLIP_PLAY_SEC: float = 4.0
 TIER1_MIN_VIDEO_HEIGHT_PX: int = 1080
 TIER1_POST_DROP_BROLL_WINDOW_SEC: float = 20.0
+MAX_YOUTUBE_FLUX_IMAGES: int = 32
+SHORTS_MAX_FLUX_BEATS: int = 16
 
 TIER2_MIN_ARCHIVAL_WIDTH_PX: int = 1280
 TIER2_MIN_ARCHIVAL_HEIGHT_PX: int = 720
@@ -344,69 +347,105 @@ PIXABAY_MAX_VIDEO_BYTES = 25 * 1024 * 1024
 PIXABAY_MIN_HD_WIDTH_PX = 1280
 
 FLUX_CUTOUT_PROMPT_TEMPLATE = (
-    "Single isolated physical object: {prompt}, centered on pure flat solid white background #FFFFFF, "
-    "full iconic figure, unmistakable recognizable silhouette, bold clear edges, fills frame cleanly, "
-    "high contrast editorial photography, dramatic shadows, "
-    "zero text, no watermark, no frame, no extra background clutter, "
-    "NO abstract glowing circles, NO vague dots, NO minimal icons"
+    "Single isolated physical subject: {prompt}, centered on pure flat solid white background #FFFFFF, "
+    "rich muted warm vintage editorial illustration color palette (ochre gold, terracotta crimson, muted teal, warm cream, expressive skin tones), "
+    "clear soft studio lighting, high legibility, expressive vivid faces and rich storytelling details, "
+    "bold clean outer edges, fills frame cleanly, "
+    "zero text, no letters, no watermark, no frame, no extra background clutter, "
+    "NO black silhouette, NO shadow head, NO dark figure from behind, NO abstract glowing orb, NO minimalist dot, NO gloomy monochrome shadows"
+)
+
+BANNED_VAGUE_DARK_PROMPT_RE = re.compile(
+    r"\b(?:silhouette|silhouettes|shadow\s+head|dark\s+figure\s+from\s+behind|figure\s+from\s+behind|"
+    r"person\s+from\s+behind|man\s+from\s+behind|abstract\s+glowing\s+orb|glowing\s+orb|"
+    r"minimalist\s+dot|minimal\s+dot|dark\s+shadow\s+figure|faceless\s+shadow|faceless\s+figure|"
+    r"glowing\s+ring|glowing\s+circle|minimal(?:ist)?\s+icon|shadowy\s+figure|black\s+shadow\s+head)\b",
+    re.IGNORECASE,
+)
+
+VIVID_PROP_FALLBACKS: tuple[str, ...] = (
+    "vintage brass alarm clock smashing apart with bouncing springs and cracked glass, warm editorial illustration",
+    "expressive commuter pushing overflowing shopping cart stacked with cardboard boxes, warm vintage editorial illustration",
+    "ornate hand-carved wooden chess king falling sideways across scattered gold pawns, warm editorial illustration",
+    "worn chestnut leather wallet leaking shiny gold coins across its stitched seam, warm editorial illustration",
+    "antique brass compass cracking open with bright crimson needle pointing off-course, warm vintage illustration",
+    "wooden marionette puppet hanging from golden strings with expressive painted face, warm editorial illustration",
 )
 
 HOOK_CUTOUT_METAPHOR_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     (
         re.compile(r"(?:دمية|دميه|ماريونيت|خيوط|محرك|puppet|marionette|strings)", re.IGNORECASE),
-        "wooden marionette puppet hanging from golden strings, full iconic figure, clear silhouette",
+        "wooden marionette puppet hanging from golden strings, expressive painted face, warm vintage editorial illustration, crisp lighting",
     ),
     (
         re.compile(r"(?:شطرنج|ملك|بيادق|chess|king|pawn)", re.IGNORECASE),
-        "wooden chess king piece on dark walnut pedestal, crisp iconic silhouette",
+        "ornate hand-carved wooden chess king falling sideways with scattered gold pawns, warm editorial illustration, crisp lighting",
     ),
     (
         re.compile(r"(?:قناع|أقنعة|mask)", re.IGNORECASE),
-        "cracked ceramic theater mask, stark dramatic side lighting, clear iconic silhouette",
+        "painted vintage ceramic theater mask cracked down the center revealing brass gears, warm editorial illustration, crisp lighting",
     ),
     (
         re.compile(r"(?:بوصلة|اتجاه|طريق|compass)", re.IGNORECASE),
-        "antique open brass compass with visible needle, crisp iconic silhouette",
+        "antique open brass compass with crimson painted needle and cracked glass face, warm editorial illustration, crisp lighting",
+    ),
+    (
+        re.compile(r"(?:منبه|alarm)", re.IGNORECASE),
+        "vintage red brass alarm clock smashing apart with flying springs and gears, warm vintage editorial illustration, crisp lighting",
+    ),
+    (
+        re.compile(r"(?:تسوق|عربة|سلة|شراء|shopping|cart)", re.IGNORECASE),
+        "person pushing overflowing metal shopping cart stacked with cardboard boxes, warm vintage editorial illustration, crisp lighting",
+    ),
+    (
+        re.compile(r"(?:محفظة|نقود|فلوس|مال|wallet|coins)", re.IGNORECASE),
+        "worn chestnut leather wallet leaking bright gold coins and receipts, warm vintage editorial illustration, crisp lighting",
     ),
     (
         re.compile(r"(?:ساعة|وقت|دقائق|ثوان|clock|watch|hourglass)", re.IGNORECASE),
-        "antique open brass pocket watch with visible gears, crisp iconic silhouette",
+        "antique open brass pocket watch with vivid blue steel hands and exposed copper gears, warm editorial illustration, crisp lighting",
     ),
     (
         re.compile(r"(?:ميزان|موازنة|scale|balance)", re.IGNORECASE),
-        "antique brass balance scale tilted asymmetrically, clear symmetrical silhouette",
+        "antique brass balance scale tilted dramatically between gold weights and paper receipts, warm editorial illustration, crisp lighting",
     ),
     (
         re.compile(r"(?:قفل|مفتاح|سجن|lock|padlock|key)", re.IGNORECASE),
-        "ornate antique brass padlock and skeleton key, clear iconic silhouette",
+        "ornate antique brass padlock and warm copper skeleton key tied with crimson ribbon, warm editorial illustration, crisp lighting",
     ),
     (
         re.compile(r"(?:مرآة|مرايا|انعكاس|mirror|reflection)", re.IGNORECASE),
-        "ornate antique hand mirror with cracked glass, clear iconic silhouette",
+        "ornate antique brass hand mirror with cracked glass and warm gilt handle, warm editorial illustration, crisp lighting",
     ),
 )
 
 _VAGUE_HOOK_PROMPT_RE = re.compile(
     r"\b(?:glowing\s+(?:ring|circle|orb|dot|button|halo|icon)|white\s+button|bell\s+icon|"
     r"minimal(?:ist)?\s+(?:dot|circle|ring|icon|shape|symbol)|abstract\s+(?:circle|ring|dot|orb|shape|glow)|"
-    r"neon\s+(?:ring|circle|dot)|geometric\s+(?:dot|circle|shape)|tiny\s+(?:dot|button|bell))\b",
+    r"neon\s+(?:ring|circle|dot)|geometric\s+(?:dot|circle|shape)|tiny\s+(?:dot|button|bell)|"
+    r"silhouette|shadow\s+head|dark\s+figure\s+from\s+behind|figure\s+from\s+behind)\b",
     re.IGNORECASE,
 )
 
 
-def enforce_hook_cutout_prompt(raw_prompt: str, spoken_text: str = "") -> str:
-    """Enforce concrete, unmistakable iconic silhouettes for Scene 0 Hook cutouts.
+def is_banned_vague_dark_prompt(prompt: str) -> bool:
+    """Return True if a visual prompt asks for banned vague/dark motifs (`silhouette`, `shadow head`, etc.)."""
+    return bool(BANNED_VAGUE_DARK_PROMPT_RE.search(str(prompt or "")))
 
-    Matches spoken metaphors (e.g., `دمية` / puppet -> wooden marionette puppet hanging from
-    golden strings) and strictly replaces vague glowing circles, buttons, or abstract dots.
-    """
+
+def enforce_hook_cutout_prompt(raw_prompt: str, spoken_text: str = "") -> str:
+    """Enforce concrete, vivid warm editorial illustrations for cutouts (zero silhouettes or vague dots)."""
     p = re.sub(r"\s+", " ", str(raw_prompt or "").strip())
     ctx = f"{spoken_text} {p}"
-    is_vague = (not p) or len(p.split()) < 3 or bool(_VAGUE_HOOK_PROMPT_RE.search(p))
+    is_vague = (
+        (not p)
+        or len(p.split()) < 3
+        or bool(_VAGUE_HOOK_PROMPT_RE.search(p))
+        or is_banned_vague_dark_prompt(p)
+    )
 
     for pat, iconic_prompt in HOOK_CUTOUT_METAPHOR_RULES:
         if pat.search(str(spoken_text or "")):
-            # If prompt is vague OR doesn't mention the concrete metaphor noun, upgrade it cleanly
             key_words = [w for w in iconic_prompt.lower().split()[:3] if len(w) >= 4]
             if is_vague or not any(kw in p.lower() for kw in key_words):
                 return iconic_prompt
@@ -415,7 +454,7 @@ def enforce_hook_cutout_prompt(raw_prompt: str, spoken_text: str = "") -> str:
         for pat, iconic_prompt in HOOK_CUTOUT_METAPHOR_RULES:
             if pat.search(ctx):
                 return iconic_prompt
-        return "wooden marionette puppet hanging from golden strings, full iconic figure, clear silhouette"
+        return "wooden marionette puppet hanging from golden strings, expressive painted face, warm vintage editorial illustration, crisp lighting"
     return p
 
 
@@ -462,9 +501,10 @@ def enforce_no_consecutive_asset_reuse(scenes: Sequence[dict[str, Any]]) -> int:
                         cleared += 1
     return cleared
 FLUX_EDITORIAL_SCENE_PROMPT_TEMPLATE = (
-    "Moody dark charcoal chiaroscuro editorial documentary artwork of {prompt}, "
-    "warm gold rim light, deep obsidian shadows, symbolic realism, "
-    "zero text, no letters, cinematic composition"
+    "Expressive warm muted vintage editorial documentary illustration of {prompt}, "
+    "rich warm gold, ochre, terracotta crimson, and muted slate tones, clear legible subject lighting, "
+    "vivid storytelling details, harmonized for dark charcoal paper collage framing, "
+    "zero text, no letters, no watermark, NO dark silhouettes, NO shadow heads, NO abstract glowing orbs, NO minimalist dots"
 )
 
 
@@ -1695,6 +1735,13 @@ _PIXABAY_CHROMA_KEY_TAG_RE = re.compile(
     r"luma\s*matte|green\s+background|blue\s+background|overlay)\b",
     re.IGNORECASE,
 )
+_PIXABAY_FOREIGN_SIGN_CORRIDOR_RE = re.compile(
+    r"\b(?:sign|signs|signage|road\s+sign|street\s+sign|billboard|billboards|"
+    r"corridor|hallway|cyrilic|cyrillic|russian\s+text|foreign\s+text|"
+    r"text|letters|alphabet|typography|logo|logos|brand\s+logo|watermark|"
+    r"banner|poster|label|subtitle|neon\s+text|industrial\s+sign|factory\s+sign|warehouse)\b",
+    re.IGNORECASE,
+)
 _PIXABAY_OFF_TOPIC_FACE_RE = re.compile(
     r"\b(?:smiling|smile|happy\s+face|laughing|beauty|glamour|selfie|makeup|"
     r"face\s+close[- ]?up|closeup\s+face|close[- ]?up\s+portrait|portrait\s+smile|"
@@ -1748,6 +1795,11 @@ def is_pixabay_hit_relevant(tags: str, query: str, topic_context: str = "") -> t
     chroma_hit = _PIXABAY_CHROMA_KEY_TAG_RE.search(tag_text)
     if chroma_hit:
         return False, f"chroma_key_tag:{chroma_hit.group(0)}"
+
+    # Always block foreign signage, corridors/hallways, logos, billboards, and text-heavy industrial clips
+    sign_hit = _PIXABAY_FOREIGN_SIGN_CORRIDOR_RE.search(tag_text)
+    if sign_hit:
+        return False, f"foreign_sign_or_corridor_tag:{sign_hit.group(0)}"
 
     # Block smiling / beauty / closeup portrait faces for tense meeting/workplace/conflict/finance/abstract scenes
     face_hit = _PIXABAY_OFF_TOPIC_FACE_RE.search(tag_text)
@@ -2089,6 +2141,7 @@ def source_episode_visual_assets(
     cloudflare_api_token: str = "",
     unsplash_access_key: str = "",
     allow_wikimedia_fallback: bool | None = None,
+    max_flux_images: int | None = None,
     storyboard_out_path: str | Path | None = None,
     orientation: str | None = None,
     http_get_json: HttpJsonFn | None = None,
@@ -2145,6 +2198,7 @@ def source_episode_visual_assets(
     tier3_count = 0
     flux_cutouts = 0
     flux_scenes = 0
+    flux_api_calls = 0
     pixabay_videos = 0
     unsplash_count = 0
     rejected_count = 0
@@ -2153,6 +2207,17 @@ def source_episode_visual_assets(
     tier2_fallback_hits = 0
     tier_errors: list[str] = []
     storyboard_entries: list[dict[str, Any]] = []
+
+    is_fast_test = bool(script.get("fast_test_45s"))
+    if max_flux_images is not None:
+        flux_budget_cap: int | None = max(0, int(max_flux_images))
+    elif platform == "youtube" and not is_fast_test:
+        flux_budget_cap = MAX_YOUTUBE_FLUX_IMAGES
+    else:
+        flux_budget_cap = None  # Shorts & fast_test_45s (<=16 beats) prioritize expressive Flux cutouts
+
+    def _flux_budget_remaining() -> bool:
+        return flux_budget_cap is None or flux_api_calls < flux_budget_cap
     pillar_tag = str(script.get("pillar_tag") or "").strip()
     topic_context = " ".join(
         str(x or "")
@@ -2171,9 +2236,17 @@ def source_episode_visual_assets(
     running_sec = 0.0
 
     def _run_cf_cutout(sid: str, label: str, prop_prompt: str) -> tuple[str, str] | None:
-        nonlocal flux_cutouts, rejected_count
+        nonlocal flux_cutouts, flux_api_calls, rejected_count
+        if not _flux_budget_remaining():
+            return None
+        eff_prompt = prop_prompt
+        if is_banned_vague_dark_prompt(eff_prompt):
+            eff_prompt = enforce_hook_cutout_prompt(eff_prompt, "")
+            if is_banned_vague_dark_prompt(eff_prompt):
+                eff_prompt = VIVID_PROP_FALLBACKS[flux_api_calls % len(VIVID_PROP_FALLBACKS)]
+        flux_api_calls += 1
         img_bytes = generate_cloudflare_flux_image(
-            prop_prompt,
+            eff_prompt,
             visual_mode="cutout_prop",
             account_id=eff_cf_acct,
             api_token=eff_cf_token,
@@ -2201,7 +2274,7 @@ def source_episode_visual_assets(
         cutout_ref = ""
         blur_ref = ""
         try:
-            extract_paper_cutout(raw_path, cutout_path, mode="high_contrast_noir")
+            extract_paper_cutout(raw_path, cutout_path, mode="editorial_color")
             ok_cut, cut_stats, cut_reason = validate_visual_bytes_or_path(
                 cutout_path, label=f"{sid}_{label}_cutout", is_cutout=True
             )
@@ -2266,9 +2339,15 @@ def source_episode_visual_assets(
         return raw_ref, cutout_ref
 
     def _run_cf_editorial(sid: str, label: str, scene_prompt: str) -> tuple[str, str] | None:
-        nonlocal flux_scenes, rejected_count
+        nonlocal flux_scenes, flux_api_calls, rejected_count
+        if not _flux_budget_remaining():
+            return None
+        eff_prompt = scene_prompt
+        if is_banned_vague_dark_prompt(eff_prompt):
+            eff_prompt = VIVID_PROP_FALLBACKS[flux_api_calls % len(VIVID_PROP_FALLBACKS)]
+        flux_api_calls += 1
         img_bytes = generate_cloudflare_flux_image(
-            scene_prompt,
+            eff_prompt,
             visual_mode="editorial_scene",
             account_id=eff_cf_acct,
             api_token=eff_cf_token,
@@ -2434,6 +2513,11 @@ def source_episode_visual_assets(
             if is_hook and sc_visual_mode == "cutout_prop":
                 prop_prompt = enforce_hook_cutout_prompt(prop_prompt, sc_text)
                 sc["literal_prop_prompt"] = prop_prompt
+            elif is_banned_vague_dark_prompt(prop_prompt):
+                prop_prompt = enforce_hook_cutout_prompt(prop_prompt, sc_text)
+                if is_banned_vague_dark_prompt(prop_prompt):
+                    prop_prompt = VIVID_PROP_FALLBACKS[sc_idx % len(VIVID_PROP_FALLBACKS)]
+                sc["literal_prop_prompt"] = prop_prompt
             broll_q = str(
                 sc.get("broll_query")
                 or sc.get("visual_search_query_en")
@@ -2442,12 +2526,20 @@ def source_episode_visual_assets(
             ).strip()
 
             source_provider = ""
-            if sc_visual_mode == "broll_video":
+            # Respect quota cap on youtube_master: route over-cap Flux scenes cleanly to short-cut Pixabay HD clips!
+            effective_mode = sc_visual_mode
+            if sc_visual_mode in ("cutout_prop", "editorial_scene") and not _flux_budget_remaining() and eff_pixabay:
+                effective_mode = "broll_video"
+                sc["flux_budget_rerouted"] = True
+
+            if effective_mode == "broll_video":
                 pix_res = _run_pixabay_broll(sid, "main", broll_q)
                 if pix_res is not None:
                     v_ref, thumb_ref = pix_res
                     sc["video_url"] = v_ref
                     sc["brollUrl"] = v_ref
+                    sc["clip_max_sec"] = TIER1_MAX_CLIP_PLAY_SEC
+                    sc["trim_end_sec"] = TIER1_MAX_CLIP_PLAY_SEC
                     if thumb_ref and not sc.get("media_url"):
                         sc["media_url"] = thumb_ref
                         sc.setdefault("mediaPath", thumb_ref)
@@ -2866,6 +2958,8 @@ def source_episode_visual_assets(
         "tier3_generated_count": tier3_count,
         "flux_cutouts": flux_cutouts,
         "flux_scenes": flux_scenes,
+        "flux_api_calls": flux_api_calls,
+        "flux_budget_cap": flux_budget_cap,
         "pixabay_videos": pixabay_videos,
         "unsplash": unsplash_count,
         "empty_scenes": empty_scenes,
@@ -2926,14 +3020,19 @@ __all__ = [
     # Prompt 3 3-tier sourcing & Gemini Vision gate
     "ATHAR_CHIAROSCURO_STYLE_PROMPT",
     "TIER1_MAX_VIDEO_DURATION_SEC",
+    "TIER1_MAX_CLIP_PLAY_SEC",
     "TIER1_MIN_VIDEO_DURATION_SEC",
     "TIER1_MIN_VIDEO_HEIGHT_PX",
     "TIER1_POST_DROP_BROLL_WINDOW_SEC",
+    "MAX_YOUTUBE_FLUX_IMAGES",
+    "SHORTS_MAX_FLUX_BEATS",
     "TIER2_FALLBACK_QUERIES",
     "TIER2_MIN_ARCHIVAL_HEIGHT_PX",
     "TIER2_MIN_ARCHIVAL_WIDTH_PX",
     "USER_AGENT",
     "VISION_MIN_RELEVANCE_SCORE",
+    "BANNED_VAGUE_DARK_PROMPT_RE",
+    "VIVID_PROP_FALLBACKS",
     "BrollVideoCandidate",
     "CLOUDFLARE_FLUX_MODEL",
     "EpisodeAssetRegistry",
@@ -2954,6 +3053,7 @@ __all__ = [
     "enforce_no_consecutive_asset_reuse",
     "extract_paper_cutout",
     "HOOK_CUTOUT_METAPHOR_RULES",
+    "is_banned_vague_dark_prompt",
     "fetch_tier1_broll_candidates",
     "fetch_tier2_wikimedia_archival",
     "gemini_vision_quality_gate",

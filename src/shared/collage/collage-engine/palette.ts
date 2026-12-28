@@ -40,7 +40,21 @@ export interface DetectedSpokenPercent {
   unitLabel?: string;
 }
 
-export type CollageTransitionKind = "whip_pan" | "zoom_punch" | "zoom_out_grid";
+export type CollageTransitionKind = "cut" | "whip_pan" | "zoom_punch" | "zoom_out_grid";
+export type CollageShotSize = "wide" | "medium" | "close";
+export type TriggerWordEventSpec = NonNullable<VideoSceneSpec["events"]>[number];
+
+export const HEAVY_TRANSITION_MIN_GAP_SEC = 8.0;
+export const MAX_BROLL_CLIP_SEC = 4.0;
+export const SENTENCE_BEAT_MAX_SEC = 4.0;
+export const SENTENCE_BEAT_TARGET_SEC = 3.2;
+
+export const BANNED_HALLUCINATED_CHECKLIST_PHRASES: ReadonlyArray<string> = [
+  "راقب أفعالك التلقائية",
+  "توقف عند مفارق الطرق",
+  "فعل التفكير التحليلي",
+  "فعّل التفكير التحليلي",
+];
 
 export interface CollageBeatSlice {
   id: string;
@@ -52,6 +66,7 @@ export interface CollageBeatSlice {
   durationFrames: number;
   stageKind: CollageStageKind;
   transitionKind: CollageTransitionKind;
+  shotSize: CollageShotSize;
   accent: "gold" | "crimson";
   stationLabel: string;
   highlightWords: string[];
@@ -65,12 +80,16 @@ export interface CollageBeatSlice {
   overrideDisplayText?: string;
   /** True on the dedicated kinetic outro question beat split off from a closing quote card */
   isClosingQuestion?: boolean;
-  /** Numbered archival checklist items when stageKind === "checklist_beat" */
+  /** Numbered archival checklist items when stageKind === "checklist_beat" (strictly verbatim spoken!) */
   checklistItems?: string[];
   /** Concise header for checklist_beat (e.g., "ملف سري • 4 علامات") */
   checklistTitle?: string;
   /** Auto-detected spoken percentage/stat cue for non-obstructive word-synced HUD badge */
   detectedPercent?: DetectedSpokenPercent | null;
+  /** Trigger-word micro-events bound to this slice (never fragile word_index) */
+  events?: TriggerWordEventSpec[];
+  /** Hard playback cap for Pixabay B-roll clips (<= 4.0s) */
+  clipMaxSec?: number;
 }
 
 /**
@@ -141,12 +160,83 @@ export function resolveAccentHex(scene: VideoSceneSpec, index = 0): "gold" | "cr
 
 export const ARABIC_HIGHLIGHT_STOP_WORDS: ReadonlySet<string> = new Set([
   "في", "من", "إلى", "الى", "على", "عن", "أن", "ان", "إن", "بل", "لا", "ما",
-  "هو", "هي", "هم", "هذا", "هذه", "ذلك", "تلك", "التي", "الذي", "الذين",
-  "مع", "قد", "كان", "كانت", "لم", "لن", "أو", "او", "ثم", "كما", "كل",
+  "هو", "هي", "هم", "هن", "هما", "أنا", "انا", "نحن", "أنت", "انت", "أنتِ", "أنتم", "انتم", "أنتن", "انتن",
+  "إياه", "إياك", "إياها", "إياهم", "هذا", "هذه", "ذلك", "تلك", "التي", "الذي", "الذين", "اللذان", "اللتان", "اللائي", "اللاتي",
+  "مع", "قد", "كان", "كانت", "كانوا", "لم", "لن", "أو", "او", "أم", "ام", "ثم", "كما", "كل",
   "عند", "دون", "بعد", "قبل", "بين", "حتى", "حتي", "بها", "فيه", "منه", "له", "لها",
-  "به", "عنها", "عنه", "فيها", "عليها", "عليه", "إليها", "إليه", "منها", "لهم",
-  "هنا", "هناك", "أي", "اي", "إذا", "اذا", "لو", "كي", "لكن", "ولكن",
+  "به", "عنها", "عنه", "فيها", "عليها", "عليه", "إليها", "إليه", "منها", "لهم", "لهن",
+  "منهم", "منهن", "عنهم", "عنهن", "بهم", "بهن", "فيهم", "فيهن", "عليهم", "عليهن", "إليهم", "إليهن",
+  "لنا", "لك", "لكم", "منا", "منك", "منكم", "فينا", "فيك", "فيكم", "بنا", "بك", "بكم",
+  "عنا", "عنك", "عنكم", "علينا", "عليك", "عليكم", "إلينا", "إليك", "إليكم", "معنا", "معك", "معهم",
+  "هنا", "هناك", "أي", "اي", "إذا", "اذا", "لو", "كي", "لكي", "لكن", "ولكن",
+  "فقط", "مثل", "نحو", "حول", "ضد", "لأن", "لان", "أنه", "انه", "أنها", "انها", "أنهم", "انهم",
 ]);
+
+/**
+ * Strips stray quote marks (`«`, `»`, `"`, `'`, `“`, `”`) from bottom karaoke captions
+ * so orphan marks like `لا تريد»` never appear on screen.
+ */
+export function stripCaptionQuoteMarks(rawText: string | null | undefined): string {
+  return String(rawText || "")
+    .replace(/[«»""''“”„‟‹›]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/**
+ * Generates a crisp Short title strip (`<= 6` complete words):
+ * - NEVER truncates with `...` or `…`
+ * - NEVER claims a statistic/percentage (e.g., `تسعين بالمائة`, `90%`) not spoken in that Short.
+ */
+export function sanitizeShortTitleStrip(
+  rawTitle: string | null | undefined,
+  narrationContext?: string | null,
+  maxWords = 6,
+): string {
+  const cleanPunct = (s: string) =>
+    String(s || "")
+      .replace(/[…]+|\.{2,}|[«»""''“”]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+
+  let title = cleanPunct(rawTitle || "");
+  const ctx = String(narrationContext || "").trim();
+
+  if (ctx) {
+    const titlePct = extractArabicSpokenPercentage(title);
+    if (titlePct !== null) {
+      const ctxPct = extractArabicSpokenPercentage(ctx);
+      if (ctxPct === null || Math.abs(ctxPct.value - titlePct.value) > 0.01) {
+        title = "";
+      }
+    }
+    if (title) {
+      const tAscii = title
+        .replace(/[٠-٩]/g, (d) => String("٠١٢٣٤٥٦٧٨٩".indexOf(d)))
+        .replace(/[\u064B-\u065F\u0670\u0640]/g, "");
+      const cAscii = ctx
+        .replace(/[٠-٩]/g, (d) => String("٠١٢٣٤٥٦٧٨٩".indexOf(d)))
+        .replace(/[\u064B-\u065F\u0670\u0640]/g, "");
+      for (const m of tAscii.matchAll(/\b\d{1,4}\b/g)) {
+        if (!cAscii.includes(m[0])) {
+          title = "";
+          break;
+        }
+      }
+    }
+  }
+
+  if (!title && ctx) {
+    title = cleanPunct(ctx.split(/[،,.؛:!؟—–]+/)[0] || ctx);
+  }
+  const words = title.split(/\s+/).filter(Boolean);
+  const dangling = new Set(["في", "من", "على", "إلى", "الى", "عن", "أن", "ان", "إن", "و", "ثم", "أو", "او", "مع", "بين", "هل", "كيف", "لماذا"]);
+  const trimmed = words.slice(0, Math.max(1, maxWords));
+  while (trimmed.length > 2 && dangling.has(normalizeStopWordToken(trimmed[trimmed.length - 1]))) {
+    trimmed.pop();
+  }
+  return trimmed.join(" ").replace(/[….]+$/g, "").trim() || "ملف أثر";
+}
 
 function normalizeStopWordToken(raw: string): string {
   return String(raw || "")
@@ -196,11 +286,12 @@ export function extractHighlightWords(scene: VideoSceneSpec): string[] {
   const fromLegacy = Array.isArray(scene.highlightWords) ? scene.highlightWords : [];
   const filtered = filterHighlightWords([...fromStep2, ...fromLegacy]);
   if (filtered.length > 0) {
-    return filtered.slice(0, 4);
+    // Keep ALL valid non-stop-word highlight words so ArchivalDocStage never stalls after word #3
+    return filtered.slice(0, 12);
   }
   const phrase = String(scene.highlightPhrase || scene.hookKeyword || "").trim();
   if (phrase) {
-    return filterHighlightWords(phrase.split(/\s+/)).slice(0, 3);
+    return filterHighlightWords(phrase.split(/\s+/)).slice(0, 8);
   }
   return [];
 }
@@ -389,9 +480,18 @@ export function extractArabicSpokenPercentage(rawText: string | null | undefined
 const AR_LIST_INTRO_RE =
   /(?:أربع|اربعة|أربعة|4|ثلاث|ثلاثة|3|خمس|5)\s*(?:علامات|أسباب|اسباب|أخطاء|اخطاء|خطوات|إشارات|اشارات|قواعد|أسرار|اسرار|طرق|مراحل|دلائل|أمثلة|امثلة)|(?:أولاً|اولا).+(?:ثانياً|ثانيا)/i;
 
+export function isBannedHallucinatedChecklistPhrase(raw: string | null | undefined): boolean {
+  const norm = normalizeStopWordToken(raw || "");
+  if (!norm) return true;
+  return BANNED_HALLUCINATED_CHECKLIST_PHRASES.some((p) => {
+    const pNorm = normalizeStopWordToken(p);
+    return norm === pNorm || norm.includes(pNorm);
+  });
+}
+
 /**
- * Extracts 3–4 discrete checklist items from explicit structured fields (`checklist_items`,
- * `dossier_items`, `steps`) OR from an enumerated Arabic comma/colon list in narration.
+ * Extracts 3–4 discrete checklist items ONLY when explicitly verbatim spoken in this exact beat.
+ * Strictly rejects banned hallucinated fallback advice strings (`راقب أفعالك التلقائية`, etc.).
  */
 export function extractChecklistItemsFromScene(scene: VideoSceneSpec): string[] {
   const cleanItem = (raw: string): string =>
@@ -402,21 +502,42 @@ export function extractChecklistItemsFromScene(scene: VideoSceneSpec): string[] 
       .replace(/\s+/g, " ")
       .trim();
 
-  if (Array.isArray(scene.checklist_items) && scene.checklist_items.length >= 3) {
-    return scene.checklist_items.map(cleanItem).filter(Boolean).slice(0, 4);
-  }
-  const tpl = String(scene.template || "").trim().toLowerCase();
-  if (Array.isArray(scene.dossier_items) && (scene.dossier_items.length >= 3 || (tpl === "pause_dossier" && scene.dossier_items.length >= 2))) {
-    return scene.dossier_items.map(cleanItem).filter(Boolean).slice(0, 4);
-  }
-  if (Array.isArray(scene.steps) && scene.steps.length >= 3) {
-    return scene.steps.map(cleanItem).filter(Boolean).slice(0, 4);
-  }
-
-  // Detect spoken 3–4 item Arabic enumeration (e.g., "الشراء التلقائي دون حاجة، تكرار نفس الأخطاء المهنية، نسيان تفاصيل الطريق، والاعتقاد بأنك تملك كل الأجوبة")
   const txt = normalizeArabicDisplayTypos(
     String(scene.display_text || scene.displayText || scene.narration || "").trim(),
   );
+  const narrNorm = normalizeStopWordToken(txt);
+  const isVerbatimAndAllowed = (item: string): boolean => {
+    if (!item || item.length < 4) return false;
+    if (isBannedHallucinatedChecklistPhrase(item)) return false;
+    const iNorm = normalizeStopWordToken(item);
+    if (!iNorm) return false;
+    // Require exact beat narration match when narration text exists (ban injected fake advice!)
+    if (narrNorm.length >= 6) {
+      return narrNorm.includes(iNorm);
+    }
+    return true;
+  };
+
+  if (Array.isArray(scene.checklist_items) && scene.checklist_items.length >= 2) {
+    const verified = scene.checklist_items.map(cleanItem).filter(isVerbatimAndAllowed);
+    if (verified.length >= 3) return verified.slice(0, 4);
+  }
+  const tpl = String(scene.template || "").trim().toLowerCase();
+  if (
+    Array.isArray(scene.dossier_items) &&
+    (scene.dossier_items.length >= 3 || (tpl === "pause_dossier" && scene.dossier_items.length >= 2))
+  ) {
+    const verified = scene.dossier_items.map(cleanItem).filter(isVerbatimAndAllowed);
+    if (verified.length >= 3 || (tpl === "pause_dossier" && verified.length >= 2)) {
+      return verified.slice(0, 4);
+    }
+  }
+  if (Array.isArray(scene.steps) && scene.steps.length >= 3) {
+    const verified = scene.steps.map(cleanItem).filter(isVerbatimAndAllowed);
+    if (verified.length >= 3) return verified.slice(0, 4);
+  }
+
+  // Detect spoken 3–4 item Arabic enumeration verbatim inside narration
   if (!txt) return [];
   const hasIntroCue = AR_LIST_INTRO_RE.test(txt) || /(?:علامات|أسباب|اسباب|خطوات|أخطاء|اخطاء)/.test(String(scene.hookHeadline || scene.dossierTag || scene.secondaryText || ""));
   const bodyAfterColon = txt.includes(":") ? txt.split(":").slice(1).join(":") : txt;
@@ -437,11 +558,37 @@ export function extractChecklistItemsFromScene(scene: VideoSceneSpec): string[] 
       expanded.push(cleanItem(mAnd[2]));
     }
   }
-  const uniqueItems = expanded.filter((it, idx) => it.length >= 5 && expanded.indexOf(it) === idx);
+  const uniqueItems = expanded.filter(
+    (it, idx) => it.length >= 5 && isVerbatimAndAllowed(it) && expanded.indexOf(it) === idx,
+  );
   if (uniqueItems.length >= 3 && (hasIntroCue || uniqueItems.length >= 4 || bodyAfterColon !== txt)) {
     return uniqueItems.slice(0, 4);
   }
   return [];
+}
+
+/**
+ * Validates whether a scene supplies genuine InvestigationBoard cards:
+ * >= 2 cards where EACH card has a REAL distinct visual asset (`imageUrl`)
+ * AND a complete 2–4 word concept label (NEVER sliced sentence fragments or empty cards).
+ */
+export function hasValidInvestigationBoardCards(scene: VideoSceneSpec): boolean {
+  const raw = Array.isArray(scene.evidence_cards) ? scene.evidence_cards : [];
+  if (raw.length < 2) return false;
+  const seenImgs = new Set<string>();
+  let validCount = 0;
+  for (const card of raw) {
+    const label = String(card?.label || "").trim();
+    const img = String(card?.imageUrl || card?.image_url || "").trim();
+    if (!img || !label || isGenericPlaceholderCardTitle(label)) continue;
+    const wc = label.split(/\s+/).filter(Boolean).length;
+    if (wc < 2 || wc > 4) continue;
+    const key = extractAssetDedupKey(img);
+    if (!key || seenImgs.has(key)) continue;
+    seenImgs.add(key);
+    validCount += 1;
+  }
+  return validCount >= 2;
 }
 
 /**
@@ -584,11 +731,12 @@ export function selectCollageStageKind(
   sceneIndex: number,
   beatIndex = 0,
 ): CollageStageKind {
-  const { cutoutUrl, videoUrl } = resolveSceneMediaUrls(scene);
+  const { cutoutUrl, videoUrl, mediaUrl } = resolveSceneMediaUrls(scene);
   const rawMode = String(scene.collage_visual_mode || scene.visual_mode || "").trim().toLowerCase();
   const tpl = String(scene.template || "").trim().toLowerCase();
+  const boardValid = hasValidInvestigationBoardCards(scene);
 
-  // First honor explicit Step 2 media availability on alternating fast beats
+  // First honor explicit Step 2 media availability on fast beats
   if (beatIndex === 0) {
     if ((rawMode === "broll_video" || videoUrl) && videoUrl) return "broll_video";
     if ((rawMode === "cutout_prop" || cutoutUrl) && cutoutUrl) return "cutout_prop";
@@ -598,47 +746,87 @@ export function selectCollageStageKind(
     if (tpl === "document_highlighter" || tpl === "peak_quote" || tpl === "book_reveal" || scene.quoteText) {
       return "archival_doc";
     }
-    if (tpl === "pause_dossier" || tpl === "practical" || (scene.dossier_items && scene.dossier_items.length > 0)) {
+    if (boardValid && (tpl === "pause_dossier" || tpl === "practical")) {
       return "investigation_board";
     }
     if (sceneIndex % 4 === 1 && hasNumericStatCue(scene)) return "data_hud";
+    if (cutoutUrl || mediaUrl) return "cutout_prop";
+    if (videoUrl) return "broll_video";
     if (sceneIndex % 3 === 1) return "archival_doc";
-    if (sceneIndex % 3 === 2) return "investigation_board";
+    if (boardValid) return "investigation_board";
     return "cutout_prop";
   }
 
-  // Subsequent 3.5s-4.5s sub-beats rotate cleanly across live collage stages
+  // Subsequent 2.5s–4.0s sub-beats rotate cleanly across REAL live collage stages (NO empty boards!)
   const rotation: CollageStageKind[] = [];
-  if (cutoutUrl) rotation.push("cutout_prop");
+  if (cutoutUrl || mediaUrl) rotation.push("cutout_prop");
   if (videoUrl) rotation.push("broll_video");
-  rotation.push("archival_doc", "investigation_board");
+  rotation.push("archival_doc");
+  if (boardValid) rotation.push("investigation_board");
   if (hasNumericStatCue(scene)) rotation.push("data_hud");
 
-  return rotation[(sceneIndex + beatIndex) % rotation.length] ?? "archival_doc";
+  return rotation[(sceneIndex + beatIndex) % rotation.length] ?? "cutout_prop";
+}
+
+export function resolveNextShotSize(
+  requested: string | undefined,
+  prevSize: CollageShotSize | null,
+  beatGlobalIdx: number,
+): CollageShotSize {
+  const cycle: CollageShotSize[] = ["wide", "medium", "close"];
+  const req = String(requested || "").trim().toLowerCase() as CollageShotSize;
+  let next: CollageShotSize = cycle.includes(req) ? req : cycle[beatGlobalIdx % cycle.length];
+  if (next === prevSize) {
+    next = cycle[(cycle.indexOf(next) + 1) % cycle.length];
+  }
+  return next;
 }
 
 export function resolveCollageTransition(
   scene: VideoSceneSpec | undefined,
   beatGlobalIdx: number,
   prev: CollageTransitionKind | null,
+  options: {
+    fps?: number;
+    currentFrame?: number;
+    lastHeavyFrame?: number;
+    isStationShift?: boolean;
+  } = {},
 ): CollageTransitionKind {
-  if (beatGlobalIdx <= 0) return "zoom_punch";
+  const safeFps = Math.max(1, options.fps ?? 30);
+  const curFrame = options.currentFrame ?? beatGlobalIdx * Math.round(3.2 * safeFps);
+  const lastHeavyFrame = options.lastHeavyFrame ?? -99999;
+  const minGapFrames = Math.round(HEAVY_TRANSITION_MIN_GAP_SEC * safeFps);
   const raw = String(scene?.transition || "").trim().toLowerCase();
-  let next: CollageTransitionKind;
-  if (raw === "punch_zoom" || raw === "zoom_punch") {
-    next = "zoom_punch";
-  } else if (raw === "whip_pan") {
-    next = "whip_pan";
-  } else if (beatGlobalIdx % 3 === 2) {
-    next = "zoom_out_grid";
+  const emotion = String(scene?.emotion || scene?.emotion_tone || "").trim().toLowerCase();
+  const hasStamp = Boolean(String(scene?.stamp_text || scene?.stampText || "").trim());
+
+  if (beatGlobalIdx <= 0) {
+    return raw === "zoom_punch" || emotion === "hook" || emotion === "shock" ? "zoom_punch" : "cut";
+  }
+
+  let candidate: CollageTransitionKind = "cut";
+  if (options.isStationShift || (raw === "whip_pan" && scene?.isChapterStart === true)) {
+    candidate = "whip_pan";
+  } else if (
+    raw === "punch_zoom" ||
+    raw === "zoom_punch" ||
+    emotion === "shock" ||
+    emotion === "twist" ||
+    hasStamp
+  ) {
+    candidate = "zoom_punch";
   } else {
-    next = beatGlobalIdx % 2 === 1 ? "whip_pan" : "zoom_punch";
+    candidate = "cut";
   }
-  if (next === prev) {
-    const seq: CollageTransitionKind[] = ["whip_pan", "zoom_punch", "zoom_out_grid"];
-    return seq[(seq.indexOf(next) + 1) % seq.length];
+
+  // Strictly ban two heavy transitions within 8 seconds (downgrade cleanly to crisp `cut`!)
+  if (candidate !== "cut") {
+    if (curFrame - lastHeavyFrame < minGapFrames || candidate === prev) {
+      return "cut";
+    }
   }
-  return next;
+  return candidate;
 }
 
 export interface BuildCollageBeatTimelineOptions {
@@ -671,12 +859,13 @@ export function buildCollageBeatTimeline(
   const slices: CollageBeatSlice[] = [];
   let cursorFrame = 0;
   let lastTransition: CollageTransitionKind | null = null;
+  let lastHeavyFrame = -99999;
+  let lastShotSize: CollageShotSize | null = null;
   let lastStation = "";
   const antiRepeatRotation: CollageStageKind[] = [
-    "archival_doc",
-    "investigation_board",
     "cutout_prop",
     "broll_video",
+    "archival_doc",
     "data_hud",
   ];
 
@@ -720,15 +909,24 @@ export function buildCollageBeatTimeline(
     const urls = resolveSceneMediaUrls(scene);
     const accent = resolveAccentHex(scene, sceneIdx);
     const stationLabel = resolveStationLabel(scene, sceneIdx, scenes.length, lastStation || undefined);
+    const isStationShift = Boolean(lastStation && stationLabel && stationLabel !== lastStation);
     lastStation = stationLabel;
     const highlightWords = extractHighlightWords(scene);
     const stampRaw = scene.stamp_text ?? scene.stampText ?? null;
     const stampText = typeof stampRaw === "string" && stampRaw.trim().length > 0 ? stampRaw.trim() : null;
 
-    // Dedicated cohesive ChecklistBeatStage for 3–4 item Arabic enumerations (prevents 3x recycled book loops!)
+    // Dedicated cohesive ChecklistBeatStage ONLY for real verbatim 3–4 item Arabic enumerations!
     if (isChecklistScene) {
-      const transitionKind = resolveCollageTransition(scene, slices.length, lastTransition);
+      const transitionKind = resolveCollageTransition(scene, slices.length, lastTransition, {
+        fps: safeFps,
+        currentFrame: startFrame,
+        lastHeavyFrame,
+        isStationShift,
+      });
+      if (transitionKind !== "cut") lastHeavyFrame = startFrame;
       lastTransition = transitionKind;
+      const shotSize = resolveNextShotSize(scene.shot_size, lastShotSize, slices.length);
+      lastShotSize = shotSize;
       const prevSlice = slices[slices.length - 1];
       const dupMedia = prevSlice && urls.mediaUrl && (urls.mediaUrl === prevSlice.mediaUrl || extractAssetDedupKey(urls.mediaUrl) === extractAssetDedupKey(prevSlice.mediaUrl));
       const dupVideo = prevSlice && urls.videoUrl && urls.videoUrl === prevSlice.videoUrl;
@@ -742,6 +940,7 @@ export function buildCollageBeatTimeline(
         durationFrames: totalDurFrames,
         stageKind: "checklist_beat",
         transitionKind,
+        shotSize,
         accent,
         stationLabel,
         highlightWords,
@@ -754,6 +953,7 @@ export function buildCollageBeatTimeline(
         checklistItems,
         checklistTitle,
         detectedPercent,
+        events: scene.events,
       });
       return;
     }
@@ -765,7 +965,7 @@ export function buildCollageBeatTimeline(
     const splitClosing = isLastScene || Boolean(scene.quoteText)
       ? splitQuoteAndClosingQuestion(combinedQuoteCandidate)
       : { quotePart: combinedQuoteCandidate, questionPart: null };
-    const hasSplitClosingQuestion = Boolean(splitClosing.questionPart && sceneDurSec > 4.2);
+    const hasSplitClosingQuestion = Boolean(splitClosing.questionPart && sceneDurSec > 4.0);
 
     const isComparisonScene =
       Boolean(scene.comparisonData?.sideALabel && scene.comparisonData?.sideBLabel) ||
@@ -775,15 +975,13 @@ export function buildCollageBeatTimeline(
       String(scene.template || "").trim().toLowerCase() === "peak_quote" ||
       String(scene.template || "").trim().toLowerCase() === "document_highlighter";
 
-    // Strict beat pacing:
-    // - Closing quote + rhetorical question ALWAYS splits so quote card never freezes 7s
-    // - ArchivalDocStage & comparison beats strictly capped at <= 4.5s
+    // Strict sentence-level 2.5s–4.0s beat pacing (NEVER 9-second stagnant clips!)
     const subCount = hasSplitClosingQuestion
-      ? Math.max(2, Math.ceil(sceneDurSec / 4.5))
+      ? Math.max(2, Math.ceil(sceneDurSec / SENTENCE_BEAT_MAX_SEC))
       : isComparisonScene || isQuoteOrDocScene
-        ? Math.max(1, Math.ceil(sceneDurSec / 4.5))
-        : sceneDurSec > 4.8
-          ? Math.max(2, Math.round(sceneDurSec / 3.9))
+        ? Math.max(1, Math.ceil(sceneDurSec / SENTENCE_BEAT_MAX_SEC))
+        : sceneDurSec > SENTENCE_BEAT_MAX_SEC
+          ? Math.max(2, Math.ceil(sceneDurSec / SENTENCE_BEAT_MAX_SEC))
           : 1;
 
     // For a split quote + closing question beat, ensure Beat 0 (quote card) is <= 4.5s
@@ -816,19 +1014,37 @@ export function buildCollageBeatTimeline(
         bEnd = bi === subCount - 1 ? endFrame : startFrame + Math.round(((bi + 1) / subCount) * totalDurFrames);
       }
 
-      const transitionKind = resolveCollageTransition(scene, slices.length, lastTransition);
+      const transitionKind = resolveCollageTransition(scene, slices.length, lastTransition, {
+        fps: safeFps,
+        currentFrame: bStart,
+        lastHeavyFrame,
+        isStationShift: bi === 0 && isStationShift,
+      });
+      if (transitionKind !== "cut") lastHeavyFrame = bStart;
       lastTransition = transitionKind;
+      const shotSize = resolveNextShotSize(
+        bi === 0 ? scene.shot_size : undefined,
+        lastShotSize,
+        slices.length,
+      );
+      lastShotSize = shotSize;
 
+      const boardValid = hasValidInvestigationBoardCards(scene);
       const isQuestionOutroBeat = hasSplitClosingQuestion && bi === subCount - 1;
       let stageKind = hasSplitClosingQuestion && bi === 0
         ? "archival_doc"
         : isQuestionOutroBeat
-          ? (urls.cutoutUrl || urls.mediaUrl ? "cutout_prop" : urls.videoUrl ? "broll_video" : "investigation_board")
+          ? (urls.cutoutUrl || urls.mediaUrl ? "cutout_prop" : urls.videoUrl ? "broll_video" : "cutout_prop")
           : selectCollageStageKind(scene, sceneIdx, bi);
+
+      // Never route to empty InvestigationBoardStage lacking distinct image-backed evidence cards
+      if (stageKind === "investigation_board" && !boardValid) {
+        stageKind = urls.cutoutUrl || urls.mediaUrl ? "cutout_prop" : urls.videoUrl ? "broll_video" : "cutout_prop";
+      }
 
       // Hard anti-freeze cap: never leave archival_doc running past 4.5s or repeating back-to-back on split closing beats
       if (bi > 0 && isQuoteOrDocScene && stageKind === "archival_doc") {
-        stageKind = urls.cutoutUrl || urls.mediaUrl ? "cutout_prop" : urls.videoUrl ? "broll_video" : "investigation_board";
+        stageKind = urls.cutoutUrl || urls.mediaUrl ? "cutout_prop" : urls.videoUrl ? "broll_video" : (boardValid ? "investigation_board" : "cutout_prop");
       }
 
       // Hard consecutive asset deduplication: NEVER repeat the exact same videoUrl / mediaUrl / cutoutUrl in 2 consecutive slices!
@@ -858,15 +1074,19 @@ export function buildCollageBeatTimeline(
         if (stageKind === "broll_video" && !effVideoUrl) {
           stageKind = detectedPercent
             ? "data_hud"
-            : effCutoutUrl
+            : effCutoutUrl || effMediaUrl
               ? "cutout_prop"
-              : "investigation_board";
+              : boardValid
+                ? "investigation_board"
+                : "cutout_prop";
         } else if (stageKind === "cutout_prop" && !effCutoutUrl && !effMediaUrl) {
           stageKind = effVideoUrl
             ? "broll_video"
             : detectedPercent
               ? "data_hud"
-              : "investigation_board";
+              : boardValid
+                ? "investigation_board"
+                : "cutout_prop";
         }
       }
 
@@ -880,7 +1100,7 @@ export function buildCollageBeatTimeline(
           if (cand === "data_hud" && !hasNumericStatCue(scene)) return false;
           return true;
         });
-        stageKind = candidates[(sceneIdx + bi) % Math.max(1, candidates.length)] ?? "investigation_board";
+        stageKind = candidates[(sceneIdx + bi) % Math.max(1, candidates.length)] ?? (boardValid ? "investigation_board" : "cutout_prop");
       }
 
       // Final guard: cap any individual archival_doc beat strictly at <= 4.5s
@@ -896,6 +1116,7 @@ export function buildCollageBeatTimeline(
           durationFrames: Math.max(1, docEnd - bStart),
           stageKind: "archival_doc",
           transitionKind,
+          shotSize,
           accent,
           stationLabel,
           highlightWords,
@@ -907,9 +1128,19 @@ export function buildCollageBeatTimeline(
           activeMotionBeat: scene.motion_beats?.[bi] ?? scene.motion_beats?.[0],
           overrideDisplayText: hasSplitClosingQuestion && bi === 0 ? splitClosing.quotePart : undefined,
           detectedPercent,
+          events: bi === 0 ? scene.events : undefined,
         });
         const altStage: CollageStageKind =
-          effCutoutUrl || effMediaUrl ? "cutout_prop" : effVideoUrl ? "broll_video" : "investigation_board";
+          effCutoutUrl || effMediaUrl ? "cutout_prop" : effVideoUrl ? "broll_video" : "cutout_prop";
+        const tailShot = resolveNextShotSize(undefined, shotSize, slices.length);
+        const tailTrans = resolveCollageTransition(scene, slices.length, transitionKind, {
+          fps: safeFps,
+          currentFrame: docEnd,
+          lastHeavyFrame,
+        });
+        if (tailTrans !== "cut") lastHeavyFrame = docEnd;
+        lastShotSize = tailShot;
+        lastTransition = tailTrans;
         slices.push({
           id: `${scene.id}-b${bi}-tail`,
           scene,
@@ -919,7 +1150,8 @@ export function buildCollageBeatTimeline(
           endFrame: bEnd,
           durationFrames: Math.max(1, bEnd - docEnd),
           stageKind: altStage,
-          transitionKind: resolveCollageTransition(scene, slices.length, transitionKind),
+          transitionKind: tailTrans,
+          shotSize: tailShot,
           accent: accent === "gold" ? "crimson" : "gold",
           stationLabel,
           highlightWords,
@@ -946,6 +1178,7 @@ export function buildCollageBeatTimeline(
         durationFrames: Math.max(1, bEnd - bStart),
         stageKind,
         transitionKind,
+        shotSize,
         accent: isQuestionOutroBeat ? (accent === "gold" ? "crimson" : "gold") : accent,
         stationLabel,
         highlightWords,
@@ -965,6 +1198,8 @@ export function buildCollageBeatTimeline(
             : undefined,
         isClosingQuestion: isQuestionOutroBeat,
         detectedPercent,
+        events: bi === 0 ? scene.events : undefined,
+        clipMaxSec: stageKind === "broll_video" ? MAX_BROLL_CLIP_SEC : undefined,
       });
     }
   });

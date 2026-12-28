@@ -6,6 +6,7 @@ import type { WordTiming } from "../../types";
 import { ArchivalPushPin, DarkPaperCanvas } from "../DarkPaperCanvas";
 import {
   COLLAGE_PALETTE,
+  isBannedHallucinatedChecklistPhrase,
   normalizeArabicDisplayTypos,
   resolveAccentColor,
 } from "../palette";
@@ -20,9 +21,8 @@ export interface ChecklistItemTiming {
 }
 
 /**
- * Resolves frame-accurate sequential entrance windows for 3–4 enumerated checklist items.
- * Prefers matching each item's content words against `sceneWords`; falls back smoothly
- * to even pacing across `[0, durationFrames]` so every 2.5s–3.5s shows crisp progression.
+ * Resolves frame-accurate sequential entrance windows for 2–4 real verbatim checklist items.
+ * Strictly strips empty entries and banned hallucinated advice fallbacks.
  */
 export function resolveChecklistItemTimings(
   items: ReadonlyArray<string>,
@@ -33,7 +33,7 @@ export function resolveChecklistItemTimings(
 ): ChecklistItemTiming[] {
   const safeItems = items
     .map((x) => normalizeArabicDisplayTypos(String(x || "").trim()))
-    .filter(Boolean)
+    .filter((x) => x.length >= 4 && !isBannedHallucinatedChecklistPhrase(x))
     .slice(0, 4);
   const count = safeItems.length;
   if (count === 0) return [];
@@ -151,6 +151,11 @@ export const ChecklistBeatStage: React.FC<ChecklistBeatStageProps> = ({
     durationFrames,
     safeFps,
   );
+
+  // HARD GUARD: NEVER render empty checklists or invent hallucinated fallback advice!
+  if (timedItems.length < 2) {
+    return null;
+  }
 
   let activeIdx = 0;
   for (let i = 0; i < timedItems.length; i += 1) {
