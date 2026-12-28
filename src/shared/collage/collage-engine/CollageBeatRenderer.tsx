@@ -5,6 +5,8 @@ import { CameraChoreography } from "./CameraChoreography";
 import {
   extractAssetDedupKey,
   hasLocationOrHistoricalCue,
+  hasNumericStatCue,
+  isCitationOrBookGrounded,
   isGenericPlaceholderCardTitle,
   normalizeArabicDisplayTypos,
   type CollageBeatSlice,
@@ -222,21 +224,30 @@ export const CollageBeatRenderer: React.FC<CollageBeatRendererProps> = ({
   const displayText = normalizeArabicDisplayTypos(
     String(slice.overrideDisplayText || scene.display_text || scene.displayText || scene.narration || "").trim(),
   );
-  // Keep prop tag minimal (never freeze a spoken narration phrase in the middle of the screen!)
-  const shortPropLabel = slice.isClosingQuestion
-    ? "السؤال الحاسم"
-    : normalizeArabicDisplayTypos(String(scene.bookTitle || "").trim()) || null;
+  // Keep prop tag grounded: never freeze an unmentioned book title or scientific-source label on screen!
+  const groundedBookTitle =
+    scene.bookTitle && isCitationOrBookGrounded(scene.bookTitle, displayText)
+      ? normalizeArabicDisplayTypos(String(scene.bookTitle).trim())
+      : null;
+  const shortPropLabel = slice.isClosingQuestion ? null : groundedBookTitle;
   const slamLocalFrame = slice.stampText
     ? resolveStampSlamFrame(slice.stampText, sceneWords, slice.startFrame, fps)
     : null;
   const prevSet = new Set(prevAssetKeys.filter(Boolean));
   const rawEffectiveMedia = slice.mediaUrl || fallbackMediaUrl || null;
   const effectiveMedia =
-    rawEffectiveMedia && prevSet.has(extractAssetDedupKey(rawEffectiveMedia)) ? null : rawEffectiveMedia;
+    rawEffectiveMedia && prevSet.has(extractAssetDedupKey(rawEffectiveMedia))
+      ? slice.mediaUrl || null
+      : rawEffectiveMedia;
 
   const validBoardCards = buildEvidenceCardsFromScene(slice, prevAssetKeys);
   const validChecklistItems = Array.isArray(slice.checklistItems) ? slice.checklistItems : [];
   const hasVisibleCutoutAsset = Boolean(slice.cutoutUrl || effectiveMedia);
+  const hasGroundedDataHud = hasNumericStatCue({
+    ...scene,
+    display_text: displayText,
+    displayText,
+  });
   const effectiveStageKind =
     slice.stageKind === "checklist_beat" && validChecklistItems.length < 2
       ? slice.videoUrl
@@ -246,11 +257,37 @@ export const CollageBeatRenderer: React.FC<CollageBeatRendererProps> = ({
         ? slice.videoUrl
           ? "broll_video"
           : "cutout_prop"
-        : slice.stageKind;
+        : slice.stageKind === "data_hud" && !hasGroundedDataHud
+          ? slice.videoUrl
+            ? "broll_video"
+            : "cutout_prop"
+          : slice.stageKind;
   const microAccent = resolveActiveMicroAccent(
     { ...slice, stageKind: effectiveStageKind },
     hasVisibleCutoutAsset,
   );
+
+  // Enforce exact verbatim alignment between ArchivalDocStage excerpt and actual spoken narration!
+  const docExcerptText = (() => {
+    if (slice.overrideDisplayText) return slice.overrideDisplayText;
+    const rawQ = normalizeArabicDisplayTypos(String(scene.quoteText || "").trim());
+    if (!rawQ) return displayText;
+    const normForEq = (t: string) =>
+      t
+        .replace(/[\u064B-\u065F\u0670\u0640«»"'.,،؛:!؟—–…]/g, "")
+        .replace(/[أإآ]/g, "ا")
+        .replace(/ة/g, "ه")
+        .replace(/\s+/g, " ")
+        .trim();
+    const qN = normForEq(rawQ);
+    const dN = normForEq(displayText);
+    if (!dN) return rawQ;
+    return qN === dN || dN.includes(qN) ? rawQ : displayText;
+  })();
+  const docTitleGrounded =
+    groundedBookTitle ||
+    (scene.dossierTag && isCitationOrBookGrounded(scene.dossierTag, displayText) ? scene.dossierTag : null) ||
+    "ملف أثر الأرشيفي";
 
   const renderStage = () => {
     switch (effectiveStageKind) {
@@ -300,15 +337,23 @@ export const CollageBeatRenderer: React.FC<CollageBeatRendererProps> = ({
       case "archival_doc":
         return (
           <ArchivalDocStage
-            docTitle={scene.bookTitle || scene.dossierTag || "ملف أثر الأرشيفي"}
-            excerpt={slice.overrideDisplayText || scene.quoteText || displayText}
-            authorName={scene.authorName || null}
+            docTitle={docTitleGrounded}
+            excerpt={docExcerptText}
+            authorName={
+              scene.authorName && isCitationOrBookGrounded(scene.authorName, displayText)
+                ? scene.authorName
+                : null
+            }
             highlightWords={slice.highlightWords}
             sceneWords={sceneWords}
             sceneStartFrame={slice.startFrame}
             accent={slice.accent}
             bgBlurUrl={slice.bgBlurUrl}
-            sourceStamp={slice.stationLabel}
+            sourceStamp={
+              slice.stationLabel && isCitationOrBookGrounded(slice.stationLabel, displayText)
+                ? slice.stationLabel
+                : ""
+            }
             durationFrames={slice.durationFrames}
           />
         );

@@ -11,6 +11,7 @@ and fully vocalized `narration_tashkeel` (`spokenText`) with complete Arabic dia
 
 import argparse
 import json
+import math
 import os
 import re
 import sys
@@ -95,8 +96,12 @@ from engine.media.asset_guard import (  # noqa: E402
 
 DEFAULT_CHANNEL_HANDLE = "@.athar953"
 DEFAULT_ELEVENLABS_VOICE_ID = "pNInz6obpgDQGcFmaJgB"  # Adam — locked primary documentary voice
-DEFAULT_GEMINI_VOICE = "Charon"
+DEFAULT_GEMINI_VOICE = "Orus"
+DEFAULT_GEMINI_VOICE_FALLBACK_ORDER = ("Orus", "Achird", "Fenrir", "Charon")
 VALID_GEMINI_VOICES = {
+    "Orus",
+    "Achird",
+    "Fenrir",
     "Charon",
     "Kore",
     "Aoede",
@@ -107,8 +112,6 @@ VALID_GEMINI_VOICES = {
 }
 FLAT_FALLBACK_VOICES_BLOCKLIST = {
     "onwK4e9ZLuTAKqWW03F9",
-    "Orus",
-    "Fenrir",
 }
 
 
@@ -225,13 +228,50 @@ def normalize_digits_for_tts(text: str) -> str:
 
 
 SCENE1_HUMAN_HOOK_QUERIES = [
-    "classical marble philosopher bust dark studio",
     "person standing office window silhouette",
     "man dark library medium editorial portrait",
     "chess king spotlight dark wooden board",
     "two people talking dark silhouette",
     "brass balance scale dark studio",
+    "hand holding wallet coins dark desk",
 ]
+
+CLASSICAL_STATUE_RE = re.compile(
+    r"\b(?:greek\s+statue|marble\s+bust|roman\s+sculpture|classical\s+(?:marble\s+)?(?:bust|statue|sculpture)|marble\s+statue|stone\s+bust|philosopher\s+bust|ancient\s+bust)\b",
+    re.IGNORECASE,
+)
+ANCIENT_HISTORY_TOPIC_RE = re.compile(
+    r"(?:\b(?:greece|greek|roman|rome|plato|aristotle|socrates|stoic|stoicism|marcus\s+aurelius|seneca|epictetus|ancient\s+history|philosophy|philosopher)\b|"
+    r"(?:فلسف|رواق|يونان|رومان|أفلاطون|أرسطو|سقراط|سينيكا|أوريليوس|تاريخ\s+قديم))",
+    re.IGNORECASE,
+)
+
+
+def is_classical_statue_mismatch(prompt: str, spoken_text: str = "", topic_context: str = "") -> bool:
+    """Reject Greek/Roman classical statues unless narration/topic discusses ancient history or philosophy."""
+    if not CLASSICAL_STATUE_RE.search(str(prompt or "")):
+        return False
+    return not bool(ANCIENT_HISTORY_TOPIC_RE.search(f"{spoken_text} {topic_context}".strip()))
+
+
+def derive_literal_scene0_prop(spoken_text: str) -> str:
+    """Map concrete physical objects in Scene 0 sentence 1 into literal vivid illustration prompts."""
+    t = str(spoken_text or "")
+    if re.search(r"(?:قميص|تيشيرت|ملابس|سترة|جاكيت|بنطال|فستان|ثوب)", t) and re.search(r"(?:سعر|مشطوب|تخفيض|خصم|بطاقة|ورقة)", t):
+        return "folded crisp cotton shirt with bold red crossed-out price tag hanging by twine, warm vintage editorial illustration"
+    if re.search(r"(?:قميص|تيشيرت|ملابس|سترة|جاكيت)", t):
+        return "tailored cotton shirt on wooden hanger with hanging paper tag, warm vintage editorial illustration"
+    if re.search(r"(?:سعر|مشطوب|تخفيض|خصم|بطاقة\s+سعر)", t):
+        return "bold cream retail price tag with red crossed-out mark hanging from brass string, warm vintage editorial illustration"
+    if re.search(r"(?:فاتورة|إيصال|مطعم|قائمة\s+طعام)", t):
+        return "folded vintage paper restaurant receipt with bold red circled price line, warm editorial illustration"
+    if re.search(r"(?:محفظة|نقود|فلوس|مال|دولار)", t):
+        return "worn chestnut leather wallet opening with bright gold coins and crisp paper bills, warm vintage editorial illustration"
+    if re.search(r"(?:هاتف|جوال|موبايل|إشعار)", t):
+        return "classic handheld smartphone glowing with red badge notification on dark desk, warm vintage editorial illustration"
+    if re.search(r"(?:عربة|سلة|متجر|تسوق|شراء)", t):
+        return "expressive shopper pushing overflowing metal shopping cart stacked with boxes, warm vintage editorial illustration"
+    return ""
 
 VAGUE_BODY_QUERY_RE = re.compile(
     r"\b(shirt|suit|jacket|pants|trousers|shoes|tie|standing|walking|wearing|clothes)\b",
@@ -270,12 +310,14 @@ def sanitize_visual_query(
     author_en: str = "",
     book_title_en: str = "",
     is_hook_scene: bool = False,
+    spoken_text: str = "",
+    topic_context: str = "",
 ) -> str:
     """
     Ensures every scene carries a unique, concrete 2-5 word visual_search_query_en
     describing an actual photo/portrait/artwork/scene, free of generic abstract terms.
-    For Scene 1 (`hook`), strictly requires a human face, classical statue, dramatic
-    silhouette, or clear human workplace/psychological interaction (never walls/fences/buildings).
+    For Scene 1 (`hook`), strictly requires the literal subject or concrete focal visual
+    and bans generic Greek/Roman statues unless the topic discusses ancient history/philosophy.
     """
     cleaned = re.sub(
         r"\b(?:silent\s+danger|mental\s+trap|unspoken\s+decision|dark\s+psychology|cognitive\s+bias|inner\s+turmoil|hidden\s+truth|emotional\s+barrier)\b",
@@ -296,10 +338,20 @@ def sanitize_visual_query(
         words = cand.split()
 
     if is_hook_scene:
+        if is_classical_statue_mismatch(cand, spoken_text, topic_context):
+            literal_obj = derive_literal_scene0_prop(spoken_text)
+            if literal_obj:
+                cand = " ".join(literal_obj.split()[:5])
+            else:
+                cand = SCENE1_HUMAN_HOOK_QUERIES[scene_idx % len(SCENE1_HUMAN_HOOK_QUERIES)]
+            words = cand.split()
         has_noise = bool(GENERIC_WALL_BUILDING_NOISE_RE.search(cand))
-        has_human_or_subject = bool(SCENE1_HUMAN_OR_SUBJECT_RE.search(cand))
+        has_human_or_subject = bool(SCENE1_HUMAN_OR_SUBJECT_RE.search(cand)) or bool(
+            re.search(r"\b(shirt|price|tag|wallet|coins|receipt|cart|phone|clock|scale|chess|book|desk)\b", cand, re.I)
+        )
         if has_noise or not has_human_or_subject or len(cand.split()) < 2:
-            cand = SCENE1_HUMAN_HOOK_QUERIES[scene_idx % len(SCENE1_HUMAN_HOOK_QUERIES)]
+            literal_obj = derive_literal_scene0_prop(spoken_text)
+            cand = " ".join(literal_obj.split()[:5]) if literal_obj else SCENE1_HUMAN_HOOK_QUERIES[scene_idx % len(SCENE1_HUMAN_HOOK_QUERIES)]
             words = cand.split()
 
     # Upgrade vague body/clothing queries (e.g. "man black shirt office") to face-centered portrait framing
@@ -437,10 +489,10 @@ CONCRETE_BROLL_FALLBACKS = (
     "ticking wall clock",
     "chess pieces wood",
     "city traffic night",
-    "rain dark window",
+    "hands counting cash desk",
     "hands typing laptop",
     "turning book pages",
-    "pouring hot coffee mug",
+    "shopping aisle store",
 )
 LITERAL_PROP_FALLBACKS = (
     "vintage red brass alarm clock smashing apart with flying springs, warm editorial illustration",
@@ -945,6 +997,221 @@ def format_complete_station_label(chapter_num: int, raw_title: str, explicit_sta
     return fallback
 
 
+_AR_SPOKEN_ONES_VAL: Dict[str, int] = {
+    "واحد": 1, "واحده": 1, "اثنان": 2, "اثنين": 2, "ثلاثه": 3, "ثلاث": 3,
+    "اربعه": 4, "اربع": 4, "خمسه": 5, "خمس": 5, "سته": 6, "ست": 6,
+    "سبعه": 7, "سبع": 7, "ثمانيه": 8, "ثماني": 8, "تسعه": 9, "تسع": 9,
+}
+_AR_SPOKEN_TEENS_VAL: Dict[str, int] = {
+    "عشره": 10, "عشر": 10,
+    "احد عشر": 11, "احدى عشره": 11, "اثنا عشر": 12, "اثنتا عشره": 12,
+    "ثلاثه عشر": 13, "اربعه عشر": 14, "خمسه عشر": 15,
+    "سته عشر": 16, "سبعه عشر": 17, "ثمانيه عشر": 18, "تسعه عشر": 19,
+}
+_AR_SPOKEN_TENS_VAL: Dict[str, int] = {
+    "عشرون": 20, "عشرين": 20, "ثلاثون": 30, "ثلاثين": 30,
+    "اربعون": 40, "اربعين": 40, "خمسون": 50, "خمسين": 50,
+    "ستون": 60, "ستين": 60, "سبعون": 70, "سبعين": 70,
+    "ثمانون": 80, "ثمانين": 80, "تسعون": 90, "تسعين": 90,
+}
+_AR_SPOKEN_HUNDREDS_VAL: Dict[str, int] = {
+    "مئه": 100, "مائه": 100, "مئتان": 200, "مئتين": 200, "مائتان": 200, "مائتين": 200,
+    "ثلاثمئه": 300, "ثلاثمائه": 300, "اربعمئه": 400, "اربعمائه": 400,
+    "خمسمئه": 500, "خمسمائه": 500, "ستمئه": 600, "ستمائه": 600,
+    "سبعمئه": 700, "سبعمائه": 700, "ثمانمئه": 800, "ثمانمائه": 800,
+    "تسعمئه": 900, "تسعمائه": 900,
+}
+_SCIENTIFIC_STUDY_OR_BOOK_RE = re.compile(
+    r"(?:دراس[ةه]|بحث|ابحاث|تجرب[ةه]|جامع[ةه]|باحث|عالم|دكتور|كتاب|مؤلف|تاليف|بحسب|وفقا\s+ل|اثبتت|كشفت\s+دراس|في\s+كتاب)"
+)
+_UNGROUNDED_SOURCE_STAMP_RE = re.compile(
+    r"(?:المصدر\s+العلمي|مرجع\s+علمي|دراس[ةه]\s+علمي[ةه]|بحث\s+علمي|مصدر\s+موثق)"
+)
+_TOPIC_ALLOWS_RIYAL_RE = re.compile(
+    r"(?:السعودي|سعودي|الرياض|قطر|الدوحة|عمان|اليمن|خليج|ريال\s+سعودي|ريال\s+قطري|ريال\s+عماني|saudi|qatar|oman|yemen)",
+    re.IGNORECASE,
+)
+_TOPIC_ALLOWS_DIRHAM_RE = re.compile(
+    r"(?:الإمارات|الامارات|إماراتي|دبي|أبوظبي|المغرب|مغربي|درهم\s+إماراتي|درهم\s+مغربي|uae|dubai|morocco)",
+    re.IGNORECASE,
+)
+_TOPIC_ALLOWS_POUND_RE = re.compile(
+    r"(?:مصر|مصري|القاهرة|بريطانيا|لندن|إسترليني|استرليني|بارينجز|barings|egypt|cairo|britain|uk|sterling|london)",
+    re.IGNORECASE,
+)
+
+
+def is_number_grounded_in_text(value: Any, spoken_text: str) -> bool:
+    """Return True strictly when `value` appears literally as digits or Arabic number word in `spoken_text`."""
+    try:
+        num = float(value)
+    except Exception:
+        return False
+    if not math.isfinite(num) or num == 0:
+        return False
+    raw = str(spoken_text or "").strip()
+    if not raw:
+        return False
+    ascii_txt = raw.translate(ARABIC_INDIC_TRANS).replace("٪", "%").replace(",", "")
+    abs_val = abs(num)
+    num_str = str(int(abs_val)) if abs_val.is_integer() else str(abs_val)
+    if re.search(rf"(?:^|[^0-9]){re.escape(num_str)}(?:[^0-9]|$)", ascii_txt):
+        return True
+    pct_hit = extract_arabic_spoken_percentage(raw)
+    if pct_hit and abs(float(pct_hit["value"]) - abs_val) < 0.01:
+        return True
+    if not abs_val.is_integer():
+        return False
+    target = int(abs_val)
+    norm = re.sub(r"[أإآ]", "ا", strip_diacritics(raw)).replace("ة", "ه")
+    norm = re.sub(r"""[.,،؛:!؟"'«»()\-—–…]""", " ", norm)
+    toks = [
+        re.sub(r"^(?:ب|ل|ك|و|ف)(?=(?:مئ|مائ|ثلاث|اربع|خمس|ست|سبع|ثمان|تسع|عشر|واحد|اثن))", "", t)
+        for t in norm.split()
+        if t
+    ]
+    if target == 1000 and "الف" in toks:
+        return True
+    if target == 1_000_000 and "مليون" in toks:
+        return True
+    if target == 1_000_000_000 and "مليار" in toks:
+        return True
+    for i, t in enumerate(toks):
+        if _AR_SPOKEN_HUNDREDS_VAL.get(t) == target or _AR_SPOKEN_TENS_VAL.get(t) == target or _AR_SPOKEN_ONES_VAL.get(t) == target or _AR_SPOKEN_TEENS_VAL.get(t) == target:
+            return True
+        if i + 1 < len(toks):
+            pair = f"{t} {toks[i + 1]}"
+            if _AR_SPOKEN_TEENS_VAL.get(pair) == target:
+                return True
+            p1 = _AR_SPOKEN_ONES_VAL.get(t)
+            p2 = _AR_SPOKEN_TENS_VAL.get(toks[i + 1])
+            if p1 is not None and p2 is not None and p1 + p2 == target:
+                return True
+    return False
+
+
+def is_citation_or_book_grounded(label: Any, spoken_text: str) -> bool:
+    """Reject `المصدر العلمي` or unmentioned book titles unless narration cites a scientific study or book."""
+    clean = str(label or "").strip()
+    if not clean:
+        return False
+    norm_spoken = re.sub(r"[أإآ]", "ا", strip_diacritics(str(spoken_text or ""))).replace("ة", "ه")
+    if re.fullmatch(r"(?:ملف\s+أثر(?:\s+الأرشيفي)?|وثيقة\s+ملف\s+أثر|أرشيف\s+موثق)", clean):
+        return True
+    if _UNGROUNDED_SOURCE_STAMP_RE.search(clean):
+        return bool(_SCIENTIFIC_STUDY_OR_BOOK_RE.search(norm_spoken))
+    if re.match(r"^(?:المحطة\s*\d+|أرشيف|سجل)", clean):
+        return True
+    return bool(_SCIENTIFIC_STUDY_OR_BOOK_RE.search(norm_spoken))
+
+
+def normalize_regional_currency(text: str, topic_context: str = "") -> str:
+    """Replace regional currencies (ريال/درهم/جنيه) with pan-Arab دولار unless topic is country-specific."""
+    s = str(text or "")
+    if not s:
+        return s
+    ctx = str(topic_context or "")
+    if not _TOPIC_ALLOWS_RIYAL_RE.search(ctx):
+        s = re.sub(r"(?<![\u0621-\u064A])ريال(?:اً|ا|ٍ|ٌ|َ|ُ|ِ)?(?![\u0621-\u064A])", "دولار", s)
+        s = re.sub(r"(?<![\u0621-\u064A])ريالات(?![\u0621-\u064A])", "دولارات", s)
+    if not _TOPIC_ALLOWS_DIRHAM_RE.search(ctx):
+        s = re.sub(r"(?<![\u0621-\u064A])درهم(?:اً|ا|ٍ|ٌ|َ|ُ|ِ)?(?![\u0621-\u064A])", "دولار", s)
+        s = re.sub(r"(?<![\u0621-\u064A])دراهم(?![\u0621-\u064A])", "دولارات", s)
+    if not _TOPIC_ALLOWS_POUND_RE.search(ctx):
+        s = re.sub(r"(?<![\u0621-\u064A])جنيه(?:اً|ا|ٍ|ٌ|َ|ُ|ِ)?(?![\u0621-\u064A])", "دولار", s)
+        s = re.sub(r"(?<![\u0621-\u064A])جنيهات(?![\u0621-\u064A])", "دولارات", s)
+    return s
+
+
+def strip_final_case_endings(text: str) -> str:
+    """Deterministic selective-tashkeel post-filter (تسكين الأواخر).
+
+    Strips final grammatical case vowels & tanween (ً ٌ ٍ َ ُ ِ) on word endings while
+    preserving internal disambiguation marks (e.g. `ريالٍ مشطوبٍ،` -> `ريال مشطوب،`,
+    `تحتَهُ ثمانينَ` -> `تحته ثمانين`, `يُشطَبُ` -> `يُشطَب`).
+    """
+    if not text:
+        return ""
+    tokens = str(text).split()
+    out: List[str] = []
+    for tok in tokens:
+        m = re.match(r"^(.*?)([،,.:؛!؟?…—–\"'«»()]*)$", tok)
+        if not m:
+            out.append(tok)
+            continue
+        core, trail = m.group(1), m.group(2)
+        if core and re.search(r"[\u0621-\u064A]", core):
+            # Strip trailing tanween/case vowel right after the final consonant (or after final shadda)
+            core = re.sub(r"([\u0621-\u064A\u0651])[\u064B-\u0650\u0652]+$", r"\1", core)
+            # Strip classical case vowel immediately before an attached pronoun -ه (e.g. تحتَهُ -> تحته)
+            core = re.sub(r"([\u0621-\u064A])[\u064E\u064F\u0650](\u0647)$", r"\1\2", core)
+            # Also handle Unicode order `fathatan + silent trailing alif` on pause words
+            core = re.sub(r"\u064B(\u0627)$", r"\1", core)
+            if trail and re.search(r"[\u0629\u0647\u064A\u0648\u0627]$", core):
+                core = re.sub(r"([\u0629\u0647\u064A\u0648\u0627])[\u064B-\u0650\u0652]+$", r"\1", core)
+        out.append(f"{core}{trail}")
+    return " ".join(out)
+
+
+def split_closing_question_from_doc_scene(scenes: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Automatically split any closing rhetorical question (`؟`) out of an archival_doc/peak_quote scene
+    into its own snappy final kinetic beat (`1.5s–2.5s`) with stamp `فخ`."""
+    if not scenes:
+        return scenes
+    out = list(scenes)
+    last = out[-1]
+    if not isinstance(last, dict):
+        return out
+    tpl = str(last.get("template") or "").strip().lower()
+    arch = str(last.get("archetype") or "").strip().lower()
+    if tpl not in ("peak_quote", "document_highlighter", "archival_doc") and arch not in ("peak_quote", "author-quote"):
+        return out
+    disp = str(last.get("display_text") or last.get("displayText") or last.get("narration") or "").strip()
+    m = re.match(
+        r"^(.{8,}?)(?:[\s.!…—–،؛]+)((?:[وف]?(?:هل|لماذا|ماذا|كيف|من|أين|متى)|أتعتقد|أتظن|أليست|أليس|أترى|ترى)\s+[^؟?]{5,}[؟?])$",
+        disp,
+    )
+    if not m:
+        return out
+    quote_part, q_part = m.group(1).strip(), m.group(2).strip()
+    spoken = str(last.get("narration_tashkeel") or last.get("spokenText") or disp).strip()
+    ms = re.match(
+        r"^(.{8,}?)(?:[\s.!…—–،؛]+)((?:[وف]?(?:هل|لماذا|ماذا|كيف|من|أين|متى)|أتعتقد|أتظن|أليست|أليس|أترى|ترى)\s+[^؟?]{5,}[؟?])$",
+        spoken,
+    )
+    sp_quote, sp_q = (ms.group(1).strip(), ms.group(2).strip()) if ms else (quote_part, q_part)
+    last_copy = dict(last)
+    last_copy["narration"] = quote_part
+    last_copy["displayText"] = quote_part
+    last_copy["display_text"] = quote_part
+    last_copy["quoteText"] = quote_part
+    last_copy["narration_tashkeel"] = sp_quote
+    last_copy["spokenText"] = sp_quote
+    last_copy["tts_text"] = sp_quote
+    last_copy["estimatedDurationSec"] = max(1.8, min(3.8, float(last.get("estimatedDurationSec") or 4.0) - 2.0))
+
+    q_scene = dict(last)
+    q_scene["id"] = f"Scene{len(out) + 1:02d}"
+    q_scene["template"] = "cutout_story"
+    q_scene["archetype"] = "twist-card"
+    q_scene.pop("quoteText", None)
+    q_scene["narration"] = q_part
+    q_scene["displayText"] = q_part
+    q_scene["display_text"] = q_part
+    q_scene["narration_tashkeel"] = sp_q
+    q_scene["spokenText"] = sp_q
+    q_scene["tts_text"] = sp_q
+    q_scene["stamp_text"] = "فخ"
+    q_scene["stampText"] = "فخ"
+    q_scene["collage_accent"] = "crimson"
+    q_scene["is_closing_question"] = True
+    q_scene["estimatedDurationSec"] = 2.0
+    q_scene["visual_mode"] = "cutout_prop"
+    out[-1] = last_copy
+    out.append(q_scene)
+    return out
+
+
 def sanitize_metric_unit(metric_obj: Dict[str, Any], display_text: str) -> Dict[str, Any]:
     """Never blindly append `%` unless the script explicitly says `%`, `بالمئة`, or `في المئة`."""
     out = dict(metric_obj)
@@ -1037,8 +1304,13 @@ def sanitize_literal_prop_prompt(
 
 
 def pick_dramatic_stamp(display_text: str, raw_stamp: Any = None, *, emotion: str = "") -> Optional[str]:
-    """Return an optional short 1-2 word Arabic stamp when narratively dramatic, else None."""
+    """Return an optional short 1-2 word Arabic stamp when narratively dramatic, else None.
+    Strictly bans ungrounded `المصدر العلمي` / scientific-source stamps unless narration cites a study/book.
+    """
     cleaned_raw = clean_label(str(raw_stamp or "")) if raw_stamp is not None else ""
+    if cleaned_raw and _UNGROUNDED_SOURCE_STAMP_RE.search(cleaned_raw):
+        if not is_citation_or_book_grounded(cleaned_raw, display_text):
+            cleaned_raw = ""
     if cleaned_raw and 1 <= len(cleaned_raw.split()) <= 2:
         if any(cleaned_raw == st or st in cleaned_raw for st in ALLOWED_SHORT_STAMPS):
             return cleaned_raw
@@ -1125,8 +1397,13 @@ def enrich_scene_collage_direction(
 
     raw_prop = sc.get("literal_prop_prompt") or sc.get("visual_search_query_en") or sc.get("image_query") or ""
     prop_prompt = sanitize_literal_prop_prompt(raw_prop, idx, is_editorial=(step2_mode == "editorial_scene"))
-    if idx == 0 and step2_mode == "cutout_prop":
-        prop_prompt = enforce_hook_cutout_prompt(prop_prompt, display_text)
+    if idx == 0:
+        if is_classical_statue_mismatch(prop_prompt, display_text):
+            literal_s0 = derive_literal_scene0_prop(display_text)
+            prop_prompt = literal_s0 or enforce_hook_cutout_prompt("", display_text)
+        elif step2_mode == "cutout_prop":
+            literal_s0 = derive_literal_scene0_prop(display_text)
+            prop_prompt = literal_s0 if literal_s0 and len(str(raw_prop or "").split()) < 4 else enforce_hook_cutout_prompt(prop_prompt, display_text)
     if used_prop_prompts is not None:
         if prop_prompt.lower() in used_prop_prompts:
             alt_fb = LITERAL_PROP_FALLBACKS[(idx + 3) % len(LITERAL_PROP_FALLBACKS)]
@@ -1156,7 +1433,20 @@ def enrich_scene_collage_direction(
     if isinstance(sc.get("events"), list):
         sc["events"] = sanitize_beat_events(sc["events"])
     # Auto-detect spoken percentages (e.g. `90%` / `تسعين بالمائة`) to populate statData HUD trigger
+    # AND strictly strip ANY hallucinated statData / kineticAccent counter whose number is NOT spoken in this beat!
     pct_hit = extract_arabic_spoken_percentage(display_text)
+    if isinstance(sc.get("statData"), dict):
+        s_val = sc["statData"].get("value")
+        if s_val is None:
+            s_val = sc["statData"].get("to") if sc["statData"].get("to") is not None else sc["statData"].get("target")
+        if s_val is not None and not is_number_grounded_in_text(s_val, display_text):
+            sc.pop("statData", None)
+            if str(sc.get("template") or "").lower() == "stat_timeline":
+                sc["template"] = "cutout_story"
+    if isinstance(sc.get("kineticAccent"), dict) and sc["kineticAccent"].get("type") == "counter":
+        k_val = sc["kineticAccent"].get("to")
+        if k_val is None or not is_number_grounded_in_text(k_val, display_text):
+            sc.pop("kineticAccent", None)
     if pct_hit and not isinstance(sc.get("statData"), dict):
         sc["statData"] = {
             "value": pct_hit["value"],
@@ -1164,6 +1454,14 @@ def enrich_scene_collage_direction(
             "suffix": "%",
             "unitLabel": "",
         }
+    # Strip ungrounded book titles & scientific-source stamps on beats with no study/book cue
+    for cite_k in ("bookTitle", "dossierTag", "authorName"):
+        if sc.get(cite_k) and not is_citation_or_book_grounded(sc[cite_k], display_text):
+            sc.pop(cite_k, None)
+    if sc.get("stamp_text") and not is_citation_or_book_grounded(sc["stamp_text"], display_text) and _UNGROUNDED_SOURCE_STAMP_RE.search(str(sc["stamp_text"])):
+        sc["stamp_text"] = None
+    if sc.get("stampText") and not is_citation_or_book_grounded(sc["stampText"], display_text) and _UNGROUNDED_SOURCE_STAMP_RE.search(str(sc["stampText"])):
+        sc.pop("stampText", None)
     # Auto-detect 3–4 item Arabic enumerations ONLY when verbatim spoken in this exact beat
     if sc.get("checklist_items"):
         narr_norm = normalize_arabic(strip_diacritics(display_text))
@@ -1296,7 +1594,7 @@ BANNED_ABSTRACT_QUERY_WORDS = {
 }
 
 MOTIF_CONCRETE_QUERIES = {
-    "bust": "classical marble bust dark",
+    "bust": "dramatic thinker portrait dark studio",
     "watch": "antique pocket watch desk",
     "hourglass": "brass hourglass falling sand",
     "compass": "vintage brass compass map",
@@ -1306,7 +1604,7 @@ MOTIF_CONCRETE_QUERIES = {
     "handshake": "business silhouette office negotiation",
     "pen": "fountain pen handwritten journal",
     "brain": "anatomical brain vintage sketch",
-    "pillar": "ancient greek stone column",
+    "pillar": "vintage library archway shadow",
     "lantern": "brass lantern dark alley",
     "key": "ornate iron skeleton key",
     "crown": "antique gold crown shadow",
@@ -1322,7 +1620,7 @@ CONCRETE_QUERY_FALLBACKS = [
     "vintage chessboard dramatic shadow",
     "close up portrait dramatic lighting serious face",
     "antique pocket watch wooden desk",
-    "classical marble bust dark studio",
+    "leather wallet gold coins dark desk",
     "person checking wristwatch dark street",
     "open hardcover notebook coffee table",
     "brass balance scale dark studio",
@@ -1707,7 +2005,9 @@ ATHAR BEHAVIORAL SCIENCE DIRECTOR CONSTITUTION (8 NON-NEGOTIABLE PRINCIPLES):
        - Use `"photo"` for concrete real-world scenes/subjects (MANDATORY for Scene01 hook unless `"archival_person"`).
      * `"image_query"` (mirrored to `"visual_search_query_en"`): 3-5 concrete filmable English words grounded inside `episode_visual_world` (or `""` if `"graphic_only"`). STRICTLY FORBIDDEN: abstract psychological phrases (`"silent danger"`, `"mental trap"`, `"unspoken decision"`, `"dark psychology"`, `"mindset"`, `"success"`), cheerful/smiling/wedding/flower/pet stock clichés, or repeated queries.
      * `"entity_name"` (optional): exact real person or university experiment name when `"visual_mode": "archival_person"`.
-   - SCENE 1 HOOK IMAGE RULE (STRICT): Scene01 MUST request a clear close/medium human portrait or concrete focal subject (`"close up portrait dramatic lighting serious face"`, `"classical marble bust dark studio"`, `"executive silhouette office window"`). NEVER request empty walls, bricks, fences, or blurry signs.
+   - SCENE 1 HOOK IMAGE RULE (STRICT): Scene01's `literal_prop_prompt` and `image_query` MUST depict the **exact physical object named in sentence 1** (e.g., if sentence 1 mentions a shirt with a crossed-out price tag, draw `"folded crisp cotton shirt with bold red crossed-out price tag hanging by twine"`). STRICTLY BAN generic classical statues (`greek statue`, `marble bust`, `roman sculpture`) unless the narration explicitly discusses ancient history or philosophy! NEVER request empty walls, bricks, fences, weather filler (`rain`, `clouds`, `fog`), or blurry signs.
+   - ZERO UNGROUNDED STAMPS, BOOKS, OR NUMBERS: NEVER emit `المصدر العلمي` or book titles (`المتوقع غير العقلاني`) unless that exact beat's spoken narration explicitly cites a scientific study or book. NEVER emit a numeric `statData` or counter HUD unless that exact number (digits or Arabic number word) is literally spoken in that beat.
+   - PAN-ARAB CURRENCY HYGIENE: Avoid regional currencies (`ريال`, `درهم`, `جنيه`) unless the episode topic is specifically about that country; default to universal phrasing (`دولار` or pure price numbers like `200` and `80`).
 5. SELF-REFERENCE + ONE CONCRETE 1-LINE PRACTICAL EXAMPLE:
    - Include a relatable second-person everyday micro-scenario AND **ONE crisp, concrete 1-line real-world practical example sentence** (showing verbatim what to say or do in that exact situation, e.g. `"قُل بهدوء: يبدو أن لديك سبباً وجيهاً لهذا..."`) while maintaining tight 28-35s pacing.
 6. COMPLETE PUNCHY ENDING & COGNITIVE DISSONANCE DEBATE PIN (NEVER TRUNCATE MID-SENTENCE):
@@ -1716,9 +2016,10 @@ ATHAR BEHAVIORAL SCIENCE DIRECTOR CONSTITUTION (8 NON-NEGOTIABLE PRINCIPLES):
 7. ZERO GENERIC FILLER CARD COPY & PEAK-END RULE:
    - STRICTLY FORBIDDEN generic filler bullets anywhere inside `steps`, `dossier_items`, `comparisonData`, or `margin_note` (NEVER emit boilerplate like `"مؤشر الخطر الصامت"`, `"القرار غير المعلن"`, `"نقطة الانكسار الأولى"`, `"القاعدة المخفية في السياق"`). Every bullet point, comparison row, and step item MUST directly reflect specific facts or arguments spoken in THAT exact scene!
    - Feature `"template": "peak_quote"` on the Final closing maxim plate in 9:16 vertical videos.
-8. ARABIC PRONUNCIATION SAFETY (SELECTIVE PHONETIC TASHKEEL & PAUSAL SUKOON `الوقوف على سكون`):
-   - Add minimal phonetic diacritics (`tashkeel`) ONLY on foreign names and easily mispronounced Arabic words/homographs (e.g. `كْرِيس فُوس`, `اجتماعٍ حادّ`, passive verbs) plus clean Pausal Sukoon (`ْ`) before pauses (`،`, `—`, `.`, `؟`, `…`) so speech synthesis pronounces every name and word accurately without distorting natural flow.
-   - STRICT DUAL-TRACK DIGITS RULE: Keep clean Western digits (`1634`, `1637`, `3 ثوان`, `48`, `96%`, `$1.3B`) inside ALL visual/display tracks (`display_text`, `displayText`, `narration`, subtitles, `statData`, `hookHeadline`, `kineticAccent`, `steps`, `comparisonData`), and spell out numbers in vowelled Arabic words EXCLUSIVELY inside `tts_text` / `narration_tashkeel` / `spokenText` (sent ONLY to Gemini TTS). NEVER write `"ألف وستمائة وأربعة وثلاثين"` on screen!
+8. NATURAL BREATHABLE ARABIC & SELECTIVE DISAMBIGUATING TASHKEEL (`فصحى بيضاء مسموعة` + تسكين الأواخر):
+   - Write in **natural, breathable spoken Modern Standard Arabic (`فصحى بيضاء مسموعة`)**: crisp short clauses, warm conversational storytelling rhythm, natural punctuation (`،`, `...`, `؟`) for micro-breaths — avoid stiff newspaper clichés and robotic classical case endings.
+   - Use **Selective Disambiguating Tashkeel ONLY** inside `tts_text` / `narration_tashkeel`: add internal vowel marks ONLY where needed to prevent mispronunciation or passive/active confusion (e.g., `يُشطَب`, `تُقارن`, `مُغرٍ`) and **NEVER** add classical end-of-word case endings or tanween (`ريالٍ مشطوبٍ... وتحتَهُ ثمانينَ` is FORBIDDEN; write `ريال مشطوب... وتحته ثمانين`).
+   - STRICT DUAL-TRACK DIGITS RULE: Keep clean Western digits (`1634`, `1637`, `3 ثوان`, `48`, `96%`, `$1.3B`) inside ALL visual/display tracks (`display_text`, `displayText`, `narration`, subtitles, `statData`, `hookHeadline`, `kineticAccent`, `steps`, `comparisonData`), and spell out numbers in Arabic words EXCLUSIVELY inside `tts_text` / `narration_tashkeel` / `spokenText` (sent ONLY to Gemini TTS). NEVER write `"ألف وستمائة وأربعة وثلاثين"` on screen!
    - Do NOT summarize or silently drop sections if the user supplied a full script/text — honor the full word target cleanly.
 """
 
@@ -2294,7 +2595,7 @@ CAMPAIGN REQUIREMENTS FOR ALL 3 EXTRACTED SHORTS:
    - Scene02 (`template: "book_reveal"`, `visual_mode: "graphic_only"`, `archetype: "book-card"`): inherits authentic `book_title_ar`, `book_title_en`, `author_ar`, `author_en`.
    - Scene03..Penultimate: rapid visual orienting response using varied non-consecutive templates (`cutout_story`, `comparison`, `stat_timeline`, `pause_dossier`, `practical`), concrete 1-line real-world scenario, zero boilerplate filler bullets, explicit `"visual_mode"` (`"photo" | "archival_person" | "graphic_only"`), optional `"entity_name"`, and concrete 3-5 word `"image_query"`/`"visual_search_query_en"` grounded in `episode_visual_world` (never cheerful/smiling stock photos or abstract phrases like `"silent danger"`).
    - Final Scene (`template: "peak_quote"`, `archetype: "peak_quote"`, ~2.5-3.4s): delivers a **complete, punchy closing maxim (+ short attribution)** that NEVER truncates mid-sentence (NO `signature-outro`, NO black outro screen). Place the debate trigger inside `publish_kit.pinned_comment`!
-5. ARABIC PRONUNCIATION SAFETY & PAUSAL SUKOON (`الوقوف على سكون`): Output BOTH `"narration"` (ZERO diacritics, clean Word-Pop captions) and `"narration_tashkeel"` (EXACT same words in same order adding minimal phonetic diacritics ONLY on foreign names and easily mispronounced Arabic words like `كْرِيس فُوس` and `اجتماعٍ حادّ`, plus Pausal Sukoon `ْ` before pauses `، — . ؟ …`). Spell numbers in Arabic words inside narration while keeping crisp digits on card visuals.
+5. NATURAL BREATHABLE ARABIC & SELECTIVE DISAMBIGUATING TASHKEEL (`فصحى بيضاء مسموعة` + تسكين الأواخر): Output BOTH `"narration"` (ZERO diacritics, clean Word-Pop captions) and `"narration_tashkeel"` (EXACT same words in same order in warm conversational spoken MSA with selective internal diacritics ONLY to prevent mispronunciation or passive/active confusion like `يُشطَب`, `تُقارن`, `مُغرٍ`, and ZERO classical end-of-word case endings or tanween!). Spell numbers in Arabic words inside narration while keeping crisp digits on card visuals. Avoid regional currencies (`ريال`/`درهم`/`جنيه`) unless topic is country-specific; default to `دولار` or pure numbers.
 
 OUTPUT STRICTLY VALID JSON `{{"shorts": [...]}}` WITH NO MARKDOWN FENCES OR COMMENTARY."""
 
@@ -2613,9 +2914,15 @@ def postprocess_director_output(
         if not isinstance(sc, dict):
             continue
         scene_id = f"Scene{idx + 1:02d}"
-        display_raw = str(sc.get("display_text") or sc.get("displayText") or sc.get("narration") or sc.get("spokenText") or sc.get("narration_tashkeel") or "").strip()
-        spoken_raw = str(sc.get("tts_text") or sc.get("narration_tashkeel") or sc.get("spokenText") or display_raw).strip()
-        display_text, spoken_text = enforce_word_parity(display_raw, spoken_raw)
+        display_raw = normalize_regional_currency(
+            str(sc.get("display_text") or sc.get("displayText") or sc.get("narration") or sc.get("spokenText") or sc.get("narration_tashkeel") or "").strip(),
+            topic_context=user_prompt,
+        )
+        spoken_raw = normalize_regional_currency(
+            str(sc.get("tts_text") or sc.get("narration_tashkeel") or sc.get("spokenText") or display_raw).strip(),
+            topic_context=user_prompt,
+        )
+        display_text, spoken_text = enforce_word_parity(display_raw, strip_final_case_endings(spoken_raw))
         if not display_text:
             continue
 
@@ -2879,7 +3186,9 @@ def postprocess_director_output(
             if isinstance(ka.get("ticks"), list):
                 ka_clean["ticks"] = [clean_label(str(t)) for t in ka["ticks"][:4]]
             ka_clean["atProgress"] = float(ka.get("atProgress") or 0.25)
-            scene_obj["kineticAccent"] = sanitize_metric_unit(ka_clean, display_text)
+            ka_sanitized = sanitize_metric_unit(ka_clean, display_text)
+            if ka_sanitized["type"] != "counter" or (ka_sanitized.get("to") is not None and is_number_grounded_in_text(ka_sanitized["to"], display_text)):
+                scene_obj["kineticAccent"] = ka_sanitized
 
         if isinstance(sc.get("motion_beats"), list) and sc["motion_beats"]:
             scene_obj["motion_beats"] = sc["motion_beats"]
@@ -2971,7 +3280,9 @@ def postprocess_director_output(
                     if stat_clean.get("from") is None and len(tick_nums) >= 2:
                         stat_clean["from"] = tick_nums[0]
             if stat_clean:
-                scene_obj["statData"] = sanitize_metric_unit(stat_clean, display_text)
+                stat_sanitized = sanitize_metric_unit(stat_clean, display_text)
+                if stat_sanitized.get("value") is not None and is_number_grounded_in_text(stat_sanitized["value"], display_text):
+                    scene_obj["statData"] = stat_sanitized
 
         # Resolve semantic behavioral template and enforce ZERO consecutive duplicates
         cand_tpl = str(sc.get("template") or "").strip().lower()
@@ -3080,6 +3391,8 @@ def postprocess_director_output(
                 author_en=author_en,
                 book_title_en=book_title_en,
                 is_hook_scene=(idx == 0 or cand_tpl == "hook"),
+                spoken_text=display_text,
+                topic_context=user_prompt,
             )
             scene_obj["image_query"] = concrete_q
             scene_obj["visual_search_query_en"] = concrete_q
@@ -3255,6 +3568,10 @@ def postprocess_director_output(
                 sc[hl_key] = hl_res["headline"]
 
     raw_words_total = sum(int(sc.get("_wordCount") or 1) for sc in prelim_scenes)
+
+    # Split any closing rhetorical question (`؟`, e.g. `فهل وقعت في هذا الفخ مؤخراً؟`) out of peak_quote/archival_doc
+    # into its own snappy final kinetic beat (`1.5s–2.5s`) with active karaoke captions & decisive `فخ` stamp!
+    prelim_scenes = split_closing_question_from_doc_scene(prelim_scenes)
 
     # Guarantee at least one `peak_quote` scene for the Peak-End Rule on multi-scene scripts
     if len(prelim_scenes) >= 4 and not any(s.get("template") == "peak_quote" for s in prelim_scenes):
@@ -3981,12 +4298,12 @@ OUTPUT STRICTLY VALID JSON matching this schema (NO markdown fences, NO Arabic d
 def auto_tashkeel_scenes(
     scenes: List[Dict[str, Any]],
     api_key: str,
-    min_ratio: float = 0.42,
+    min_ratio: float = 0.08,
 ) -> None:
     """
-    Upgrades any scene whose `narration_tashkeel` has sparse/missing Arabic diacritics
-    into complete, accurate Arabic Tashkeel (التشكيل الكامل) via Gemini, strictly preserving
-    exact Arabic words and 1:1 word order parity with `narration` / `displayText`.
+    Applies **Selective Disambiguating Tashkeel ONLY** (التشكيل الانتقائي لفكّ اللبس فقط)
+    plus deterministic `strip_final_case_endings` (تسكين الأواخر) so Gemini TTS sounds like
+    a warm, natural Arab documentary storyteller instead of a classical-grammar robot.
     """
     if not scenes:
         return
@@ -4000,26 +4317,27 @@ def auto_tashkeel_scenes(
             needs_upgrade.append({"id": str(sc.get("id") or ""), "narration": clean_src})
 
     if not needs_upgrade or not api_key.strip():
-        # Still guarantee modern pausal sukoon (الوقوف على سكون) across all existing scenes
+        # Deterministically strip final grammatical case endings / tanween across all existing scenes
         for sc in scenes:
             if isinstance(sc, dict):
                 d_txt = str(sc.get("narration") or sc.get("displayText") or "").strip()
-                s_txt = str(sc.get("narration_tashkeel") or sc.get("spokenText") or d_txt).strip()
+                s_txt = strip_final_case_endings(str(sc.get("narration_tashkeel") or sc.get("spokenText") or d_txt).strip())
                 if d_txt or s_txt:
                     d_out, s_out = enforce_word_parity(d_txt, s_txt)
+                    s_out = strip_final_case_endings(s_out)
                     sc["narration"] = d_out
                     sc["displayText"] = d_out
                     sc["narration_tashkeel"] = s_out
                     sc["spokenText"] = s_out
+                    sc["tts_text"] = s_out
         return
 
-    prompt = f"""أنت مدقّق لغوي ومشكّل نصوص عربية محترف لإذاعة وثائقية سريعة وحادّة.
-المطلوب: أعد كتابة كل جملة بتشكيل واضح داخلياً مع الالتزام الصارم بقاعدة الوقوف على سكون:
-- اضبط الحروف الداخلية للأفعال المبنية للمعلوم والمجهول بدقة (مثل: يَسْهُلُ، يُبْنَى، يُدْمَرُ، تَخْسَرُ).
-- اضبط أسماء الأعلام الأجنبية والتاريخية صوتياً بدقة (مثل: نِيكُولُو مِكْيَافِيلِّي، بِنْجَامِين فْرَانْكْلِين، رُوبِرْت غْرِين).
-- قاعدة الوقوف على سكون (إلزامية): الحرف الأخير من كل كلمة تسبق وقفاً (، — . ؟ …) أو في نهاية المشهد يجب أن ينتهي بسكون (ْ) أو بلا حركة إعراب (مثال: «مِنَ المَكْسَبْ» وليس «مِنَ المَكْسَبِ»، «بِالأَرْقَامِ البَارِدَةْ» وليس «بِالأَرْقَامِ البَارِدَةِ») حتى يخرج الصوت وثائقياً عصرياً لا كأخبار تقليدية!
-- أضف علامات الترقيم والتنفس المقتضبة فقط (، — …) دون إبطاء الإيقاع.
-- ممنوع منعاً باتاً تغيير أي كلمة أو إضافتها أو حذفها أو تغيير ترتيب الكلمات!
+    prompt = f"""أنت مخرج صوتي عربـي متخصص في الإلقاء الوثائقي الدافئ والطبيعي (فصحى بيضاء مسموعة).
+المطلوب: أضف **تشكيلاً انتقائياً خفيفاً جداً لفكّ اللبس فقط** مع حظر تام لإعراب أواخر الكلمات:
+- ضع حركات داخلية فقط على الكلمات التي قد يُخطئ القارئ في نطقها أو يلتبس مبنيها للمجهول بالمعلوم (مثل: يُشطَب، تُقارن، يُبنَى، مُغرٍ) وأسماء الأعلام الأجنبية فقط.
+- **ممنوع منعاً باتاً** وضع حركات إعراب أو تنوين على أواخر الكلمات (مثل: ريالٍ، مشطوبٍ، ثمانينَ، تحتَهُ). اكتبها مسكّنة بدون تشكيل آخر الكلمة (ريال مشطوب، ثمانين، تحته).
+- حافظ على إيقاع حديث طبيعي مع فواصل وعلامات ترقيم مريحة للتنفس (، ... ؟).
+- ممنوع تغيير أي كلمة أو إضافتها أو حذفها أو تغيير ترتيب الكلمات!
 
 INPUT:
 {json.dumps(needs_upgrade, ensure_ascii=False)}
@@ -4045,21 +4363,28 @@ OUTPUT STRICTLY VALID JSON (no markdown fences):
                 continue
             sid = str(sc.get("id") or "").strip()
             cand = by_id.get(sid)
-            if not cand:
-                continue
             orig_clean = str(sc.get("narration") or sc.get("displayText") or "").strip()
+            if not cand:
+                # Still strip classical final case endings on untouched scenes
+                cur_s = strip_final_case_endings(str(sc.get("narration_tashkeel") or sc.get("spokenText") or orig_clean))
+                sc["narration_tashkeel"] = cur_s
+                sc["spokenText"] = cur_s
+                sc["tts_text"] = cur_s
+                continue
             orig_norms = [normalize_arabic(w) for w in orig_clean.split() if _is_word_token(w)]
-            cand_sanitized = sanitize_arabic_text(cand, strip_tashkeel=False)
+            cand_sanitized = strip_final_case_endings(sanitize_arabic_text(cand, strip_tashkeel=False))
             cand_norms = [normalize_arabic(w) for w in cand_sanitized.split() if _is_word_token(w)]
-            if orig_norms and orig_norms == cand_norms and compute_tashkeel_ratio(cand_sanitized) >= 0.42:
+            if orig_norms and orig_norms == cand_norms:
                 d_out, s_out = enforce_word_parity(orig_clean, cand_sanitized)
+                s_out = strip_final_case_endings(s_out)
                 sc["narration"] = d_out
                 sc["displayText"] = d_out
                 sc["narration_tashkeel"] = s_out
                 sc["spokenText"] = s_out
+                sc["tts_text"] = s_out
                 upgraded_count += 1
         if upgraded_count:
-            print(f"[auto-tashkeel] Enriched {upgraded_count}/{len(needs_upgrade)} scene(s) with full Arabic diacritization.", flush=True)
+            print(f"[auto-tashkeel] Applied selective disambiguating tashkeel + sukun endings to {upgraded_count}/{len(needs_upgrade)} scene(s).", flush=True)
     except Exception as exc:
         print(f"[auto-tashkeel] Non-fatal enrichment skip: {exc}", flush=True)
 

@@ -1774,6 +1774,37 @@ _PIXABAY_QUERY_ALLOWS_NATURE_RE = re.compile(
     r"animal|dog|cat|bird|horse|fish|wildlife|ocean|beach|wedding|baby|food|sport|soccer)\b",
     re.IGNORECASE,
 )
+_WEATHER_MOOD_FILLER_RE = re.compile(
+    r"\b(?:rain|raining|rainy|raindrops?|rain\s+window|window\s+rain|clouds?|cloudy|overcast|fog|foggy|mist|misty|drizzle|storm\s+clouds?)\b",
+    re.IGNORECASE,
+)
+_CONCRETE_RETAIL_MONEY_CONTEXT_RE = re.compile(
+    r"(?:\b(?:price|pricing|discount|sale|sales|shirt|clothes|clothing|retail|store|shop|shopping|mall|cart|receipt|tag|market|money|cash|dollar|pay|payment|buy|buying|customer|decision|decisions)\b|"
+    r"(?:سعر|أسعار|تخفيض|خصم|مشطوب|مبيعات|متجر|محل|شراء|تسوق|قميص|ملابس|فاتورة|مال|نقود|فلوس|دولار|دفع|قرار|قرارات|زبون|عميل|تثبيت))",
+    re.IGNORECASE,
+)
+_CONTEXT_ALLOWS_WEATHER_RE = re.compile(
+    r"(?:\b(?:rain|raining|rainy|raindrops?|clouds?|cloudy|fog|foggy|mist|weather|storm|umbrella)\b|"
+    r"(?:مطر|أمطار|غيوم|سحاب|ضباب|طقس|عاصفة|مظلة))",
+    re.IGNORECASE,
+)
+CLASSICAL_STATUE_PROMPT_RE = re.compile(
+    r"\b(?:greek\s+statue|marble\s+bust|roman\s+sculpture|classical\s+(?:marble\s+)?(?:bust|statue|sculpture)|marble\s+statue|stone\s+bust|philosopher\s+bust|ancient\s+bust)\b",
+    re.IGNORECASE,
+)
+ANCIENT_HISTORY_TOPIC_RE = re.compile(
+    r"(?:\b(?:greece|greek|roman|rome|plato|aristotle|socrates|stoic|stoicism|marcus\s+aurelius|seneca|epictetus|ancient\s+history|philosophy|philosopher)\b|"
+    r"(?:فلسف|رواق|يونان|رومان|أفلاطون|أرسطو|سقراط|سينيكا|أوريليوس|تاريخ\s+قديم))",
+    re.IGNORECASE,
+)
+
+
+def is_scene0_statue_mismatch(prompt: str, spoken_text: str, topic_context: str = "") -> bool:
+    """Return True when Scene 0 requests a Greek/Roman statue for a non-ancient/non-philosophy topic."""
+    if not CLASSICAL_STATUE_PROMPT_RE.search(str(prompt or "")):
+        return False
+    ctx = f"{spoken_text or ''} {topic_context or ''}".strip()
+    return not bool(ANCIENT_HISTORY_TOPIC_RE.search(ctx))
 _PIXABAY_STOP_WORDS: frozenset[str] = frozenset(
     {
         "the", "and", "for", "with", "dark", "moody", "night", "slow", "motion", "cinematic",
@@ -1813,6 +1844,15 @@ def is_pixabay_hit_relevant(tags: str, query: str, topic_context: str = "") -> t
     if _PIXABAY_NEGATIVE_TAG_RE.search(tag_text) and not _PIXABAY_QUERY_ALLOWS_NATURE_RE.search(combined_intent):
         hit = _PIXABAY_NEGATIVE_TAG_RE.search(tag_text)
         return False, f"off_topic_tag:{hit.group(0) if hit else 'negative'}"
+
+    # Reject generic weather mood-filler (rain/clouds/fog) when beat discusses concrete retail, pricing, money, or everyday decisions
+    weather_hit = _WEATHER_MOOD_FILLER_RE.search(tag_text)
+    if (
+        weather_hit
+        and _CONCRETE_RETAIL_MONEY_CONTEXT_RE.search(combined_intent)
+        and not _CONTEXT_ALLOWS_WEATHER_RE.search(combined_intent)
+    ):
+        return False, f"mood_filler_weather_tag:{weather_hit.group(0)}"
 
     q_tokens = [
         t.lower()
@@ -2510,6 +2550,12 @@ def source_episode_visual_assets(
                 or sc.get("image_query")
                 or topic_anchors[sc_idx % len(topic_anchors)]
             ).strip()
+            if is_hook and is_scene0_statue_mismatch(prop_prompt, sc_text, topic_context):
+                if re.search(r"(?:قميص|ملابس|ثوب|تيشيرت|جاكيت|سعر|مشطوب|تخفيض|خصم|بطاقة\s+سعر)", sc_text):
+                    prop_prompt = "folded crisp cotton shirt with bold red crossed-out price tag hanging by twine, warm vintage editorial illustration"
+                else:
+                    prop_prompt = enforce_hook_cutout_prompt("", sc_text)
+                sc["literal_prop_prompt"] = prop_prompt
             if is_hook and sc_visual_mode == "cutout_prop":
                 prop_prompt = enforce_hook_cutout_prompt(prop_prompt, sc_text)
                 sc["literal_prop_prompt"] = prop_prompt
@@ -2606,16 +2652,42 @@ def source_episode_visual_assets(
                         source_provider = "cloudflare_flux_scene"
                     tier1_count += 1
                 else:
-                    un_res = _run_unsplash_fallback(sid, "fb_unsplash", prop_prompt)
-                    if un_res is not None:
-                        m_ref, b_ref = un_res
+                    # Full guaranteed fallback chain: Flux cutout -> Flux editorial -> clean Pixabay -> Unsplash
+                    cf_ed = _run_cf_editorial(sid, "fb_scene", prop_prompt)
+                    if cf_ed is not None:
+                        m_ref, b_ref = cf_ed
                         sc["media_url"] = m_ref
                         sc["mediaPath"] = m_ref
                         sc["imageUrl"] = m_ref
                         if b_ref:
                             sc["bg_blur_url"] = b_ref
-                        source_provider = "unsplash"
-                        tier2_count += 1
+                        source_provider = "cloudflare_flux_scene"
+                        tier1_count += 1
+                    else:
+                        pix_res = _run_pixabay_broll(sid, "fb_pix", broll_q)
+                        if pix_res is not None:
+                            v_ref, thumb_ref = pix_res
+                            sc["video_url"] = v_ref
+                            sc["brollUrl"] = v_ref
+                            sc["clip_max_sec"] = TIER1_MAX_CLIP_PLAY_SEC
+                            sc["trim_end_sec"] = TIER1_MAX_CLIP_PLAY_SEC
+                            if thumb_ref:
+                                sc["media_url"] = thumb_ref
+                                sc["mediaPath"] = thumb_ref
+                                sc["imageUrl"] = thumb_ref
+                            source_provider = "pixabay_video"
+                            tier1_count += 1
+                        else:
+                            un_res = _run_unsplash_fallback(sid, "fb_unsplash", prop_prompt)
+                            if un_res is not None:
+                                m_ref, b_ref = un_res
+                                sc["media_url"] = m_ref
+                                sc["mediaPath"] = m_ref
+                                sc["imageUrl"] = m_ref
+                                if b_ref:
+                                    sc["bg_blur_url"] = b_ref
+                                source_provider = "unsplash"
+                                tier2_count += 1
             else:  # editorial_scene
                 cf_ed = _run_cf_editorial(sid, "scene", prop_prompt)
                 if cf_ed is not None:
@@ -2628,16 +2700,31 @@ def source_episode_visual_assets(
                     source_provider = "cloudflare_flux_scene"
                     tier1_count += 1
                 else:
-                    un_res = _run_unsplash_fallback(sid, "fb_unsplash", prop_prompt)
-                    if un_res is not None:
-                        m_ref, b_ref = un_res
-                        sc["media_url"] = m_ref
-                        sc["mediaPath"] = m_ref
-                        sc["imageUrl"] = m_ref
-                        if b_ref:
-                            sc["bg_blur_url"] = b_ref
-                        source_provider = "unsplash"
-                        tier2_count += 1
+                    # Full guaranteed fallback chain: Flux editorial -> clean Pixabay -> Unsplash
+                    pix_res = _run_pixabay_broll(sid, "fb_pix", broll_q)
+                    if pix_res is not None:
+                        v_ref, thumb_ref = pix_res
+                        sc["video_url"] = v_ref
+                        sc["brollUrl"] = v_ref
+                        sc["clip_max_sec"] = TIER1_MAX_CLIP_PLAY_SEC
+                        sc["trim_end_sec"] = TIER1_MAX_CLIP_PLAY_SEC
+                        if thumb_ref:
+                            sc["media_url"] = thumb_ref
+                            sc["mediaPath"] = thumb_ref
+                            sc["imageUrl"] = thumb_ref
+                        source_provider = "pixabay_video"
+                        tier1_count += 1
+                    else:
+                        un_res = _run_unsplash_fallback(sid, "fb_unsplash", prop_prompt)
+                        if un_res is not None:
+                            m_ref, b_ref = un_res
+                            sc["media_url"] = m_ref
+                            sc["mediaPath"] = m_ref
+                            sc["imageUrl"] = m_ref
+                            if b_ref:
+                                sc["bg_blur_url"] = b_ref
+                            source_provider = "unsplash"
+                            tier2_count += 1
 
             # Mirror sourced asset onto any nested motion_beats for backward compatibility
             for beat in sc.get("motion_beats") or []:

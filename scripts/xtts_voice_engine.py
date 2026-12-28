@@ -50,15 +50,19 @@ FLAT_FALLBACK_VOICES_BLOCKLIST = {
     "ar-AE-HamdanNeural",
     "ar-KW-FahedNeural",
     "ar-QA-MoazNeural",
-    "Orus",
-    "Fenrir",
 }
 DEFAULT_GEMINI_TTS_VOICE = "Charon"
+DEFAULT_VOICE_FALLBACK_ORDER: Tuple[str, ...] = ("Orus", "Achird", "Fenrir", "Charon")
 
-# CRITICAL: Gemini TTS (`gemini-2.5-flash-preview-tts`) does NOT support `systemInstruction`
-# and speaks Arabic style instructions ALOUD if concatenated into `contents`.
-# Control voice identity EXCLUSIVELY via `speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName`.
-GEMINI_DOC_PERFORMANCE_PROMPT = ""
+# Warmer natural Arab documentary storyteller delivery instruction (strictly in ENGLISH before `:\n\n`
+# so Gemini TTS applies it as a delivery cue rather than speaking Arabic prompt text aloud).
+# Fails over automatically to raw `Charon` (no style prompt) if any voice or prompt fails.
+GEMINI_DOC_PERFORMANCE_PROMPT = (
+    "Read the following Arabic narration as a calm, warm, engaging Arab documentary storyteller "
+    "talking directly to one listener. Use a natural conversational tempo, subtle micro-breaths "
+    "at commas, genuine rising curiosity on questions, subtle emphasis on contrasts, and natural "
+    "unvoiced sukun on pause endings. Avoid any robotic news-anchor cadence or theatrical shouting:"
+)
 
 _TTS_DIRECTIVE_LEAK_RE = re.compile(
     r"(?:اقرأ\s+بصوت[^:\n]{0,260}:?\s*|نفس\s+النبرة\s+والطبقة\s+الصوتية[^:\n]{0,200}:?\s*)"
@@ -70,13 +74,61 @@ def strip_leaked_tts_directive(text: str) -> str:
     return re.sub(r"\s+", " ", _TTS_DIRECTIVE_LEAK_RE.sub(" ", str(text or ""))).strip()
 
 
-def build_gemini_tts_request_body(text: str, voice_name: str = DEFAULT_GEMINI_TTS_VOICE) -> Dict[str, Any]:
-    """Build Gemini TTS payload sending ONLY clean narration in `contents`."""
-    clean_text = strip_leaked_tts_directive(strip_ssml(text))
+def strip_final_case_endings(text: str) -> str:
+    """Strip final grammatical case vowels & tanween while preserving internal disambiguation marks."""
+    tokens = str(text or "").split()
+    out: List[str] = []
+    for tok in tokens:
+        m = re.match(r"^(.*?)([،,.:؛!؟?…—–\"'«»()]*)$", tok)
+        if not m:
+            out.append(tok)
+            continue
+        core, trail = m.group(1), m.group(2)
+        if core and re.search(r"[\u0621-\u064A]", core):
+            core = re.sub(r"([\u0621-\u064A\u0651])[\u064B-\u0650\u0652]+$", r"\1", core)
+            core = re.sub(r"([\u0621-\u064A])[\u064E\u064F\u0650](\u0647)$", r"\1\2", core)
+            core = re.sub(r"\u064B(\u0627)$", r"\1", core)
+            if trail and re.search(r"[\u0629\u0647\u064A\u0648\u0627]$", core):
+                core = re.sub(r"([\u0629\u0647\u064A\u0648\u0627])[\u064B-\u0650\u0652]+$", r"\1", core)
+        out.append(f"{core}{trail}")
+    return " ".join(out)
+
+
+def resolve_voice_preference_order(
+    preferred_voice: str = "",
+    env_voice: Optional[str] = None,
+) -> List[str]:
+    """Ordered natural-voice failover chain: `ATHAR_TTS_VOICE` -> `Orus` -> `Achird` -> `Fenrir` -> `Charon`."""
+    env_val = (
+        env_voice
+        if env_voice is not None
+        else (os.environ.get("ATHAR_TTS_VOICE") or os.environ.get("GEMINI_TTS_VOICE") or "")
+    )
+    order: List[str] = []
+    for cand in (preferred_voice, env_val, *DEFAULT_VOICE_FALLBACK_ORDER):
+        clean = str(cand or "").strip()
+        if clean and clean not in order:
+            order.append(clean)
+    return order
+
+
+def build_gemini_tts_request_body(
+    text: str,
+    voice_name: str = DEFAULT_GEMINI_TTS_VOICE,
+    *,
+    include_style_directive: bool = True,
+) -> Dict[str, Any]:
+    """Build Gemini TTS payload sending storyteller English direction + clean Arabic narration."""
+    clean_text = strip_final_case_endings(strip_leaked_tts_directive(strip_ssml(text)))
     if not clean_text:
         raise ValueError("Cannot synthesize empty narration text via Gemini TTS.")
+    part_text = (
+        f"{GEMINI_DOC_PERFORMANCE_PROMPT}\n\n{clean_text}"
+        if include_style_directive and GEMINI_DOC_PERFORMANCE_PROMPT
+        else clean_text
+    )
     return {
-        "contents": [{"parts": [{"text": clean_text}]}],
+        "contents": [{"parts": [{"text": part_text}]}],
         "generationConfig": {
             "responseModalities": ["AUDIO"],
             "speechConfig": {
@@ -150,15 +202,43 @@ CHAPTER_BUMPER_MS = 1050
 STUDIO_MASTERING_CHAIN = ",".join(
     [
         "highpass=f=75",
-        "equalizer=f=135:t=q:w=1.2:g=2.8",
-        "equalizer=f=340:t=q:w=1.4:g=-1.5",
-        "equalizer=f=3200:t=q:w=1.6:g=-2.2",
-        "equalizer=f=4800:t=q:w=1.2:g=1.8",
-        "equalizer=f=8000:t=q:w=1.2:g=1.2",
-        "acompressor=threshold=-18dB:ratio=2.8:attack=12:release=140:makeup=2",
-        "loudnorm=I=-14:TP=-1.5:LRA=9",
+        "equalizer=f=180:t=q:w=1.2:g=2.0",
+        "equalizer=f=3500:t=q:w=1.8:g=-2.5",
+        "equalizer=f=8500:t=q:w=1.0:g=1.2",
+        "acompressor=threshold=-20dB:ratio=2.5:attack=12:release=140:makeup=2",
+        "loudnorm=I=-16:TP=-1.5:LRA=9",
     ]
 )
+
+
+def apply_warm_podcast_mastering(ffmpeg_bin: str, in_audio: str, out_audio: str) -> bool:
+    """Single-pass fault-tolerant warm podcast vocal mastering (ZERO tempo stretch / trimming!)."""
+    try:
+        run_cmd(
+            [
+                ffmpeg_bin,
+                "-y",
+                "-i",
+                in_audio,
+                "-af",
+                STUDIO_MASTERING_CHAIN,
+                "-ac",
+                "1",
+                "-ar",
+                "44100",
+                "-c:a",
+                "pcm_s16le",
+                out_audio,
+            ]
+        )
+        return True
+    except Exception as exc:
+        print(
+            f"[voice-master] Warm podcast FFmpeg mastering fallback ({exc}); preserving raw voice.",
+            flush=True,
+        )
+        shutil.copyfile(in_audio, out_audio)
+        return False
 
 DUPLICATE_PARTICLE_SET = {
     "و", "ف", "ب", "ك", "ل", "ال", "في", "من", "على", "الى", "عن", "ان",
@@ -651,13 +731,14 @@ def resolve_voice_runtime_config(script: Dict[str, Any], args: argparse.Namespac
 
     raw_gem_voice = (
         str(args.gemini_voice or "").strip()
+        or os.environ.get("ATHAR_TTS_VOICE", "").strip()
         or str(merged.get("gemini_tts_voice") or "").strip()
         or os.environ.get("GEMINI_TTS_VOICE", "").strip()
     )
     if voice_locked and not args.gemini_voice and (not raw_gem_voice or raw_gem_voice in FLAT_FALLBACK_VOICES_BLOCKLIST):
-        gem_voice = DEFAULT_GEMINI_TTS_VOICE
+        gem_voice = DEFAULT_VOICE_FALLBACK_ORDER[0]
     else:
-        gem_voice = raw_gem_voice or DEFAULT_GEMINI_TTS_VOICE
+        gem_voice = raw_gem_voice or DEFAULT_VOICE_FALLBACK_ORDER[0]
 
     return {
         "preferred_engine": pref,
@@ -772,23 +853,29 @@ def synthesize_gemini_scene(
     out_wav: str,
     ffmpeg_bin: str,
     api_key: str,
-    voice_name: str = DEFAULT_GEMINI_TTS_VOICE,
+    voice_name: str = DEFAULT_VOICE_FALLBACK_ORDER[0],
     tone_hint: str = "narrative_steady",
+    *,
+    urlopen_fn: Any = None,
+    models_override: Optional[List[str]] = None,
 ) -> Tuple[str, List[Dict[str, Any]]]:
     """
-    Tier 2: Gemini Native Audio TTS (`gemini-2.5-flash-preview-tts`) guided by
-    deep, grounded, authoritative Arabic documentary performance instructions.
+    Tier 2: Gemini Native Audio TTS with ordered warm-voice failover
+    (`ATHAR_TTS_VOICE` -> `Orus` -> `Achird` -> `Fenrir` -> proven raw `Charon`).
     """
     if not api_key:
         raise RuntimeError("Missing GEMINI_API_KEY")
 
-    retry_delays = (2, 5, 10)
-    max_attempts = 4
-    retryable_codes = {429, 500, 502, 503, 504}
-    models = _discover_gemini_tts_models(api_key)
-    # NEVER prepend Arabic style instructions into `contents` — Gemini TTS reads them aloud!
     _ = tone_hint
-    body = build_gemini_tts_request_body(text, voice_name=voice_name)
+    http_open = urlopen_fn or urllib.request.urlopen
+    retry_delays = (2, 5, 10)
+    max_attempts = 3
+    retryable_codes = {429, 500, 502, 503, 504}
+    models = models_override if models_override is not None else _discover_gemini_tts_models(api_key)
+    voice_order = resolve_voice_preference_order(voice_name)
+    attempts_plan: List[Tuple[str, bool]] = [
+        (v, True) for v in voice_order
+    ] + [(DEFAULT_GEMINI_TTS_VOICE, False)]
     last_err: Optional[Exception] = None
 
     for model_name in models:
@@ -796,70 +883,81 @@ def synthesize_gemini_scene(
             f"https://generativelanguage.googleapis.com/v1beta/models/"
             f"{model_name}:generateContent?key={urllib.parse.quote(api_key)}"
         )
-        payload = json.dumps(body, ensure_ascii=False).encode("utf-8")
-        for attempt in range(1, max_attempts + 1):
-            req = urllib.request.Request(
-                url,
-                data=payload,
-                headers={"Content-Type": "application/json; charset=utf-8"},
-                method="POST",
+        for cand_voice, use_style in attempts_plan:
+            body = build_gemini_tts_request_body(
+                text,
+                voice_name=cand_voice,
+                include_style_directive=use_style,
             )
-            try:
-                with urllib.request.urlopen(req, timeout=60) as resp:
-                    parsed = json.loads(resp.read().decode("utf-8"))
-                candidates = parsed.get("candidates") or []
-                parts = (candidates[0].get("content") or {}).get("parts") or [] if candidates else []
-                inline = next((p.get("inlineData") for p in parts if isinstance(p, dict) and p.get("inlineData")), None)
-                if not inline or not inline.get("data"):
-                    raise RuntimeError(f"Gemini TTS ({model_name}) returned no audio inlineData")
+            payload = json.dumps(body, ensure_ascii=False).encode("utf-8")
+            for attempt in range(1, max_attempts + 1):
+                req = urllib.request.Request(
+                    url,
+                    data=payload,
+                    headers={"Content-Type": "application/json; charset=utf-8"},
+                    method="POST",
+                )
+                try:
+                    with http_open(req, timeout=60) as resp:
+                        parsed = json.loads(resp.read().decode("utf-8"))
+                    candidates = parsed.get("candidates") or []
+                    parts = (candidates[0].get("content") or {}).get("parts") or [] if candidates else []
+                    inline = next((p.get("inlineData") for p in parts if isinstance(p, dict) and p.get("inlineData")), None)
+                    if not inline or not inline.get("data"):
+                        last_err = RuntimeError(f"Gemini TTS ({model_name}, voice={cand_voice}) returned no audio inlineData")
+                        break
 
-                raw_bytes = base64.b64decode(inline["data"])
-                if len(raw_bytes) < 512:
-                    raise RuntimeError(f"Gemini TTS ({model_name}) returned tiny audio ({len(raw_bytes)}B)")
+                    raw_bytes = base64.b64decode(inline["data"])
+                    if len(raw_bytes) < 512:
+                        last_err = RuntimeError(f"Gemini TTS ({model_name}, voice={cand_voice}) returned tiny audio ({len(raw_bytes)}B)")
+                        break
 
-                mime = str(inline.get("mimeType") or "audio/L16;rate=24000").lower()
-                raw_tmp = out_wav + ".gem.raw"
-                if raw_bytes[:4] == b"RIFF" or "wav" in mime:
-                    Path(raw_tmp).write_bytes(raw_bytes)
-                elif raw_bytes[:3] == b"ID3" or raw_bytes[:2] == b"\xff\xfb" or "mpeg" in mime or "mp3" in mime:
-                    raw_tmp = out_wav + ".gem.mp3"
-                    Path(raw_tmp).write_bytes(raw_bytes)
-                elif raw_bytes[:4] == b"OggS" or "ogg" in mime:
-                    raw_tmp = out_wav + ".gem.ogg"
-                    Path(raw_tmp).write_bytes(raw_bytes)
-                else:
-                    rate_m = re.search(r"rate=(\d+)", mime)
-                    pcm_rate = int(rate_m.group(1)) if rate_m else 24000
-                    raw_tmp = out_wav + ".gem24.wav"
-                    wrap_pcm16_to_wav(raw_bytes, raw_tmp, sample_rate=pcm_rate, channels=1)
+                    mime = str(inline.get("mimeType") or "audio/L16;rate=24000").lower()
+                    raw_tmp = out_wav + ".gem.raw"
+                    if raw_bytes[:4] == b"RIFF" or "wav" in mime:
+                        Path(raw_tmp).write_bytes(raw_bytes)
+                    elif raw_bytes[:3] == b"ID3" or raw_bytes[:2] == b"\xff\xfb" or "mpeg" in mime or "mp3" in mime:
+                        raw_tmp = out_wav + ".gem.mp3"
+                        Path(raw_tmp).write_bytes(raw_bytes)
+                    elif raw_bytes[:4] == b"OggS" or "ogg" in mime:
+                        raw_tmp = out_wav + ".gem.ogg"
+                        Path(raw_tmp).write_bytes(raw_bytes)
+                    else:
+                        rate_m = re.search(r"rate=(\d+)", mime)
+                        pcm_rate = int(rate_m.group(1)) if rate_m else 24000
+                        raw_tmp = out_wav + ".gem24.wav"
+                        wrap_pcm16_to_wav(raw_bytes, raw_tmp, sample_rate=pcm_rate, channels=1)
 
-                convert_audio_to_pcm_wav(ffmpeg_bin, raw_tmp, out_wav, sample_rate=44100)
-                return f"gemini-tts:{model_name}:{voice_name}", []
-            except urllib.error.HTTPError as exc:
-                err_txt = exc.read().decode("utf-8", errors="replace")[:350]
-                last_err = RuntimeError(f"Gemini TTS {model_name} HTTP {exc.code}: {err_txt}")
-                if exc.code in retryable_codes and attempt < max_attempts:
-                    delay_s = retry_delays[min(attempt - 1, len(retry_delays) - 1)]
-                    print(
-                        f"[TTS] Retry {attempt}/{max_attempts} provider=gemini-tts voice={voice_name} model={model_name} status={exc.code} wait={delay_s}s",
-                        flush=True,
-                    )
-                    time.sleep(delay_s)
-                    continue
-                break
-            except Exception as exc:
-                last_err = exc
-                if attempt < max_attempts:
-                    delay_s = retry_delays[min(attempt - 1, len(retry_delays) - 1)]
-                    print(
-                        f"[TTS] Retry {attempt}/{max_attempts} provider=gemini-tts voice={voice_name} model={model_name} err={type(exc).__name__} wait={delay_s}s",
-                        flush=True,
-                    )
-                    time.sleep(delay_s)
-                    continue
-                break
+                    convert_audio_to_pcm_wav(ffmpeg_bin, raw_tmp, out_wav, sample_rate=44100)
+                    tag = "storyteller" if use_style else "raw"
+                    return f"gemini-tts:{model_name}:{cand_voice}:{tag}", []
+                except urllib.error.HTTPError as exc:
+                    err_txt = exc.read().decode("utf-8", errors="replace")[:350]
+                    last_err = RuntimeError(f"Gemini TTS {model_name} voice={cand_voice} style={use_style} HTTP {exc.code}: {err_txt}")
+                    if exc.code in retryable_codes and attempt < max_attempts:
+                        delay_s = retry_delays[min(attempt - 1, len(retry_delays) - 1)]
+                        print(
+                            f"[TTS] Retry {attempt}/{max_attempts} provider=gemini-tts voice={cand_voice} style={use_style} model={model_name} status={exc.code} wait={delay_s}s",
+                            flush=True,
+                        )
+                        time.sleep(delay_s)
+                        continue
+                    print(f"[TTS] Failover triggered: {last_err}", flush=True)
+                    break
+                except Exception as exc:
+                    last_err = exc
+                    if attempt < max_attempts and not isinstance(exc, RuntimeError):
+                        delay_s = retry_delays[min(attempt - 1, len(retry_delays) - 1)]
+                        print(
+                            f"[TTS] Retry {attempt}/{max_attempts} provider=gemini-tts voice={cand_voice} style={use_style} model={model_name} err={type(exc).__name__} wait={delay_s}s",
+                            flush=True,
+                        )
+                        time.sleep(delay_s)
+                        continue
+                    print(f"[TTS] Failover after error on voice={cand_voice} style={use_style}: {exc}", flush=True)
+                    break
 
-    raise last_err or RuntimeError("Gemini Native Audio TTS synthesis failed")
+    raise last_err or RuntimeError("Gemini Native Audio TTS synthesis failed across all fallback voices")
 
 
 # Exclusive human Gemini Documentary TTS engine active.
@@ -923,7 +1021,7 @@ def synthesize_tiered_scenes(
             or sc.get("displayText")
             or ""
         ).strip()
-        cleaned = enforce_pausal_sukoon(sanitize_arabic_for_tts(raw_tashkeel, preserve_ssml_breaks=True))
+        cleaned = strip_final_case_endings(sanitize_arabic_for_tts(raw_tashkeel, preserve_ssml_breaks=True))
         if not cleaned:
             raise ValueError(f"Scene {sc.get('id')} is missing narration text")
         scene_texts.append(cleaned)

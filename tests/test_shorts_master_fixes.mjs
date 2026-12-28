@@ -525,3 +525,132 @@ test("Fix 5: Vertical Short station pills are strictly sequential (1, 2, 3) with
   assert.ok(rightMatch && Number(rightMatch[1]) >= 48, `Expected horizontal safe margin >=48px, got ${rightMatch?.[1]}`);
   assert.ok(bottomMatch && Number(bottomMatch[1]) >= 64, `Expected vertical safe margin >=64px, got ${bottomMatch?.[1]}`);
 });
+
+test("Final Polish QA: ban empty أثر box, ban invented +38/+48 counters, RTL subtitle padding, doc parity, closing فهل split & TTS failover", async () => {
+  const engine = await loadEngine();
+  const voiceMod = await import(pathToFileURL(path.join(REPO_ROOT, "scripts/generate-voice.mjs")).href);
+
+  // 1) NO "أثر" / "أَثَر" text-only placeholder box renders in CutoutPropStage
+  for (const propLabel of [null, "", "أثر", "أَثَر"]) {
+    const html = renderWithRemotionContext(
+      React.createElement(engine.CutoutPropStage, {
+        cutoutUrl: null,
+        fallbackMediaUrl: null,
+        propLabel,
+        durationFrames: 90,
+      }),
+      { width: 1080, height: 1920, fps: 30, durationInFrames: 90, frame: 20 },
+    );
+    assert.equal(html.includes("أَثَر"), false, `Unexpected أَثَر box for propLabel=${propLabel}`);
+    assert.equal(html.includes("data-fallback-plate=\"typographic\""), false, "Must not render blank fallback plate");
+  }
+
+  // 2) WordSyncedDataHUD refuses invented +38 / +48 when spoken narration has zero numbers
+  const noNumSpoken = "يرفع المبيعات بنسبة ضخمة";
+  assert.equal(
+    engine.parseMetricFromArabicText(noNumSpoken, { to: 38, prefix: "+", suffix: "%" }),
+    null,
+    "Must reject invented +38 when narration contains zero numbers",
+  );
+  const blockedHudHtml = renderWithRemotionContext(
+    React.createElement(engine.WordSyncedDataHUD, {
+      statData: { value: 48, prefix: "+", suffix: "%", unitLabel: "زيادة في القرارات المتسرعة" },
+      fallbackText: noNumSpoken,
+      durationFrames: 90,
+    }),
+    { width: 1080, height: 1920, fps: 30, durationInFrames: 90, frame: 45 },
+  );
+  assert.equal(blockedHudHtml, "", "WordSyncedDataHUD must return empty when number is not spoken");
+
+  // Real spoken number (200) renders cleanly with padded unclipped RTL subtitle box
+  const realHudHtml = renderWithRemotionContext(
+    React.createElement(engine.WordSyncedDataHUD, {
+      statData: { value: 200, unitLabel: "زيادة في القرارات المتسرعة" },
+      fallbackText: "السعر الأصلي 200 مشطوب",
+      durationFrames: 90,
+    }),
+    { width: 1080, height: 1920, fps: 30, durationInFrames: 90, frame: 45 },
+  );
+  assert.ok(realHudHtml.includes("200"));
+  assert.ok(realHudHtml.includes("زيادة في القرارات المتسرعة"));
+  assert.ok(realHudHtml.includes("overflow:visible"), "RTL subtitle container must prevent letter clipping");
+
+  // 3) Ungrounded "المصدر العلمي" / book title rejected when spoken text has no study/book cue
+  assert.equal(engine.isCitationOrBookGrounded("المصدر العلمي", "هذا السعر الأول يخدع عقلك"), false);
+  assert.equal(engine.isCitationOrBookGrounded("المتوقع غير العقلاني", "هذا السعر الأول يخدع عقلك"), false);
+  assert.equal(engine.isCitationOrBookGrounded("المصدر العلمي", "كشفت دراسة علمية حديثة هذا التأثير"), true);
+
+  // 4) Closing rhetorical question starting with فهل splits out of ArchivalDocStage with فخ stamp
+  const splitRes = engine.splitQuoteAndClosingQuestion(
+    "المعيار ليس السعر الحقيقي بل ما تدفع. فهل وقعت في هذا الفخ مؤخراً؟",
+  );
+  assert.equal(splitRes.quotePart, "المعيار ليس السعر الحقيقي بل ما تدفع");
+  assert.equal(splitRes.questionPart, "فهل وقعت في هذا الفخ مؤخراً؟");
+
+  const docTl = engine.buildCollageBeatTimeline(
+    [
+      {
+        id: "SLast",
+        template: "peak_quote",
+        displayText: "المعيار ليس السعر الحقيقي بل ما تدفع. فهل وقعت في هذا الفخ مؤخراً؟",
+        spokenText: "المعيار ليس السعر الحقيقي بل ما تدفع. فهل وقعت في هذا الفخ مؤخراً؟",
+        quoteText: "المعيار ليس السعر الحقيقي بل ما تدفع فعلياً من جيبك",
+        cutout_url: "assets/demo/tag_cutout.png",
+      },
+    ],
+    {
+      scenes: [{ sceneId: "SLast", startFrame: 0, endFrame: 150, durationFrames: 150, startMs: 0, endMs: 5000, wordCount: 13 }],
+    },
+    30,
+    150,
+    { isVertical: true },
+  );
+  assert.ok(docTl.length >= 2, "Closing question beat must split out of ArchivalDocStage");
+  assert.equal(docTl[0].stageKind, "archival_doc");
+  assert.equal(docTl[0].overrideDisplayText, "المعيار ليس السعر الحقيقي بل ما تدفع", "Doc must match spoken narration verbatim");
+  assert.equal(docTl[docTl.length - 1].isClosingQuestion, true);
+  assert.equal(docTl[docTl.length - 1].stampText, "فخ");
+
+  // 5) Selective tashkeel post-filter & voice fallback chain to raw Charon
+  assert.equal(voiceMod.stripFinalCaseEndings("ريالٍ مشطوبٍ،"), "ريال مشطوب،");
+  assert.equal(voiceMod.stripFinalCaseEndings("يُشطَبُ"), "يُشطَب");
+  assert.deepEqual(voiceMod.resolveVoicePreferenceOrder("", {}, ""), ["Orus", "Achird", "Fenrir", "Charon"]);
+
+  const seenNodeVoices = [];
+  const tmpWavPath = path.join(REPO_ROOT, "tests", ".tmp-voice-fallback-test.wav");
+  try {
+    const fakeWav = Buffer.alloc(1024);
+    fakeWav.write("RIFF", 0);
+    fakeWav.write("WAVE", 8);
+    const label = await voiceMod.synthesizeGeminiTtsNode(
+      "ريالٍ مشطوبٍ، السعر يُشطَبُ هنا",
+      tmpWavPath,
+      ["fake-key"],
+      "Orus",
+      "narrative_steady",
+      {
+        modelsOverride: ["gemini-2.5-flash-preview-tts"],
+        fetchImpl: async (_url, opts) => {
+          const parsed = JSON.parse(opts.body);
+          const v = parsed.generationConfig.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName;
+          const hasStyle = parsed.contents[0].parts[0].text.includes("storyteller");
+          seenNodeVoices.push(`${v}:${hasStyle ? "style" : "raw"}`);
+          if (v === "Charon" && !hasStyle) {
+            return {
+              ok: true,
+              json: async () => ({
+                candidates: [{ content: { parts: [{ inlineData: { mimeType: "audio/wav", data: fakeWav.toString("base64") } }] } }],
+              }),
+            };
+          }
+          return { ok: false, status: 400, text: async () => "simulated voice/style failure" };
+        },
+      },
+    );
+    assert.equal(label, "gemini-tts:gemini-2.5-flash-preview-tts:Charon:raw");
+    assert.equal(seenNodeVoices[0], "Orus:style");
+    assert.equal(seenNodeVoices[seenNodeVoices.length - 1], "Charon:raw");
+  } finally {
+    if (fs.existsSync(tmpWavPath)) fs.unlinkSync(tmpWavPath);
+  }
+});

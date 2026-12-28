@@ -352,13 +352,12 @@ def inspect_asset_file(
 
 
 def _scene_expects_visual(sc: Dict[str, Any]) -> bool:
-    vmode = str(sc.get("visual_mode") or sc.get("collage_visual_mode") or "").strip().lower()
-    if vmode in ("cutout_prop", "broll_video", "editorial_scene", "photo", "archival_person"):
-        return True
-    for k in ("cutout_url", "media_url", "mediaPath", "imageUrl", "mediaUrl", "photoUrl", "video_url", "videoUrl", "brollUrl"):
-        if str(sc.get(k) or "").strip():
-            return True
-    return False
+    arch = str(sc.get("archetype") or sc.get("type") or "").strip().lower()
+    if arch in ("signature-outro", "signatureoutroscene"):
+        return False
+    # EVERY content scene in both Shorts and long-form MUST resolve to a real verified visual file on disk
+    # (never fall back to a blank "أثر" text-only placeholder box!).
+    return True
 
 
 def verify_script_assets(

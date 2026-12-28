@@ -8,6 +8,7 @@ import { HandCircle, HandCrossX } from "../HandDrawnMarks";
 import {
   COLLAGE_PALETTE,
   extractArabicSpokenPercentage,
+  isNumberGroundedInText,
   resolveAccentColor,
 } from "../palette";
 import { usePaperBoil } from "../paperBoil";
@@ -26,17 +27,31 @@ const ARABIC_UNIT_REGEX =
 
 /**
  * Parses numeric value & true Arabic unit cleanly.
- * STRICT RULE: NEVER blindly appends `%` unless the script or explicit stat spec contains `%`, `٪`, `بالمئة`, or `في المئة`.
+ * STRICT RULES:
+ * - NEVER invent a counter value (no hardcoded fallback like 100, +38, +48).
+ * - Whenever spoken text (`fallbackText`) is provided, the numeric value MUST literally appear
+ *   as digits or a matching Arabic number word inside that beat's spoken text.
+ * - NEVER blindly appends `%` unless the script or explicit stat spec contains `%`, `٪`, `بالمئة`, or `في المئة`.
  */
 export function parseMetricFromArabicText(
   fallbackText: string,
   statData?: StatTimelineData,
   kineticAccent?: KineticAccentSpec,
-): ParsedMetricDisplay {
+): ParsedMetricDisplay | null {
   const txt = String(fallbackText || "").trim();
-  const explicitTarget =
+  const rawExplicitTarget =
     statData?.value ?? statData?.to ?? statData?.target ?? kineticAccent?.to ?? null;
-  const match = txt.match(ARABIC_UNIT_REGEX);
+  const explicitTarget =
+    rawExplicitTarget !== null &&
+    rawExplicitTarget !== undefined &&
+    String(rawExplicitTarget).trim() !== "" &&
+    Number.isFinite(Number(rawExplicitTarget)) &&
+    Number(rawExplicitTarget) !== 0
+      ? Number(rawExplicitTarget)
+      : null;
+
+  const txtAscii = txt.replace(/[٠-٩]/g, (d) => String("٠١٢٣٤٥٦٧٨٩".indexOf(d)));
+  const match = txtAscii.match(ARABIC_UNIT_REGEX);
   const spokenPct = extractArabicSpokenPercentage(txt);
   const parsedFromText = match ? Number(match[1].replace(",", ".")) : spokenPct?.value ?? null;
   const matchedRawUnit = match?.[2]?.trim() || (spokenPct ? "%" : "");
@@ -46,26 +61,33 @@ export function parseMetricFromArabicText(
     matchedRawUnit.includes("المئة") ||
     Boolean(spokenPct);
 
-  const safeTarget =
-    explicitTarget !== null && Number.isFinite(Number(explicitTarget)) && Number(explicitTarget) !== 0
-      ? Number(explicitTarget)
-      : parsedFromText !== null && Number.isFinite(parsedFromText) && parsedFromText !== 0
-        ? parsedFromText
-        : 100;
+  // HARD GROUNDING GUARD: If spoken narration text exists, refuse ANY explicit stat number not spoken in it.
+  let safeTarget: number | null = null;
+  if (txt.length > 0) {
+    if (explicitTarget !== null && isNumberGroundedInText(explicitTarget, txt)) {
+      safeTarget = explicitTarget;
+    } else if (parsedFromText !== null && Number.isFinite(parsedFromText) && parsedFromText !== 0) {
+      safeTarget = parsedFromText;
+    } else {
+      return null;
+    }
+  } else if (explicitTarget !== null) {
+    safeTarget = explicitTarget;
+  } else {
+    return null;
+  }
+
   const startValue = Number(statData?.from ?? kineticAccent?.from ?? 0);
   const explicitSuffix = String(statData?.suffix ?? kineticAccent?.suffix ?? "").trim();
   const prefix = String(statData?.prefix ?? kineticAccent?.prefix ?? "").trim();
 
-  const textHasPercentToken = /(?:[%٪]|بالم[ئا]ة|في\s+الم[ئا]ة)/.test(txt) || Boolean(spokenPct);
+  const textHasPercentToken = /(?:[%٪]|بالم[ئا]ة|في\s+الم[ئا]ة)/.test(txtAscii) || Boolean(spokenPct);
   const matchedNonPercentUnit = matchedRawUnit && !matchedIsPercent ? matchedRawUnit : "";
 
   let isPercent = false;
   if (matchedIsPercent) {
     isPercent = true;
-  } else if (explicitSuffix === "%" && !matchedNonPercentUnit) {
-    // Honor explicit `%` from structured data unless narration explicitly attaches a non-% unit (e.g. `10 دقائق`)
-    isPercent = true;
-  } else if (explicitSuffix === "%" && textHasPercentToken) {
+  } else if (explicitSuffix === "%" && !matchedNonPercentUnit && (txt.length === 0 || textHasPercentToken)) {
     isPercent = true;
   }
 
@@ -75,7 +97,7 @@ export function parseMetricFromArabicText(
 
   return {
     value: safeTarget,
-    startValue,
+    startValue: Number.isFinite(startValue) ? startValue : 0,
     prefix,
     suffix,
     unitLabel,
@@ -139,11 +161,15 @@ export const WordSyncedDataHUD: React.FC<WordSyncedDataHUDProps> = ({
   const accentHex = resolveAccentColor(accent);
 
   const metric = parseMetricFromArabicText(fallbackText, statData, kineticAccent);
-  const currentVal = metric.startValue + (metric.value - metric.startValue) * rollProgress;
+  const hasComparison = Boolean(comparisonData?.sideALabel && comparisonData?.sideBLabel);
+  if (!hasComparison && !metric) {
+    return null;
+  }
+  const currentVal = metric ? metric.startValue + (metric.value - metric.startValue) * rollProgress : 0;
 
   const radius = isLandscape ? 148 : 175;
   const circumference = 2 * Math.PI * radius;
-  const fillFraction = metric.isPercent ? Math.min(1, Math.max(0.08, metric.value / 100)) : 0.78;
+  const fillFraction = metric && metric.isPercent ? Math.min(1, Math.max(0.08, metric.value / 100)) : 0.78;
   const dashOffset = circumference * (1 - fillFraction * rollProgress);
   const liveBackdropImg = fallbackMediaUrl || cutoutUrl || null;
 
@@ -151,7 +177,7 @@ export const WordSyncedDataHUD: React.FC<WordSyncedDataHUDProps> = ({
     <AbsoluteFill
       data-component="WordSyncedDataHUD"
       data-accent={accent}
-      data-is-percent={metric.isPercent ? "true" : "false"}
+      data-is-percent={metric?.isPercent ? "true" : "false"}
       data-has-live-backdrop={liveBackdropImg || bgBlurUrl ? "true" : "textured"}
       style={{
         display: "flex",
@@ -227,7 +253,7 @@ export const WordSyncedDataHUD: React.FC<WordSyncedDataHUDProps> = ({
               img: comparisonData.sideAMediaPath || cutoutUrl || null,
               isPositive: comparisonData.positiveSide === "A",
               color: comparisonData.positiveSide === "A" ? COLLAGE_PALETTE.gold : COLLAGE_PALETTE.crimson,
-              pct: comparisonData.positiveSide === "A" ? 86 : 38,
+              pct: comparisonData.positiveSide === "A" ? 90 : 42,
             },
             {
               label: comparisonData.sideBLabel,
@@ -235,7 +261,7 @@ export const WordSyncedDataHUD: React.FC<WordSyncedDataHUDProps> = ({
               img: comparisonData.sideBMediaPath || fallbackMediaUrl || null,
               isPositive: comparisonData.positiveSide === "B",
               color: comparisonData.positiveSide === "B" ? COLLAGE_PALETTE.gold : COLLAGE_PALETTE.crimson,
-              pct: comparisonData.positiveSide === "B" ? 86 : 38,
+              pct: comparisonData.positiveSide === "B" ? 90 : 42,
             },
           ].map((side, i) => (
             <div
@@ -375,103 +401,141 @@ export const WordSyncedDataHUD: React.FC<WordSyncedDataHUDProps> = ({
             </div>
           ))}
         </div>
-      ) : (
+      ) : metric ? (
         <div
           style={{
             position: "relative",
             zIndex: 2,
-            width: radius * 2 + 56,
-            height: radius * 2 + 56,
             display: "flex",
+            flexDirection: "column",
             alignItems: "center",
             justifyContent: "center",
+            gap: isLandscape ? 24 : 28,
+            width: "100%",
+            maxWidth: isLandscape ? 1120 : 940,
+            paddingInline: isLandscape ? 48 : 40,
+            boxSizing: "border-box",
+            overflow: "visible",
             transform: `scale(${(0.84 + enter * 0.16).toFixed(4)})`,
           }}
         >
-          <svg
-            width={radius * 2 + 56}
-            height={radius * 2 + 56}
-            viewBox={`0 0 ${radius * 2 + 56} ${radius * 2 + 56}`}
-            style={{ position: "absolute", inset: 0 }}
-          >
-            <circle
-              cx={radius + 28}
-              cy={radius + 28}
-              r={radius}
-              fill="rgba(14, 16, 20, 0.80)"
-              stroke="rgba(242, 239, 233, 0.16)"
-              strokeWidth="14"
-            />
-            <circle
-              cx={radius + 28}
-              cy={radius + 28}
-              r={radius}
-              fill="none"
-              stroke={accentHex}
-              strokeWidth="14"
-              strokeLinecap="round"
-              strokeDasharray={circumference}
-              strokeDashoffset={dashOffset}
-              transform={`rotate(-90 ${radius + 28} ${radius + 28})`}
-            />
-          </svg>
-          <HandCircle
-            color={accent}
-            startFrame={Math.round(0.28 * safeFps)}
-            drawFrames={Math.round(0.55 * safeFps)}
-            strokeWidth={4}
-            style={{
-              position: "absolute",
-              inset: -16,
-              width: "calc(100% + 32px)",
-              height: "calc(100% + 32px)",
-              opacity: 0.48,
-            }}
-          />
           <div
             style={{
               position: "relative",
+              width: radius * 2 + 56,
+              height: radius * 2 + 56,
               display: "flex",
-              flexDirection: "column",
               alignItems: "center",
-              textAlign: "center",
-              gap: 8,
-              paddingInline: 20,
+              justifyContent: "center",
+              overflow: "visible",
             }}
           >
-            <span
-              dir="ltr"
-              data-metric-value="true"
+            <svg
+              width={radius * 2 + 56}
+              height={radius * 2 + 56}
+              viewBox={`0 0 ${radius * 2 + 56} ${radius * 2 + 56}`}
+              style={{ position: "absolute", inset: 0, overflow: "visible" }}
+            >
+              <circle
+                cx={radius + 28}
+                cy={radius + 28}
+                r={radius}
+                fill="rgba(14, 16, 20, 0.80)"
+                stroke="rgba(242, 239, 233, 0.16)"
+                strokeWidth="14"
+              />
+              <circle
+                cx={radius + 28}
+                cy={radius + 28}
+                r={radius}
+                fill="none"
+                stroke={accentHex}
+                strokeWidth="14"
+                strokeLinecap="round"
+                strokeDasharray={circumference}
+                strokeDashoffset={dashOffset}
+                transform={`rotate(-90 ${radius + 28} ${radius + 28})`}
+              />
+            </svg>
+            <HandCircle
+              color={accent}
+              startFrame={Math.round(0.28 * safeFps)}
+              drawFrames={Math.round(0.55 * safeFps)}
+              strokeWidth={4}
               style={{
-                unicodeBidi: "isolate",
-                fontFamily: ARABIC_FONT_FAMILIES.display,
-                fontSize: isLandscape ? 78 : 88,
-                fontWeight: 900,
-                color: COLLAGE_PALETTE.textPrimary,
-                lineHeight: 1.05,
-                fontVariantNumeric: "tabular-nums",
+                position: "absolute",
+                inset: -16,
+                width: "calc(100% + 32px)",
+                height: "calc(100% + 32px)",
+                opacity: 0.48,
+              }}
+            />
+            <div
+              style={{
+                position: "relative",
+                display: "flex",
+                flexDirection: "column",
+                alignItems: "center",
+                textAlign: "center",
+                paddingInline: 24,
+                overflow: "visible",
               }}
             >
-              {`${metric.prefix}${Math.round(currentVal).toLocaleString("en-US")}${metric.suffix}`}
-            </span>
-            {metric.unitLabel ? (
+              <span
+                dir="ltr"
+                data-metric-value="true"
+                style={{
+                  unicodeBidi: "isolate",
+                  fontFamily: ARABIC_FONT_FAMILIES.display,
+                  fontSize: isLandscape ? 78 : 88,
+                  fontWeight: 900,
+                  color: COLLAGE_PALETTE.textPrimary,
+                  lineHeight: 1.05,
+                  fontVariantNumeric: "tabular-nums",
+                }}
+              >
+                {`${metric.prefix}${Math.round(currentVal).toLocaleString("en-US")}${metric.suffix}`}
+              </span>
+            </div>
+          </div>
+          {metric.unitLabel ? (
+            <div
+              dir="rtl"
+              lang="ar"
+              data-metric-unit="true"
+              style={{
+                boxSizing: "border-box",
+                maxWidth: "100%",
+                paddingBlock: 10,
+                paddingInline: 32,
+                backgroundColor: "rgba(14, 16, 20, 0.86)",
+                border: `1.5px solid ${accentHex}`,
+                borderRight: `6px solid ${accentHex}`,
+                overflow: "visible",
+                textAlign: "center",
+              }}
+            >
               <span
                 dir="rtl"
                 lang="ar"
-                data-metric-unit="true"
                 style={{
+                  display: "inline-block",
                   fontFamily: ARABIC_FONT_FAMILIES.body,
-                  fontSize: isLandscape ? 28 : 32,
+                  fontSize: isLandscape ? 28 : 34,
                   fontWeight: 800,
                   color: accentHex,
+                  lineHeight: 1.42,
+                  whiteSpace: "normal",
+                  overflowWrap: "break-word",
+                  paddingInline: 8,
                 }}
               >
                 {metric.unitLabel}
               </span>
-            ) : null}
-          </div>
+            </div>
+          ) : null}
         </div>
-      )}
+      ) : null}
     </AbsoluteFill>
   );
 

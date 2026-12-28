@@ -25,13 +25,15 @@ const INTERMEDIATE_TAIL_PAD_MS = 180;
 const FINAL_TAIL_PAD_MS = 200;
 const FINAL_FADE_OUT_MS = 120;
 const DEFAULT_GEMINI_TTS_VOICE = "Charon";
-// Single immutable documentary voice locked across ALL chunks of an episode.
-// NEVER rotate or fall back to a different speaker voice mid-episode!
-// CRITICAL: Gemini TTS (`gemini-2.5-flash-preview-tts`) does NOT support `systemInstruction`
-// and reads Arabic style instructions ALOUD if placed inside `contents`.
-// Control voice timbre EXCLUSIVELY via `speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName`.
-const ALLOWED_LOCKED_GEMINI_VOICES = new Set(["Charon", "Orus", "Gacrux", "Zubenelgenubi"]);
-const GEMINI_LOCKED_STYLE_DIRECTIVE = "";
+const DEFAULT_VOICE_FALLBACK_ORDER = ["Orus", "Achird", "Fenrir", "Charon"];
+// Warmer natural storyteller voices prioritized first (`Orus` -> `Achird` -> `Fenrir` -> fallback `Charon`),
+// configurable via `ATHAR_TTS_VOICE`.
+// CRITICAL: Never prepend ARABIC instructions into `contents` (Gemini reads Arabic prompt words aloud!).
+// Use a concise ENGLISH delivery instruction ending in `:\n\n` before the Arabic narration, with
+// automatic failover to raw `Charon` (no style directive) if any preferred voice or style cue fails.
+const ALLOWED_LOCKED_GEMINI_VOICES = new Set(["Orus", "Achird", "Fenrir", "Charon", "Gacrux", "Zubenelgenubi"]);
+const GEMINI_LOCKED_STYLE_DIRECTIVE =
+  "Read the following Arabic narration as a calm, warm, engaging Arab documentary storyteller talking directly to one listener. Use a natural conversational tempo, subtle micro-breaths at commas, genuine rising curiosity on questions, subtle emphasis on contrasts, and natural unvoiced sukun on pause endings. Avoid any robotic news-anchor cadence or theatrical shouting:";
 const TTS_INSTRUCTION_LEAK_RE =
   /(?:اقرأ\s+بصوت(?:\s+راوٍ?\s+وثائقي\s+عربي)?[^:\n]{0,260}:?\s*|نفس\s+النبرة\s+والطبقة\s+الصوتية[^:\n]{0,200}:?\s*)/g;
 
@@ -46,17 +48,67 @@ export function stripLeakedTtsDirective(text) {
 }
 
 /**
- * Build the exact Gemini TTS request payload with ONLY clean narration inside `contents`
- * and voice selection strictly inside `generationConfig.speechConfig`.
+ * Deterministic selective-tashkeel post-filter: strips final grammatical case vowels/tanween
+ * (`ريالٍ مشطوبٍ،` -> `ريال مشطوب،`, `ثمانينَ` -> `ثمانين`) while preserving internal disambiguation (`يُشطَب`).
  */
-export function buildGeminiTtsRequestBody(text, voiceName = DEFAULT_GEMINI_TTS_VOICE) {
+export function stripFinalCaseEndings(text) {
+  const tokens = String(text || "").split(/\s+/).filter(Boolean);
+  return tokens
+    .map((tok) => {
+      const m = /^(.*?)([،,.:؛!؟?…—–"'«»()]*)$/.exec(tok);
+      if (!m) return tok;
+      let core = m[1];
+      const trail = m[2];
+      if (core && /[\u0621-\u064A]/.test(core)) {
+        core = core.replace(/([\u0621-\u064A\u0651])[\u064B-\u0650\u0652]+$/g, "$1");
+        core = core.replace(/([\u0621-\u064A])[\u064E\u064F\u0650](\u0647)$/g, "$1$2");
+        core = core.replace(/\u064B(\u0627)$/g, "$1");
+        if (trail && /[\u0629\u0647\u064A\u0648\u0627]$/.test(core)) {
+          core = core.replace(/([\u0629\u0647\u064A\u0648\u0627])[\u064B-\u0650\u0652]+$/g, "$1");
+        }
+      }
+      return `${core}${trail}`;
+    })
+    .join(" ");
+}
+
+/**
+ * Build the ordered natural Gemini TTS voice fallback chain:
+ * `ATHAR_TTS_VOICE` (if set) -> `Orus` -> `Achird` -> `Fenrir` -> proven fallback `Charon`.
+ */
+export function resolveVoicePreferenceOrder(voiceFlag, voiceCfg = {}, envVoice = process.env.ATHAR_TTS_VOICE || process.env.GEMINI_TTS_VOICE) {
+  const ordered = [];
+  const push = (v) => {
+    const clean = String(v || "").trim();
+    if (clean && !ordered.includes(clean)) ordered.push(clean);
+  };
+  if (voiceFlag) push(voiceFlag);
+  if (envVoice) push(envVoice);
+  if (voiceCfg?.gemini_tts_voice) push(voiceCfg.gemini_tts_voice);
+  for (const v of DEFAULT_VOICE_FALLBACK_ORDER) push(v);
+  return ordered;
+}
+
+/**
+ * Build the exact Gemini TTS request payload.
+ * When `includeStyleDirective` is true (default), prepends the concise English storyteller cue before `\n\n`.
+ * On failover to safe raw `Charon`, callers pass `{ includeStyleDirective: false }`.
+ */
+export function buildGeminiTtsRequestBody(
+  text,
+  voiceName = DEFAULT_GEMINI_TTS_VOICE,
+  { includeStyleDirective = true } = {},
+) {
   const lockedVoice = resolveLockedGeminiVoice(voiceName);
-  const cleanNarration = stripLeakedTtsDirective(stripSsmlTags(text));
+  const cleanNarration = stripFinalCaseEndings(stripLeakedTtsDirective(stripSsmlTags(text)));
   if (!cleanNarration) {
     throw new Error("Cannot synthesize empty narration text via Gemini TTS.");
   }
+  const partText = includeStyleDirective && GEMINI_LOCKED_STYLE_DIRECTIVE
+    ? `${GEMINI_LOCKED_STYLE_DIRECTIVE}\n\n${cleanNarration}`
+    : cleanNarration;
   return {
-    contents: [{ parts: [{ text: cleanNarration }] }],
+    contents: [{ parts: [{ text: partText }] }],
     generationConfig: {
       responseModalities: ["AUDIO"],
       speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: lockedVoice } } },
@@ -65,11 +117,10 @@ export function buildGeminiTtsRequestBody(text, voiceName = DEFAULT_GEMINI_TTS_V
 }
 
 /**
- * Lock ONE explicit Gemini TTS voiceName across the entire episode.
- * Never falls back to a different voice mid-episode.
+ * Resolve preferred Gemini TTS voice (`ATHAR_TTS_VOICE` -> `Orus` -> `Charon` fallback).
  */
-export function resolveLockedGeminiVoice(voiceFlag, voiceCfg = {}, envVoice = process.env.GEMINI_TTS_VOICE) {
-  const raw = String(voiceFlag || voiceCfg?.gemini_tts_voice || envVoice || DEFAULT_GEMINI_TTS_VOICE).trim();
+export function resolveLockedGeminiVoice(voiceFlag, voiceCfg = {}, envVoice = process.env.ATHAR_TTS_VOICE || process.env.GEMINI_TTS_VOICE) {
+  const raw = String(voiceFlag || voiceCfg?.gemini_tts_voice || envVoice || DEFAULT_VOICE_FALLBACK_ORDER[0] || DEFAULT_GEMINI_TTS_VOICE).trim();
   if (!raw) return DEFAULT_GEMINI_TTS_VOICE;
   if (ALLOWED_LOCKED_GEMINI_VOICES.has(raw)) return raw;
   return raw;
@@ -125,7 +176,7 @@ export function buildVoiceChunks(ttsList, scenes = [], { maxWordsPerChunk = 460,
   ];
 }
 
-export { DEFAULT_GEMINI_TTS_VOICE, GEMINI_LOCKED_STYLE_DIRECTIVE };
+export { DEFAULT_GEMINI_TTS_VOICE, DEFAULT_VOICE_FALLBACK_ORDER, GEMINI_LOCKED_STYLE_DIRECTIVE };
 
 function resolveTargetFps(script, explicitFpsFlag) {
   const explicit = Number(explicitFpsFlag || script?.fps || 0);
@@ -310,17 +361,36 @@ function parseBreakMs(tag) {
   return Math.max(85, Math.min(220, ms));
 }
 
-function buildMasteringChain() {
+export function buildMasteringChain() {
+  // Single-pass warm podcast vocal mastering chain (ZERO tempo stretch or silence trim!)
   return [
     "highpass=f=75",
-    "equalizer=f=135:t=q:w=1.2:g=2.8",
-    "equalizer=f=340:t=q:w=1.4:g=-1.5",
-    "equalizer=f=3200:t=q:w=1.6:g=-2.2",
-    "equalizer=f=4800:t=q:w=1.2:g=1.8",
-    "equalizer=f=8000:t=q:w=1.2:g=1.2",
-    "acompressor=threshold=-18dB:ratio=2.8:attack=12:release=140:makeup=2",
-    "loudnorm=I=-14:TP=-1.5:LRA=9",
+    "equalizer=f=180:t=q:w=1.2:g=2.0",
+    "equalizer=f=3500:t=q:w=1.8:g=-2.5",
+    "equalizer=f=8500:t=q:w=1.0:g=1.2",
+    "acompressor=threshold=-20dB:ratio=2.5:attack=12:release=140:makeup=2",
+    "loudnorm=I=-16:TP=-1.5:LRA=9",
   ].join(",");
+}
+
+/**
+ * Fault-tolerant single-pass warm podcast vocal mastering (preserves exact audio duration & alignment!).
+ * Safely copies raw audio untouched if FFmpeg is missing or any filter flag errors.
+ */
+export function applyWarmPodcastMastering(ffmpeg, inAudioPath, outAudioPath) {
+  const chain = buildMasteringChain();
+  try {
+    execFileSync(
+      ffmpeg,
+      ["-y", "-i", inAudioPath, "-af", chain, "-ac", "1", "-ar", "44100", "-c:a", "pcm_s16le", outAudioPath],
+      { stdio: "pipe" },
+    );
+    return { mastered: true, chain };
+  } catch (err) {
+    console.warn(`[generate-voice] Warm podcast FFmpeg mastering fallback (${err.message}); preserving raw voice.`);
+    fs.copyFileSync(inAudioPath, outAudioPath);
+    return { mastered: false, chain };
+  }
 }
 
 function resolveSceneProsody(scene, baseRate, basePitch, explicitRate, explicitPitch) {
@@ -578,96 +648,115 @@ function resolveGeminiTtsApiKeys() {
   return pool;
 }
 
-async function synthesizeGeminiTtsNode(
+/**
+ * Synthesize narration using Gemini TTS with automatic ordered voice & style failover:
+ * tries `ATHAR_TTS_VOICE` -> `Orus` -> `Achird` -> `Fenrir` -> proven raw `Charon` (no style prompt).
+ */
+export async function synthesizeGeminiTtsNode(
   text,
   rawAudioOut,
   apiKeysInput,
-  voiceName = DEFAULT_GEMINI_TTS_VOICE,
+  voiceName = DEFAULT_VOICE_FALLBACK_ORDER[0],
   _toneHint = "narrative_steady",
+  { fetchImpl = globalThis.fetch, modelsOverride = null } = {},
 ) {
   const keys = Array.isArray(apiKeysInput) ? apiKeysInput : [apiKeysInput].filter(Boolean);
   if (keys.length === 0) {
     throw new Error("GEMINI_API_KEY is required for human-sounding Gemini Documentary TTS.");
   }
-  const lockedVoice = resolveLockedGeminiVoice(voiceName);
-  const models = await discoverGeminiTtsModelsNode(keys[0]);
+  const voiceOrder = resolveVoicePreferenceOrder(voiceName);
+  const attemptsPlan = [
+    ...voiceOrder.map((v) => ({ voice: v, includeStyle: true })),
+    { voice: DEFAULT_GEMINI_TTS_VOICE, includeStyle: false },
+  ];
+  const models = modelsOverride || (await discoverGeminiTtsModelsNode(keys[0]));
   const retryDelaysMs = [2000, 4500, 9000];
-  const maxAttempts = 4;
+  const maxAttempts = 3;
   const retryableStatuses = new Set([429, 500, 502, 503, 504]);
   let lastErr = null;
 
   for (const apiKey of keys) {
     for (const modelName of models) {
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${encodeURIComponent(apiKey)}`;
-      // NEVER prepend Arabic style instructions into `contents` — Gemini TTS reads them aloud!
-      const body = JSON.stringify(buildGeminiTtsRequestBody(text, lockedVoice));
+      for (const plan of attemptsPlan) {
+        const body = JSON.stringify(
+          buildGeminiTtsRequestBody(text, plan.voice, { includeStyleDirective: plan.includeStyle }),
+        );
+        for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+          const controller = new AbortController();
+          const timeoutId = setTimeout(() => controller.abort(), 90000);
+          try {
+            const res = await fetchImpl(url, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body,
+              signal: controller.signal,
+            });
+            clearTimeout(timeoutId);
 
-      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 90000);
-        try {
-          const res = await fetch(url, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body,
-            signal: controller.signal,
-          });
-          clearTimeout(timeoutId);
+            if (!res.ok) {
+              const errTxt = (await res.text().catch(() => "")).slice(0, 300);
+              const err = new Error(
+                `Gemini TTS (${modelName}, voice=${plan.voice}, style=${plan.includeStyle}) HTTP ${res.status}${errTxt ? `: ${errTxt}` : ""}`,
+              );
+              if (retryableStatuses.has(res.status) && attempt < maxAttempts) {
+                const waitMs = retryDelaysMs[Math.min(attempt - 1, retryDelaysMs.length - 1)];
+                console.log(
+                  `[TTS] Retry ${attempt}/${maxAttempts} provider=gemini-tts voice=${plan.voice} style=${plan.includeStyle} model=${modelName} status=${res.status} wait=${waitMs / 1000}s`,
+                );
+                lastErr = err;
+                await new Promise((r) => setTimeout(r, waitMs));
+                continue;
+              }
+              console.warn(`[TTS] Failover triggered: ${err.message}`);
+              lastErr = err;
+              break;
+            }
 
-          if (!res.ok) {
-            const errTxt = (await res.text().catch(() => "")).slice(0, 300);
-            const err = new Error(`Gemini TTS (${modelName}) HTTP ${res.status}${errTxt ? `: ${errTxt}` : ""}`);
-            if (retryableStatuses.has(res.status) && attempt < maxAttempts) {
+            const data = await res.json();
+            const parts = data?.candidates?.[0]?.content?.parts || [];
+            const inline = parts.find((p) => p?.inlineData?.data)?.inlineData;
+            if (!inline) {
+              lastErr = new Error(`Gemini TTS (${modelName}, voice=${plan.voice}) returned no inlineData`);
+              break;
+            }
+            const raw = Buffer.from(inline.data, "base64");
+            if (raw.length < 512) {
+              lastErr = new Error(`Gemini TTS (${modelName}, voice=${plan.voice}) returned tiny audio (${raw.length}B)`);
+              break;
+            }
+            const mime = String(inline.mimeType || "audio/L16;rate=24000").toLowerCase();
+            if (raw.subarray(0, 4).toString("ascii") === "RIFF" || mime.includes("wav") || mime.includes("mp3") || mime.includes("mpeg") || mime.includes("ogg")) {
+              fs.writeFileSync(rawAudioOut, raw);
+            } else {
+              const rateM = /rate=(\d+)/.exec(mime);
+              const sr = rateM ? Number(rateM[1]) : 24000;
+              fs.writeFileSync(rawAudioOut, wrapPcm16BufferToWav(raw, sr));
+            }
+            return `gemini-tts:${modelName}:${plan.voice}${plan.includeStyle ? ":storyteller" : ":raw"}`;
+          } catch (err) {
+            clearTimeout(timeoutId);
+            lastErr = err;
+            const isNetworkOrTimeout =
+              err?.name === "AbortError" ||
+              err?.name === "TypeError" ||
+              /fetch|network|timeout|ECONNRESET|ETIMEDOUT|ENOTFOUND|UND_ERR/i.test(err?.message || "");
+            if (isNetworkOrTimeout && attempt < maxAttempts) {
               const waitMs = retryDelaysMs[Math.min(attempt - 1, retryDelaysMs.length - 1)];
               console.log(
-                `[TTS] Retry ${attempt}/${maxAttempts} provider=gemini-tts lockedVoice=${lockedVoice} model=${modelName} status=${res.status} wait=${waitMs / 1000}s`,
+                `[TTS] Retry ${attempt}/${maxAttempts} provider=gemini-tts voice=${plan.voice} model=${modelName} err=${err?.name || "Error"} wait=${waitMs / 1000}s`,
               );
-              lastErr = err;
               await new Promise((r) => setTimeout(r, waitMs));
               continue;
             }
-            throw err;
+            console.warn(`[TTS] Failover after error on voice=${plan.voice} style=${plan.includeStyle}: ${err?.message || err}`);
+            break;
           }
-
-          const data = await res.json();
-          const parts = data?.candidates?.[0]?.content?.parts || [];
-          const inline = parts.find((p) => p?.inlineData?.data)?.inlineData;
-          if (!inline) throw new Error(`Gemini TTS (${modelName}) returned no inlineData`);
-          const raw = Buffer.from(inline.data, "base64");
-          if (raw.length < 512) {
-            throw new Error(`Gemini TTS (${modelName}) returned tiny audio (${raw.length}B)`);
-          }
-          const mime = String(inline.mimeType || "audio/L16;rate=24000").toLowerCase();
-          if (raw.subarray(0, 4).toString("ascii") === "RIFF" || mime.includes("wav") || mime.includes("mp3") || mime.includes("mpeg") || mime.includes("ogg")) {
-            fs.writeFileSync(rawAudioOut, raw);
-          } else {
-            const rateM = /rate=(\d+)/.exec(mime);
-            const sr = rateM ? Number(rateM[1]) : 24000;
-            fs.writeFileSync(rawAudioOut, wrapPcm16BufferToWav(raw, sr));
-          }
-          return `gemini-tts:${modelName}:${lockedVoice}`;
-        } catch (err) {
-          clearTimeout(timeoutId);
-          lastErr = err;
-          const isRetryableHttp = /^Gemini TTS .* HTTP (429|500|502|503|504)\b/.test(err?.message || "");
-          const isNetworkOrTimeout =
-            err?.name === "AbortError" ||
-            err?.name === "TypeError" ||
-            /fetch|network|timeout|ECONNRESET|ETIMEDOUT|ENOTFOUND|UND_ERR/i.test(err?.message || "");
-          if ((isRetryableHttp || isNetworkOrTimeout) && attempt < maxAttempts) {
-            const waitMs = retryDelaysMs[Math.min(attempt - 1, retryDelaysMs.length - 1)];
-            console.log(
-              `[TTS] Retry ${attempt}/${maxAttempts} provider=gemini-tts lockedVoice=${lockedVoice} model=${modelName} err=${err?.name || "Error"} wait=${waitMs / 1000}s`,
-            );
-            await new Promise((r) => setTimeout(r, waitMs));
-            continue;
-          }
-          break;
         }
       }
     }
   }
-  throw lastErr || new Error(`Gemini Native Audio TTS synthesis failed for locked voice=${lockedVoice}`);
+  throw lastErr || new Error("Gemini Native Audio TTS synthesis failed across all fallback voices");
 }
 
 const CHAPTER_BUMPER_MS = 1050;
@@ -1235,7 +1324,7 @@ async function main() {
         let resolvedVoiceLabel = `gemini-tts:${gemVoice}`;
 
         const ttsList = script.scenes.map((sc) =>
-          enforcePausalSukoon(
+          stripFinalCaseEndings(
             sanitizeArabicForTts(
               String(sc.tts_text || sc.narration_tashkeel || sc.spokenText || sc.display_text || sc.displayText || sc.narration || "").trim(),
               true,

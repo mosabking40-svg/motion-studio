@@ -7,6 +7,7 @@ import { HandUnderline } from "../HandDrawnMarks";
 import {
   COLLAGE_PALETTE,
   filterHighlightWords,
+  isCitationOrBookGrounded,
   normalizeArabicDisplayTypos,
   resolveAccentColor,
 } from "../palette";
@@ -202,6 +203,13 @@ export const ArchivalDocStage: React.FC<ArchivalDocStageProps> = ({
   const rotX = 5 - progress * 4;
   const cardW = isLandscape ? 1120 : 900;
 
+  const sanitizedDocTitle =
+    isCitationOrBookGrounded(docTitle, excerpt) || !docTitle
+      ? docTitle
+      : "ملف أثر الأرشيفي";
+  const sanitizedStamp =
+    sourceStamp && isCitationOrBookGrounded(sourceStamp, excerpt) ? sourceStamp : "";
+
   return (
     <DarkPaperCanvas bgBlurUrl={bgBlurUrl} accent={accent} backdropScale={1.07 + progress * 0.03}>
       <AbsoluteFill
@@ -256,7 +264,7 @@ export const ArchivalDocStage: React.FC<ArchivalDocStageProps> = ({
                 color: COLLAGE_PALETTE.paperInk,
               }}
             >
-              {docTitle}
+              {sanitizedDocTitle}
               <HandUnderline
                 color={accent}
                 startFrame={6}
@@ -265,19 +273,21 @@ export const ArchivalDocStage: React.FC<ArchivalDocStageProps> = ({
                 style={{ position: "absolute", left: 0, right: 0, bottom: -8, height: 14 }}
               />
             </span>
-            <span
-              style={{
-                fontFamily: ARABIC_FONT_FAMILIES.body,
-                fontSize: isLandscape ? 19 : 21,
-                fontWeight: 700,
-                padding: "4px 14px",
-                border: `1.5px solid ${accentHex}`,
-                color: accent === "crimson" ? COLLAGE_PALETTE.crimson : "#6A5012",
-                backgroundColor: "rgba(255,255,255,0.45)",
-              }}
-            >
-              {sourceStamp}
-            </span>
+            {sanitizedStamp ? (
+              <span
+                style={{
+                  fontFamily: ARABIC_FONT_FAMILIES.body,
+                  fontSize: isLandscape ? 19 : 21,
+                  fontWeight: 700,
+                  padding: "4px 14px",
+                  border: `1.5px solid ${accentHex}`,
+                  color: accent === "crimson" ? COLLAGE_PALETTE.crimson : "#6A5012",
+                  backgroundColor: "rgba(255,255,255,0.45)",
+                }}
+              >
+                {sanitizedStamp}
+              </span>
+            ) : null}
           </div>
 
           {/* Body text with word-synced highlighter sweep (quote marks strictly wrap quote body only) */}

@@ -103,9 +103,9 @@ export function splitQuoteAndClosingQuestion(rawText: string): {
   const txt = String(rawText || "").replace(/\s+/g, " ").trim();
   if (!txt) return { quotePart: "", questionPart: null };
 
-  // Match trailing Arabic/English question sentence starting with a question lead word or after a clause break
+  // Match trailing Arabic/English question sentence (including conjunction-prefixed فهل/وهل/فلماذا/فكيف!)
   const qMatch = txt.match(
-    /^(.{10,}?)(?:[\s.!…—–]+)((?:هل|لماذا|ماذا|كيف|من|أين|متى|أتعتقد|أتظن|أليست|أليس)\s+[^؟?]{6,}[؟?])$/,
+    /^(.{10,}?)(?:[\s.!…—–،؛]+)((?:[وف]?(?:هل|لماذا|ماذا|كيف|من|أين|متى)|أتعتقد|أتظن|أليست|أليس|أترى|ترى)\s+[^؟?]{5,}[؟?])$/,
   );
   if (qMatch) {
     return {
@@ -409,6 +409,112 @@ const AR_SPOKEN_TENS: Readonly<Record<string, number>> = {
   تسعون: 90, تسعين: 90,
 };
 
+const AR_SPOKEN_HUNDREDS: Readonly<Record<string, number>> = {
+  مئه: 100, مائه: 100,
+  مئتان: 200, مئتين: 200, مائتان: 200, مائتين: 200,
+  ثلاثمئه: 300, ثلاثمائه: 300,
+  اربعمئه: 400, اربعمائه: 400,
+  خمسمئه: 500, خمسمائه: 500,
+  ستمئه: 600, ستمائه: 600,
+  سبعمئه: 700, سبعمائه: 700,
+  ثمانمئه: 800, ثمانمائه: 800,
+  تسعمئه: 900, تسعمائه: 900,
+};
+
+const SCIENTIFIC_STUDY_OR_BOOK_RE =
+  /(?:دراس[ةه]|بحث|ابحاث|تجرب[ةه]|جامع[ةه]|باحث|عالم|دكتور|كتاب|مؤلف|تاليف|بحسب|وفقا\s+ل|اثبتت|كشفت\s+دراس|في\s+كتاب)/;
+
+const UNGROUNDED_SOURCE_STAMP_RE =
+  /(?:المصدر\s+العلمي|مرجع\s+علمي|دراس[ةه]\s+علمي[ةه]|بحث\s+علمي|مصدر\s+موثق)/;
+
+/**
+ * Checks whether a numeric value is literally present in a beat's spoken text
+ * (either as Western/Arabic-Indic digits or as a matching Arabic number word/compound).
+ * Used to strictly BAN invented counter HUDs like +38 / +48 when zero numbers are spoken.
+ */
+export function isNumberGroundedInText(value: number, spokenText: string | null | undefined): boolean {
+  if (!Number.isFinite(value) || value === 0) return false;
+  const raw = String(spokenText || "").trim();
+  if (!raw) return false;
+
+  const ascii = raw
+    .replace(/[٠-٩]/g, (d) => String("٠١٢٣٤٥٦٧٨٩".indexOf(d)))
+    .replace(/٪/g, "%")
+    .replace(/,/g, "");
+
+  const absVal = Math.abs(value);
+  const numStr = Number.isInteger(absVal) ? String(absVal) : String(absVal);
+  const escaped = numStr.replace(".", "\\.");
+  const digitRe = new RegExp(`(?:^|[^0-9])${escaped}(?:[^0-9]|$)`);
+  if (digitRe.test(ascii)) return true;
+
+  const pctHit = extractArabicSpokenPercentage(raw);
+  if (pctHit && Math.abs(pctHit.value - absVal) < 0.01) return true;
+
+  if (!Number.isInteger(absVal)) return false;
+
+  const norm = raw
+    .replace(/[\u064B-\u065F\u0670\u06D6-\u06ED\u0640]/g, "")
+    .replace(/[أإآ]/g, "ا")
+    .replace(/ة/g, "ه")
+    .replace(/[.,،؛:!؟"'«»()\-—–…]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const toks = norm
+    .split(/\s+/)
+    .map((t) => t.replace(/^(?:ب|ل|ك|و|ف)(?=(?:مئ|مائ|ثلاث|اربع|خمس|ست|سبع|ثمان|تسع|عشر|واحد|اثن))/, ""));
+
+  if (absVal === 1000 && toks.some((t) => t === "الف")) return true;
+  if (absVal === 1000000 && toks.some((t) => t === "مليون")) return true;
+  if (absVal === 1000000000 && toks.some((t) => t === "مليار")) return true;
+
+  for (let i = 0; i < toks.length; i += 1) {
+    const t = toks[i];
+    if (AR_SPOKEN_HUNDREDS[t] === absVal) return true;
+    if (AR_SPOKEN_TENS[t] === absVal) return true;
+    if (AR_SPOKEN_ONES[t] === absVal) return true;
+    if (AR_SPOKEN_TEENS[t] === absVal) return true;
+    if (i + 1 < toks.length) {
+      const pair = `${t} ${toks[i + 1]}`;
+      if (AR_SPOKEN_TEENS[pair] === absVal) return true;
+      const p1 = AR_SPOKEN_ONES[t];
+      const p2 = AR_SPOKEN_TENS[toks[i + 1]];
+      if (p1 !== undefined && p2 !== undefined && p1 + p2 === absVal) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Returns false if a stamp/label cites `"المصدر العلمي"` or an unmentioned book title
+ * when the beat's spoken narration never cites any scientific study or book.
+ */
+export function isCitationOrBookGrounded(
+  label: string | null | undefined,
+  spokenText: string | null | undefined,
+): boolean {
+  const cleanLabel = String(label || "").trim();
+  if (!cleanLabel) return false;
+  const normSpoken = String(spokenText || "")
+    .replace(/[\u064B-\u065F\u0670\u06D6-\u06ED\u0640]/g, "")
+    .replace(/[أإآ]/g, "ا")
+    .replace(/ة/g, "ه");
+
+  // Always allow neutral default archive header
+  if (/^(?:ملف\s+أثر(?:\s+الأرشيفي)?|وثيقة\s+ملف\s+أثر|أرشيف\s+موثق)$/.test(cleanLabel)) {
+    return true;
+  }
+  // If stamp claims scientific source, require explicit study/book cue in spoken narration
+  if (UNGROUNDED_SOURCE_STAMP_RE.test(cleanLabel)) {
+    return SCIENTIFIC_STUDY_OR_BOOK_RE.test(normSpoken);
+  }
+  // Otherwise, if caller passes a book/source title, require either study/book cue OR title word overlap
+  if (/^(?:المحطة\s*\d+|أرشيف|سجل)/.test(cleanLabel)) {
+    return true;
+  }
+  return SCIENTIFIC_STUDY_OR_BOOK_RE.test(normSpoken);
+}
+
 /**
  * Extracts explicit numeric OR spelled-out Arabic percentages (e.g. `90%`, `43٪`,
  * `90 بالمئة`, `تسعين بالمائة`, `ثلاثة وأربعين في المئة`).
@@ -635,20 +741,24 @@ export function reindexShortStationLabels(slices: ReadonlyArray<CollageBeatSlice
 }
 
 export function hasNumericStatCue(scene: VideoSceneSpec): boolean {
-  if (scene.statData && (scene.statData.value !== undefined || scene.statData.to !== undefined || scene.statData.target !== undefined)) {
-    return true;
-  }
-  if (scene.kineticAccent?.type === "counter" && typeof scene.kineticAccent.to === "number" && scene.kineticAccent.to !== 0) {
-    return true;
-  }
   if (scene.comparisonData?.sideALabel && scene.comparisonData?.sideBLabel) {
     return true;
   }
-  const txt = String(scene.display_text || scene.displayText || scene.narration || "");
+  const txt = String(scene.display_text || scene.displayText || scene.narration || "").trim();
   if (extractArabicSpokenPercentage(txt) !== null) {
     return true;
   }
-  return /\b\d+(?:[.,]\d+)?\s*(?:%|٪|x|X|×|\$|€|سنة|عام|يوم|ساعة|مليون|ألف)?/.test(txt);
+  const txtAscii = txt.replace(/[٠-٩]/g, (d) => String("٠١٢٣٤٥٦٧٨٩".indexOf(d)));
+  if (/\b\d+(?:[.,]\d+)?\s*(?:%|٪|x|X|×|\$|€|سنة|عام|يوم|ساعة|مليون|ألف)?/.test(txtAscii)) {
+    return true;
+  }
+  // Structured statData / kineticAccent only qualify when their numeric value is literally spoken in this beat!
+  const explicitVal =
+    scene.statData?.value ?? scene.statData?.to ?? scene.statData?.target ?? (scene.kineticAccent?.type === "counter" ? scene.kineticAccent.to : undefined);
+  if (explicitVal !== undefined && explicitVal !== null && Number.isFinite(Number(explicitVal)) && Number(explicitVal) !== 0) {
+    return txt.length === 0 || isNumberGroundedInText(Number(explicitVal), txt);
+  }
+  return false;
 }
 
 export function hasLocationOrHistoricalCue(scene: VideoSceneSpec): boolean {
@@ -869,6 +979,47 @@ export function buildCollageBeatTimeline(
     "data_hud",
   ];
 
+  // Collect verified episode-wide visual pool so consecutive-asset dedup NEVER leaves a beat empty!
+  const episodeMediaPool: Array<{
+    cutoutUrl: string | null;
+    mediaUrl: string | null;
+    bgBlurUrl: string | null;
+    dedupKeys: string[];
+  }> = [];
+  const seenPoolKey = new Set<string>();
+  for (const s of scenes) {
+    const u = resolveSceneMediaUrls(s);
+    const primary = u.cutoutUrl || u.mediaUrl;
+    if (!primary) continue;
+    const dk = extractAssetDedupKey(primary);
+    if (!dk || seenPoolKey.has(dk)) continue;
+    seenPoolKey.add(dk);
+    episodeMediaPool.push({
+      cutoutUrl: u.cutoutUrl,
+      mediaUrl: u.mediaUrl,
+      bgBlurUrl: u.bgBlurUrl,
+      dedupKeys: [extractAssetDedupKey(u.cutoutUrl), extractAssetDedupKey(u.mediaUrl), extractAssetDedupKey(u.videoUrl)].filter(Boolean),
+    });
+  }
+  const pickNonAdjacentFallbackAsset = (
+    prev: CollageBeatSlice | null,
+    seedIdx: number,
+  ): { cutoutUrl: string | null; mediaUrl: string | null; bgBlurUrl: string | null } | null => {
+    if (episodeMediaPool.length === 0) return null;
+    const prevKeys = new Set(
+      prev
+        ? [extractAssetDedupKey(prev.cutoutUrl), extractAssetDedupKey(prev.mediaUrl), extractAssetDedupKey(prev.videoUrl)].filter(Boolean)
+        : [],
+    );
+    for (let offset = 0; offset < episodeMediaPool.length; offset += 1) {
+      const cand = episodeMediaPool[(seedIdx + offset) % episodeMediaPool.length];
+      if (!cand.dedupKeys.some((k) => prevKeys.has(k))) {
+        return cand;
+      }
+    }
+    return null;
+  };
+
   scenes.forEach((scene, sceneIdx) => {
     const found = timingMap.get(scene.id);
     const isLastScene = sceneIdx === scenes.length - 1;
@@ -901,7 +1052,10 @@ export function buildCollageBeatTimeline(
       String(scene.checklist_title || scene.hookHeadline || scene.dossierTag || "").trim() ||
       `ملف سري • ${checklistItems.length} علامات`;
     const detectedPercent = extractArabicSpokenPercentage(displayFull) ?? (
-      scene.statData && (scene.statData.suffix === "%" || scene.statData.suffix === "٪") && Number(scene.statData.value ?? scene.statData.to) > 0
+      scene.statData &&
+      (scene.statData.suffix === "%" || scene.statData.suffix === "٪") &&
+      Number(scene.statData.value ?? scene.statData.to) > 0 &&
+      isNumberGroundedInText(Number(scene.statData.value ?? scene.statData.to), displayFull)
         ? { value: Number(scene.statData.value ?? scene.statData.to), triggerPhrase: String(scene.statData.value ?? scene.statData.to), unitLabel: scene.statData.unitLabel }
         : null
     );
@@ -913,7 +1067,12 @@ export function buildCollageBeatTimeline(
     lastStation = stationLabel;
     const highlightWords = extractHighlightWords(scene);
     const stampRaw = scene.stamp_text ?? scene.stampText ?? null;
-    const stampText = typeof stampRaw === "string" && stampRaw.trim().length > 0 ? stampRaw.trim() : null;
+    const stampCand = typeof stampRaw === "string" && stampRaw.trim().length > 0 ? stampRaw.trim() : null;
+    const stampText = stampCand && isCitationOrBookGrounded(stampCand, displayFull) ? stampCand : (
+      stampCand && !/(?:المصدر\s+العلمي|مرجع\s+علمي|دراس[ةه]\s+علمي[ةه]|بحث\s+علمي|مصدر\s+موثق)/.test(stampCand)
+        ? stampCand
+        : null
+    );
 
     // Dedicated cohesive ChecklistBeatStage ONLY for real verbatim 3–4 item Arabic enumerations!
     if (isChecklistScene) {
@@ -958,15 +1117,6 @@ export function buildCollageBeatTimeline(
       return;
     }
 
-    const combinedQuoteCandidate =
-      scene.quoteText && displayFull && !displayFull.includes(scene.quoteText.replace(/[«»]/g, "").trim().slice(0, 12))
-        ? `${scene.quoteText} ${displayFull}`
-        : displayFull || scene.quoteText || "";
-    const splitClosing = isLastScene || Boolean(scene.quoteText)
-      ? splitQuoteAndClosingQuestion(combinedQuoteCandidate)
-      : { quotePart: combinedQuoteCandidate, questionPart: null };
-    const hasSplitClosingQuestion = Boolean(splitClosing.questionPart && sceneDurSec > 4.0);
-
     const isComparisonScene =
       Boolean(scene.comparisonData?.sideALabel && scene.comparisonData?.sideBLabel) ||
       String(scene.template || "").trim().toLowerCase() === "comparison";
@@ -974,6 +1124,28 @@ export function buildCollageBeatTimeline(
       Boolean(scene.quoteText) ||
       String(scene.template || "").trim().toLowerCase() === "peak_quote" ||
       String(scene.template || "").trim().toLowerCase() === "document_highlighter";
+
+    // Strict verbatim alignment: prefer displayFull when quoteText drifts beyond spoken narration!
+    const normTokensForCompare = (t: string) =>
+      String(t || "")
+        .replace(/[\u064B-\u065F\u0670\u0640«»"'.,،؛:!؟—–…]/g, "")
+        .replace(/[أإآ]/g, "ا")
+        .replace(/ة/g, "ه")
+        .replace(/\s+/g, " ")
+        .trim();
+    const qCleanNorm = normTokensForCompare(scene.quoteText || "");
+    const dCleanNorm = normTokensForCompare(displayFull);
+    const useExactSpokenDocText =
+      !scene.quoteText || (Boolean(dCleanNorm) && qCleanNorm !== dCleanNorm && !dCleanNorm.includes(qCleanNorm));
+    const combinedQuoteCandidate = useExactSpokenDocText
+      ? displayFull || scene.quoteText || ""
+      : displayFull && !displayFull.includes(scene.quoteText!.replace(/[«»]/g, "").trim().slice(0, 12))
+        ? `${scene.quoteText} ${displayFull}`
+        : displayFull || scene.quoteText || "";
+    const splitClosing = isLastScene || isQuoteOrDocScene
+      ? splitQuoteAndClosingQuestion(combinedQuoteCandidate)
+      : { quotePart: combinedQuoteCandidate, questionPart: null };
+    const hasSplitClosingQuestion = Boolean(splitClosing.questionPart && sceneDurSec >= 2.6);
 
     // Strict sentence-level 2.5s–4.0s beat pacing (NEVER 9-second stagnant clips!)
     const subCount = hasSplitClosingQuestion
@@ -1071,6 +1243,15 @@ export function buildCollageBeatTimeline(
         if (sameMedia) effMediaUrl = null;
         if (sameCutout || cutoutMatchesPrevMedia) effCutoutUrl = null;
 
+        // If consecutive dedup wiped this slice's visual, pull a DISTINCT non-adjacent verified asset from the episode pool!
+        if (!effCutoutUrl && !effMediaUrl && !effVideoUrl) {
+          const pooled = pickNonAdjacentFallbackAsset(prevSlice, sceneIdx + bi + 1);
+          if (pooled) {
+            effCutoutUrl = pooled.cutoutUrl;
+            effMediaUrl = pooled.mediaUrl;
+          }
+        }
+
         if (stageKind === "broll_video" && !effVideoUrl) {
           stageKind = detectedPercent
             ? "data_hud"
@@ -1088,6 +1269,11 @@ export function buildCollageBeatTimeline(
                 ? "investigation_board"
                 : "cutout_prop";
         }
+      }
+
+      // Never leave a numberless beat routed to data_hud
+      if (stageKind === "data_hud" && !hasNumericStatCue(scene)) {
+        stageKind = effCutoutUrl || effMediaUrl ? "cutout_prop" : effVideoUrl ? "broll_video" : "cutout_prop";
       }
 
       // Anti-repetition lock: same stage template NEVER repeats more than twice consecutively
@@ -1141,6 +1327,7 @@ export function buildCollageBeatTimeline(
         if (tailTrans !== "cut") lastHeavyFrame = docEnd;
         lastShotSize = tailShot;
         lastTransition = tailTrans;
+        const tailFallback = pickNonAdjacentFallbackAsset(slices[slices.length - 1], sceneIdx + bi + 2);
         slices.push({
           id: `${scene.id}-b${bi}-tail`,
           scene,
@@ -1155,11 +1342,11 @@ export function buildCollageBeatTimeline(
           accent: accent === "gold" ? "crimson" : "gold",
           stationLabel,
           highlightWords,
-          stampText: null,
-          cutoutUrl: null,
-          bgBlurUrl: urls.bgBlurUrl,
+          stampText: splitClosing.questionPart ? (stampText || "فخ") : null,
+          cutoutUrl: tailFallback?.cutoutUrl ?? null,
+          bgBlurUrl: tailFallback?.bgBlurUrl ?? urls.bgBlurUrl,
           videoUrl: null,
-          mediaUrl: null,
+          mediaUrl: tailFallback?.mediaUrl ?? null,
           activeMotionBeat: scene.motion_beats?.[bi] ?? scene.motion_beats?.[0],
           overrideDisplayText: splitClosing.questionPart ?? undefined,
           isClosingQuestion: Boolean(splitClosing.questionPart),
@@ -1182,7 +1369,7 @@ export function buildCollageBeatTimeline(
         accent: isQuestionOutroBeat ? (accent === "gold" ? "crimson" : "gold") : accent,
         stationLabel,
         highlightWords,
-        stampText: bi === 0 ? stampText : null,
+        stampText: isQuestionOutroBeat ? (stampText || "فخ") : bi === 0 ? stampText : null,
         cutoutUrl: effCutoutUrl,
         bgBlurUrl: urls.bgBlurUrl,
         videoUrl: effVideoUrl,

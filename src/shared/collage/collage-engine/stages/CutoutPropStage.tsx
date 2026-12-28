@@ -94,6 +94,10 @@ export const CutoutPropStage: React.FC<CutoutPropStageProps> = ({
   const badgeY = basePanY * 1.45;
 
   const [failedUrls, setFailedUrls] = useState<string[]>([]);
+  const safePropLabel =
+    propLabel && propLabel.trim() && !/^(?:أثر|أَثَر|اثر)$/u.test(propLabel.trim().replace(/[\u064B-\u065F\u0670]/g, ""))
+      ? propLabel.trim()
+      : null;
   const accentHex = resolveAccentColor(accent);
   const accentSoft = resolveAccentSoft(accent);
   const tiltDeg = seedIndex % 2 === 0 ? -2.2 : 2.1;
@@ -142,6 +146,7 @@ export const CutoutPropStage: React.FC<CutoutPropStageProps> = ({
           paddingTop: isLandscape ? 70 : 120,
         }}
       >
+        {hasVisibleAsset || safePropLabel ? (
         <div
           style={{
             position: "relative",
@@ -265,8 +270,8 @@ export const CutoutPropStage: React.FC<CutoutPropStageProps> = ({
                   />
                 </div>
               )
-            ) : (
-              /* Deliberate typographic editorial plate when no image asset is available — NEVER an empty dotted box or blank white square */
+            ) : safePropLabel ? (
+              /* Deliberate typographic plate only when a concrete non-brand label is supplied; NEVER an empty "أثر" box */
               <div
                 data-fallback-plate="typographic"
                 style={{
@@ -294,35 +299,22 @@ export const CutoutPropStage: React.FC<CutoutPropStageProps> = ({
                     backgroundColor: accentHex,
                   }}
                 />
-                {propLabel ? (
-                  <span
-                    dir="rtl"
-                    lang="ar"
-                    style={{
-                      fontFamily: ARABIC_FONT_FAMILIES.display,
-                      fontSize: isLandscape ? 38 : 44,
-                      fontWeight: 900,
-                      lineHeight: 1.45,
-                      color: COLLAGE_PALETTE.textPrimary,
-                      textAlign: "center",
-                      whiteSpace: "normal",
-                      overflowWrap: "break-word",
-                    }}
-                  >
-                    {propLabel}
-                  </span>
-                ) : (
-                  <span
-                    style={{
-                      fontFamily: ARABIC_FONT_FAMILIES.display,
-                      fontSize: 64,
-                      fontWeight: 900,
-                      color: accentHex,
-                    }}
-                  >
-                    أَثَر
-                  </span>
-                )}
+                <span
+                  dir="rtl"
+                  lang="ar"
+                  style={{
+                    fontFamily: ARABIC_FONT_FAMILIES.display,
+                    fontSize: isLandscape ? 38 : 44,
+                    fontWeight: 900,
+                    lineHeight: 1.45,
+                    color: COLLAGE_PALETTE.textPrimary,
+                    textAlign: "center",
+                    whiteSpace: "normal",
+                    overflowWrap: "break-word",
+                  }}
+                >
+                  {safePropLabel}
+                </span>
                 <div
                   aria-hidden
                   style={{
@@ -332,7 +324,7 @@ export const CutoutPropStage: React.FC<CutoutPropStageProps> = ({
                   }}
                 />
               </div>
-            )}
+            ) : null}
 
             {/* Max 1 hand-drawn micro-accent ONLY when a valid visible image asset is rendered */}
             {hasVisibleAsset && showHandCrossX ? (
@@ -369,7 +361,7 @@ export const CutoutPropStage: React.FC<CutoutPropStageProps> = ({
           </div>
 
           {/* Plane 4 (1.45x): Floating Archival Evidence Tag */}
-          {propLabel ? (
+          {safePropLabel ? (
             <div
               data-parallax-layer="foreground-tag"
               dir="rtl"
@@ -397,7 +389,7 @@ export const CutoutPropStage: React.FC<CutoutPropStageProps> = ({
                   paddingInline: 6,
                 }}
               >
-                {propLabel}
+                {safePropLabel}
               </span>
             </div>
           ) : null}
@@ -418,6 +410,7 @@ export const CutoutPropStage: React.FC<CutoutPropStageProps> = ({
             }}
           />
         </div>
+        ) : null}
       </AbsoluteFill>
     </DarkPaperCanvas>
   );

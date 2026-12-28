@@ -605,7 +605,8 @@ test("Video #1 defects regression: zero English prompt leaks, FlyingDocuments st
   // 4. generate-voice.mjs locks ONE immutable voiceName & batches into 1-2 continuous chunks
   const voiceSrc = fs.readFileSync(path.join(REPO_ROOT, "scripts/generate-voice.mjs"), "utf8");
   assert.equal(voiceSrc.includes("GEMINI_VOICE_FALLBACK_POOL"), false, "Voice fallback rotation pool must be removed");
-  assert.equal(voiceMod.resolveLockedGeminiVoice("", {}), "Charon");
+  assert.equal(voiceMod.resolveLockedGeminiVoice("", {}), "Orus");
+  assert.equal(voiceMod.resolveVoicePreferenceOrder("", {}, "").at(-1), "Charon");
   assert.equal(voiceMod.resolveLockedGeminiVoice("Orus", { gemini_tts_voice: "Charon" }), "Orus");
 
   const shortScenes = Array.from({ length: 5 }, (_, i) => ({ id: `S${i + 1}`, chapter_number: 1 }));
@@ -638,7 +639,11 @@ test("Autopilot psychology regression: clean Gemini TTS payload, zero financial 
   }
   assert.ok(sentText.includes("11 مليون إشارة"));
   assert.equal(reqBody.generationConfig.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName, "Charon");
-  assert.equal(voiceMod.GEMINI_LOCKED_STYLE_DIRECTIVE, "");
+  assert.ok(
+    voiceMod.GEMINI_LOCKED_STYLE_DIRECTIVE.includes("storyteller") &&
+      !/[\u0600-\u06FF]/.test(voiceMod.GEMINI_LOCKED_STYLE_DIRECTIVE),
+    "Style directive must be concise English storyteller guidance with zero Arabic text leak",
+  );
 
   // 2. ZERO hardcoded financial/market fallback strings anywhere in src/motion/ or motion_choreography.py
   const forbidden = [
