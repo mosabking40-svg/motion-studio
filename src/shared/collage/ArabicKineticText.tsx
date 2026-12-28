@@ -109,10 +109,49 @@ export const alignDisplayWordsToTimings = (
     }));
   }
 
+  const safeDurFrames = Math.max(displayWords.length * minWordFrames, Math.round(sceneDurationFrames));
+  const sceneEndFrame = sceneStartFrame + safeDurFrames;
+
+  // Helper to rebalance cleanly if word timings exhibit a gross single-word stall (>1.6s or >48% of a 4+ word scene)
+  // or drop trailing words past sceneEndFrame.
+  const repairIfStalled = (items: AlignedDisplayWord[]): AlignedDisplayWord[] => {
+    if (items.length < 2) return items;
+    const stallThreshold = Math.max(Math.round(1.6 * fps), Math.round(safeDurFrames * 0.48));
+    const hasStalledWord =
+      items.length >= 4 &&
+      items.some((it, i) => {
+        const effectiveSpan =
+          i < items.length - 1
+            ? Math.max(it.endFrame - it.startFrame, items[i + 1].startFrame - it.startFrame)
+            : it.endFrame - it.startFrame;
+        return effectiveSpan > stallThreshold;
+      });
+    const outOfBoundsCount = items.filter((it) => it.startFrame >= sceneEndFrame - minWordFrames).length;
+    const tailCompressed =
+      items.length >= 5 &&
+      items.slice(-Math.min(3, Math.floor(items.length / 2))).every((it) => it.endFrame - it.startFrame <= minWordFrames + 1) &&
+      items[0].endFrame - items[0].startFrame > minWordFrames * 6;
+    if (hasStalledWord || outOfBoundsCount > 0 || tailCompressed) {
+      const step = Math.max(1, safeDurFrames / items.length);
+      return items.map((it, idx) => {
+        const sf = Math.round(sceneStartFrame + idx * step);
+        const ef = Math.max(sf + minWordFrames, Math.min(sceneEndFrame, Math.round(sceneStartFrame + (idx + 1) * step)));
+        return { word: it.word, startFrame: sf, endFrame: ef };
+      });
+    }
+    return items.map((it, idx) => {
+      const maxStart = Math.max(sceneStartFrame, sceneEndFrame - (items.length - idx) * minWordFrames);
+      const sf = Math.min(maxStart, Math.max(sceneStartFrame, it.startFrame));
+      const nextFloor = idx < items.length - 1 ? Math.max(sf + minWordFrames, items[idx + 1].startFrame) : sceneEndFrame;
+      const ef = Math.max(sf + minWordFrames, Math.min(sceneEndFrame, Math.min(it.endFrame, nextFloor)));
+      return { word: it.word, startFrame: sf, endFrame: ef };
+    });
+  };
+
   // Exact 1:1 token lock when displayText and spokenText produce identical word counts
   if (displayWords.length === sceneWords.length) {
     let prevStart = sceneStartFrame;
-    return displayWords.map((word, idx) => {
+    const exact = displayWords.map((word, idx) => {
       const sf = Math.max(prevStart, sceneWords[idx].startFrame);
       const ef = Math.max(sf + minWordFrames, sceneWords[idx].endFrame);
       prevStart = sf;
@@ -122,6 +161,7 @@ export const alignDisplayWordsToTimings = (
         endFrame: ef,
       };
     });
+    return repairIfStalled(exact);
   }
 
   let cursor = 0;
@@ -216,12 +256,13 @@ export const alignDisplayWordsToTimings = (
   });
 
   let monotonicEnd = sceneStartFrame;
-  return filled.map((item) => {
+  const monotonic = filled.map((item) => {
     const sf = Math.max(monotonicEnd, item.startFrame);
     const ef = Math.max(sf + minWordFrames, item.endFrame);
     monotonicEnd = sf;
     return { word: item.word, startFrame: sf, endFrame: ef };
   });
+  return repairIfStalled(monotonic);
 };
 
 /**
@@ -323,26 +364,57 @@ export const resolveSceneWordTimings = (
   sceneId: string,
   sceneStartFrame: number,
   fps: number,
+  sceneDurationFrames?: number,
 ): WordTiming[] => {
   if (wordTimings && wordTimings.length > 0) {
-    const sceneStartMs = Math.round((sceneStartFrame / Math.max(1, fps)) * 1000);
-    const looksLocal = sceneStartMs > 300 && wordTimings[0].startMs < sceneStartMs - 150;
+    const safeFps = Math.max(1, fps);
+    const sceneStartMs = Math.round((sceneStartFrame / safeFps) * 1000);
+    const sceneDurMs =
+      typeof sceneDurationFrames === "number" && sceneDurationFrames > 0
+        ? (sceneDurationFrames / safeFps) * 1000
+        : null;
+    const firstStartMs = Number(wordTimings[0]?.startMs ?? 0);
+    const lastEndMs = Number(wordTimings[wordTimings.length - 1]?.endMs ?? firstStartMs);
+    // Only treat wordTimings as scene-local when timestamps genuinely start near 0ms,
+    // NOT when global timestamps slightly lead sceneStartMs (e.g. 9800ms vs 10000ms).
+    const looksLocal =
+      sceneStartMs > 300 &&
+      Number.isFinite(firstStartMs) &&
+      firstStartMs <= Math.min(sceneStartMs * 0.4, 2500) &&
+      (sceneDurMs === null ? lastEndMs < sceneStartMs + 500 : lastEndMs <= sceneDurMs + 800);
     const offsetMs = looksLocal ? sceneStartMs : 0;
-    const minWordFrames = Math.max(2, Math.round(0.066 * fps));
-    return wordTimings.map((wt) => {
-      const sMs = wt.startMs + offsetMs;
-      const eMs = Math.max(sMs + 50, wt.endMs + offsetMs);
-      const sf = Math.max(sceneStartFrame, Math.round((sMs / 1000) * fps));
-      const ef = Math.max(sf + minWordFrames, Math.round((eMs / 1000) * fps));
-      return {
-        word: wt.text,
-        sceneId,
-        startMs: sMs,
-        endMs: eMs,
-        startFrame: sf,
-        endFrame: ef,
-      };
-    });
+    const minWordFrames = Math.max(2, Math.round(0.066 * safeFps));
+
+    const mapped = wordTimings
+      .map((wt) => {
+        const rawText = String(wt.text ?? (wt as unknown as { word?: string }).word ?? "").trim();
+        const rawS = Number(wt.startMs);
+        const rawE = Number(wt.endMs);
+        if (!rawText || !Number.isFinite(rawS)) return null;
+        const sMs = rawS + offsetMs;
+        const eMs = Math.max(sMs + 50, (Number.isFinite(rawE) ? rawE : rawS + 120) + offsetMs);
+        const sf = Math.max(sceneStartFrame, Math.round((sMs / 1000) * safeFps));
+        const ef = Math.max(sf + minWordFrames, Math.round((eMs / 1000) * safeFps));
+        return {
+          word: rawText,
+          sceneId,
+          startMs: sMs,
+          endMs: eMs,
+          startFrame: sf,
+          endFrame: ef,
+        };
+      })
+      .filter((entry): entry is WordTiming => entry !== null);
+
+    if (mapped.length > 0) {
+      // Reject severely out-of-window timings that would push every word off the end of this scene
+      const sceneEndFrame = sceneDurationFrames ? sceneStartFrame + sceneDurationFrames : null;
+      const startsAfterScene =
+        sceneEndFrame !== null && mapped[0].startFrame >= sceneEndFrame - minWordFrames;
+      if (!startsAfterScene) {
+        return mapped;
+      }
+    }
   }
   return sceneWords ?? [];
 };

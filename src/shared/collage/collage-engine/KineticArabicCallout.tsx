@@ -138,8 +138,16 @@ export const KineticArabicCallout: React.FC<KineticArabicCalloutProps> = ({
   const globalFrame = localFrame + sceneStartFrame;
 
   const effectiveSceneWords = useMemo(
-    () => resolveSceneWordTimings(sceneWords, wordTimings, sceneId, sceneStartFrame, safeFps),
-    [sceneWords, wordTimings, sceneId, sceneStartFrame, safeFps],
+    () =>
+      resolveSceneWordTimings(
+        sceneWords,
+        wordTimings,
+        sceneId,
+        sceneStartFrame,
+        safeFps,
+        sceneDurationFrames,
+      ),
+    [sceneWords, wordTimings, sceneId, sceneStartFrame, safeFps, sceneDurationFrames],
   );
 
   const sanitizedDisplayText = useMemo(
@@ -177,7 +185,12 @@ export const KineticArabicCallout: React.FC<KineticArabicCalloutProps> = ({
 
   let activeBeatIdx = 0;
   for (let i = 0; i < beats.length; i += 1) {
-    if (globalFrame >= beats[i].switchStartFrame) activeBeatIdx = i;
+    if (globalFrame >= beats[i].switchStartFrame) {
+      activeBeatIdx = i;
+    } else if (i > 0 && globalFrame >= beats[i - 1].switchEndFrame) {
+      // Never freeze a previous chunk past its 2.2s switchEndFrame cap during a silence gap
+      activeBeatIdx = i;
+    }
   }
   const activeBeat = beats[activeBeatIdx];
   if (!activeBeat) return null;
@@ -234,7 +247,15 @@ export const KineticArabicCallout: React.FC<KineticArabicCalloutProps> = ({
           norm.length >= 2 &&
           (highlightNormSet.has(norm) ||
             Array.from(highlightNormSet).some((h) => norm.length >= 4 && h.length >= 4 && (norm.includes(h) || h.includes(norm))));
-        const isSpokenNow = globalFrame >= item.startFrame && globalFrame <= item.endFrame + Math.round(0.08 * safeFps);
+        const nextWordStart =
+          idx < activeBeat.words.length - 1
+            ? activeBeat.words[idx + 1].startFrame
+            : activeBeat.switchEndFrame;
+        const activeWordEnd = Math.min(
+          Math.max(item.startFrame + 1, item.endFrame + Math.round(0.08 * safeFps)),
+          Math.max(item.startFrame + 1, nextWordStart - 1),
+        );
+        const isSpokenNow = globalFrame >= item.startFrame && globalFrame <= activeWordEnd;
         const hasBeenSpoken = globalFrame > item.startFrame;
         const sweepProgress = isHighlighted
           ? interpolate(

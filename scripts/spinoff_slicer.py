@@ -48,20 +48,17 @@ def _reindex_spinoff_stations(scenes: List[Dict[str, Any]]) -> None:
 
 
 def _dedupe_consecutive_scene_assets(scenes: List[Dict[str, Any]]) -> None:
-    """Ensure no consecutive Short scenes repeat the exact same video_url / media_url / cutout_url."""
+    """Enforce episode-wide zero asset reuse across ALL scenes of a sliced Short
+    (no video_url, cutout_url, or media_url may appear twice anywhere in the same Short)."""
     def _stem(u: Any) -> str:
         s = str(u or "").strip().split("?", 1)[0].split("#", 1)[0].lower()
         return re.sub(r"\.(?:mp4|webm|mov|png|jpg|jpeg|webp)$", "", s) if s else ""
 
-    for idx in range(1, len(scenes)):
-        prev_sc, cur_sc = scenes[idx - 1], scenes[idx]
-        if not isinstance(prev_sc, dict) or not isinstance(cur_sc, dict):
+    seen_keys: set[str] = set()
+    for cur_sc in scenes:
+        if not isinstance(cur_sc, dict):
             continue
-        prev_keys = {
-            _stem(prev_sc.get(k))
-            for k in ("video_url", "videoUrl", "brollUrl", "media_url", "mediaPath", "imageUrl", "cutout_url")
-            if _stem(prev_sc.get(k))
-        }
+        sc_keys: set[str] = set()
         for k_group in (
             ("video_url", "videoUrl", "brollUrl"),
             ("cutout_url",),
@@ -69,8 +66,26 @@ def _dedupe_consecutive_scene_assets(scenes: List[Dict[str, Any]]) -> None:
         ):
             for k in k_group:
                 val = cur_sc.get(k)
-                if val and _stem(val) in prev_keys:
+                dk = _stem(val)
+                if not dk:
+                    continue
+                if dk in seen_keys:
                     cur_sc[k] = ""
+                else:
+                    sc_keys.add(dk)
+        for beat in cur_sc.get("motion_beats") or []:
+            if isinstance(beat, dict) and isinstance(beat.get("visual_payload"), dict):
+                pl = beat["visual_payload"]
+                for k in ("video_url", "videoUrl", "cutout_url", "media_url", "mediaUrl"):
+                    val = pl.get(k)
+                    dk = _stem(val)
+                    if not dk:
+                        continue
+                    if dk in seen_keys:
+                        pl[k] = ""
+                    else:
+                        sc_keys.add(dk)
+        seen_keys.update(sc_keys)
 
 
 def _sanitize_spinoff_title(raw_title: str, scenes: Sequence[dict[str, Any]], max_words: int = 6) -> str:

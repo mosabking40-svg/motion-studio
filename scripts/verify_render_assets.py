@@ -521,7 +521,9 @@ def verify_script_assets(
         if isinstance(sc, dict):
             _check_and_repair_scene(sc, idx)
 
-    # Consecutive asset reuse guard (bans looping the same video_url / media_url / cutout_url back-to-back)
+    # Asset reuse guard:
+    # - Shorts / vertical (platform != "youtube"): episode-wide zero duplication across ALL scenes
+    # - Long-form YouTube: no consecutive asset reuse
     def _stem(u: str) -> str:
         s = str(u or "").strip().split("?", 1)[0].split("#", 1)[0].lower()
         for ext in (".mp4", ".webm", ".mov", ".png", ".jpg", ".jpeg", ".webp"):
@@ -529,25 +531,49 @@ def verify_script_assets(
                 return s[: -len(ext)]
         return s
 
-    for idx in range(1, len(scenes)):
-        prev_sc, cur_sc = scenes[idx - 1], scenes[idx]
-        if not isinstance(prev_sc, dict) or not isinstance(cur_sc, dict):
-            continue
-        prev_stems = {
-            _stem(str(prev_sc.get(k) or ""))
-            for k in ("video_url", "videoUrl", "brollUrl", "media_url", "mediaPath", "imageUrl", "cutout_url")
-            if _stem(str(prev_sc.get(k) or ""))
-        }
-        for fk in ("video_url", "cutout_url", "media_url"):
-            val = str(cur_sc.get(fk) or "").strip()
-            if val and _stem(val) in prev_stems:
-                if auto_repair:
-                    _clear_scene_field(cur_sc, fk)
-                    modified = True
+    is_short_script = str(script.get("platform") or "tiktok").strip().lower() != "youtube"
+    if is_short_script:
+        seen_stems: set[str] = set()
+        for idx, cur_sc in enumerate(scenes):
+            if not isinstance(cur_sc, dict):
+                continue
+            sc_stems: set[str] = set()
+            for fk in ("video_url", "cutout_url", "media_url"):
+                val = str(cur_sc.get(fk) or "").strip()
+                st_key = _stem(val)
+                if not st_key:
+                    continue
+                if st_key in seen_stems:
+                    if auto_repair:
+                        _clear_scene_field(cur_sc, fk)
+                        modified = True
+                    else:
+                        fatal_errors.append(
+                            f"{cur_sc.get('id') or f'Scene{idx+1:02d}'}.{fk}: episode_wide_asset_reuse ({val})"
+                        )
                 else:
-                    fatal_errors.append(
-                        f"{cur_sc.get('id') or f'Scene{idx+1:02d}'}.{fk}: consecutive_asset_reuse ({val})"
-                    )
+                    sc_stems.add(st_key)
+            seen_stems.update(sc_stems)
+    else:
+        for idx in range(1, len(scenes)):
+            prev_sc, cur_sc = scenes[idx - 1], scenes[idx]
+            if not isinstance(prev_sc, dict) or not isinstance(cur_sc, dict):
+                continue
+            prev_stems = {
+                _stem(str(prev_sc.get(k) or ""))
+                for k in ("video_url", "videoUrl", "brollUrl", "media_url", "mediaPath", "imageUrl", "cutout_url")
+                if _stem(str(prev_sc.get(k) or ""))
+            }
+            for fk in ("video_url", "cutout_url", "media_url"):
+                val = str(cur_sc.get(fk) or "").strip()
+                if val and _stem(val) in prev_stems:
+                    if auto_repair:
+                        _clear_scene_field(cur_sc, fk)
+                        modified = True
+                    else:
+                        fatal_errors.append(
+                            f"{cur_sc.get('id') or f'Scene{idx+1:02d}'}.{fk}: consecutive_asset_reuse ({val})"
+                        )
 
     if modified:
         script["_assets_verified_repaired"] = True

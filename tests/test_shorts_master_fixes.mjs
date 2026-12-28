@@ -654,3 +654,160 @@ test("Final Polish QA: ban empty أثر box, ban invented +38/+48 counters, RTL 
     if (fs.existsSync(tmpWavPath)) fs.unlinkSync(tmpWavPath);
   }
 });
+
+test("Shorts QA 4 Fixes: episode-wide zero reuse, stamp <=2 words / <=14 chars & no unspoken book title, continuous 4s karaoke progression", async () => {
+  const engine = await loadEngine();
+  const kinetic = await import(
+    pathToFileURL(path.join(REPO_ROOT, "src/shared/collage/ArabicKineticText.tsx")).href
+  );
+
+  const fps = 30;
+  // (c) Zero duplication episode-wide across non-adjacent scenes in a vertical Short
+  const shortScenes = [
+    {
+      id: "Scene01",
+      displayText: "لقطة شارع ليلي",
+      spokenText: "لقطة شارع ليلي",
+      emotion: "hook",
+      visual_mode: "broll_video",
+      video_url: "assets/s/traffic.mp4",
+      stamp_text: "فخ",
+    },
+    {
+      id: "Scene02",
+      displayText: "ميزان العدالة الذهبي",
+      spokenText: "ميزان العدالة الذهبي",
+      emotion: "tension",
+      visual_mode: "cutout_prop",
+      cutout_url: "assets/s/scale_cutout.png",
+      bookTitle: "التفكير، بسرعة وببطء",
+      stamp_text: "التفكير، بسرعة وببطء",
+    },
+    {
+      id: "Scene03",
+      displayText: "مشهد غير متجاور يكرر نفس الفيديو",
+      spokenText: "مشهد غير متجاور يكرر نفس الفيديو",
+      emotion: "revelation",
+      visual_mode: "broll_video",
+      video_url: "assets/s/traffic.mp4",
+    },
+    {
+      id: "Scene04",
+      displayText: "مشهد غير متجاور يكرر نفس الميزان",
+      spokenText: "مشهد غير متجاور يكرر نفس الميزان",
+      emotion: "takeaway",
+      visual_mode: "cutout_prop",
+      cutout_url: "assets/s/scale_cutout.png",
+    },
+  ];
+  const shortTimings = {
+    scenes: [
+      { sceneId: "Scene01", startFrame: 0, endFrame: 120, durationFrames: 120, startMs: 0, endMs: 4000, wordCount: 3 },
+      { sceneId: "Scene02", startFrame: 120, endFrame: 240, durationFrames: 120, startMs: 4000, endMs: 8000, wordCount: 3 },
+      { sceneId: "Scene03", startFrame: 240, endFrame: 360, durationFrames: 120, startMs: 8000, endMs: 12000, wordCount: 6 },
+      { sceneId: "Scene04", startFrame: 360, endFrame: 480, durationFrames: 120, startMs: 12000, endMs: 16000, wordCount: 6 },
+    ],
+  };
+
+  const tl = engine.buildCollageBeatTimeline(shortScenes, shortTimings, fps, 480, { isVertical: true });
+  const seenVideos = new Set();
+  const seenCutouts = new Set();
+  const seenMedia = new Set();
+  for (const sl of tl) {
+    if (sl.videoUrl) {
+      const k = engine.extractAssetDedupKey(sl.videoUrl);
+      assert.equal(seenVideos.has(k), false, `Duplicate videoUrl ${sl.videoUrl} reused in Short at ${sl.id}`);
+      seenVideos.add(k);
+    }
+    if (sl.cutoutUrl) {
+      const k = engine.extractAssetDedupKey(sl.cutoutUrl);
+      assert.equal(seenCutouts.has(k), false, `Duplicate cutoutUrl ${sl.cutoutUrl} reused in Short at ${sl.id}`);
+      seenCutouts.add(k);
+    }
+    if (sl.mediaUrl) {
+      const k = engine.extractAssetDedupKey(sl.mediaUrl);
+      assert.equal(seenMedia.has(k), false, `Duplicate mediaUrl ${sl.mediaUrl} reused in Short at ${sl.id}`);
+      seenMedia.add(k);
+    }
+  }
+
+  // (d) Stamp max length <= 2 words (<= 14 chars) and unspoken book title blocked
+  assert.equal(engine.sanitizeStampText("التفكير، بسرعة وببطء", "هذا القرار يحدث تلقائيا", "التفكير، بسرعة وببطء"), null);
+  assert.equal(engine.sanitizeStampText("القرارات التلقائية", "هذا القرار يحدث تلقائيا"), null);
+  assert.equal(engine.sanitizeStampText("فخ", "هذا فخ شائع"), "فخ");
+  assert.equal(engine.sanitizeStampText("حقيقة مرة", "هذه حقيقة مرة"), "حقيقة مرة");
+  const bookSlice = tl.find((s) => s.scene.id === "Scene02");
+  assert.equal(bookSlice?.stampText, null, "Unspoken book title stamp must be stripped from slice");
+  const longStampHtml = renderWithRemotionContext(
+    React.createElement(engine.StampOverlay, {
+      stampText: "التفكير، بسرعة وببطء",
+      accent: "crimson",
+      sceneStartFrame: 0,
+      fallbackLocalFrame: 0,
+    }),
+    { width: 1080, height: 1920, fps, durationInFrames: 90, frame: 10 },
+  );
+  assert.equal(longStampHtml, "", "StampOverlay must refuse stamps >2 words or >14 chars");
+
+  // (e) Continuous karaoke word progression across 4s B-roll beat (10s..14s) with zero stalled highlight or dropped trailing words
+  const sentence = "وكيف يحول حياتك إلى سلسلة من الأفعال التلقائية";
+  const words = sentence.split(" ");
+  const sceneStartFrame = 10 * fps; // 300
+  const sceneDurFrames = 4 * fps; // 120 (10s..14s)
+
+  // Case 1: Slightly-early global word_timings (9800ms vs 10000ms) MUST NOT double-offset to 19800ms!
+  const slightlyEarlyGlobal = words.map((w, i) => ({
+    text: w,
+    startMs: 9800 + i * 480,
+    endMs: 9800 + i * 480 + 420,
+  }));
+  const resolvedGlobal = kinetic.resolveSceneWordTimings([], slightlyEarlyGlobal, "S3", sceneStartFrame, fps, sceneDurFrames);
+  assert.ok(resolvedGlobal[0].startFrame < sceneStartFrame + 15, `Global timestamps got wrongly double-offset: ${resolvedGlobal[0].startFrame}`);
+  assert.ok(resolvedGlobal[resolvedGlobal.length - 1].startFrame < sceneStartFrame + sceneDurFrames);
+
+  // Case 2: Stalled first word (وكيف spanning 3.1s) gets rebalanced so trailing "من الأفعال التلقائية" renders cleanly
+  const stalledTimings = [
+    { text: "وكيف", startMs: 10000, endMs: 13100 },
+    { text: "يحول", startMs: 13120, endMs: 13220 },
+    { text: "حياتك", startMs: 13240, endMs: 13340 },
+    { text: "إلى", startMs: 13360, endMs: 13440 },
+    { text: "سلسلة", startMs: 13460, endMs: 13560 },
+    { text: "من", startMs: 13580, endMs: 13660 },
+    { text: "الأفعال", startMs: 13680, endMs: 13800 },
+    { text: "التلقائية", startMs: 13820, endMs: 13960 },
+  ];
+  const activeWordsSeen = new Set();
+  const renderedChunks = [];
+  for (let offset = 0; offset < sceneDurFrames; offset += 8) {
+    // Without a Remotion <Sequence> wrapper, useCurrentFrame() reads localFrame directly
+    const html = renderWithRemotionContext(
+      React.createElement(engine.KineticArabicCallout, {
+        displayText: sentence,
+        wordTimings: stalledTimings,
+        sceneId: "S3",
+        sceneStartFrame,
+        sceneDurationFrames: sceneDurFrames,
+      }),
+      { width: 1080, height: 1920, fps, durationInFrames: 600, frame: offset },
+    );
+    renderedChunks.push(html);
+    const activeMatch = html.match(/data-active-word="true"[^>]*>.*?<span[^>]*>([^<]+)<\/span>/);
+    if (activeMatch) activeWordsSeen.add(activeMatch[1]);
+  }
+  assert.ok(activeWordsSeen.size >= 5, `Karaoke highlight stalled! Only saw active words: ${[...activeWordsSeen].join(", ")}`);
+  const sawTrailingChunk = renderedChunks.some(
+    (h) => h.includes("من") && h.includes("الأفعال") && h.includes("التلقائية"),
+  );
+  assert.equal(sawTrailingChunk, true, "Trailing words 'من الأفعال التلقائية' were dropped on 4s B-roll beat!");
+
+  // Case 3: Manifest entries using `word` instead of `text` still align cleanly without dropping words
+  const wordKeyEntries = words.map((w, i) => ({
+    word: w,
+    startMs: i * 480,
+    endMs: i * 480 + 400,
+  }));
+  const resolvedLocalWordKey = kinetic.resolveSceneWordTimings([], wordKeyEntries, "S3", sceneStartFrame, fps, sceneDurFrames);
+  assert.equal(resolvedLocalWordKey.length, words.length);
+  assert.equal(resolvedLocalWordKey[0].word, "وكيف");
+  assert.ok(resolvedLocalWordKey[0].startFrame >= sceneStartFrame && resolvedLocalWordKey[0].startFrame <= sceneStartFrame + 5);
+});

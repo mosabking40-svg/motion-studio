@@ -87,9 +87,12 @@ from engine.media.asset_guard import (  # noqa: E402
     MAX_YOUTUBE_FLUX_IMAGES,
     TIER1_MAX_CLIP_PLAY_SEC,
     VIVID_PROP_FALLBACKS,
+    enforce_episode_wide_asset_uniqueness,
     enforce_hook_cutout_prompt,
     enforce_no_consecutive_asset_reuse,
+    is_banned_cartoon_style_prompt,
     is_banned_vague_dark_prompt,
+    sanitize_flux_style_prompt,
     source_episode_visual_assets,
     synthesize_english_visual_query,
 )
@@ -230,10 +233,10 @@ def normalize_digits_for_tts(text: str) -> str:
 SCENE1_HUMAN_HOOK_QUERIES = [
     "person standing office window silhouette",
     "man dark library medium editorial portrait",
-    "chess king spotlight dark wooden board",
+    "vintage mechanical dial dark wooden desk",
     "two people talking dark silhouette",
     "brass balance scale dark studio",
-    "hand holding wallet coins dark desk",
+    "hand holding leather wallet dark desk",
 ]
 
 CLASSICAL_STATUE_RE = re.compile(
@@ -270,7 +273,7 @@ def derive_literal_scene0_prop(spoken_text: str) -> str:
     if re.search(r"(?:هاتف|جوال|موبايل|إشعار)", t):
         return "classic handheld smartphone glowing with red badge notification on dark desk, warm vintage editorial illustration"
     if re.search(r"(?:عربة|سلة|متجر|تسوق|شراء)", t):
-        return "expressive shopper pushing overflowing metal shopping cart stacked with boxes, warm vintage editorial illustration"
+        return "realistic steel wire store basket filled with wrapped kraft paper parcels, editorial vintage realism"
     return ""
 
 VAGUE_BODY_QUERY_RE = re.compile(
@@ -297,7 +300,8 @@ GENERIC_WALL_BUILDING_NOISE_RE = re.compile(
 
 CHEERFUL_OR_SURREAL_QUERY_RE = re.compile(
     r"\b(smile|smiling|laugh|laughing|happy|cheerful|party|celebration|beach|vacation|"
-    r"cartoon|anime|alien|spaceship|fantasy|surreal|unicorn|rainbow|joyful|grinning)\b",
+    r"cartoon|anime|pirate|treasure\s+chest|chibi|2d\s+comic(?:\s+characters?)?|comic\s+characters?|"
+    r"alien|spaceship|fantasy|surreal|unicorn|rainbow|joyful|grinning)\b",
     re.IGNORECASE,
 )
 
@@ -495,14 +499,14 @@ CONCRETE_BROLL_FALLBACKS = (
     "shopping aisle store",
 )
 LITERAL_PROP_FALLBACKS = (
-    "vintage red brass alarm clock smashing apart with flying springs, warm editorial illustration",
-    "person pushing overflowing metal shopping cart stacked with cardboard boxes, warm vintage editorial illustration",
-    "ornate hand-carved wooden chess king falling sideways with scattered gold pawns, warm editorial illustration",
-    "worn chestnut leather wallet leaking shiny gold coins across its stitched seam, warm editorial illustration",
-    "antique brass compass with crimson painted needle and cracked glass face, warm editorial illustration",
-    "wooden marionette puppet hanging from golden strings with expressive painted face, warm editorial illustration",
-    "old fountain pen spilling warm gold ink across aged parchment journal, warm editorial illustration",
-    "antique brass balance scale tilted dramatically between gold coins and paper receipts, warm editorial illustration",
+    "antique brass compass with cracked glass dial and oxidized needle, editorial vintage realism",
+    "aged fountain pen resting beside a brass inkwell and yellowed ledger page, editorial vintage realism",
+    "exposed brass clockwork escapement gear assembly on a mahogany base, editorial vintage realism",
+    "vintage mechanical metronome with dark walnut case and brass pendulum, editorial vintage realism",
+    "antique brass magnifying glass resting over torn archival paper, editorial vintage realism",
+    "weathered leather-bound field notebook tied securely with hemp twine, editorial vintage realism",
+    "antique brass plumb bob suspended beside ruled drafting paper, editorial vintage realism",
+    "vintage mechanical typewriter key bar and inked linen ribbon, editorial vintage realism",
 )
 BANNED_HALLUCINATED_CHECKLIST_PHRASES: Tuple[str, ...] = (
     "راقب أفعالك التلقائية",
@@ -1284,10 +1288,12 @@ def sanitize_literal_prop_prompt(
     *,
     is_editorial: bool = False,
 ) -> str:
-    """Ensure a concrete, vivid, clearly lit physical subject prompt (ZERO text, abstract words, or dark silhouettes)."""
+    """Ensure a concrete, realistic editorial-vintage physical subject prompt (ZERO text, abstract words, silhouettes, or cartoons)."""
     cleaned = str(raw_prompt or "").strip()
     if is_banned_vague_dark_prompt(cleaned):
         return VIVID_PROP_FALLBACKS[fallback_idx % len(VIVID_PROP_FALLBACKS)]
+    if is_banned_cartoon_style_prompt(cleaned):
+        cleaned = sanitize_flux_style_prompt(cleaned, fallback_idx)
     cleaned = re.sub(r"\b(?:with\s+text|text|letters|words|caption|title|label|logo|watermark|typography|quote)\b", " ", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"[^A-Za-z0-9\s,\-']", " ", cleaned)
     words = [
@@ -1296,22 +1302,69 @@ def sanitize_literal_prop_prompt(
         if w.lower().strip(",-'") not in BANNED_BROLL_ABSTRACT_WORDS or len(w) > 12
     ]
     cand = " ".join(words).strip(" ,-")
-    if len(cand.split()) < 3 or is_banned_vague_dark_prompt(cand):
+    if len(cand.split()) < 3 or is_banned_vague_dark_prompt(cand) or is_banned_cartoon_style_prompt(cand):
         cand = LITERAL_PROP_FALLBACKS[fallback_idx % len(LITERAL_PROP_FALLBACKS)]
-        if is_editorial:
-            cand = f"warm vintage editorial illustration of {cand}"
+        if is_editorial and "editorial vintage realism" not in cand.lower():
+            cand = f"editorial vintage realism illustration of {cand}"
     return cand
 
 
-def pick_dramatic_stamp(display_text: str, raw_stamp: Any = None, *, emotion: str = "") -> Optional[str]:
-    """Return an optional short 1-2 word Arabic stamp when narratively dramatic, else None.
-    Strictly bans ungrounded `المصدر العلمي` / scientific-source stamps unless narration cites a study/book.
+STAMP_MAX_WORDS = 2
+STAMP_MAX_CHARS = 14
+
+
+def _is_explicitly_spoken_in_beat(phrase: str, spoken_text: str) -> bool:
+    p_norm = normalize_arabic(strip_diacritics(re.sub(r"[،,.؛:!؟\"'«»()\-—–…]+", " ", str(phrase or ""))))
+    s_norm = normalize_arabic(strip_diacritics(re.sub(r"[،,.؛:!؟\"'«»()\-—–…]+", " ", str(spoken_text or ""))))
+    p_toks = [t for t in p_norm.split() if len(t) >= 2]
+    if not p_toks or not s_norm:
+        return False
+    return p_norm in s_norm or all(t in s_norm.split() for t in p_toks)
+
+
+def sanitize_stamp_text(
+    raw_stamp: Any,
+    spoken_text: str = "",
+    *,
+    book_title_ar: str = "",
+) -> Optional[str]:
+    """Enforce stamp text <= 2 words (<= 14 chars) and reject any unspoken book title or ungrounded citation."""
+    if raw_stamp is None:
+        return None
+    cleaned = strip_diacritics(clean_label(str(raw_stamp))).strip()
+    if not cleaned:
+        return None
+    # Reject ungrounded scientific source labels
+    if _UNGROUNDED_SOURCE_STAMP_RE.search(cleaned) and not is_citation_or_book_grounded(cleaned, spoken_text):
+        return None
+    # Strictly reject book titles (exact, substring, or overlapping with book_title_ar) not explicitly spoken in this beat
+    if book_title_ar:
+        bt_norm = normalize_arabic(strip_diacritics(re.sub(r"[،,.؛:!؟\"'«»()\-—–…]+", " ", str(book_title_ar))))
+        st_norm = normalize_arabic(strip_diacritics(re.sub(r"[،,.؛:!؟\"'«»()\-—–…]+", " ", cleaned)))
+        bt_toks = {t for t in bt_norm.split() if len(t) >= 3}
+        st_toks = {t for t in st_norm.split() if len(t) >= 3}
+        looks_like_book = bool(st_norm and bt_norm and (st_norm == bt_norm or st_norm in bt_norm or bt_norm in st_norm or (st_toks and st_toks.issubset(bt_toks))))
+        if looks_like_book and not _is_explicitly_spoken_in_beat(cleaned, spoken_text):
+            return None
+    # Hard length cap: <= 2 words AND <= 14 chars
+    words = [w for w in cleaned.split() if w]
+    if len(words) > STAMP_MAX_WORDS or len(cleaned) > STAMP_MAX_CHARS:
+        return None
+    return cleaned
+
+
+def pick_dramatic_stamp(
+    display_text: str,
+    raw_stamp: Any = None,
+    *,
+    emotion: str = "",
+    book_title_ar: str = "",
+) -> Optional[str]:
+    """Return an optional short <= 2 word (<= 14 char) Arabic stamp when narratively dramatic, else None.
+    Strictly bans ungrounded `المصدر العلمي` / unspoken book-title stamps.
     """
-    cleaned_raw = clean_label(str(raw_stamp or "")) if raw_stamp is not None else ""
-    if cleaned_raw and _UNGROUNDED_SOURCE_STAMP_RE.search(cleaned_raw):
-        if not is_citation_or_book_grounded(cleaned_raw, display_text):
-            cleaned_raw = ""
-    if cleaned_raw and 1 <= len(cleaned_raw.split()) <= 2:
+    cleaned_raw = sanitize_stamp_text(raw_stamp, display_text, book_title_ar=book_title_ar)
+    if cleaned_raw:
         if any(cleaned_raw == st or st in cleaned_raw for st in ALLOWED_SHORT_STAMPS):
             return cleaned_raw
     text = strip_diacritics(str(display_text or ""))
@@ -1349,6 +1402,7 @@ def enrich_scene_collage_direction(
     used_broll_queries: Set[str],
     used_prop_prompts: Optional[Set[str]] = None,
     is_short_or_fast_test: bool = False,
+    book_title_ar: str = "",
 ) -> Dict[str, Any]:
     """Populate Step 2 Dark Paper-Collage literal visual direction fields on a scene & its beats.
 
@@ -1423,7 +1477,19 @@ def enrich_scene_collage_direction(
     else:
         sc["collage_accent"] = "crimson" if emotion in ("hook", "tension", "shock", "twist") or (idx % 2 == 1 and re.search(r"فخ|خطأ|خسار|انهار|وهم|تحذير", display_text)) else "gold"
 
-    sc["stamp_text"] = pick_dramatic_stamp(display_text, sc.get("stamp_text") if "stamp_text" in sc else sc.get("stampText"), emotion=emotion)
+    eff_book_title = str(book_title_ar or sc.get("bookTitle") or "").strip()
+    sc["stamp_text"] = pick_dramatic_stamp(
+        display_text,
+        sc.get("stamp_text") if "stamp_text" in sc else sc.get("stampText"),
+        emotion=emotion,
+        book_title_ar=eff_book_title,
+    )
+    if sc.get("stampText") is not None:
+        sanitized_camel_stamp = sanitize_stamp_text(sc.get("stampText"), display_text, book_title_ar=eff_book_title)
+        if sanitized_camel_stamp:
+            sc["stampText"] = sanitized_camel_stamp
+        else:
+            sc.pop("stampText", None)
     is_doc_or_quote = bool(sc.get("quoteText")) or str(sc.get("template") or "").lower() in ("peak_quote", "document_highlighter", "archival_doc")
     sc["highlight_words"] = _pick_beat_highlight_words(
         display_text,
@@ -2417,9 +2483,9 @@ NON-NEGOTIABLE DUAL-TRACK ARABIC & FULL TASHKEEL RULES:
    - Top-level book & visual-world metadata (required when discussing any book or thinker):
      * `book_title_ar`, `book_title_en`, `author_ar`, `author_en`, `cover_search_query_en`, `episode_visual_world` (`{{"setting": str, "concrete_motifs": [str], "forbidden_motifs": [str]}}`).
    - Every scene (Scene01..Final) MUST include Step 2 Dark Paper-Collage literal visual direction fields (targeting **2.5s–4.0s** sentence-level visual beat pacing — NEVER 9-second stagnant clips!) PLUS backward-compatible fields:
-     * `"visual_mode"`: `"cutout_prop"` (vivid warm vintage editorial illustrated object/character matching the exact spoken sentence — e.g., red alarm clock smashing apart, person pushing overflowing shopping cart, wooden chess king falling, leather wallet leaking gold coins; 70%–85% Flux in Shorts/`fast_test_45s`, capped <=32 Flux in long-form YouTube) | `"broll_video"` (real concrete moving footage capped <=4s — e.g., driving car night, ticking wall clock, hands typing laptop; NO corridors/hallways, NO foreign signs/text/logos/billboards) | `"editorial_scene"` (vivid warm muted editorial illustration harmonized for `#0E1014` dark paper canvas).
-     * `"literal_prop_prompt"`: concrete, clearly lit, immediately recognizable physical subject matching the exact Arabic sentence (warm muted vintage editorial colors, expressive faces/objects, ZERO text/letters, STRICTLY BAN `silhouette`, `shadow head`, `dark figure from behind`, `abstract glowing orb`, `minimalist dot`).
-     * `"broll_query"`: concise 2–4 word concrete English query for Pixabay Video API (STRICTLY BAN abstract words like `"autopilot"`, `"control"`, `"danger"`, `"habit"`, `"psychology"` AND ban `"sign"`, `"corridor"`, `"hallway"`, `"text"`, `"logo"`, `"billboard"`).
+     * `"visual_mode"`: `"cutout_prop"` (fresh, strictly literal realistic physical object matching ONLY the exact spoken Arabic words of THIS sentence in editorial vintage realism style — zero recycled example props, STRICTLY NO `cartoon`, `anime`, `pirate`, `treasure chest`, `chibi`, or `2d comic characters`; 70%–85% Flux in Shorts/`fast_test_45s`, capped <=32 Flux in long-form YouTube) | `"broll_video"` (real concrete moving footage capped <=4s — e.g., driving car night, ticking wall clock, hands typing laptop; NO corridors/hallways, NO close-up faces/portraits/eyes, NO foreign signs/text/logos/billboards) | `"editorial_scene"` (editorial vintage realism illustration harmonized for `#0E1014` dark paper canvas).
+     * `"literal_prop_prompt"`: fresh, strictly literal realistic physical object derived ONLY from the exact Arabic words of THIS sentence (editorial vintage realism, realistic textures, clear studio lighting, ZERO text/letters, STRICTLY BAN `cartoon`, `anime`, `pirate`, `treasure chest`, `chibi`, `2d comic characters`, `silhouette`, `shadow head`, `dark figure from behind`, `abstract glowing orb`, `minimalist dot`).
+     * `"broll_query"`: concise 2–4 word concrete English query for Pixabay Video API (STRICTLY BAN abstract words like `"autopilot"`, `"control"`, `"danger"`, `"habit"`, `"psychology"`, AND ban `"face"`, `"portrait"`, `"eyes"`, `"woman"`, `"girl"`, `"red light"`, `"sign"`, `"corridor"`, `"hallway"`, `"text"`, `"logo"`, `"billboard"`).
      * `"collage_accent"`: `"gold"` or `"crimson"`.
      * `"shot_size"`: `"wide"` | `"medium"` | `"close"` (alternate cleanly across consecutive beats — NEVER repeat the same `shot_size` back-to-back).
      * `"transition"`: default `"cut"` (reserve `"whip_pan"` strictly for major chapter shifts, `"zoom_punch"` strictly for surprises/twists; NEVER two heavy transitions within 8s).
@@ -2480,7 +2546,7 @@ OUTPUT STRICTLY VALID JSON MATCHING THIS SCHEMA (NO markdown fences, NO commenta
   "episode_visual_world": {{
     "setting": "dimly lit behavioral psychology studio",
     "concrete_motifs": ["leather notebook", "desk lamp shadow", "vintage stopwatch"],
-    "forbidden_motifs": ["flowers", "wedding", "bright beach", "cartoon"]
+    "forbidden_motifs": ["flowers", "wedding", "bright beach", "cartoon", "anime", "pirate", "treasure chest", "chibi", "2d comic characters"]
   }},
   "caption": "...",
   "pinned_comment": "...",
@@ -2504,7 +2570,7 @@ OUTPUT STRICTLY VALID JSON MATCHING THIS SCHEMA (NO markdown fences, NO commenta
       "id": "Scene01",
       "archetype": "hook-card",
       "template": "hook",
-      "visual_search_query_en": "chess king isolated dark shadow",
+      "visual_search_query_en": "antique brass compass wooden desk",
       "chapterNumber": 1,
       "chapterTitle": "...",
       "isChapterStart": true,
@@ -3324,9 +3390,15 @@ def postprocess_director_output(
             if not scene_obj.get("dossierTag") and book_title_ar:
                 scene_obj["dossierTag"] = book_title_ar
             if not scene_obj.get("stampText"):
-                derived_stamp = clean_label(str(scene_obj.get("hookHeadline") or book_title_ar or ""))
+                derived_stamp = pick_dramatic_stamp(display_text, None, emotion=emotion, book_title_ar=book_title_ar)
                 if derived_stamp:
-                    scene_obj["stampText"] = " ".join(derived_stamp.split()[:3])
+                    scene_obj["stampText"] = derived_stamp
+            else:
+                sanitized_st = sanitize_stamp_text(scene_obj.get("stampText"), display_text, book_title_ar=book_title_ar)
+                if sanitized_st:
+                    scene_obj["stampText"] = sanitized_st
+                else:
+                    scene_obj.pop("stampText", None)
 
         if is_last and platform != "youtube":
             # End 9:16 vertical videos cleanly on a rapid peak_quote visual without black outro screens
@@ -3715,15 +3787,18 @@ def postprocess_director_output(
             used_broll_queries=_used_broll_qs,
             used_prop_prompts=_used_prop_ps,
             is_short_or_fast_test=_is_short_or_fast,
+            book_title_ar=book_title_ar,
         )
     choreograph_transitions_and_shot_sizes(scenes)
-    # Sequential station re-indexing, crisp <= 6 word Short title (zero `...` / unspoken stats) & anti-reuse
+    # Sequential station re-indexing, crisp <= 6 word Short title (zero `...` / unspoken stats) & zero duplication
     if platform != "youtube":
         reindex_short_stations(scenes)
         title = sanitize_short_title_claims(title, scenes, max_words=6)
         publish_kit["title"] = title
         cover_headline = sanitize_short_title_claims(cover_headline, scenes, max_words=6)
-    enforce_no_consecutive_asset_reuse(scenes)
+        enforce_episode_wide_asset_uniqueness(scenes)
+    else:
+        enforce_no_consecutive_asset_reuse(scenes)
 
     cover_asset = "cover-hero.png" if raw.get("coverPrompt") else (first_cutout_filename or "cover-hero.png")
     cover_prompt = str(raw.get("coverPrompt") or "").strip() or (
@@ -4967,6 +5042,7 @@ def source_and_wire_episode_assets(
     is_short_or_fast = (str(script.get("platform") or "").lower() != "youtube") or bool(script.get("fast_test_45s"))
     used_bq_set: Set[str] = set()
     used_pp_set: Set[str] = set()
+    _book_title_ar = str(script.get("book_title_ar") or "").strip()
     for s_idx, s_obj in enumerate(scenes):
         if isinstance(s_obj, dict):
             enrich_scene_collage_direction(
@@ -4976,6 +5052,7 @@ def source_and_wire_episode_assets(
                 used_broll_queries=used_bq_set,
                 used_prop_prompts=used_pp_set,
                 is_short_or_fast_test=is_short_or_fast,
+                book_title_ar=_book_title_ar,
             )
     choreograph_transitions_and_shot_sizes(scenes)
 

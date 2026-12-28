@@ -485,6 +485,66 @@ export function isNumberGroundedInText(value: number, spokenText: string | null 
   return false;
 }
 
+export const STAMP_MAX_WORDS = 2;
+export const STAMP_MAX_CHARS = 14;
+
+/**
+ * Enforces strict editorial stamp hygiene:
+ * - Hard length cap: `<= 2` words AND `<= 14` chars
+ * - Never stamps ungrounded `"المصدر العلمي"` citations
+ * - Never stamps a book title (exact or partial overlap) not explicitly spoken in that beat
+ */
+export function sanitizeStampText(
+  rawStamp: string | null | undefined,
+  spokenText: string | null | undefined,
+  bookTitle?: string | null,
+): string | null {
+  const cleaned = String(rawStamp || "")
+    .replace(/[\u064B-\u065F\u0670\u0640]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleaned) return null;
+
+  if (UNGROUNDED_SOURCE_STAMP_RE.test(cleaned) && !isCitationOrBookGrounded(cleaned, spokenText)) {
+    return null;
+  }
+
+  const normText = (s: string) =>
+    String(s || "")
+      .replace(/[\u064B-\u065F\u0670\u0640،,.؛:!؟"'«»()\-—–…]/g, " ")
+      .replace(/[أإآ]/g, "ا")
+      .replace(/ة/g, "ه")
+      .replace(/ى/g, "ي")
+      .replace(/\s+/g, " ")
+      .trim();
+
+  if (bookTitle) {
+    const btNorm = normText(bookTitle);
+    const stNorm = normText(cleaned);
+    const spNorm = normText(spokenText || "");
+    const btToks = btNorm.split(" ").filter((t) => t.length >= 3);
+    const stToks = stNorm.split(" ").filter((t) => t.length >= 3);
+    const spToks = new Set(spNorm.split(" ").filter(Boolean));
+    const looksLikeBook =
+      Boolean(stNorm && btNorm) &&
+      (stNorm === btNorm ||
+        stNorm.includes(btNorm) ||
+        btNorm.includes(stNorm) ||
+        (stToks.length > 0 && stToks.every((t) => btToks.includes(t))));
+    if (looksLikeBook) {
+      const explicitlySpoken =
+        Boolean(spNorm) && (spNorm.includes(stNorm) || (stToks.length > 0 && stToks.every((t) => spToks.has(t))));
+      if (!explicitlySpoken) return null;
+    }
+  }
+
+  const words = cleaned.split(/\s+/).filter(Boolean);
+  if (words.length > STAMP_MAX_WORDS || cleaned.length > STAMP_MAX_CHARS) {
+    return null;
+  }
+  return cleaned;
+}
+
 /**
  * Returns false if a stamp/label cites `"المصدر العلمي"` or an unmentioned book title
  * when the beat's spoken narration never cites any scientific study or book.
@@ -979,7 +1039,12 @@ export function buildCollageBeatTimeline(
     "data_hud",
   ];
 
-  // Collect verified episode-wide visual pool so consecutive-asset dedup NEVER leaves a beat empty!
+  // Track episode-wide used asset keys for Shorts (`isVertical === true`) so NO videoUrl / cutoutUrl / mediaUrl repeats anywhere!
+  const usedShortAssetKeys = new Set<string>();
+  const isStrictZeroReuse = Boolean(options.isVertical);
+
+  // Collect verified episode-wide visual pool ONLY for long-form non-vertical fallback;
+  // strictly disabled on Shorts so zero duplication is guaranteed episode-wide.
   const episodeMediaPool: Array<{
     cutoutUrl: string | null;
     mediaUrl: string | null;
@@ -987,25 +1052,27 @@ export function buildCollageBeatTimeline(
     dedupKeys: string[];
   }> = [];
   const seenPoolKey = new Set<string>();
-  for (const s of scenes) {
-    const u = resolveSceneMediaUrls(s);
-    const primary = u.cutoutUrl || u.mediaUrl;
-    if (!primary) continue;
-    const dk = extractAssetDedupKey(primary);
-    if (!dk || seenPoolKey.has(dk)) continue;
-    seenPoolKey.add(dk);
-    episodeMediaPool.push({
-      cutoutUrl: u.cutoutUrl,
-      mediaUrl: u.mediaUrl,
-      bgBlurUrl: u.bgBlurUrl,
-      dedupKeys: [extractAssetDedupKey(u.cutoutUrl), extractAssetDedupKey(u.mediaUrl), extractAssetDedupKey(u.videoUrl)].filter(Boolean),
-    });
+  if (!isStrictZeroReuse) {
+    for (const s of scenes) {
+      const u = resolveSceneMediaUrls(s);
+      const primary = u.cutoutUrl || u.mediaUrl;
+      if (!primary) continue;
+      const dk = extractAssetDedupKey(primary);
+      if (!dk || seenPoolKey.has(dk)) continue;
+      seenPoolKey.add(dk);
+      episodeMediaPool.push({
+        cutoutUrl: u.cutoutUrl,
+        mediaUrl: u.mediaUrl,
+        bgBlurUrl: u.bgBlurUrl,
+        dedupKeys: [extractAssetDedupKey(u.cutoutUrl), extractAssetDedupKey(u.mediaUrl), extractAssetDedupKey(u.videoUrl)].filter(Boolean),
+      });
+    }
   }
   const pickNonAdjacentFallbackAsset = (
     prev: CollageBeatSlice | null,
     seedIdx: number,
   ): { cutoutUrl: string | null; mediaUrl: string | null; bgBlurUrl: string | null } | null => {
-    if (episodeMediaPool.length === 0) return null;
+    if (isStrictZeroReuse || episodeMediaPool.length === 0) return null;
     const prevKeys = new Set(
       prev
         ? [extractAssetDedupKey(prev.cutoutUrl), extractAssetDedupKey(prev.mediaUrl), extractAssetDedupKey(prev.videoUrl)].filter(Boolean)
@@ -1018,6 +1085,17 @@ export function buildCollageBeatTimeline(
       }
     }
     return null;
+  };
+  const registerUsedShortSliceKeys = (sl: {
+    videoUrl: string | null;
+    cutoutUrl: string | null;
+    mediaUrl: string | null;
+  }) => {
+    if (!isStrictZeroReuse) return;
+    for (const u of [sl.videoUrl, sl.cutoutUrl, sl.mediaUrl]) {
+      const dk = extractAssetDedupKey(u);
+      if (dk) usedShortAssetKeys.add(dk);
+    }
   };
 
   scenes.forEach((scene, sceneIdx) => {
@@ -1068,11 +1146,7 @@ export function buildCollageBeatTimeline(
     const highlightWords = extractHighlightWords(scene);
     const stampRaw = scene.stamp_text ?? scene.stampText ?? null;
     const stampCand = typeof stampRaw === "string" && stampRaw.trim().length > 0 ? stampRaw.trim() : null;
-    const stampText = stampCand && isCitationOrBookGrounded(stampCand, displayFull) ? stampCand : (
-      stampCand && !/(?:المصدر\s+العلمي|مرجع\s+علمي|دراس[ةه]\s+علمي[ةه]|بحث\s+علمي|مصدر\s+موثق)/.test(stampCand)
-        ? stampCand
-        : null
-    );
+    const stampText = sanitizeStampText(stampCand, displayFull, scene.bookTitle || null);
 
     // Dedicated cohesive ChecklistBeatStage ONLY for real verbatim 3–4 item Arabic enumerations!
     if (isChecklistScene) {
@@ -1087,8 +1161,15 @@ export function buildCollageBeatTimeline(
       const shotSize = resolveNextShotSize(scene.shot_size, lastShotSize, slices.length);
       lastShotSize = shotSize;
       const prevSlice = slices[slices.length - 1];
-      const dupMedia = prevSlice && urls.mediaUrl && (urls.mediaUrl === prevSlice.mediaUrl || extractAssetDedupKey(urls.mediaUrl) === extractAssetDedupKey(prevSlice.mediaUrl));
-      const dupVideo = prevSlice && urls.videoUrl && urls.videoUrl === prevSlice.videoUrl;
+      const dupMedia =
+        (isStrictZeroReuse && urls.mediaUrl && usedShortAssetKeys.has(extractAssetDedupKey(urls.mediaUrl))) ||
+        (prevSlice && urls.mediaUrl && (urls.mediaUrl === prevSlice.mediaUrl || extractAssetDedupKey(urls.mediaUrl) === extractAssetDedupKey(prevSlice.mediaUrl)));
+      const dupVideo =
+        (isStrictZeroReuse && urls.videoUrl && usedShortAssetKeys.has(extractAssetDedupKey(urls.videoUrl))) ||
+        (prevSlice && urls.videoUrl && extractAssetDedupKey(urls.videoUrl) === extractAssetDedupKey(prevSlice.videoUrl));
+      const clVideoUrl = dupVideo ? null : urls.videoUrl;
+      const clMediaUrl = dupMedia ? null : urls.mediaUrl;
+      registerUsedShortSliceKeys({ videoUrl: clVideoUrl, cutoutUrl: null, mediaUrl: clMediaUrl });
       slices.push({
         id: `${scene.id}-cl0`,
         scene,
@@ -1106,8 +1187,8 @@ export function buildCollageBeatTimeline(
         stampText,
         cutoutUrl: null,
         bgBlurUrl: urls.bgBlurUrl,
-        videoUrl: dupVideo ? null : urls.videoUrl,
-        mediaUrl: dupMedia ? null : urls.mediaUrl,
+        videoUrl: clVideoUrl,
+        mediaUrl: clMediaUrl,
         activeMotionBeat: scene.motion_beats?.[0],
         checklistItems,
         checklistTitle,
@@ -1219,11 +1300,18 @@ export function buildCollageBeatTimeline(
         stageKind = urls.cutoutUrl || urls.mediaUrl ? "cutout_prop" : urls.videoUrl ? "broll_video" : (boardValid ? "investigation_board" : "cutout_prop");
       }
 
-      // Hard consecutive asset deduplication: NEVER repeat the exact same videoUrl / mediaUrl / cutoutUrl in 2 consecutive slices!
+      // Hard asset deduplication:
+      // - Shorts (`isStrictZeroReuse`): NO videoUrl / mediaUrl / cutoutUrl may appear twice ANYWHERE in the Short!
+      // - Long-form YouTube: NEVER repeat in 2 consecutive slices
       const prevSlice = slices.length > 0 ? slices[slices.length - 1] : null;
       let effVideoUrl = urls.videoUrl;
       let effMediaUrl = urls.mediaUrl;
       let effCutoutUrl = urls.cutoutUrl;
+      if (isStrictZeroReuse) {
+        if (effVideoUrl && usedShortAssetKeys.has(extractAssetDedupKey(effVideoUrl))) effVideoUrl = null;
+        if (effMediaUrl && usedShortAssetKeys.has(extractAssetDedupKey(effMediaUrl))) effMediaUrl = null;
+        if (effCutoutUrl && usedShortAssetKeys.has(extractAssetDedupKey(effCutoutUrl))) effCutoutUrl = null;
+      }
       if (prevSlice) {
         const sameVideo = Boolean(
           effVideoUrl && prevSlice.videoUrl && extractAssetDedupKey(effVideoUrl) === extractAssetDedupKey(prevSlice.videoUrl),
@@ -1243,32 +1331,32 @@ export function buildCollageBeatTimeline(
         if (sameMedia) effMediaUrl = null;
         if (sameCutout || cutoutMatchesPrevMedia) effCutoutUrl = null;
 
-        // If consecutive dedup wiped this slice's visual, pull a DISTINCT non-adjacent verified asset from the episode pool!
-        if (!effCutoutUrl && !effMediaUrl && !effVideoUrl) {
+        // Only allow non-adjacent episode pool fallback on long-form YouTube (NEVER on Shorts!)
+        if (!isStrictZeroReuse && !effCutoutUrl && !effMediaUrl && !effVideoUrl) {
           const pooled = pickNonAdjacentFallbackAsset(prevSlice, sceneIdx + bi + 1);
           if (pooled) {
             effCutoutUrl = pooled.cutoutUrl;
             effMediaUrl = pooled.mediaUrl;
           }
         }
+      }
 
-        if (stageKind === "broll_video" && !effVideoUrl) {
-          stageKind = detectedPercent
+      if (stageKind === "broll_video" && !effVideoUrl) {
+        stageKind = detectedPercent
+          ? "data_hud"
+          : effCutoutUrl || effMediaUrl
+            ? "cutout_prop"
+            : boardValid
+              ? "investigation_board"
+              : "cutout_prop";
+      } else if (stageKind === "cutout_prop" && !effCutoutUrl && !effMediaUrl) {
+        stageKind = effVideoUrl
+          ? "broll_video"
+          : detectedPercent
             ? "data_hud"
-            : effCutoutUrl || effMediaUrl
-              ? "cutout_prop"
-              : boardValid
-                ? "investigation_board"
-                : "cutout_prop";
-        } else if (stageKind === "cutout_prop" && !effCutoutUrl && !effMediaUrl) {
-          stageKind = effVideoUrl
-            ? "broll_video"
-            : detectedPercent
-              ? "data_hud"
-              : boardValid
-                ? "investigation_board"
-                : "cutout_prop";
-        }
+            : boardValid
+              ? "investigation_board"
+              : "cutout_prop";
       }
 
       // Never leave a numberless beat routed to data_hud
@@ -1292,6 +1380,7 @@ export function buildCollageBeatTimeline(
       // Final guard: cap any individual archival_doc beat strictly at <= 4.5s
       if (stageKind === "archival_doc" && bEnd - bStart > maxDocFrames) {
         const docEnd = bStart + maxDocFrames;
+        registerUsedShortSliceKeys({ videoUrl: effVideoUrl, cutoutUrl: effCutoutUrl, mediaUrl: effMediaUrl });
         slices.push({
           id: `${scene.id}-b${bi}`,
           scene,
@@ -1317,7 +1406,11 @@ export function buildCollageBeatTimeline(
           events: bi === 0 ? scene.events : undefined,
         });
         const altStage: CollageStageKind =
-          effCutoutUrl || effMediaUrl ? "cutout_prop" : effVideoUrl ? "broll_video" : "cutout_prop";
+          !isStrictZeroReuse && (effCutoutUrl || effMediaUrl)
+            ? "cutout_prop"
+            : !isStrictZeroReuse && effVideoUrl
+              ? "broll_video"
+              : "cutout_prop";
         const tailShot = resolveNextShotSize(undefined, shotSize, slices.length);
         const tailTrans = resolveCollageTransition(scene, slices.length, transitionKind, {
           fps: safeFps,
@@ -1328,6 +1421,9 @@ export function buildCollageBeatTimeline(
         lastShotSize = tailShot;
         lastTransition = tailTrans;
         const tailFallback = pickNonAdjacentFallbackAsset(slices[slices.length - 1], sceneIdx + bi + 2);
+        const tailCutout = isStrictZeroReuse ? null : (tailFallback?.cutoutUrl ?? null);
+        const tailMedia = isStrictZeroReuse ? null : (tailFallback?.mediaUrl ?? null);
+        registerUsedShortSliceKeys({ videoUrl: null, cutoutUrl: tailCutout, mediaUrl: tailMedia });
         slices.push({
           id: `${scene.id}-b${bi}-tail`,
           scene,
@@ -1343,10 +1439,10 @@ export function buildCollageBeatTimeline(
           stationLabel,
           highlightWords,
           stampText: splitClosing.questionPart ? (stampText || "فخ") : null,
-          cutoutUrl: tailFallback?.cutoutUrl ?? null,
+          cutoutUrl: tailCutout,
           bgBlurUrl: tailFallback?.bgBlurUrl ?? urls.bgBlurUrl,
           videoUrl: null,
-          mediaUrl: tailFallback?.mediaUrl ?? null,
+          mediaUrl: tailMedia,
           activeMotionBeat: scene.motion_beats?.[bi] ?? scene.motion_beats?.[0],
           overrideDisplayText: splitClosing.questionPart ?? undefined,
           isClosingQuestion: Boolean(splitClosing.questionPart),
@@ -1355,6 +1451,7 @@ export function buildCollageBeatTimeline(
         continue;
       }
 
+      registerUsedShortSliceKeys({ videoUrl: effVideoUrl, cutoutUrl: effCutoutUrl, mediaUrl: effMediaUrl });
       slices.push({
         id: `${scene.id}-b${bi}`,
         scene,

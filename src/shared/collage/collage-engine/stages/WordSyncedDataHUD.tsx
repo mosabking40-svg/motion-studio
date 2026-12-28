@@ -606,8 +606,9 @@ export const StampOverlay: React.FC<StampOverlayProps> = ({
   const isLandscape = width > height;
   const safeFps = Math.max(1, fps);
 
-  const clean = String(stampText || "").trim();
-  if (!clean) return null;
+  const clean = String(stampText || "").replace(/\s+/g, " ").trim();
+  // Hard editorial safety cap: stamps must be <= 2 words and <= 14 chars
+  if (!clean || clean.split(/\s+/).length > 2 || clean.length > 14) return null;
 
   const slamFrame = resolveStampSlamFrame(clean, sceneWords, sceneStartFrame, safeFps, fallbackLocalFrame);
   if (localFrame < slamFrame) return null;
