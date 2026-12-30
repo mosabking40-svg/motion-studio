@@ -10,7 +10,11 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
+from pathlib import Path
+import random
 import re
+import tempfile
 import threading
 import time
 import urllib.error
@@ -46,24 +50,71 @@ EXCLUDED_MODEL_KEYWORDS: tuple[str, ...] = (
 
 DEFAULT_FALLBACK_GEMINI_MODELS: tuple[str, ...] = (
     "gemini-helium",
+    "gemini-4-helium",
     "gemini-3.8-flash",
-    "gemini-2.5-flash",
+    "gemini-3.7-flash",
+    "gemini-3.6-flash",
+    "gemini-3.5-flash",
     "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
     "gemini-flash-latest",
-    "gemini-2.5-pro",
+    "gemini-flash-lite-latest",
+    "gemini-2.5-flash-lite",
+    "gemma-4-31b-it",
 )
 
 FAST_HIGH_QUOTA_MODELS: tuple[str, ...] = (
-    "gemini-helium",
-    "gemini-3.8-flash",
-    "gemini-2.5-flash",
     "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+    "gemini-flash-lite-latest",
+    "gemini-3.6-flash",
+    "gemini-3.5-flash",
     "gemini-flash-latest",
+    "gemini-2.5-flash-lite",
+    "gemma-4-31b-it",
+    "gemini-3.7-flash",
+    "gemini-3.8-flash",
+    "gemini-4-helium",
+    "gemini-helium",
+)
+
+UTILITY_GEMINI_MODELS: tuple[str, ...] = (
+    "gemini-3.5-flash-lite",
+    "gemini-3.6-flash",
+    "gemini-3.1-flash-lite",
+    "gemini-3.5-flash",
+    "gemini-flash-lite-latest",
+    "gemini-flash-latest",
+    "gemini-2.5-flash-lite",
+    "gemma-4-31b-it",
+    "gemini-3.7-flash",
+    "gemini-3.8-flash",
+    "gemini-4-helium",
+    "gemini-helium",
+)
+
+VISION_GEMINI_MODELS: tuple[str, ...] = (
+    "gemini-helium",
+    "gemini-4-helium",
+    "gemini-3.8-flash",
+    "gemini-3.7-flash",
+    "gemini-3.6-flash",
+    "gemini-3.5-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+    "gemini-flash-latest",
+    "gemini-flash-lite-latest",
+    "gemini-2.5-flash-lite",
+    "gemma-4-31b-it",
 )
 
 VALID_THINKING_LEVELS: frozenset[str] = frozenset({"minimal", "low", "medium", "high"})
 
+_DEPRECATED_404_MODELS: frozenset[str] = frozenset({"gemini-2.5-flash"})
 _DEPRIORITIZED_MODELS: frozenset[str] = frozenset({"gemini-2.0-flash"})
+LIST_MODELS_DISK_CACHE_TTL_SEC = 900.0
+BURST_429_BACKOFF_MIN_SEC = 0.12
+BURST_429_BACKOFF_MAX_SEC = 0.38
 
 TRANSIENT_WATERFALL_HTTP_CODES: frozenset[int] = frozenset({429, 500, 502, 503, 504})
 NO_RETRY_WATERFALL_HTTP_CODES: frozenset[int] = frozenset({429, 503})
@@ -87,10 +138,97 @@ _VERSION_TOKEN_RE = re.compile(r"(?:^|[-_])(\d+)(?:\.(\d+))?(?=$|[-_])")
 
 _CACHE_LOCK = threading.RLock()
 _DISCOVERED_MODELS_CACHE: dict[str, tuple[str, ...]] = {}
+_RAW_LIST_MODELS_CACHE: dict[str, list[dict[str, Any]]] = {}
 _DEAD_MODELS: set[str] = set()
 _COOLDOWN_MODELS: set[str] = set()
 _COOLDOWN_UNTIL: dict[str, float] = {}
 _STICKY_WORKING_MODELS: dict[str, str] = {}
+_DISK_CACHE_PREFIX = "athar_gemini_list_models_"
+
+
+def _list_models_cache_path(fp: str) -> Path:
+    return Path(tempfile.gettempdir()) / f"{_DISK_CACHE_PREFIX}{fp}.json"
+
+
+def _read_list_models_disk_cache(fp: str) -> tuple[list[dict[str, Any]], list[str]] | None:
+    if os.environ.get("ATHAR_DISABLE_GEMINI_DISK_CACHE", "").strip() == "1":
+        return None
+    cache_p = _list_models_cache_path(fp)
+    if not cache_p.is_file():
+        return None
+    try:
+        payload = json.loads(cache_p.read_text(encoding="utf-8"))
+        if not isinstance(payload, dict):
+            return None
+        cached_at = float(payload.get("ts") or 0.0)
+        if cached_at <= 0.0 or (time.time() - cached_at) > LIST_MODELS_DISK_CACHE_TTL_SEC:
+            return None
+        raw_entries = payload.get("raw_models")
+        ranked = payload.get("ranked_models")
+        if isinstance(ranked, list) and ranked:
+            clean_ranked = [
+                normalize_model_id(str(m))
+                for m in ranked
+                if normalize_model_id(str(m)) and normalize_model_id(str(m)).lower() not in _DEPRECATED_404_MODELS
+            ]
+            clean_raw = [e for e in (raw_entries or []) if isinstance(e, dict)] if isinstance(raw_entries, list) else []
+            if clean_ranked:
+                return clean_raw, clean_ranked
+    except Exception:
+        return None
+    return None
+
+
+def _write_list_models_disk_cache(
+    fp: str,
+    raw_entries: Sequence[dict[str, Any]],
+    ranked_models: Sequence[str],
+) -> None:
+    if os.environ.get("ATHAR_DISABLE_GEMINI_DISK_CACHE", "").strip() == "1":
+        return
+    cache_p = _list_models_cache_path(fp)
+    try:
+        tmp_p = cache_p.with_suffix(f".{os.getpid()}.tmp")
+        tmp_p.write_text(
+            json.dumps(
+                {
+                    "ts": time.time(),
+                    "ranked_models": list(ranked_models),
+                    "raw_models": [
+                        {
+                            "name": e.get("name"),
+                            "supportedGenerationMethods": e.get("supportedGenerationMethods"),
+                        }
+                        for e in raw_entries
+                        if isinstance(e, dict)
+                    ],
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        tmp_p.replace(cache_p)
+    except Exception:
+        pass
+
+
+def load_cached_raw_list_models(api_key: str) -> list[dict[str, Any]] | None:
+    """Return cached raw `v1beta/models` entries (in-process or short-lived `/tmp` cache) without HTTP calls."""
+    clean_key = str(api_key or "").strip()
+    if not clean_key:
+        return None
+    fp = _fingerprint_api_key(clean_key)
+    with _CACHE_LOCK:
+        cached_raw = _RAW_LIST_MODELS_CACHE.get(fp)
+        if cached_raw:
+            return list(cached_raw)
+    disk = _read_list_models_disk_cache(fp)
+    if disk is not None and disk[0]:
+        with _CACHE_LOCK:
+            _RAW_LIST_MODELS_CACHE[fp] = list(disk[0])
+            _DISCOVERED_MODELS_CACHE.setdefault(fp, tuple(disk[1]))
+        return list(disk[0])
+    return None
 
 
 def _prune_expired_cooldowns_locked(now: float | None = None) -> None:
@@ -102,13 +240,23 @@ def _prune_expired_cooldowns_locked(now: float | None = None) -> None:
 
 
 def clear_model_cache() -> None:
-    """Clear process-lifetime model discovery, dead-model, cooldown, and sticky-model caches."""
+    """Clear process-lifetime & temp-disk model discovery, dead-model, cooldown, and sticky-model caches."""
     with _CACHE_LOCK:
+        fps = set(_DISCOVERED_MODELS_CACHE.keys()) | set(_RAW_LIST_MODELS_CACHE.keys())
         _DISCOVERED_MODELS_CACHE.clear()
+        _RAW_LIST_MODELS_CACHE.clear()
         _DEAD_MODELS.clear()
         _COOLDOWN_MODELS.clear()
         _COOLDOWN_UNTIL.clear()
         _STICKY_WORKING_MODELS.clear()
+    try:
+        tmp_root = Path(tempfile.gettempdir())
+        for fp in fps:
+            _list_models_cache_path(fp).unlink(missing_ok=True)
+        for cache_file in tmp_root.glob(f"{_DISK_CACHE_PREFIX}*.json"):
+            cache_file.unlink(missing_ok=True)
+    except Exception:
+        pass
 
 
 def get_dead_models() -> set[str]:
@@ -185,20 +333,25 @@ def _record_sticky_model(api_key: str, model_id: str) -> None:
             _STICKY_WORKING_MODELS[fp] = clean_id
 
 
-def _apply_process_model_preferences(models: Sequence[str], api_key: str) -> list[str]:
-    """Exclude process-dead and run-scoped cooldown models, promoting any sticky working model to #1."""
+def _apply_process_model_preferences(
+    models: Sequence[str],
+    api_key: str,
+    *,
+    prefer_sticky: bool = True,
+) -> list[str]:
+    """Exclude deprecated-404, process-dead, and run-scoped cooldown models, optionally promoting sticky working model."""
     clean_key = str(api_key or "").strip()
     fp = _fingerprint_api_key(clean_key) if clean_key else ""
     with _CACHE_LOCK:
         _prune_expired_cooldowns_locked()
-        blocked = set(_DEAD_MODELS) | set(_COOLDOWN_MODELS)
-        sticky = _STICKY_WORKING_MODELS.get(fp) if fp else None
+        blocked = set(_DEAD_MODELS) | set(_COOLDOWN_MODELS) | set(_DEPRECATED_404_MODELS)
+        sticky = _STICKY_WORKING_MODELS.get(fp) if (fp and prefer_sticky) else None
 
     filtered: list[str] = []
     seen: set[str] = set()
     for m in models:
         clean_id = normalize_model_id(m)
-        if clean_id and clean_id not in blocked and clean_id not in seen:
+        if clean_id and clean_id not in blocked and clean_id.lower() not in blocked and clean_id not in seen:
             seen.add(clean_id)
             filtered.append(clean_id)
 
@@ -209,12 +362,34 @@ def _apply_process_model_preferences(models: Sequence[str], api_key: str) -> lis
     return filtered
 
 
+def _order_models_by_priority_ladder(
+    models: Sequence[str],
+    priority_ladder: Sequence[str],
+) -> list[str]:
+    """Order `models` so entries from `priority_ladder` appear in exact priority order, followed by remaining models."""
+    by_low: dict[str, str] = {}
+    for m in models:
+        cid = normalize_model_id(m)
+        if cid and cid.lower() not in by_low:
+            by_low[cid.lower()] = cid
+    ordered: list[str] = []
+    seen_low: set[str] = set()
+    for pm in priority_ladder:
+        pl = normalize_model_id(pm).lower()
+        if pl in by_low and pl not in seen_low:
+            ordered.append(by_low[pl])
+            seen_low.add(pl)
+    for m in models:
+        cid = normalize_model_id(m)
+        if cid and cid.lower() not in seen_low:
+            ordered.append(cid)
+            seen_low.add(cid.lower())
+    return ordered
+
+
 def _promote_fast_high_quota_models(remaining: list[str]) -> list[str]:
-    """Move fast high-quota models (`3.5-flash-lite`, `flash-latest`, `2.5-flash`) to the front."""
-    fast_set = set(FAST_HIGH_QUOTA_MODELS)
-    fast_first = [m for m in FAST_HIGH_QUOTA_MODELS if m in remaining]
-    others = [m for m in remaining if m not in fast_set]
-    return fast_first + others
+    """Move fast high-quota models (`3.5-flash-lite`, `3.1-flash-lite`, `flash-lite-latest`, `3.6-flash`, ...) to the front."""
+    return _order_models_by_priority_ladder(remaining, FAST_HIGH_QUOTA_MODELS)
 
 
 def _fingerprint_api_key(api_key: str) -> str:
@@ -335,7 +510,7 @@ def filter_and_rank_models(raw_models: Sequence[dict[str, Any]]) -> list[str]:
         if not isinstance(methods, (list, tuple, set)) or "generateContent" not in methods:
             continue
         clean_id = normalize_model_id(str(entry.get("name") or ""))
-        if not clean_id or _is_excluded_model(clean_id):
+        if not clean_id or _is_excluded_model(clean_id) or clean_id.lower() in _DEPRECATED_404_MODELS:
             continue
         if clean_id not in seen:
             seen.add(clean_id)
@@ -396,6 +571,14 @@ def discover_gemini_models(
             cached = _DISCOVERED_MODELS_CACHE.get(fp)
         if cached:
             return _apply_process_model_preferences(cached, clean_key)
+        disk_cached = _read_list_models_disk_cache(fp)
+        if disk_cached is not None:
+            raw_disk, ranked_disk = disk_cached
+            with _CACHE_LOCK:
+                _DISCOVERED_MODELS_CACHE[fp] = tuple(ranked_disk)
+                if raw_disk:
+                    _RAW_LIST_MODELS_CACHE[fp] = list(raw_disk)
+            return _apply_process_model_preferences(ranked_disk, clean_key)
 
     raw_entries: list[dict[str, Any]] = []
     page_token = ""
@@ -432,6 +615,8 @@ def discover_gemini_models(
     if ranked:
         with _CACHE_LOCK:
             _DISCOVERED_MODELS_CACHE[fp] = tuple(ranked)
+            _RAW_LIST_MODELS_CACHE[fp] = list(raw_entries)
+        _write_list_models_disk_cache(fp, raw_entries, ranked)
         _LOGGER.info("Discovered %d Gemini generateContent model(s): %s", len(ranked), ranked)
         return _apply_process_model_preferences(ranked, clean_key)
 
@@ -792,6 +977,40 @@ def _execute_single_model_attempt(
     return None, f"model={model_id} url={redacted_url} error=exhausted 400 compatibility options", "no_retry"
 
 
+def build_tiered_candidate_models(
+    api_key: str,
+    *,
+    tier: str = "primary",
+    timeout_sec: float = 30.0,
+) -> list[str]:
+    """Build full live failover candidate list across ALL discovered free models ordered by tier.
+
+    - `"utility"`: reserves `gemini-helium` by putting `gemini-3.5-flash-lite`/`gemini-3.6-flash` first.
+    - `"vision"`: prefers `gemini-helium -> gemini-4-helium -> gemini-3.8-flash -> gemini-3.7-flash -> ...`.
+    - `"primary"` (default): prefers `gemini-helium -> gemini-4-helium -> gemini-3.8-flash -> ...`.
+    Never stops after 3 models — always includes every healthy discovered free model + fallback ladder.
+    """
+    tier_low = str(tier or "primary").strip().lower()
+    if tier_low == "utility":
+        ladder = UTILITY_GEMINI_MODELS
+    elif tier_low == "vision":
+        ladder = VISION_GEMINI_MODELS
+    else:
+        ladder = DEFAULT_FALLBACK_GEMINI_MODELS
+
+    discovered = discover_gemini_models(api_key, timeout_sec=min(30.0, float(timeout_sec)))
+    # Merge discovered models with the static ladder so no healthy model is ever omitted
+    merged: list[str] = []
+    seen_low: set[str] = set()
+    for m in list(discovered) + list(ladder):
+        cid = normalize_model_id(m)
+        if cid and cid.lower() not in _DEPRECATED_404_MODELS and cid.lower() not in seen_low:
+            merged.append(cid)
+            seen_low.add(cid.lower())
+    ordered = _order_models_by_priority_ladder(merged, ladder)
+    return _apply_process_model_preferences(ordered, api_key, prefer_sticky=(tier_low != "utility"))
+
+
 def call_gemini_generate_content(
     *,
     api_key: str,
@@ -803,17 +1022,19 @@ def call_gemini_generate_content(
     connect_timeout_sec: float = DEFAULT_CONNECT_TIMEOUT_SEC,
     max_output_tokens: int | None = None,
     models: Sequence[str] | None = None,
+    model_tier: str | None = None,
     response_mime_type: str | None = "application/json",
     response_validator: Callable[[dict[str, Any]], None] | None = None,
     log_prefix: str = "[gemini]",
     second_sweep_backoff_sec: float = SECOND_SWEEP_BACKOFF_SEC,
 ) -> dict[str, Any]:
-    """Execute a Gemini `:generateContent` JSON request preferring `gemini-helium`.
+    """Execute a Gemini `:generateContent` JSON request across the full healthy failover ladder.
 
     - Strictly 0 retries (1 attempt max) per model on `TimeoutError`, `HTTP 429`, and `HTTP 503`.
+    - Adds short jittered backoff on `HTTP 429` bursts before rotating immediately to the next tier.
     - Omits `top_k` everywhere and omits ignored sampling params (`temperature`/`topP`) on
       `gemini-helium` / Gemini 3.8+, forwarding `thinkingConfig.thinkingLevel` when requested.
-    - Cleanly fails over `gemini-helium` -> `gemini-3.8-flash` -> `gemini-2.5-flash` -> discovered models.
+    - Cleanly traverses ALL healthy discovered free models (never stopping after 3 models!).
     """
     _ = connect_timeout_sec
     _ = second_sweep_backoff_sec
@@ -821,12 +1042,27 @@ def call_gemini_generate_content(
     if not clean_key:
         raise ValueError("GEMINI_API_KEY is required.")
 
-    raw_candidates = (
-        list(models)
-        if models is not None
-        else discover_gemini_models(clean_key, timeout_sec=min(30.0, float(timeout_sec)))
-    )
-    candidate_ids = _apply_process_model_preferences(raw_candidates, clean_key)
+    eff_tier = str(model_tier or "").strip().lower()
+    if models is not None:
+        raw_candidates = list(models)
+        if eff_tier == "utility":
+            raw_candidates = _order_models_by_priority_ladder(raw_candidates, UTILITY_GEMINI_MODELS)
+        elif eff_tier == "vision":
+            raw_candidates = _order_models_by_priority_ladder(raw_candidates, VISION_GEMINI_MODELS)
+        candidate_ids = _apply_process_model_preferences(
+            raw_candidates,
+            clean_key,
+            prefer_sticky=(eff_tier != "utility"),
+        )
+    elif eff_tier in ("utility", "vision", "primary"):
+        candidate_ids = build_tiered_candidate_models(
+            clean_key,
+            tier=eff_tier,
+            timeout_sec=min(30.0, float(timeout_sec)),
+        )
+    else:
+        raw_candidates = discover_gemini_models(clean_key, timeout_sec=min(30.0, float(timeout_sec)))
+        candidate_ids = _apply_process_model_preferences(raw_candidates, clean_key)
 
     if not candidate_ids:
         with _CACHE_LOCK:
@@ -868,13 +1104,18 @@ def call_gemini_generate_content(
             diag_tag=diag_tag,
         )
         if obj is not None:
-            _record_sticky_model(clean_key, model_id)
+            if eff_tier != "utility":
+                _record_sticky_model(clean_key, model_id)
             return obj
         if diag:
             errors.append(diag)
         if failure_kind in ("cooldown", "cooldown_503"):
             cooldown_hits += 1
-            if not promoted_fast and cooldown_hits >= FAST_PROMOTION_FAILURE_THRESHOLD:
+            if failure_kind == "cooldown" and queue and "status=429" in (diag or ""):
+                # Short jittered 429 burst guard before rotating immediately to next model tier
+                jitter_sec = random.uniform(BURST_429_BACKOFF_MIN_SEC, BURST_429_BACKOFF_MAX_SEC)
+                time.sleep(jitter_sec)
+            if not promoted_fast and eff_tier != "vision" and cooldown_hits >= FAST_PROMOTION_FAILURE_THRESHOLD:
                 reordered = _promote_fast_high_quota_models(queue)
                 if reordered != queue:
                     _LOGGER.info(

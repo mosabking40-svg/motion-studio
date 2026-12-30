@@ -36,7 +36,11 @@ from typing import Any, Callable, Sequence
 
 from PIL import Image, ImageDraw, ImageOps
 
-from engine.core.gemini_models import call_gemini_generate_content
+from engine.core.gemini_models import (
+    VISION_GEMINI_MODELS,
+    build_tiered_candidate_models,
+    call_gemini_generate_content,
+)
 from engine.editorial.visual_director import sanitize_positive_prompt, write_director_trace
 from engine.media.color_harmonizer import (
     CHARCOAL_BASE_RGB,
@@ -58,6 +62,7 @@ VALID_REPAIR_ACTIONS: frozenset[str] = frozenset(
 MIN_BEAT_SCORE = 7.0
 VISION_CRITIC_TIMEOUT_SEC = 35.0
 VISION_CRITIC_MAX_OUTPUT_TOKENS = 8192
+DEFAULT_MAX_REPAIRS_PER_PASS = 4
 
 FrameExtractorFn = Callable[[Path, Path], bool]
 MultimodalCallerFn = Callable[[bytes, str], dict[str, Any]]
@@ -400,12 +405,19 @@ def _default_multimodal_caller(
     api_key: str,
 ) -> dict[str, Any]:
     b64 = base64.b64encode(contact_sheet_bytes).decode("ascii")
+    vision_models = build_tiered_candidate_models(
+        api_key,
+        tier="vision",
+        timeout_sec=min(30.0, VISION_CRITIC_TIMEOUT_SEC),
+    )
     return call_gemini_generate_content(
         api_key=api_key,
         parts=[
             {"text": prompt_text},
             {"inline_data": {"mime_type": "image/jpeg", "data": b64}},
         ],
+        models=vision_models or list(VISION_GEMINI_MODELS),
+        model_tier="vision",
         thinking_level="low",
         timeout_sec=VISION_CRITIC_TIMEOUT_SEC,
         max_output_tokens=VISION_CRITIC_MAX_OUTPUT_TOKENS,
@@ -447,6 +459,7 @@ def run_global_local_vision_critic(
     gemini_api_key: str = "",
     trace_path: str | Path | None = None,
     max_repair_passes: int = 2,
+    max_repairs_per_pass: int = DEFAULT_MAX_REPAIRS_PER_PASS,
     frame_extractor: FrameExtractorFn | None = None,
     vision_caller: MultimodalCallerFn | None = None,
     regenerate_fn: BeatRegenerateFn | None = None,
@@ -543,7 +556,18 @@ def run_global_local_vision_critic(
             )
             break
 
-        if pass_idx >= int(max_repair_passes) or regenerate_fn is None:
+        if regenerate_fn is None:
+            for fv in failing:
+                print(
+                    f"[vision-critic] Global={global_v.global_cohesion_score:.1f} | "
+                    f"Beat {fv.beat_index}: semantic={fv.semantic_alignment:.0f} "
+                    f"aesthetic={fv.aesthetic_integration:.0f} artifact={fv.artifact_free:.0f} "
+                    f"action={fv.repair_action} (no regenerate_fn provided — repair skipped)",
+                    flush=True,
+                )
+            break
+
+        if pass_idx >= int(max_repair_passes):
             for fv in failing:
                 print(
                     f"[vision-critic] Global={global_v.global_cohesion_score:.1f} | "
@@ -555,7 +579,21 @@ def run_global_local_vision_critic(
             break
 
         passes_used += 1
-        for fv in failing:
+        ranked_failing = sorted(
+            failing,
+            key=lambda fv: (fv.min_score, 0 if fv.is_duplicate else 1, fv.beat_index),
+        )
+        cap_per_pass = max(1, int(max_repairs_per_pass))
+        to_repair = ranked_failing[:cap_per_pass]
+        deferred = ranked_failing[cap_per_pass:]
+        if deferred:
+            print(
+                f"[vision-critic] Pass {passes_used}: repairing top {len(to_repair)} worst beat(s) "
+                f"(cap={cap_per_pass}); deferring {len(deferred)} beat(s) {[d.beat_index for d in deferred]}.",
+                flush=True,
+            )
+        repaired_any = False
+        for fv in to_repair:
             sc = scenes[fv.beat_index - 1]
             action = fv.repair_action
             if action == "keep":
@@ -588,6 +626,7 @@ def run_global_local_vision_critic(
                 continue
 
             if isinstance(repaired_scene, dict):
+                repaired_any = True
                 scenes[fv.beat_index - 1] = repaired_scene
                 _post_repair_reharmonize_scene(repaired_scene, pub, seed=fv.beat_index + passes_used * 31)
                 new_mode = str(repaired_scene.get("visual_mode") or "")
@@ -614,6 +653,12 @@ def run_global_local_vision_critic(
                         "status": "repaired",
                     }
                 )
+        if not repaired_any:
+            print(
+                f"[vision-critic] Pass {passes_used}: no beat could be regenerated (e.g. missing image keys/outage); stopping repair loop.",
+                flush=True,
+            )
+            break
 
     passed = fallback_used or (
         last_global is not None
@@ -657,6 +702,7 @@ run_vision_critic = run_global_local_vision_critic
 
 __all__ = [
     "BeatVisionVerdict",
+    "DEFAULT_MAX_REPAIRS_PER_PASS",
     "GlobalAuditVerdict",
     "MIN_BEAT_SCORE",
     "VALID_REPAIR_ACTIONS",

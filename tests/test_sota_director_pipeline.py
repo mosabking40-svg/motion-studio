@@ -154,11 +154,13 @@ class TestSotaDirectorPipeline(unittest.TestCase):
                 {"name": "models/gemini-4-carbon", "supportedGenerationMethods": ["generateContent"]},
                 {"name": "models/gemini-nano-banana-pro", "supportedGenerationMethods": ["generateContent"]},
                 {"name": "models/gemini-2.5-flash", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-3.6-flash", "supportedGenerationMethods": ["generateContent"]},
                 {"name": "models/gemini-3.8-flash", "supportedGenerationMethods": ["generateContent"]},
                 {"name": "models/gemini-helium", "supportedGenerationMethods": ["generateContent"]},
             ]
         )
-        self.assertEqual(ranked[:3], ["gemini-helium", "gemini-3.8-flash", "gemini-2.5-flash"])
+        self.assertEqual(ranked[:3], ["gemini-helium", "gemini-3.8-flash", "gemini-3.6-flash"])
+        self.assertNotIn("gemini-2.5-flash", ranked)
         self.assertNotIn("gemini-4-carbon", ranked)
         self.assertNotIn("gemini-nano-banana-pro", ranked)
 
@@ -966,6 +968,433 @@ class TestSotaDirectorPipeline(unittest.TestCase):
             vc_mock.assert_called_once()
             saved_script = json.loads(script_p.read_text(encoding="utf-8"))
             self.assertIn("vision_critic_report", saved_script)
+
+    def test_ci_resilience_1_no_deprecated_25_flash_and_full_ladder_failover(self) -> None:
+        from engine.core.gemini_models import (
+            DEFAULT_FALLBACK_GEMINI_MODELS,
+            FAST_HIGH_QUOTA_MODELS,
+            UTILITY_GEMINI_MODELS,
+            VISION_GEMINI_MODELS,
+            _DISCOVERED_MODELS_CACHE,
+            _RAW_LIST_MODELS_CACHE,
+            discover_gemini_models,
+        )
+        from engine.media.scene_vision_critic import _default_multimodal_caller
+        from track_b.llm_client import GEMINI_MODELS as TRACK_B_MODELS
+        from track_b.visual_media_matcher import DEFAULT_GEMINI_VISION_MODEL
+
+        for label, ladder in (
+            ("DEFAULT_FALLBACK_GEMINI_MODELS", DEFAULT_FALLBACK_GEMINI_MODELS),
+            ("FAST_HIGH_QUOTA_MODELS", FAST_HIGH_QUOTA_MODELS),
+            ("UTILITY_GEMINI_MODELS", UTILITY_GEMINI_MODELS),
+            ("VISION_GEMINI_MODELS", VISION_GEMINI_MODELS),
+            ("SYNTH_PROMPT_MODELS", asset_guard.SYNTH_PROMPT_MODELS),
+            ("TRACK_B_GEMINI_MODELS", TRACK_B_MODELS),
+        ):
+            self.assertNotIn("gemini-2.5-flash", ladder, f"Deprecated gemini-2.5-flash still present in {label}")
+        self.assertNotEqual(DEFAULT_GEMINI_VISION_MODEL, "gemini-2.5-flash")
+        self.assertIn("gemini-3.5-flash-lite", DEFAULT_FALLBACK_GEMINI_MODELS)
+        self.assertIn("gemma-4-31b-it", DEFAULT_FALLBACK_GEMINI_MODELS)
+        self.assertIn("gemini-2.5-flash-lite", DEFAULT_FALLBACK_GEMINI_MODELS)
+
+        list_calls = 0
+        list_payload = {
+            "models": [
+                {"name": "models/gemini-2.5-flash", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-helium", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-4-helium", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-3.8-flash", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-3.7-flash", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-3.6-flash", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-3.5-flash", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-3.5-flash-lite", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-3.1-flash-lite", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-flash-latest", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-flash-lite-latest", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-2.5-flash-lite", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemma-4-31b-it", "supportedGenerationMethods": ["generateContent"]},
+            ]
+        }
+
+        class _FakeResp:
+            def __init__(self, obj: dict) -> None:
+                self._b = json.dumps(obj).encode("utf-8")
+
+            def read(self) -> bytes:
+                return self._b
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_a):
+                return False
+
+        import urllib.error
+
+        seen_synth: list[str] = []
+        seen_vision: list[str] = []
+
+        def fake_urlopen(req, timeout=30):
+            nonlocal list_calls
+            url = req.full_url
+            if "/v1beta/models?" in url:
+                list_calls += 1
+                return _FakeResp(list_payload)
+            model_id = url.split("/models/", 1)[1].split(":", 1)[0]
+            if model_id in {"gemini-helium", "gemini-4-helium", "gemini-3.8-flash"}:
+                raise urllib.error.HTTPError(url, 429, "Too Many Requests", None, io.BytesIO(b'{"error":"burst"}'))
+            if model_id == "gemini-3.7-flash":
+                raise urllib.error.HTTPError(url, 503, "Unavailable", None, io.BytesIO(b'{"error":"busy"}'))
+            req_body = req.data.decode("utf-8")
+            if "inline_data" in req_body:
+                seen_vision.append(model_id)
+                if model_id == "gemini-3.6-flash":
+                    return _FakeResp(
+                        {
+                            "candidates": [
+                                {
+                                    "content": {
+                                        "parts": [{"text": '{"global_audit": {"global_cohesion_score": 8.5, "hook_impact_score": 8.5}, "beats": []}'}]
+                                    }
+                                }
+                            ]
+                        }
+                    )
+            else:
+                seen_synth.append(model_id)
+                if model_id == "gemini-3.5-flash-lite":
+                    return _FakeResp(
+                        {
+                            "candidates": [
+                                {
+                                    "content": {
+                                        "parts": [{"text": '{"editorial_scene_prompt": "hands resting over unsigned contract on dark oak table"}'}]
+                                    }
+                                }
+                            ]
+                        }
+                    )
+            raise urllib.error.HTTPError(url, 503, "Unavailable", None, io.BytesIO(b'{"error":"busy"}'))
+
+        with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen), mock.patch("engine.core.gemini_models.time.sleep"):
+            # Discover ONCE and verify disk cache avoids redundant ListModels even if in-process cache clears
+            disc1 = discover_gemini_models("ci-resilience-key")
+            _DISCOVERED_MODELS_CACHE.clear()
+            _RAW_LIST_MODELS_CACHE.clear()
+            disc2 = discover_gemini_models("ci-resilience-key")
+            self.assertEqual(list_calls, 1)
+            self.assertNotIn("gemini-2.5-flash", disc1)
+            self.assertEqual(disc1, disc2)
+
+            # prompt-synth hits utility tier directly -> succeeds on gemini-3.5-flash-lite!
+            synthed = asset_guard.synthesize_flux_prompt_from_arabic_beat(
+                {"id": "Scene09", "display_text": "في اللحظة التي تتردد فيها يتخذ غيرك القرار."},
+                gemini_api_key="ci-resilience-key",
+            )
+            self.assertIn("contract", synthed.lower())
+            self.assertEqual(seen_synth[0], "gemini-3.5-flash-lite")
+
+            # vision-critic rotates past 429/503 helium/3.8/3.7 -> succeeds seamlessly on gemini-3.6-flash!
+            vc_payload = _default_multimodal_caller(b"fake-jpg", "audit sheet", "ci-resilience-key")
+            self.assertEqual(vc_payload["global_audit"]["global_cohesion_score"], 8.5)
+            self.assertEqual(seen_vision[0], "gemini-3.6-flash")
+            # Still only ONE ListModels call across the entire flow!
+            self.assertEqual(list_calls, 1)
+
+    def test_ci_resilience_2_batched_prompt_synth_and_zero_api_safety_net(self) -> None:
+        png = _make_png_bytes(width=320, height=320, rgb=(56, 62, 74))
+        batch_calls: list[dict] = []
+        flux_prompts: list[str] = []
+
+        def fake_batch_gemini(**kwargs):
+            batch_calls.append(kwargs)
+            return {
+                "prompts": [
+                    {"id": "Scene02", "editorial_scene_prompt": "quiet executive office corridor under warm amber light"},
+                    {"id": "Scene07", "editorial_scene_prompt": "commuters standing in straight queue outside glass lobby"},
+                    {"id": "Scene09", "editorial_scene_prompt": "hands folding unsigned contract paper beside tungsten lamp"},
+                    {"id": "Scene12", "editorial_scene_prompt": "single retail price tag resting beneath gallery spotlight"},
+                ]
+            }
+
+        def fake_flux_post(_url, hdrs, body, _timeout):
+            flux_prompts.append(_extract_prompt_from_flux_request(hdrs, body))
+            idx = len(flux_prompts)
+            # Generate visually distinct non-chroma editorial mock images so dHash & luminance guards pass cleanly
+            im = Image.new("RGB", (320, 320), (42 + (idx * 17) % 40, 38 + (idx * 11) % 35, 34 + (idx * 9) % 28))
+            dr = ImageDraw.Draw(im)
+            if idx % 4 == 1:
+                for x in range(0, 320, 32):
+                    dr.rectangle((x, 20, x + 16, 300), fill=(195, 152, 62))
+            elif idx % 4 == 2:
+                for y in range(0, 320, 40):
+                    dr.rectangle((20, y, 300, y + 18), fill=(182, 58, 44))
+            elif idx % 4 == 3:
+                dr.polygon([(0, 320), (160, 20), (320, 320)], fill=(210, 170, 74))
+                dr.rectangle((110, 180, 210, 290), fill=(26, 22, 18))
+            else:
+                for r in range(30, 150, 32):
+                    dr.ellipse((160 - r, 160 - r, 160 + r, 160 + r), outline=(218, 180, 88), width=8)
+                dr.line((0, 0, 320, 320), fill=(196, 52, 42), width=14)
+            buf = io.BytesIO()
+            im.save(buf, format="PNG")
+            b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+            return 200, {"content-type": "application/json"}, json.dumps({"result": {"image": b64}}).encode("utf-8")
+
+        scenes_batch = [
+            {"id": sid, "visual_mode": "editorial_scene_full", "display_text": txt, "literal_prop_prompt": "", "flux_prompt": ""}
+            for sid, txt in (
+                ("Scene02", "عندما يلتزم الجميع الصمت في الاجتماع."),
+                ("Scene07", "يقف الناس في طابور طويل دون سؤال."),
+                ("Scene09", "في اللحظة التي تتردد فيها يتغير القرار."),
+                ("Scene12", "انظر إلى السعر المكتوب أمامك أولاً."),
+            )
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            audit = asset_guard.source_episode_visual_assets(
+                {"slug": "athar-batch", "platform": "tiktok", "scenes": scenes_batch},
+                output_dir=Path(td) / "assets",
+                cloudflare_account_id="acct",
+                cloudflare_api_token="tok",
+                gemini_api_key="gem-key",
+                http_post=fake_flux_post,
+                prompt_synthesizer=fake_batch_gemini,
+                sleep_fn=lambda _s: None,
+            )
+            self.assertEqual(len(batch_calls), 1, "Expected 1 single batched Gemini call, not 4 per-beat calls!")
+            self.assertEqual(audit["empty_scenes"], 0)
+            self.assertEqual(len(flux_prompts), 4)
+
+        # 100% mocked Gemini outage -> deterministic zero-API safety net prevents prompt_len=0 and canned antique props!
+        flux_prompts.clear()
+
+        def failing_gemini(**_kwargs):
+            raise RuntimeError("No live Gemini candidate models remain (all 12+ models down)")
+
+        scenes_outage = [
+            {"id": "Scene09", "visual_mode": "editorial_scene_full", "narrative_role": "twist", "display_text": "قرارك يُسرق في لحظة صمت داخل الاجتماع."},
+            {"id": "Scene12", "visual_mode": "editorial_scene_full", "narrative_role": "resolution", "display_text": "السعر الأول يصنع مرجعاً خفياً في ذهنك."},
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            audit_outage = asset_guard.source_episode_visual_assets(
+                {
+                    "slug": "athar-outage",
+                    "platform": "tiktok",
+                    "visual_bible": {
+                        "world_setting": "modern minimalist negotiation hall",
+                        "illustration_texture": "dark editorial ink realism",
+                        "lighting_mood": "warm tungsten key light",
+                    },
+                    "scenes": scenes_outage,
+                },
+                output_dir=Path(td) / "assets",
+                cloudflare_account_id="acct",
+                cloudflare_api_token="tok",
+                gemini_api_key="gem-key",
+                http_post=fake_flux_post,
+                prompt_synthesizer=failing_gemini,
+                sleep_fn=lambda _s: None,
+            )
+            self.assertEqual(audit_outage["empty_scenes"], 0)
+            self.assertEqual(len(flux_prompts), 2)
+            for p_sent in flux_prompts:
+                self.assertGreater(len(p_sent), 30)
+                for antique in ("compass", "pocket watch", "fountain pen", "inkwell", "magnifying glass", "typewriter"):
+                    self.assertNotIn(antique, p_sent.lower())
+
+    def test_ci_resilience_3_vision_critic_repairs_pass1_and_caps_per_pass(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            pub = Path(td) / "public"
+            out = Path(td) / "out"
+            img_dir = pub / "assets" / "capdemo"
+            img_dir.mkdir(parents=True)
+            scenes = []
+            for i in range(6):
+                p = img_dir / f"s{i+1}.png"
+                p.write_bytes(_make_png_bytes(rgb=(40 + i * 10, 45, 55)))
+                scenes.append(
+                    {
+                        "id": f"Scene{i+1:02d}",
+                        "visual_mode": "editorial_scene_full",
+                        "camera_framing": "wide",
+                        "display_text": f"جملة {i+1}",
+                        "media_url": f"assets/capdemo/s{i+1}.png",
+                    }
+                )
+
+            scores = [6.5, 2.0, 5.0, 3.0, 6.0, 4.0]  # worst 4: beats 2, 4, 6, 3
+            vision_calls = 0
+
+            def fake_vision(_b, _p):
+                nonlocal vision_calls
+                vision_calls += 1
+                if vision_calls == 1:
+                    return {
+                        "global_audit": {"global_cohesion_score": 4.2, "hook_impact_score": 5.0, "flagged_beats": [1, 2, 3, 4, 5, 6]},
+                        "beats": [
+                            {
+                                "beat_index": idx + 1,
+                                "beat_id": f"Scene{idx+1:02d}",
+                                "semantic_alignment": sc_val,
+                                "aesthetic_integration": sc_val,
+                                "artifact_free": 8.0,
+                                "is_duplicate": False,
+                                "repair_action": "regenerate_editorial_scene",
+                                "rewritten_prompt": f"clean documentary frame {idx+1}",
+                            }
+                            for idx, sc_val in enumerate(scores)
+                        ],
+                    }
+                return {
+                    "global_audit": {"global_cohesion_score": 8.8, "hook_impact_score": 8.5, "flagged_beats": []},
+                    "beats": [
+                        {
+                            "beat_index": idx + 1,
+                            "beat_id": f"Scene{idx+1:02d}",
+                            "semantic_alignment": 9.0,
+                            "aesthetic_integration": 9.0,
+                            "artifact_free": 9.0,
+                            "is_duplicate": False,
+                            "repair_action": "keep",
+                        }
+                        for idx in range(6)
+                    ],
+                }
+
+            repaired_ids: list[str] = []
+
+            def fake_regen(sc, _action, prompt):
+                repaired_ids.append(str(sc["id"]))
+                dst = img_dir / f"{sc['id']}_rep.png"
+                dst.write_bytes(_make_png_bytes(rgb=(32, 34, 42)))
+                return {**sc, "media_url": f"assets/capdemo/{dst.name}", "literal_prop_prompt": prompt}
+
+            res = run_global_local_vision_critic(
+                scenes,
+                slug="capdemo",
+                public_dir=pub,
+                out_dir=out,
+                max_repair_passes=2,
+                max_repairs_per_pass=4,
+                vision_caller=fake_vision,
+                regenerate_fn=fake_regen,
+            )
+            self.assertTrue(res.passed)
+            self.assertEqual(res.repair_passes_used, 1)
+            # Repaired strictly top 4 worst beats on Pass 1 (2, 4, 6, 3)!
+            self.assertEqual(repaired_ids, ["Scene02", "Scene04", "Scene06", "Scene03"])
+
+            # Without regenerate_fn, log MUST NOT falsely claim `(repair pass cap reached)`!
+            buf_out = io.StringIO()
+            with mock.patch("sys.stdout", buf_out):
+                run_global_local_vision_critic(
+                    scenes,
+                    slug="capdemo-noreg",
+                    public_dir=pub,
+                    out_dir=out,
+                    max_repair_passes=2,
+                    vision_caller=lambda _b, _p: {
+                        "global_audit": {"global_cohesion_score": 4.0, "hook_impact_score": 4.0, "flagged_beats": [1]},
+                        "beats": [{"beat_index": 1, "beat_id": "Scene01", "semantic_alignment": 3, "aesthetic_integration": 3, "artifact_free": 3, "is_duplicate": False, "repair_action": "regenerate_editorial_scene"}],
+                    },
+                    regenerate_fn=None,
+                )
+            out_txt = buf_out.getvalue()
+            self.assertNotIn("repair pass cap reached", out_txt)
+            self.assertIn("no regenerate_fn provided", out_txt)
+
+    def test_ci_resilience_4_arabic_hamza_alignment_and_eof_clamp(self) -> None:
+        from engine.audio.word_aligner import align_audio_to_manifest
+        import xtts_voice_engine
+
+        display = "إنه يسرق قرارك الآن"
+        whisper_tokens = [
+            {"word": "انه", "start": 0.12, "end": 0.65, "probability": 0.98},
+            {"word": "يسرق", "start": 0.70, "end": 1.35, "probability": 0.97},
+            {"word": "قرارك", "start": 1.40, "end": 2.15, "probability": 0.99},
+            # Simulate Whisper drifting past 35.677s audio EOF to 39.010s!
+            {"word": "الان", "start": 35.10, "end": 39.010, "probability": 0.95},
+        ]
+        script = {
+            "slug": "hamza-align",
+            "platform": "tiktok",
+            "fps": 60,
+            "scenes": [
+                {"id": "Scene01", "display_text": display, "displayText": display, "narration": display}
+            ],
+        }
+        manifest = align_audio_to_manifest(
+            script,
+            duration_sec=35.677,
+            whisper_transcriber=lambda _p, _m, _pr: whisper_tokens,
+        )
+        self.assertEqual(manifest["duration_sec"], 35.677)
+        self.assertEqual(len(manifest["words"]), 4)
+        # Hamzas preserved untouched in emitted display words AND every timestamp clamped <= 35.677s!
+        self.assertEqual([w["word"] for w in manifest["words"]], ["إنه", "يسرق", "قرارك", "الآن"])
+        self.assertTrue(all(w["probability"] is not None for w in manifest["words"]), "All 4 hamza/plain words must match 100%!")
+        self.assertTrue(all(w["end"] <= 35.677 for w in manifest["words"]))
+        self.assertEqual(manifest["words"][-1]["end"], 35.677)
+
+        # Also verify xtts_voice_engine.build_timings_json matches 4/4 (100%) and clamps <= 35677ms
+        source_words = [
+            {"word": w["word"], "norm": xtts_voice_engine.normalize_arabic_token(w["word"]), "startMs": int(w["start"] * 1000), "endMs": int(w["end"] * 1000)}
+            for w in whisper_tokens
+        ]
+        # Force drifted scene_windows to confirm global DP rescue kicks in cleanly too!
+        timings = xtts_voice_engine.build_timings_json(
+            slug="hamza-align",
+            voice_label="Orus",
+            voice_engine="gemini",
+            fps=60,
+            audio_duration_ms=35677,
+            scenes=[
+                {"id": "Scene01", "display_text": "إنه يسرق", "narration": "إنه يسرق"},
+                {"id": "Scene02", "display_text": "قرارك الآن", "narration": "قرارك الآن"},
+            ],
+            scene_windows=[
+                {"sceneId": "Scene01", "startMs": 0, "speechStartMs": 0, "speechEndMs": 300, "slotEndMs": 300},
+                {"sceneId": "Scene02", "startMs": 300, "speechStartMs": 300, "speechEndMs": 35677, "slotEndMs": 35677},
+            ],
+            aligned_source_words=source_words,
+        )
+        self.assertFalse(timings["usedFallbackTimings"])
+        self.assertTrue(all(w["endMs"] <= 35677 for w in timings["words"]))
+        self.assertEqual([w["word"] for w in timings["words"]], ["إنه", "يسرق", "قرارك", "الآن"])
+
+    def test_ci_resilience_5_flux2_code_3030_sanitizes_triggers_before_failover(self) -> None:
+        png = _make_png_bytes(width=512, height=512)
+        seen: list[tuple[str, str]] = []
+
+        def fake_post(url, hdrs, body, _timeout):
+            prompt_sent = _extract_prompt_from_flux_request(hdrs, body)
+            model = "flux-2-klein-4b" if "flux-2-klein-4b" in url else "flux-1-schnell"
+            seen.append((model, prompt_sent))
+            if model == "flux-2-klein-4b":
+                return (
+                    400,
+                    {"content-type": "application/json"},
+                    b'{"errors":[{"code":3030,"message":"Your output has been flagged"}]}',
+                )
+            b64 = base64.b64encode(png).decode("ascii")
+            return 200, {"content-type": "application/json"}, json.dumps({"result": {"image": b64}}).encode("utf-8")
+
+        raw_trigger_prompt = "dramatic steal theft trap weapon victim kill blood exploit dark scene"
+        img_b, used_m = asset_guard.generate_cloudflare_flux_with_ladder(
+            raw_trigger_prompt,
+            visual_mode="editorial_scene_full",
+            account_id="acct",
+            api_token="tok",
+            http_post=fake_post,
+            sleep_fn=lambda _s: None,
+        )
+        self.assertIsNotNone(img_b)
+        self.assertEqual(used_m, asset_guard.CLOUDFLARE_FLUX_FALLBACK_MODEL)
+        # 1st attempt flux-2-klein-4b (3030) -> 2nd attempt flux-2-klein-4b sanitized (3030) -> 3rd flux-1-schnell sanitized (200)
+        self.assertEqual([m for m, _ in seen], ["flux-2-klein-4b", "flux-2-klein-4b", "flux-1-schnell"])
+        for _model, sanitized_p in seen[1:]:
+            for bad_word in ("steal", "theft", "trap", "weapon", "victim", "kill", "blood", "exploit"):
+                self.assertNotRegex(sanitized_p.lower(), rf"\b{bad_word}\b")
 
 
 if __name__ == "__main__":

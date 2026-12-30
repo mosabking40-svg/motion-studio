@@ -100,12 +100,17 @@ from engine.media.asset_guard import (  # noqa: E402
     is_banned_cartoon_style_prompt,
     is_banned_vague_dark_prompt,
     ensure_non_empty_scene_flux_prompt,
+    generate_cloudflare_flux_with_ladder,
     resolve_scene_flux_prompt,
     sanitize_flux_style_prompt,
     source_episode_visual_assets,
     strip_negative_phrases_for_flux,
     strip_or_replace_antique_cliche_prompt,
     synthesize_english_visual_query,
+)
+from engine.media.cutout_processor import (  # noqa: E402
+    create_25d_blurred_backdrop,
+    extract_paper_cutout,
 )
 from engine.media.scene_vision_critic import run_global_local_vision_critic  # noqa: E402
 
@@ -2803,6 +2808,7 @@ def call_gemini_json(
     require_script_keys: bool = False,
     max_output_tokens: int | None = None,
     thinking_level: str | None = None,
+    model_tier: str | None = None,
 ) -> Dict[str, Any]:
     candidates = discover_gemini_models(api_key)
     model_ids = [model_name for _, model_name in candidates]
@@ -2821,7 +2827,8 @@ def call_gemini_json(
         connect_timeout_sec=15.0,
         max_output_tokens=resolved_max_tokens,
         response_mime_type="application/json",
-        models=model_ids,
+        models=(None if model_tier == "utility" else model_ids),
+        model_tier=model_tier,
         response_validator=_validate_script_keys if require_script_keys else None,
         log_prefix="[cloud-director]",
     )
@@ -4539,7 +4546,13 @@ OUTPUT STRICTLY VALID JSON (no markdown fences):
 }}"""
 
     try:
-        res = call_gemini_json(prompt, api_key, require_script_keys=True)
+        res = call_gemini_json(
+            prompt,
+            api_key,
+            require_script_keys=True,
+            thinking_level="low",
+            model_tier="utility",
+        )
         out_list = res.get("scenes") if isinstance(res.get("scenes"), list) else []
         by_id = {
             str(item.get("id") or "").strip(): str(item.get("narration_tashkeel") or "").strip()
@@ -5545,6 +5558,37 @@ def write_remotion_props(
         except Exception as exc:
             print(f"[cloud-director] asset_guard sourcing note (non-fatal): {exc}", flush=True)
 
+    # Pre-critic asset completeness guard: acquire any still-empty scenes BEFORE building contact sheet
+    # (prevents blank MISSING ASSET tiles from dragging global_cohesion_score down to 4.0).
+    if not skip_asset_sourcing and isinstance(script.get("scenes"), list):
+        missing_before_vc = [
+            sc for sc in script["scenes"]
+            if isinstance(sc, dict)
+            and str(sc.get("visual_mode") or sc.get("collage_visual_mode") or "").lower() != "archival_doc"
+            and not (sc.get("cutout_url") or sc.get("media_url") or sc.get("mediaPath") or sc.get("imageUrl") or sc.get("video_url") or sc.get("brollUrl"))
+        ]
+        if missing_before_vc:
+            try:
+                print(
+                    f"[cloud-director] filling {len(missing_before_vc)} empty scene(s) before vision-critic audit...",
+                    flush=True,
+                )
+                fill_script = {
+                    **script,
+                    "scenes": missing_before_vc,
+                }
+                source_episode_visual_assets(
+                    fill_script,
+                    word_timings_manifest=word_manifest,
+                    gemini_api_key=os.environ.get("GEMINI_API_KEY", ""),
+                    cloudflare_account_id=os.environ.get("CLOUDFLARE_ACCOUNT_ID", ""),
+                    cloudflare_api_token=os.environ.get("CLOUDFLARE_API_TOKEN", ""),
+                    pixabay_api_key=os.environ.get("PIXABAY_API_KEY", ""),
+                    unsplash_access_key=os.environ.get("UNSPLASH_ACCESS_KEY", ""),
+                )
+            except Exception as fill_exc:
+                print(f"[cloud-director] pre-critic gap fill note: {fill_exc}", flush=True)
+
     # Module 4: Global-Local Multimodal Vision Critic BEFORE Remotion starts (runs in draft/tiktok_viral too, fail-safe!)
     trace_out_file = Path("out") / f"{slug}-director-trace.json"
     if not skip_vision_critic and isinstance(script.get("scenes"), list) and script["scenes"]:
@@ -5582,6 +5626,100 @@ def write_remotion_props(
                 trace_out_file,
             )
             gemini_key_vc = os.environ.get("GEMINI_API_KEY", "").strip()
+            cf_acct_vc = os.environ.get("CLOUDFLARE_ACCOUNT_ID", "").strip()
+            cf_token_vc = os.environ.get("CLOUDFLARE_API_TOKEN", "").strip()
+            vc_orient = "portrait" if platform_val != "youtube" else "landscape"
+            vc_assets_dir = Path("public") / "assets" / slug
+            vc_repair_counter = {"n": 0}
+
+            def _regenerate_beat_for_vision_critic(
+                sc: Dict[str, Any],
+                action: str,
+                positive_prompt: str,
+            ) -> Optional[Dict[str, Any]]:
+                if not cf_acct_vc or not cf_token_vc:
+                    return None
+                vc_repair_counter["n"] += 1
+                sid = str(sc.get("id") or f"Scene{vc_repair_counter['n']:02d}")
+                spoken = str(sc.get("display_text") or sc.get("displayText") or sc.get("narration") or "")
+                want_cutout = action == "regenerate_cutout"
+                target_mode = "integrated_cutout" if want_cutout else "editorial_scene_full"
+                eff_prompt = sanitize_positive_prompt(positive_prompt) or resolve_scene_flux_prompt(
+                    sc, visual_bible=eff_vc_bible, spoken_text=spoken
+                )
+                img_bytes, used_model = generate_cloudflare_flux_with_ladder(
+                    eff_prompt,
+                    visual_mode=target_mode,
+                    orientation=vc_orient,
+                    spoken_text=spoken,
+                    scene=sc,
+                    visual_bible=eff_vc_bible,
+                    gemini_api_key=gemini_key_vc,
+                    account_id=cf_acct_vc,
+                    api_token=cf_token_vc,
+                )
+                if not img_bytes:
+                    return None
+                vc_assets_dir.mkdir(parents=True, exist_ok=True)
+                stamp = f"vcrepair{vc_repair_counter['n']}"
+                updated = dict(sc)
+                if want_cutout:
+                    raw_p = vc_assets_dir / f"{sid}_{stamp}_raw.png"
+                    cut_p = vc_assets_dir / f"{sid}_{stamp}_cutout.png"
+                    raw_p.write_bytes(img_bytes)
+                    try:
+                        extract_paper_cutout(raw_p, cut_p, mode="editorial_color")
+                        cut_rel = f"assets/{slug}/{cut_p.name}"
+                        raw_rel = f"assets/{slug}/{raw_p.name}"
+                        updated["cutout_url"] = cut_rel
+                        updated["media_url"] = raw_rel
+                        updated["mediaPath"] = raw_rel
+                        updated["imageUrl"] = raw_rel
+                        updated["visual_mode"] = "integrated_cutout"
+                        updated["collage_visual_mode"] = "integrated_cutout"
+                        updated["source_provider"] = "cloudflare_flux_cutout"
+                    except Exception:
+                        cut_p.unlink(missing_ok=True)
+                        ed_p = vc_assets_dir / f"{sid}_{stamp}_scene.png"
+                        raw_p.replace(ed_p)
+                        blur_p = vc_assets_dir / f"{sid}_{stamp}_bg_blur.jpg"
+                        try:
+                            create_25d_blurred_backdrop(ed_p, blur_p, blur_radius=14)
+                            updated["bg_blur_url"] = f"assets/{slug}/{blur_p.name}"
+                        except Exception:
+                            pass
+                        ed_rel = f"assets/{slug}/{ed_p.name}"
+                        updated.pop("cutout_url", None)
+                        updated["media_url"] = ed_rel
+                        updated["mediaPath"] = ed_rel
+                        updated["imageUrl"] = ed_rel
+                        updated["visual_mode"] = "editorial_scene_full"
+                        updated["collage_visual_mode"] = "editorial_scene_full"
+                        updated["source_provider"] = "cloudflare_flux_scene"
+                else:
+                    ed_p = vc_assets_dir / f"{sid}_{stamp}_scene.png"
+                    ed_p.write_bytes(img_bytes)
+                    blur_p = vc_assets_dir / f"{sid}_{stamp}_bg_blur.jpg"
+                    try:
+                        create_25d_blurred_backdrop(ed_p, blur_p, blur_radius=14)
+                        updated["bg_blur_url"] = f"assets/{slug}/{blur_p.name}"
+                    except Exception:
+                        pass
+                    ed_rel = f"assets/{slug}/{ed_p.name}"
+                    for stale_k in ("video_url", "videoUrl", "brollUrl", "cutout_url"):
+                        updated.pop(stale_k, None)
+                    updated["media_url"] = ed_rel
+                    updated["mediaPath"] = ed_rel
+                    updated["imageUrl"] = ed_rel
+                    updated["visual_mode"] = "editorial_scene_full"
+                    updated["collage_visual_mode"] = "editorial_scene_full"
+                    updated["source_provider"] = "cloudflare_flux_scene"
+                if eff_prompt:
+                    updated["literal_prop_prompt"] = eff_prompt
+                    updated["flux_prompt"] = eff_prompt
+                updated["vision_critic_repaired_model"] = used_model
+                return updated
+
             print(
                 f"[vision-critic] auditing {len(script['scenes'])} beat(s) "
                 f"(slug={slug}, mode={script.get('production_mode') or platform_val}, "
@@ -5597,6 +5735,8 @@ def write_remotion_props(
                 gemini_api_key=gemini_key_vc,
                 trace_path=trace_out_file,
                 max_repair_passes=2,
+                max_repairs_per_pass=4,
+                regenerate_fn=_regenerate_beat_for_vision_critic if (cf_acct_vc and cf_token_vc) else None,
             )
             script["vision_critic_report"] = vc_res.to_dict()
         except Exception as vc_exc:

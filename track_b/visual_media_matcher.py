@@ -73,7 +73,7 @@ VISION_REQUEST_TIMEOUT_SEC = 18.0
 MAX_VISION_THUMBS_PER_BATCH = 12
 UNSPLASH_PER_PAGE = 8
 SHORT_PHOTO_FLOOR_RATIO = 0.5
-DEFAULT_GEMINI_VISION_MODEL = "gemini-2.5-flash"
+DEFAULT_GEMINI_VISION_MODEL = "gemini-3.5-flash-lite"
 DEFAULT_WIKIMEDIA_USER_AGENT = (
     "AtharMotionStudio/1.0 (https://github.com/mosabking40-svg/motion-studio)"
 )

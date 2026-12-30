@@ -429,14 +429,15 @@ class TestTrackBT2ScriptEngine(unittest.TestCase):
         self.assertEqual(client.last_provider, "groq")
         self.assertEqual(client.last_model, GROQ_MODELS[0])
 
-        # Verify Gemini #1 waterfall (3.x -> 2.5 tail) -> Gemini #2 waterfall -> Groq order.
+        # Verify Gemini #1 waterfall (no deprecated 2.5-flash) -> Gemini #2 waterfall -> Groq order.
         self.assertEqual(
             GEMINI_MODELS,
             (
                 "gemini-3.5-flash-lite",
+                "gemini-3.6-flash",
                 "gemini-3.5-flash",
-                "gemini-3-flash-preview",
-                "gemini-2.5-flash",
+                "gemini-3.1-flash-lite",
+                "gemini-flash-lite-latest",
                 "gemini-2.5-flash-lite",
             ),
         )
@@ -629,8 +630,8 @@ class TestTrackBT2ScriptEngine(unittest.TestCase):
             observed_models.append(model_name)
             if model_name in (
                 "gemini-3.5-flash-lite",
+                "gemini-3.6-flash",
                 "gemini-3.5-flash",
-                "gemini-3-flash-preview",
             ):
                 return (
                     503,
@@ -645,9 +646,9 @@ class TestTrackBT2ScriptEngine(unittest.TestCase):
                         }
                     ),
                 )
-            if model_name == "gemini-2.5-flash":
+            if model_name == "gemini-3.1-flash-lite":
                 return (200, {}, _gemini_envelope(_sample_ast_dict(2)))
-            raise AssertionError(f"Unexpected fallback model after 2.5-flash: {model_name}")
+            raise AssertionError(f"Unexpected fallback model after 3.1-flash-lite: {model_name}")
 
         client = TrackBLLMClient(
             creds,
@@ -666,16 +667,16 @@ class TestTrackBT2ScriptEngine(unittest.TestCase):
                 "gemini-3.5-flash-lite",
                 "gemini-3.5-flash-lite",
                 "gemini-3.5-flash-lite",
+                "gemini-3.6-flash",
+                "gemini-3.6-flash",
+                "gemini-3.6-flash",
                 "gemini-3.5-flash",
                 "gemini-3.5-flash",
                 "gemini-3.5-flash",
-                "gemini-3-flash-preview",
-                "gemini-3-flash-preview",
-                "gemini-3-flash-preview",
-                "gemini-2.5-flash",
+                "gemini-3.1-flash-lite",
             ],
         )
-        self.assertEqual(client.last_model, "gemini-2.5-flash")
+        self.assertEqual(client.last_model, "gemini-3.1-flash-lite")
         self.assertEqual(client.calls_made, 10)
         self.assertEqual(client.failovers_triggered, 3)
         self.assertEqual(sleeps, [2.0, 5.0, 2.0, 5.0, 2.0, 5.0])

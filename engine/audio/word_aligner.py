@@ -29,7 +29,7 @@ from engine.core.locks import probe_audio_duration_sec  # noqa: E402
 _LOGGER = logging.getLogger(__name__)
 
 _DIACRITICS_RE = re.compile(r"[\u064B-\u065F\u0670\u06D6-\u06ED\u0640]")
-_PUNCT_RE = re.compile(r"""[.,،؛:!؟?"'«»()\-—–…\[\]{}]""")
+_PUNCT_RE = re.compile(r"""[.,،؛:!؟?"'«»“”‘’()\-—–…\[\]{}_]""")
 _ARABIC_INDIC_TRANS = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
 _SENTENCE_END_PUNCT = (".", "!", "؟", "?")
 
@@ -112,10 +112,14 @@ class WordTiming:
 
 
 def normalize_align_token(token: str | None) -> str:
-    """Normalize Arabic/Latin/numeric token for robust Whisper-to-display matching."""
+    """Normalize Arabic/Latin/numeric token strictly inside the comparison key for Whisper-to-display matching.
+
+    Preserves hamzas untouched in `display_text`; folds `أ/إ/آ/ٱ -> ا`, `ة -> ه`, `ى -> ي`, and strips
+    tashkeel/tatweel/punctuation only while computing alignment equality.
+    """
     s = str(token or "").translate(_ARABIC_INDIC_TRANS)
     s = _DIACRITICS_RE.sub("", s)
-    s = re.sub(r"[أإآ]", "ا", s)
+    s = re.sub(r"[أإآٱ]", "ا", s)
     s = s.replace("ة", "ه").replace("ى", "ي")
     s = _PUNCT_RE.sub("", s).lower().strip()
     return s
@@ -488,41 +492,97 @@ def _align_display_tokens_to_whisper_words(
     if k == 0:
         return proportional_word_timings(scenes, total_duration_sec)
 
+    # Strict audio EOF clamp: NEVER allow Whisper timestamp drift past actual audio duration!
+    safe_total = max(0.04, float(total_duration_sec))
     w_norms = [normalize_align_token(w.get("word")) for w in whisper_words]
     t_norms = [normalize_align_token(tok) for _, tok, _ in flat]
 
-    matched: list[tuple[float, float, float | None] | None] = [None] * m
-    cursor = 0
-    matched_count = 0
+    clamped_whisper: list[tuple[float, float, float | None]] = []
+    for w in whisper_words:
+        ws = max(0.0, min(safe_total, float(w["start"])))
+        we = max(ws, min(safe_total, float(w["end"])))
+        clamped_whisper.append((ws, we, w.get("probability")))
 
-    for i in range(m):
-        tn = t_norms[i]
-        if not tn:
-            continue
-        search_end = min(k, cursor + 10)
-        best_j = -1
-        best_sim = 0.0
-        for j in range(cursor, search_end):
-            sim = _token_sim(tn, w_norms[j])
-            if sim > best_sim:
-                best_sim = sim
-                best_j = j
-                if sim == 1.0:
-                    break
-        if best_j >= 0 and best_sim >= 0.58:
-            ww = whisper_words[best_j]
-            ws = max(0.0, float(ww["start"]))
-            we = max(ws + 0.04, float(ww["end"]))
-            matched[i] = (ws, we, ww.get("probability"))
-            cursor = best_j + 1
-            matched_count += 1
+    def _run_greedy() -> tuple[list[tuple[float, float, float | None] | None], int]:
+        arr: list[tuple[float, float, float | None] | None] = [None] * m
+        cur_j = 0
+        hits = 0
+        for i in range(m):
+            tn = t_norms[i]
+            if not tn:
+                continue
+            search_end = min(k, cur_j + 14)
+            best_j = -1
+            best_sim = 0.0
+            for j in range(cur_j, search_end):
+                sim = _token_sim(tn, w_norms[j])
+                if sim > best_sim:
+                    best_sim = sim
+                    best_j = j
+                    if sim == 1.0:
+                        break
+            if best_j >= 0 and best_sim >= 0.58:
+                arr[i] = clamped_whisper[best_j]
+                cur_j = best_j + 1
+                hits += 1
+        return arr, hits
+
+    def _run_global_dp() -> tuple[list[tuple[float, float, float | None] | None], int]:
+        dp = [[0.0] * (k + 1) for _ in range(m + 1)]
+        bt = [[0] * (k + 1) for _ in range(m + 1)]
+        for i in range(1, m + 1):
+            tn = t_norms[i - 1]
+            for j in range(1, k + 1):
+                sim = _token_sim(tn, w_norms[j - 1])
+                pos_pen = 0.16 * abs((i / m) - (j / k)) if (m > 3 and k > 3) else 0.0
+                s_match = dp[i - 1][j - 1] + ((sim - pos_pen) if sim >= 0.52 else -0.5)
+                s_skip_t = dp[i - 1][j] - 0.05
+                s_skip_w = dp[i][j - 1] - 0.05
+                if s_match >= s_skip_t and s_match >= s_skip_w:
+                    dp[i][j] = s_match
+                    bt[i][j] = 1
+                elif s_skip_t >= s_skip_w:
+                    dp[i][j] = s_skip_t
+                    bt[i][j] = 2
+                else:
+                    dp[i][j] = s_skip_w
+                    bt[i][j] = 3
+        arr: list[tuple[float, float, float | None] | None] = [None] * m
+        hits = 0
+        i, j = m, k
+        while i > 0 and j > 0:
+            move = bt[i][j]
+            if move == 1:
+                if _token_sim(t_norms[i - 1], w_norms[j - 1]) >= 0.52:
+                    arr[i - 1] = clamped_whisper[j - 1]
+                    hits += 1
+                i -= 1
+                j -= 1
+            elif move == 2:
+                i -= 1
+            else:
+                j -= 1
+        return arr, hits
+
+    matched, matched_count = _run_greedy()
+    if m > 0 and (matched_count / m) < 0.85:
+        dp_matched, dp_count = _run_global_dp()
+        if dp_count > matched_count:
+            matched, matched_count = dp_matched, dp_count
 
     if matched_count == 0:
         _LOGGER.warning("[word-aligner] Zero token matches against Whisper output; falling back proportionally.")
-        return proportional_word_timings(scenes, total_duration_sec)
+        return proportional_word_timings(scenes, safe_total)
+
+    _LOGGER.info(
+        "[word-aligner] Aligned %d/%d display words (%.0f%%) clamped<=%.3fs.",
+        matched_count,
+        m,
+        (matched_count / max(1, m)) * 100.0,
+        safe_total,
+    )
 
     resolved: list[tuple[float, float, float | None]] = [(0.0, 0.0, None)] * m
-    safe_total = max(total_duration_sec, max(float(w["end"]) for w in whisper_words))
     idx = 0
     while idx < m:
         if matched[idx] is not None:
@@ -535,22 +595,24 @@ def _align_display_tokens_to_whisper_words(
         gap_end = idx
         left_s = resolved[gap_start - 1][1] if gap_start > 0 else 0.0
         right_s = matched[gap_end][0] if gap_end < m and matched[gap_end] is not None else safe_total
-        span = max((gap_end - gap_start) * 0.05, right_s - left_s)
+        left_s = max(0.0, min(safe_total, left_s))
+        right_s = max(left_s, min(safe_total, right_s))
+        span = max(0.0, right_s - left_s)
         weights = [max(2, len(t_norms[g])) for g in range(gap_start, gap_end)]
         total_w = float(max(1, sum(weights)))
         cur = left_s
         for offset, g in enumerate(range(gap_start, gap_end)):
             part = (weights[offset] / total_w) * span
-            end_s = right_s if offset == (gap_end - gap_start - 1) and right_s > cur else cur + max(0.04, part)
-            resolved[g] = (cur, max(cur + 0.04, end_s), None)
-            cur = max(cur + 0.04, end_s)
+            end_s = right_s if offset == (gap_end - gap_start - 1) else min(right_s, cur + part)
+            resolved[g] = (cur, max(cur, end_s), None)
+            cur = max(cur, end_s)
 
-    # Enforce monotonic non-decreasing timestamps
+    # Enforce monotonic non-decreasing timestamps strictly clamped to [0.0, safe_total]
     out: list[WordTiming] = []
     prev_end = 0.0
     for (sid, tok, w_idx), (s, e, prob) in zip(flat, resolved):
-        s_clamped = max(prev_end, min(safe_total - 0.04, s))
-        e_clamped = max(s_clamped + 0.04, min(safe_total, e))
+        s_clamped = max(prev_end, min(safe_total, s))
+        e_clamped = max(s_clamped, min(safe_total, e))
         prev_end = e_clamped
         out.append(
             WordTiming(

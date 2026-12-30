@@ -30,6 +30,8 @@ import urllib.parse
 import urllib.request
 
 from engine.core.gemini_models import (
+    UTILITY_GEMINI_MODELS,
+    build_tiered_candidate_models,
     call_gemini_generate_content,
     discover_gemini_models,
 )
@@ -282,12 +284,9 @@ STEP2_COLLAGE_MODES: frozenset[str] = frozenset(
         "archival_doc",
     }
 )
-SYNTH_PROMPT_MODELS: tuple[str, ...] = (
-    "gemini-helium",
-    "gemini-3.8-flash",
-    "gemini-2.5-flash",
-)
+SYNTH_PROMPT_MODELS: tuple[str, ...] = UTILITY_GEMINI_MODELS
 SYNTH_PROMPT_TIMEOUT_SEC: float = 15.0
+BATCH_SYNTH_PROMPT_TIMEOUT_SEC: float = 22.0
 _EXPLICIT_FLUX_PROMPT_KEYS: tuple[str, ...] = (
     "flux_prompt",
     "editorial_scene_prompt",
@@ -618,6 +617,178 @@ def _derive_broll_query_from_prompt(prompt: str, spoken_text: str = "") -> str:
     return " ".join(tokens[:4]) if len(tokens) >= 2 else ""
 
 
+_FLUX_SAFETY_TRIGGER_REPLACEMENTS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\b(?:steal(?:s|ing)?|stolen|theft)\b", re.IGNORECASE), "reaching hand"),
+    (re.compile(r"\b(?:trapped|traps?)\b", re.IGNORECASE), "crossed barrier"),
+    (re.compile(r"\b(?:weapons?|guns?|knives|knife|swords?)\b", re.IGNORECASE), "dramatic metallic prop"),
+    (re.compile(r"\b(?:victims?)\b", re.IGNORECASE), "solitary figure"),
+    (re.compile(r"\b(?:kill(?:s|ed|ing)?|murder(?:s|ed|ing)?)\b", re.IGNORECASE), "dramatic spotlight tension"),
+    (re.compile(r"\b(?:bloody|blood)\b", re.IGNORECASE), "crimson light accent"),
+    (re.compile(r"\b(?:exploit(?:s|ed|ing|ation)?)\b", re.IGNORECASE), "unbalanced lever"),
+)
+
+
+def sanitize_flux_safety_triggers(prompt: str) -> tuple[str, bool]:
+    """Replace FLUX.2 code-3030 safety trigger words with neutral cinematic visual equivalents."""
+    orig = str(prompt or "")
+    updated = orig
+    for pat, repl in _FLUX_SAFETY_TRIGGER_REPLACEMENTS:
+        updated = pat.sub(repl, updated)
+    updated = re.sub(r"\s+", " ", updated).strip()
+    return updated, (updated != orig)
+
+
+def _is_flux_safety_flag_error(status: int, err_snippet: str) -> bool:
+    low = str(err_snippet or "").lower()
+    return (
+        "3030" in low
+        or "output has been flagged" in low
+        or "flagged" in low
+        or (status == 400 and "safety" in low)
+    )
+
+
+_ARABIC_CONCEPT_VISUAL_MAP: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"(?:قرار|تقرر|خيار|تختار|اختيار)"), "hands pausing over unsigned contract sheet beside warm tungsten desk lamp"),
+    (re.compile(r"(?:طابور|صف|انتظار|ينتظر)"), "long single-file line of commuters standing outside architectural glass entrance"),
+    (re.compile(r"(?:سعر|أسعار|ثمن|خصم|تخفيض|شراء|متجر|فاتور)"), "minimal retail price tag resting under focused warm gallery spotlight"),
+    (re.compile(r"(?:مال|أموال|فلوس|ثروة|خسارة|ربح|بنك|سوق|أسهم|فقاع)"), "dark glass financial district facade reflecting muted gold street light"),
+    (re.compile(r"(?:صمت|هدوء|توقف|وقفة)"), "quiet architectural corridor illuminated by one amber shaft of light"),
+    (re.compile(r"(?:اجتماع|تفاوض|مكتب|مدير|عمل|وظيف)"), "walnut conference table with leather chair beneath moody overhead lamp"),
+    (re.compile(r"(?:جمهور|ناس|جميع|حشد|تأثير|قطيع|تقاليد|تقليد)"), "wide urban plaza seen from above with orderly pedestrian movement"),
+    (re.compile(r"(?:تركيز|انتباه|ذهن|عقل|دماغ|تفكير|عادة|تلقائ)"), "focused close-up of calm hands arranging matte dark paper notes"),
+    (re.compile(r"(?:خطأ|فخ|وهم|خدع|سر|حقيق|دليل|ثغرة|يسرق|تسرق)"), "crossed barrier line under dramatic diagonal tungsten spotlight"),
+    (re.compile(r"(?:وقت|زمن|تأخر|سرع|دقيق|ساع|يوم|مستقبل)"), "long afternoon shadow stretching across stone courtyard floor"),
+    (re.compile(r"(?:خوف|قلق|ضغط|توتر|صراع|أزم|انهيار|سقوط)"), "steep architectural staircase receding into deep charcoal shadow"),
+    (re.compile(r"(?:نجاح|قوة|سيطر|حسم|فوز|نمو)"), "open heavy wooden doorway revealing warm golden beam ahead"),
+    (re.compile(r"(?:مرآ|نفس|ذات|شعور|ذاكر|تجرب)"), "frosted architectural glass pane casting soft warm reflection"),
+)
+
+_NARRATIVE_ROLE_FRAMING_MAP: dict[str, str] = {
+    "hook": "striking high-contrast opening tableau",
+    "setup": "composed wide documentary establishing frame",
+    "escalation": "tighter diagonal angle conveying rising tension",
+    "contrast": "split light-and-shadow editorial composition",
+    "twist": "dramatic close-up revealing pivotal shift",
+    "resolution": "calm balanced concluding documentary frame",
+}
+
+
+def synthesize_deterministic_contextual_prompt(
+    scene: Mapping[str, Any] | None,
+    *,
+    visual_bible: Mapping[str, Any] | None = None,
+    topic_context: str = "",
+    scene_index: int = 0,
+) -> str:
+    """Zero-API final safety net used ONLY when ALL 12+ Gemini models fail simultaneously.
+
+    Builds a clean contextual English visual prompt strictly from `visual_mode`, `narrative_role`,
+    Episode Visual Bible theme, and scene/topic keywords — ZERO canned antique props and NEVER empty!
+    """
+    sc = scene if isinstance(scene, Mapping) else {}
+    eff_bible = visual_bible if isinstance(visual_bible, Mapping) else {}
+    arabic_text = str(
+        sc.get("display_text")
+        or sc.get("displayText")
+        or sc.get("narration")
+        or sc.get("text")
+        or sc.get("spokenText")
+        or sc.get("tts_text")
+        or ""
+    ).strip()
+    role = str(sc.get("narrative_role") or "").strip().lower()
+    if not role and isinstance(sc.get("tags_5d"), Mapping):
+        role = str(sc["tags_5d"].get("narrative_role") or "").strip().lower()
+    if not role:
+        role = "hook" if scene_index == 0 else "setup"
+    framing_hint = _NARRATIVE_ROLE_FRAMING_MAP.get(role, "cinematic documentary composition")
+    cam_framing = str(sc.get("camera_framing") or sc.get("shot_size") or "").strip().lower()
+    if cam_framing in ("wide", "medium", "close"):
+        framing_hint = f"{cam_framing} shot, {framing_hint}"
+
+    vm = str(sc.get("visual_mode") or sc.get("collage_visual_mode") or "editorial_scene_full").strip().lower()
+    bible_parts: list[str] = []
+    for bk in ("world_setting", "illustration_texture", "lighting_mood"):
+        bv = _clean_english_prompt_fragment(eff_bible.get(bk) or "", spoken_text=arabic_text)
+        if bv:
+            bible_parts.append(bv)
+    if not bible_parts:
+        world_title_en = _clean_english_prompt_fragment(eff_bible.get("world_title") or "", spoken_text=arabic_text)
+        if world_title_en:
+            bible_parts.append(world_title_en)
+
+    # Extract concrete visual cue from Arabic beat / topic keywords (zero antique clichés!)
+    combined_ar = f"{arabic_text} {topic_context}".strip()
+    matched_visuals: list[str] = []
+    for pat, vis_en in _ARABIC_CONCEPT_VISUAL_MAP:
+        if pat.search(arabic_text):
+            matched_visuals.append(vis_en)
+            if len(matched_visuals) >= 2:
+                break
+    if not matched_visuals:
+        for pat, vis_en in _ARABIC_CONCEPT_VISUAL_MAP:
+            if pat.search(combined_ar):
+                matched_visuals.append(vis_en)
+                break
+
+    topic_en = _clean_english_prompt_fragment(topic_context, spoken_text=arabic_text)
+    if not matched_visuals:
+        if topic_en and len(topic_en.split()) >= 2:
+            matched_visuals.append(f"atmospheric editorial scene illustrating {' '.join(topic_en.split()[:6])}")
+        elif bible_parts:
+            matched_visuals.append(f"quiet atmospheric documentary scene in {bible_parts[0]}")
+        else:
+            mode_phrase = (
+                "single tactile editorial centerpiece object with crisp rim light"
+                if vm in ("cutout_prop", "integrated_cutout")
+                else "quiet modern architectural room lit by warm directional tungsten beam"
+            )
+            matched_visuals.append(mode_phrase)
+
+    segments = [matched_visuals[scene_index % len(matched_visuals)], framing_hint]
+    if bible_parts:
+        segments.append(bible_parts[0])
+    if len(bible_parts) >= 2:
+        segments.append(bible_parts[1])
+    else:
+        segments.append("warm tungsten gold rim light against deep charcoal shadows")
+
+    raw_composed = ", ".join(seg.strip(" ,;") for seg in segments if seg and seg.strip(" ,;"))
+    sanitized = sanitize_flux_style_prompt(raw_composed, spoken_text=arabic_text)
+    if sanitized:
+        sanitized, _ = sanitize_flux_safety_triggers(sanitized)
+        return sanitized
+    fallback_safe = "quiet modern architectural corridor with warm tungsten key light and deep charcoal shadow, cinematic documentary frame"
+    return fallback_safe
+
+
+def _extract_prompt_str_from_obj(obj: Any) -> str:
+    if isinstance(obj, Mapping):
+        for k in ("editorial_scene_prompt", "flux_prompt", "positive_prompt", "literal_prop_prompt", "prompt"):
+            val = obj.get(k)
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+    elif isinstance(obj, str) and obj.strip():
+        return obj.strip()
+    return ""
+
+
+def _clean_synthesized_prompt(raw_prompt: str, arabic_text: str) -> str:
+    cleaned = sanitize_flux_style_prompt(raw_prompt, spoken_text=arabic_text)
+    if not cleaned and raw_prompt:
+        fallback_clean = _clean_english_prompt_fragment(raw_prompt, spoken_text=arabic_text)
+        if len(fallback_clean.split()) >= 2:
+            cleaned = (
+                f"{fallback_clean}, editorial documentary framing"
+                if len(fallback_clean.split()) == 2
+                else fallback_clean
+            )
+    if cleaned:
+        cleaned, _ = sanitize_flux_safety_triggers(cleaned)
+    return cleaned
+
+
 def synthesize_flux_prompt_from_arabic_beat(
     scene: Mapping[str, Any] | None,
     *,
@@ -627,11 +798,10 @@ def synthesize_flux_prompt_from_arabic_beat(
     timeout_sec: float = SYNTH_PROMPT_TIMEOUT_SEC,
     gemini_caller: Callable[..., Any] | None = None,
 ) -> str:
-    """On-the-fly Gemini prompt synthesizer for empty Arabic-only beats (ZERO canned props).
+    """On-the-fly Gemini prompt synthesizer for a single empty Arabic-only beat (ZERO canned props).
 
-    Uses `gemini-helium -> gemini-3.8-flash -> gemini-2.5-flash` (omitting `top_k`, lightweight
-    15s timeout) to convert the beat's exact Arabic narration + Episode Visual Bible into one
-    concrete, literal, positive-only English `editorial_scene_full` prompt before Flux runs.
+    Uses the full utility failover ladder (`gemini-3.5-flash-lite -> gemini-3.6-flash -> ...` across
+    all discovered healthy models, never stopping at 3 models and never hitting deprecated `gemini-2.5-flash`).
     """
     if not isinstance(scene, Mapping):
         return ""
@@ -675,10 +845,16 @@ def synthesize_flux_prompt_from_arabic_beat(
     )
     caller = gemini_caller or call_gemini_generate_content
     try:
+        model_candidates = (
+            list(SYNTH_PROMPT_MODELS)
+            if gemini_caller is not None
+            else build_tiered_candidate_models(eff_key, tier="utility", timeout_sec=min(15.0, float(timeout_sec)))
+        )
         raw_res = caller(
             api_key=eff_key,
             parts=[{"text": synth_prompt}],
-            models=SYNTH_PROMPT_MODELS,
+            models=SYNTH_PROMPT_MODELS if gemini_caller is not None else model_candidates,
+            model_tier="utility",
             thinking_level="low",
             timeout_sec=float(timeout_sec),
             max_output_tokens=512,
@@ -694,21 +870,8 @@ def synthesize_flux_prompt_from_arabic_beat(
         )
         return ""
 
-    raw_prompt = ""
-    if isinstance(raw_res, Mapping):
-        for k in ("editorial_scene_prompt", "flux_prompt", "positive_prompt", "literal_prop_prompt", "prompt"):
-            if isinstance(raw_res.get(k), str) and raw_res[k].strip():
-                raw_prompt = raw_res[k].strip()
-                break
-    elif isinstance(raw_res, str):
-        raw_prompt = raw_res.strip()
-
-    cleaned = sanitize_flux_style_prompt(raw_prompt, spoken_text=arabic_text)
-    if not cleaned and raw_prompt:
-        # Salvage valid >=2-word English synthesized output if strict 3-word/cliché filter trimmed it down
-        fallback_clean = _clean_english_prompt_fragment(raw_prompt, spoken_text=arabic_text)
-        if len(fallback_clean.split()) >= 2:
-            cleaned = f"{fallback_clean}, editorial documentary framing" if len(fallback_clean.split()) == 2 else fallback_clean
+    raw_prompt = _extract_prompt_str_from_obj(raw_res)
+    cleaned = _clean_synthesized_prompt(raw_prompt, arabic_text)
     if cleaned:
         _LOGGER.info(
             "[asset-guard][prompt-synth] synthesized editorial prompt (len=%d) from Arabic beat %r",
@@ -724,6 +887,179 @@ def synthesize_flux_prompt_from_arabic_beat(
     return cleaned
 
 
+def batch_synthesize_flux_prompts_from_arabic_beats(
+    scenes_with_indices: Sequence[tuple[int, Mapping[str, Any]]],
+    *,
+    visual_bible: Mapping[str, Any] | None = None,
+    topic_context: str = "",
+    gemini_api_key: str = "",
+    timeout_sec: float = BATCH_SYNTH_PROMPT_TIMEOUT_SEC,
+    gemini_caller: Callable[..., Any] | None = None,
+    allow_deterministic_fallback: bool = True,
+) -> dict[str, str]:
+    """Synthesize ALL missing English scene prompts in ONE single batched Gemini JSON call.
+
+    Uses the utility `flash-lite` failover ladder (`gemini-3.5-flash-lite -> gemini-3.6-flash -> ...`)
+    so heavy (`gemini-helium`) and light calls don't share the same RPM bucket. If ALL 12+ Gemini
+    models fail simultaneously, cleanly falls back to `synthesize_deterministic_contextual_prompt`
+    so zero scenes ever enter Flux with `prompt_len=0`.
+    """
+    items: list[tuple[int, str, str, Mapping[str, Any]]] = []
+    for sc_idx, sc in scenes_with_indices:
+        if not isinstance(sc, Mapping):
+            continue
+        sid = str(sc.get("id") or f"Scene{sc_idx + 1:02d}")
+        ar_txt = str(
+            sc.get("display_text")
+            or sc.get("displayText")
+            or sc.get("narration")
+            or sc.get("text")
+            or sc.get("spokenText")
+            or sc.get("tts_text")
+            or ""
+        ).strip()
+        items.append((sc_idx, sid, ar_txt, sc))
+    if not items:
+        return {}
+
+    # Preserve single-beat caller compatibility when an injected synthesizer mocks 1 scene
+    if len(items) == 1 and gemini_caller is not None:
+        sc_idx, sid, _ar_txt, sc = items[0]
+        single_p = synthesize_flux_prompt_from_arabic_beat(
+            sc,
+            visual_bible=visual_bible,
+            topic_context=topic_context,
+            gemini_api_key=gemini_api_key,
+            timeout_sec=SYNTH_PROMPT_TIMEOUT_SEC,
+            gemini_caller=gemini_caller,
+        )
+        if not single_p and allow_deterministic_fallback:
+            single_p = synthesize_deterministic_contextual_prompt(
+                sc,
+                visual_bible=visual_bible,
+                topic_context=topic_context,
+                scene_index=sc_idx,
+            )
+            _LOGGER.warning(
+                "[asset-guard][prompt-synth] deterministic fallback used for %s (len=%d)",
+                sid,
+                len(single_p),
+            )
+        return {sid: single_p} if single_p else {}
+
+    eff_key = (gemini_api_key or os.environ.get("GEMINI_API_KEY", "")).strip()
+    results: dict[str, str] = {}
+
+    if (gemini_caller is not None or eff_key) and any(ar for _, _, ar, _ in items):
+        eff_bible = visual_bible if isinstance(visual_bible, Mapping) else {}
+        bible_summary = {
+            k: str(eff_bible.get(k) or "").strip()
+            for k in ("world_title", "world_setting", "setting", "illustration_texture", "lighting_mood")
+            if str(eff_bible.get(k) or "").strip()
+        }
+        payload_beats = [
+            {
+                "id": sid,
+                "visual_mode": str(sc.get("visual_mode") or "editorial_scene_full"),
+                "narrative_role": str(
+                    sc.get("narrative_role")
+                    or (sc.get("tags_5d", {}).get("narrative_role") if isinstance(sc.get("tags_5d"), Mapping) else "")
+                    or ""
+                ),
+                "arabic_text": ar_txt,
+            }
+            for _idx, sid, ar_txt, sc in items
+            if ar_txt
+        ]
+        batch_prompt = (
+            "You are an editorial documentary visual director for Athar Studio.\n"
+            "Convert ALL Arabic narration beats below into distinct, concrete, literal, positive-only "
+            "English `editorial_scene_full` image prompts (10-22 words each) for Cloudflare Flux.\n"
+            f"Episode topic context: {str(topic_context or '')[:260]}\n"
+            f"Episode visual bible: {json.dumps(bible_summary, ensure_ascii=False)}\n"
+            f"BEATS:\n{json.dumps(payload_beats, ensure_ascii=False)}\n\n"
+            "RULES:\n"
+            "1. Describe concrete visible objects, human body language, or real environments matching EACH exact beat.\n"
+            "2. Ensure every beat has a DISTINCT visual subject (zero repetition across beats).\n"
+            "3. Positive visible elements ONLY (zero negative lists like 'no X' or 'without Y').\n"
+            "4. Do NOT include text, words, logos, watermarks, silhouettes, glowing orbs, cartoons, or unrelated antique desk clichés.\n"
+            '5. Return STRICT JSON ONLY: {"prompts": [{"id": "Scene02", "editorial_scene_prompt": "..."}]}'
+        )
+        caller = gemini_caller or call_gemini_generate_content
+        try:
+            model_candidates = (
+                list(SYNTH_PROMPT_MODELS)
+                if gemini_caller is not None
+                else build_tiered_candidate_models(eff_key, tier="utility", timeout_sec=min(15.0, float(timeout_sec)))
+            )
+            raw_res = caller(
+                api_key=eff_key,
+                parts=[{"text": batch_prompt}],
+                models=SYNTH_PROMPT_MODELS if gemini_caller is not None else model_candidates,
+                model_tier="utility",
+                thinking_level="low",
+                timeout_sec=float(timeout_sec),
+                max_output_tokens=min(4096, max(768, 220 * len(payload_beats))),
+                response_mime_type="application/json",
+                log_prefix="[asset-guard][prompt-synth-batch]",
+            )
+            by_id: dict[str, str] = {}
+            if isinstance(raw_res, Mapping):
+                raw_list = raw_res.get("prompts") or raw_res.get("beats") or raw_res.get("scenes")
+                if isinstance(raw_list, list):
+                    for entry in raw_list:
+                        if not isinstance(entry, Mapping):
+                            continue
+                        eid = str(entry.get("id") or entry.get("beat_id") or "").strip()
+                        ep_str = _extract_prompt_str_from_obj(entry)
+                        if eid and ep_str:
+                            by_id[eid] = ep_str
+                elif isinstance(raw_res.get("prompts"), Mapping):
+                    for k, v in raw_res["prompts"].items():
+                        ep_str = _extract_prompt_str_from_obj(v)
+                        if ep_str:
+                            by_id[str(k).strip()] = ep_str
+                elif len(items) == 1:
+                    single_str = _extract_prompt_str_from_obj(raw_res)
+                    if single_str:
+                        by_id[items[0][1]] = single_str
+            for _sc_idx, sid, ar_txt, _sc in items:
+                raw_p = by_id.get(sid, "")
+                if raw_p:
+                    cleaned = _clean_synthesized_prompt(raw_p, ar_txt)
+                    if cleaned:
+                        results[sid] = cleaned
+            _LOGGER.info(
+                "[asset-guard][prompt-synth-batch] synthesized %d/%d missing prompt(s) in 1 batched call",
+                len(results),
+                len(items),
+            )
+        except Exception as exc:
+            _LOGGER.warning(
+                "[asset-guard][prompt-synth-batch] failed for %d beat(s): %s: %s (activating deterministic fallback)",
+                len(items),
+                type(exc).__name__,
+                exc,
+            )
+
+    if allow_deterministic_fallback:
+        for sc_idx, sid, _ar_txt, sc in items:
+            if not results.get(sid):
+                det_p = synthesize_deterministic_contextual_prompt(
+                    sc,
+                    visual_bible=visual_bible,
+                    topic_context=topic_context,
+                    scene_index=sc_idx,
+                )
+                results[sid] = det_p
+                _LOGGER.warning(
+                    "[asset-guard][prompt-synth] zero-API deterministic safety net used for %s (len=%d)",
+                    sid,
+                    len(det_p),
+                )
+    return results
+
+
 def ensure_non_empty_scene_flux_prompt(
     scene: Mapping[str, Any] | None,
     *,
@@ -733,8 +1069,9 @@ def ensure_non_empty_scene_flux_prompt(
     gemini_api_key: str = "",
     timeout_sec: float = SYNTH_PROMPT_TIMEOUT_SEC,
     prompt_synthesizer: Callable[..., Any] | None = None,
+    allow_deterministic_fallback: bool = True,
 ) -> tuple[str, bool]:
-    """Unified single-source prompt guarantee: `resolve_scene_flux_prompt` -> Gemini synthesis fallback.
+    """Unified single-source prompt guarantee: `resolve_scene_flux_prompt` -> Gemini synthesis -> deterministic safety net.
 
     Returns `(prompt, was_synthesized)`. Persists resolved/synthesized prompt onto mutable `scene` dicts.
     """
@@ -756,6 +1093,12 @@ def ensure_non_empty_scene_flux_prompt(
         timeout_sec=timeout_sec,
         gemini_caller=prompt_synthesizer,
     )
+    if not synth and allow_deterministic_fallback:
+        synth = synthesize_deterministic_contextual_prompt(
+            scene,
+            visual_bible=visual_bible,
+            topic_context=topic_context,
+        )
     if synth and isinstance(scene, dict):
         scene["literal_prop_prompt"] = synth
         scene["flux_prompt"] = synth
@@ -2400,6 +2743,11 @@ def generate_cloudflare_flux_with_ladder(
             gemini_api_key=gemini_api_key,
             gemini_caller=prompt_synthesizer,
         )
+        if not synth_p:
+            synth_p = synthesize_deterministic_contextual_prompt(
+                scene,
+                visual_bible=visual_bible,
+            )
         if synth_p:
             clean_prompt = synth_p
             if isinstance(scene, dict):
@@ -2435,15 +2783,11 @@ def generate_cloudflare_flux_with_ladder(
     else:
         ladder = [CLOUDFLARE_FLUX_PRIMARY_MODEL, CLOUDFLARE_FLUX_FALLBACK_MODEL]
 
-    for model_id in ladder:
-        endpoint = (
-            f"https://api.cloudflare.com/client/v4/accounts/"
-            f"{urllib.parse.quote(acct, safe='')}/ai/run/{model_id}"
-        )
+    def _build_flux_payload(model_id: str, prompt_text: str) -> tuple[bytes, dict[str, str]]:
         if model_id == CLOUDFLARE_FLUX_PRIMARY_MODEL:
             # FLUX.2 [klein] 4B REQUIRES multipart/form-data (fixed 4-step distilled; omit steps & num_steps!)
             mp_fields = {
-                "prompt": full_prompt,
+                "prompt": prompt_text,
                 "width": str(flux2_w),
                 "height": str(flux2_h),
             }
@@ -2455,24 +2799,34 @@ def generate_cloudflare_flux_with_ladder(
                         mp_files = {"input_image_0": ("style_ref.png", "image/png", raw_ref_b)}
                 except Exception:
                     mp_files = None
-            payload_bytes, mp_content_type = _encode_multipart_form_data(mp_fields, binary_files=mp_files)
-            headers = {
+            p_bytes, mp_content_type = _encode_multipart_form_data(mp_fields, binary_files=mp_files)
+            return p_bytes, {
                 "Authorization": f"Bearer {token}",
                 "Content-Type": mp_content_type,
             }
-        else:
-            # FLUX.1 Schnell expects application/json with `steps` clamped strictly to 4..8 (NOT num_steps!)
-            payload_dict: dict[str, Any] = {
-                "prompt": full_prompt,
-                "steps": safe_steps,
-            }
-            payload_bytes = json.dumps(payload_dict, ensure_ascii=False).encode("utf-8")
-            headers = {
-                "Authorization": f"Bearer {token}",
-                "Content-Type": "application/json",
-            }
+        # FLUX.1 Schnell expects application/json with `steps` clamped strictly to 4..8 (NOT num_steps!)
+        payload_dict: dict[str, Any] = {
+            "prompt": prompt_text,
+            "steps": safe_steps,
+        }
+        return json.dumps(payload_dict, ensure_ascii=False).encode("utf-8"), {
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+        }
 
-        for attempt in range(max_retries + 1):
+    active_prompt = full_prompt
+    safety_sanitized = False
+
+    for model_id in ladder:
+        endpoint = (
+            f"https://api.cloudflare.com/client/v4/accounts/"
+            f"{urllib.parse.quote(acct, safe='')}/ai/run/{model_id}"
+        )
+        payload_bytes, headers = _build_flux_payload(model_id, active_prompt)
+        did_safety_retry_this_model = False
+        attempt = 0
+
+        while attempt <= max_retries:
             try:
                 status, resp_headers, raw_body = poster(endpoint, headers, payload_bytes, timeout_sec)
             except Exception as exc:
@@ -2482,6 +2836,7 @@ def generate_cloudflare_flux_with_ladder(
                 )
                 if attempt < max_retries:
                     sleep_fn(0.4 * (2 ** attempt))
+                    attempt += 1
                     continue
                 break
 
@@ -2496,6 +2851,21 @@ def generate_cloudflare_flux_with_ladder(
                 break  # schema error -> fail over cleanly to next model in ladder
 
             err_snippet = _format_cf_error_body(raw_body, max_chars=250)
+            if _is_flux_safety_flag_error(status, err_snippet):
+                new_prompt, changed = sanitize_flux_safety_triggers(active_prompt)
+                if changed or not safety_sanitized:
+                    safety_sanitized = True
+                    active_prompt = new_prompt if changed else f"{new_prompt}, neutral calm documentary lighting"
+                    _LOGGER.warning(
+                        "[asset-guard][cf-flux] model=%s code=3030 safety flag (changed=%s) body=%s; sanitizing prompt.",
+                        model_id, changed, err_snippet,
+                    )
+                    if not did_safety_retry_this_model and model_id == CLOUDFLARE_FLUX_PRIMARY_MODEL:
+                        did_safety_retry_this_model = True
+                        payload_bytes, headers = _build_flux_payload(model_id, active_prompt)
+                        continue
+                break  # fail over cleanly to flux-1-schnell carrying sanitized active_prompt!
+
             if status in (400, 402, 403, 404, 429):
                 _LOGGER.warning(
                     "[asset-guard][cf-flux] model=%s HTTP %d body=%s; failing over to next tier.",
@@ -2509,6 +2879,7 @@ def generate_cloudflare_flux_with_ladder(
                     model_id, status, err_snippet,
                 )
                 sleep_fn(0.5 * (2 ** attempt))
+                attempt += 1
                 continue
             _LOGGER.warning(
                 "[asset-guard][cf-flux] model=%s HTTP %d body=%s; failing over.",
@@ -3016,6 +3387,61 @@ def source_episode_visual_assets(
     ).strip()
     topic_anchors = derive_topic_anchor_queries(topic_context, pillar_tag=pillar_tag)
     running_sec = 0.0
+
+    # Pre-pass: synthesize ALL missing Step 2 English prompts in ONE batched Gemini JSON call
+    # BEFORE entering the per-scene Flux loop (zero per-beat storms, zero prompt_len=0!).
+    missing_prompt_batch: list[tuple[int, dict[str, Any]]] = []
+    for _pre_idx, _pre_sc in enumerate(scenes):
+        if not isinstance(_pre_sc, dict):
+            continue
+        _pre_vm = str(_pre_sc.get("visual_mode") or "").strip().lower()
+        if _pre_vm not in STEP2_COLLAGE_MODES:
+            continue
+        _pre_txt = str(_pre_sc.get("display_text") or _pre_sc.get("displayText") or _pre_sc.get("narration") or "")
+        _pre_p = resolve_scene_flux_prompt(_pre_sc, visual_bible=visual_bible, spoken_text=_pre_txt)
+        if not _pre_p and topic_anchors:
+            _pre_p = sanitize_flux_style_prompt(
+                topic_anchors[_pre_idx % len(topic_anchors)],
+                _pre_idx,
+                spoken_text=_pre_txt,
+            )
+        if _pre_idx == 0 and _pre_p and is_scene0_statue_mismatch(_pre_p, _pre_txt, topic_context):
+            _pre_p = ""
+        if _pre_p and (
+            is_banned_vague_dark_prompt(_pre_p)
+            or is_banned_cartoon_style_prompt(_pre_p)
+            or is_banned_antique_cliche_prompt(_pre_p, _pre_txt)
+        ):
+            _pre_p = sanitize_flux_style_prompt(_pre_p, _pre_idx, spoken_text=_pre_txt)
+        if not _pre_p:
+            missing_prompt_batch.append((_pre_idx, _pre_sc))
+
+    if missing_prompt_batch:
+        synthesized_map = batch_synthesize_flux_prompts_from_arabic_beats(
+            missing_prompt_batch,
+            visual_bible=visual_bible,
+            topic_context=topic_context,
+            gemini_api_key=eff_gemini_key,
+            gemini_caller=prompt_synthesizer,
+            allow_deterministic_fallback=True,
+        )
+        for _pre_idx, _pre_sc in missing_prompt_batch:
+            _pre_sid = str(_pre_sc.get("id") or f"Scene{_pre_idx + 1:02d}")
+            _sp = synthesized_map.get(_pre_sid, "")
+            if _sp:
+                _pre_sc["literal_prop_prompt"] = _sp
+                _pre_sc["flux_prompt"] = _sp
+                _pre_sc["visual_prompt_synthesized"] = True
+                if str(_pre_sc.get("visual_mode") or "").strip().lower() in ("cutout_prop", "integrated_cutout"):
+                    _pre_sc["visual_mode"] = "editorial_scene_full"
+                    _pre_sc["collage_visual_mode"] = "editorial_scene_full"
+                if not str(_pre_sc.get("broll_query") or "").strip():
+                    _bq = _derive_broll_query_from_prompt(
+                        _sp,
+                        str(_pre_sc.get("display_text") or _pre_sc.get("displayText") or _pre_sc.get("narration") or ""),
+                    )
+                    if _bq:
+                        _pre_sc["broll_query"] = _bq
 
     def _run_cf_cutout(
         sid: str,

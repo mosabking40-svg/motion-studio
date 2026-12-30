@@ -39,7 +39,8 @@ import numpy as np
 
 
 TASHKEEL_RE = re.compile(r"[\u064B-\u065F\u0670\u06D6-\u06ED\u0640]")
-PUNCT_STRIP_RE = re.compile(r"""[.,،؛:!؟"'«»()\-—–…]""")
+PUNCT_STRIP_RE = re.compile(r"""[.,،؛:!؟?"'«»“”‘’()\-—–…\[\]{}_]""")
+ARABIC_INDIC_DIGIT_TRANS = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
 SSML_TAG_RE = re.compile(r"<[^>]+>")
 
 DEFAULT_ELEVENLABS_VOICE_ID = "pNInz6obpgDQGcFmaJgB"  # Adam — deep documentary male (locked Track-A Tier 1)
@@ -309,11 +310,13 @@ def strip_ssml(text: str) -> str:
 
 
 def normalize_arabic_token(token: str) -> str:
-    t = TASHKEEL_RE.sub("", token or "")
-    t = re.sub(r"[أإآ]", "ا", t)
+    """Normalize Arabic token strictly inside comparison keys (`أ/إ/آ/ٱ -> ا`, `ة -> ه`, `ى -> ي`, strip tashkeel)."""
+    t = str(token or "").translate(ARABIC_INDIC_DIGIT_TRANS)
+    t = TASHKEEL_RE.sub("", t)
+    t = re.sub(r"[أإآٱ]", "ا", t)
     t = t.replace("ة", "ه").replace("ى", "ي")
     t = PUNCT_STRIP_RE.sub("", t)
-    return t.strip()
+    return t.lower().strip()
 
 
 def is_word_token(token: str) -> bool:
@@ -833,6 +836,25 @@ def synthesize_elevenlabs_scene(
 
 def _discover_gemini_tts_models(api_key: str) -> List[str]:
     defaults = ["gemini-2.5-flash-preview-tts", "gemini-2.5-pro-preview-tts"]
+    try:
+        repo_root = str(Path(__file__).resolve().parent.parent)
+        if repo_root not in sys.path:
+            sys.path.insert(0, repo_root)
+        from engine.core.gemini_models import load_cached_raw_list_models  # type: ignore
+
+        cached_raw = load_cached_raw_list_models(api_key)
+        if cached_raw:
+            discovered = [
+                re.sub(r"^models/", "", str(m.get("name") or "")).strip()
+                for m in cached_raw
+                if "generateContent" in (m.get("supportedGenerationMethods") or [])
+                and "tts" in str(m.get("name") or "").lower()
+            ]
+            ordered = [m for m in defaults if m in discovered] + [m for m in discovered if m not in defaults]
+            if ordered:
+                return ordered
+    except Exception:
+        pass
     try:
         url = f"https://generativelanguage.googleapis.com/v1beta/models?key={urllib.parse.quote(api_key)}&pageSize=100"
         req = urllib.request.Request(url, method="GET")
@@ -1562,13 +1584,27 @@ def build_timings_json(
     total_words = 0
     total_matched = 0
 
+    # Strictly clamp every Whisper/source word timestamp to actual audio EOF (never drift past audio_duration_ms!)
+    safe_source_words: List[Dict[str, Any]] = []
+    for w in aligned_source_words:
+        if not isinstance(w, dict):
+            continue
+        w_raw_txt = str(w.get("word") or "")
+        w_norm = normalize_arabic_token(w_raw_txt)
+        ws = max(0, min(audio_duration_ms, int(round(float(w.get("startMs", 0))))))
+        we = max(ws, min(audio_duration_ms, int(round(float(w.get("endMs", ws))))))
+        safe_source_words.append({"word": w_raw_txt, "norm": w_norm, "startMs": ws, "endMs": we})
+
+    per_scene_tokens: List[List[str]] = []
+    per_scene_spans: List[List[Tuple[int, int]]] = []
+    per_scene_matched = 0
+
     for idx, sc in enumerate(scenes):
         win = scene_windows[idx]
         s_start_ms = int(win["startMs"])
         s_speech_start_ms = int(win.get("speechStartMs", s_start_ms))
-        s_speech_end_ms = int(win["speechEndMs"])
-        s_slot_end_ms = int(win["slotEndMs"])
-        s_bumper_ms = int(win.get("bumperMs", 0))
+        s_speech_end_ms = min(audio_duration_ms, int(win["speechEndMs"]))
+        s_slot_end_ms = min(audio_duration_ms, int(win["slotEndMs"]))
 
         display_text = strip_ssml(str(sc.get("display_text") or sc.get("displayText") or sc.get("narration") or sc.get("spokenText") or ""))
         tashkeel_text = strip_ssml(str(sc.get("narration_tashkeel") or sc.get("spokenText") or display_text))
@@ -1580,19 +1616,58 @@ def build_timings_json(
                 file=sys.stderr,
                 flush=True,
             )
+        per_scene_tokens.append(display_tokens)
         total_words += len(display_tokens)
 
         slice_words = [
             w
-            for w in aligned_source_words
+            for w in safe_source_words
             if ((w["startMs"] + w["endMs"]) * 0.5) >= max(s_start_ms, s_speech_start_ms - 15)
             and ((w["startMs"] + w["endMs"]) * 0.5) <= min(s_slot_end_ms, s_speech_end_ms + 30)
         ]
 
         aligned_spans, matched_count = align_words_dp(
-            display_tokens, slice_words, s_speech_start_ms, s_speech_end_ms
+            display_tokens, slice_words, s_speech_start_ms, max(s_speech_start_ms + 25, s_speech_end_ms)
         )
-        total_matched += matched_count
+        per_scene_spans.append(aligned_spans)
+        per_scene_matched += matched_count
+
+    total_matched = per_scene_matched
+    # If per-scene silence-window slicing drifted and dropped match rate < 70%, run global monotonic DP across entire episode!
+    if total_words > 0 and safe_source_words and (per_scene_matched / total_words) < 0.70:
+        flat_tokens = [tok for toks in per_scene_tokens for tok in toks]
+        global_spans, global_matched = align_words_dp(
+            flat_tokens, safe_source_words, 0, max(25, audio_duration_ms)
+        )
+        if global_matched > per_scene_matched:
+            print(
+                f"[voice-align] Global DP rescue improved alignment: "
+                f"{per_scene_matched}/{total_words} -> {global_matched}/{total_words} "
+                f"({global_matched / total_words:.0%}) clamped<={audio_duration_ms}ms.",
+                flush=True,
+            )
+            cursor_tok = 0
+            new_per_scene_spans: List[List[Tuple[int, int]]] = []
+            for toks in per_scene_tokens:
+                new_per_scene_spans.append(global_spans[cursor_tok : cursor_tok + len(toks)])
+                cursor_tok += len(toks)
+            per_scene_spans = new_per_scene_spans
+            total_matched = global_matched
+
+    for idx, sc in enumerate(scenes):
+        win = scene_windows[idx]
+        s_start_ms = int(win["startMs"])
+        s_speech_start_ms = int(win.get("speechStartMs", s_start_ms))
+        s_slot_end_ms = min(audio_duration_ms, int(win["slotEndMs"]))
+        s_bumper_ms = int(win.get("bumperMs", 0))
+        display_tokens = per_scene_tokens[idx]
+        aligned_spans = [
+            (
+                max(0, min(audio_duration_ms, int(ws))),
+                max(max(0, min(audio_duration_ms, int(ws))), min(audio_duration_ms, int(we))),
+            )
+            for ws, we in per_scene_spans[idx]
+        ]
 
         is_last = idx == len(scenes) - 1
         sc_start_frame = 0 if idx == 0 else scene_timings[-1]["endFrame"]
