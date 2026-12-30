@@ -3,6 +3,7 @@ export * from "./paperBoil";
 export * from "./HandDrawnMarks";
 export * from "./DarkPaperCanvas";
 export * from "./CameraChoreography";
+export * from "./CutTransitionOverlay";
 export * from "./KineticArabicCallout";
 export * from "./CollageBeatRenderer";
 export * from "./stages/CutoutPropStage";

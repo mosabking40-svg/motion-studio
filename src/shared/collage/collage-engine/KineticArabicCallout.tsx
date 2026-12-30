@@ -8,7 +8,7 @@ import {
   resolveSceneWordTimings,
   type AlignedDisplayWord,
 } from "../ArabicKineticText";
-import type { WordTiming, WordTimingEntry } from "../types";
+import type { SceneTiming, VideoSceneSpec, WordTiming, WordTimingEntry } from "../types";
 import {
   COLLAGE_PALETTE,
   filterHighlightWords,
@@ -319,6 +319,200 @@ export const KineticArabicCallout: React.FC<KineticArabicCalloutProps> = ({
                 }}
               />
             ) : null}
+            <span
+              dir={/\d/.test(item.word) && !/[\u0600-\u06FF]/.test(item.word) ? "ltr" : undefined}
+              style={{ unicodeBidi: "isolate" }}
+            >
+              {item.word}
+            </span>
+          </span>
+        );
+      })}
+    </div>
+  );
+};
+
+/**
+ * Global Continuous Word-Exact Timeline Builder (Module 5.2).
+ * Flattens 100% of spoken words across EVERY scene into ONE monotonic global stream
+ * preserving exact Arabic hamzas from `display_text` so beat cuts NEVER drop a word.
+ */
+export function buildGlobalWordTimeline(
+  scenes: ReadonlyArray<Pick<VideoSceneSpec, "id" | "display_text" | "displayText" | "narration" | "word_timings">>,
+  sceneTimings: ReadonlyArray<Pick<SceneTiming, "sceneId" | "startFrame" | "endFrame" | "durationFrames" | "word_timings">>,
+  allWords: ReadonlyArray<WordTiming>,
+  fps: number,
+  durationInFrames: number,
+): AlignedDisplayWord[] {
+  const safeFps = Math.max(1, fps);
+  const out: AlignedDisplayWord[] = [];
+
+  for (let idx = 0; idx < scenes.length; idx += 1) {
+    const sc = scenes[idx];
+    const st = sceneTimings.find((t) => t.sceneId === sc.id) ?? sceneTimings[idx];
+    const startFrame = st ? Math.max(0, Math.round(st.startFrame)) : 0;
+    const endFrame = st
+      ? Math.max(startFrame + 1, Math.round(st.endFrame))
+      : Math.max(startFrame + 1, Math.round(durationInFrames));
+    const durFrames = Math.max(1, endFrame - startFrame);
+
+    const rawText = String(sc.display_text || sc.displayText || sc.narration || "").trim();
+    const cleanedText = stripCaptionQuoteMarks(
+      normalizeArabicQuestionPunctuation(normalizeArabicDisplayTypos(rawText)),
+    );
+    if (!cleanedText) continue;
+
+    const sceneWords = allWords.filter((w) => w.sceneId === sc.id);
+    const effective = resolveSceneWordTimings(
+      sceneWords,
+      sc.word_timings ?? st?.word_timings,
+      sc.id,
+      startFrame,
+      safeFps,
+      durFrames,
+    );
+    const aligned = alignDisplayWordsToTimings(cleanedText, effective, startFrame, durFrames, safeFps);
+    for (const w of aligned) {
+      out.push(w);
+    }
+  }
+
+  // Enforce strict global monotonic ordering without dropping any token
+  let prevStart = 0;
+  return out.map((w) => {
+    const sf = Math.max(prevStart, Math.round(w.startFrame));
+    const ef = Math.max(sf + 1, Math.round(w.endFrame));
+    prevStart = sf;
+    return { word: w.word, startFrame: sf, endFrame: ef };
+  });
+}
+
+export interface GlobalKaraokeCaptionsProps {
+  globalWords: ReadonlyArray<AlignedDisplayWord>;
+  highlightWords?: ReadonlyArray<string>;
+  accent?: "gold" | "crimson";
+}
+
+/**
+ * Single Global Continuous Word-Exact Karaoke Caption Stream.
+ * Driven strictly by global Remotion `frame` (never fragile per-scene `<Sequence>` slicing).
+ * Renders 3-5 word RTL chunks with active `#D4AF37` gold highlighting and intact Arabic hamzas.
+ */
+export const GlobalKaraokeCaptions: React.FC<GlobalKaraokeCaptionsProps> = ({
+  globalWords,
+  highlightWords = [],
+  accent = "gold",
+}) => {
+  const globalFrame = useCurrentFrame();
+  const { fps, width, height } = useVideoConfig();
+  const isLandscape = width > height;
+  const safeFps = Math.max(1, fps);
+
+  const chunks = useMemo(
+    () =>
+      chunkKaraokeCaptionPhrases(globalWords, safeFps, {
+        maxWords: 5,
+        minWords: 3,
+        maxDurationSec: 2.2,
+      }),
+    [globalWords, safeFps],
+  );
+
+  const highlightNormSet = useMemo(
+    () =>
+      new Set(
+        filterHighlightWords(highlightWords)
+          .map(normalizeArabicToken)
+          .filter((w) => w.length >= 2),
+      ),
+    [highlightWords],
+  );
+
+  if (chunks.length === 0) return null;
+
+  let activeIdx = 0;
+  for (let i = 0; i < chunks.length; i += 1) {
+    if (globalFrame >= chunks[i].switchStartFrame) {
+      activeIdx = i;
+    } else {
+      break;
+    }
+  }
+  const activeChunk = chunks[activeIdx];
+  if (!activeChunk) return null;
+
+  const accentHex = resolveAccentColor(accent);
+  const fontSize = isLandscape ? 42 : 52;
+
+  return (
+    <div
+      data-component="GlobalKaraokeCaptions"
+      data-word-count={String(globalWords.length)}
+      data-chunk-index={String(activeIdx)}
+      data-accent={accent}
+      dir="rtl"
+      lang="ar"
+      style={{
+        position: "absolute",
+        bottom: isLandscape ? 42 : 168,
+        left: "50%",
+        transform: "translate3d(-50%, 0px, 0px)",
+        maxWidth: isLandscape ? "82%" : "90%",
+        width: "max-content",
+        pointerEvents: "none",
+        zIndex: 41,
+        display: "flex",
+        flexWrap: "wrap",
+        justifyContent: "center",
+        alignItems: "baseline",
+        gap: isLandscape ? "6px 14px" : "10px 18px",
+        paddingInline: 18,
+        paddingBlock: 8,
+        overflow: "visible",
+        textAlign: "center",
+      }}
+    >
+      {activeChunk.words.map((item, idx) => {
+        const isStopWord = isArabicHighlightStopWord(item.word);
+        const norm = normalizeArabicToken(item.word);
+        const isHighlighted = !isStopWord && norm.length >= 2 && highlightNormSet.has(norm);
+        const nextWordStart =
+          idx < activeChunk.words.length - 1
+            ? activeChunk.words[idx + 1].startFrame
+            : activeChunk.switchEndFrame;
+        const activeWordEnd = Math.min(
+          Math.max(item.startFrame + 1, item.endFrame + Math.round(0.08 * safeFps)),
+          Math.max(item.startFrame + 1, nextWordStart - 1),
+        );
+        const isSpokenNow = globalFrame >= item.startFrame && globalFrame <= activeWordEnd;
+        const hasBeenSpoken = globalFrame > item.startFrame;
+
+        return (
+          <span
+            key={`${activeIdx}-${idx}-${item.word}`}
+            data-highlight-word={isHighlighted ? "true" : "false"}
+            data-active-word={isSpokenNow ? "true" : "false"}
+            style={{
+              position: "relative",
+              display: "inline-block",
+              paddingInline: "0.24em",
+              paddingBlock: "0.06em",
+              overflow: "visible",
+              fontFamily: ARABIC_FONT_FAMILIES.display,
+              fontSize,
+              fontWeight: 900,
+              lineHeight: 1.4,
+              color:
+                isSpokenNow && !isStopWord
+                  ? COLLAGE_PALETTE.gold
+                  : hasBeenSpoken
+                    ? COLLAGE_PALETTE.textPrimary
+                    : "rgba(242, 239, 233, 0.62)",
+              borderBottom: isHighlighted ? `3px solid ${accentHex}` : undefined,
+              transform: isSpokenNow && !isStopWord ? "scale(1.04)" : "scale(1)",
+              zIndex: 1,
+            }}
+          >
             <span
               dir={/\d/.test(item.word) && !/[\u0600-\u06FF]/.test(item.word) ? "ltr" : undefined}
               style={{ unicodeBidi: "isolate" }}

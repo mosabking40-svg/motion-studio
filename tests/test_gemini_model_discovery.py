@@ -160,18 +160,17 @@ class TestGeminiModelDiscovery(unittest.TestCase):
         for excluded_kw in ("transcribe", "nano-banana", "antigravity-preview", "customtools", "embedding", "imagen", "tts", "aqa", "veo"):
             self.assertFalse(any(excluded_kw in m for m in first), f"Unexpected {excluded_kw} in {first}")
 
-        # Strictly filtered and deterministically ranked:
-        # top flash + flash-lite -> pro -> deprioritized gemini-2.5-flash -> gemma
+        # Module 0: gemini-helium / 3.8+ / modern flash prioritized; gemini-2.0-flash deprioritized
         self.assertEqual(
             first,
             [
                 "gemini-3.5-flash",
                 "gemini-3.5-flash-lite",
+                "gemini-2.5-flash",
                 "gemini-2.5-flash-lite",
-                "gemini-2.0-flash",
                 "gemini-2.5-pro",
                 "gemini-1.5-pro",
-                "gemini-2.5-flash",
+                "gemini-2.0-flash",
                 "gemma-3-27b-it",
             ],
         )
@@ -378,9 +377,9 @@ class TestGeminiModelDiscovery(unittest.TestCase):
                     "Service Unavailable",
                     {"error": {"code": 503, "message": "high demand"}},
                 )
-            if model_part == "gemini-3.5-flash-lite":
-                return _gemini_text_response({"ok": True, "model": "gemini-3.5-flash-lite"})
-            raise AssertionError(f"Should not reach {model_part} when gemini-3.5-flash-lite succeeds")
+            if model_part in {"gemini-2.5-flash", "gemini-3.5-flash-lite"}:
+                return _gemini_text_response({"ok": True, "model": model_part})
+            raise AssertionError(f"Should not reach {model_part} when gemini-2.5-flash/3.5-flash-lite succeeds")
 
         t0 = time.monotonic()
         with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
@@ -400,22 +399,22 @@ class TestGeminiModelDiscovery(unittest.TestCase):
             )
             second_call_models = [m for m, _ in call_log]
 
-        self.assertEqual(res1["model"], "gemini-3.5-flash-lite")
-        self.assertEqual(res2["model"], "gemini-3.5-flash-lite")
+        self.assertEqual(res1["model"], "gemini-2.5-flash")
+        self.assertEqual(res2["model"], "gemini-2.5-flash")
         self.assertLess(elapsed, 1.0)
         # Bound per-attempt HTTP read timeout at 45s across all Gemini calls
         self.assertTrue(all(t <= 45.0 for _, t in call_log))
-        # Two consecutive 503s trigger immediate cooldown & fast promotion straight to gemini-3.5-flash-lite
+        # Two consecutive 503s trigger immediate cooldown & fast promotion straight to gemini-2.5-flash
         self.assertEqual(
             first_pass_models,
             [
                 "gemini-3.8-flash",
                 "gemini-3.7-flash",
-                "gemini-3.5-flash-lite",
+                "gemini-2.5-flash",
             ],
         )
-        # Sticky working model cache promotes gemini-3.5-flash-lite to #1 on the next call
-        self.assertEqual(second_call_models, ["gemini-3.5-flash-lite"])
+        # Sticky working model cache promotes gemini-2.5-flash to #1 on the next call
+        self.assertEqual(second_call_models, ["gemini-2.5-flash"])
 
     def test_8_403_400_and_503_zero_retry_per_model(self) -> None:
         api_key = "AIzaZeroRetry403And503Key"

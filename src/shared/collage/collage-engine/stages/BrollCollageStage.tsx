@@ -1,5 +1,6 @@
 import React from "react";
-import { AbsoluteFill, Loop, OffthreadVideo, interpolate, spring, useCurrentFrame, useVideoConfig } from "remotion";
+import { Video } from "@remotion/media";
+import { AbsoluteFill, Loop, interpolate, spring, useCurrentFrame, useVideoConfig } from "remotion";
 import { ARABIC_FONT_FAMILIES } from "../../ArabicKineticText";
 import { SafeImg, resolvePublicStaticFile } from "../../SafeImg";
 import { ArchivalPushPin, DarkPaperCanvas } from "../DarkPaperCanvas";
@@ -21,13 +22,17 @@ export interface BrollCollageStageProps {
   clipMaxSec?: number;
   /** Full-bleed vs framed archival plate style */
   framed?: boolean;
+  /** Saliency focal point in normalized [0.25..0.75] from Module 3 */
+  focalX?: number;
+  focalY?: number;
 }
 
 /**
- * Specialized Stage 2: `BrollCollageStage`
- * Plays Pixabay HD `video_url` capped strictly at `<= 4.0s` inside a framed archival collage plate
- * or full-bleed warm-graded viewport with continuous camera drift & active foreground accents.
- * ZERO live CSS `filter: blur()`!
+ * Specialized Stage 2: `BrollCollageStage` (CPU-Optimal)
+ * Plays HD `video_url` via `<Video>` from `@remotion/media` capped strictly at `<= 4.0s`.
+ * Uses Python pre-baked static transparent PNG vignette overlay (`static_vignette_overlay.png`)
+ * and transform-only (`translate3d` + `scale`) drift targeting `(focalX, focalY)`.
+ * ZERO live CSS `filter`, `box-shadow`, `radial-gradient`, or `linear-gradient`!
  */
 export const BrollCollageStage: React.FC<BrollCollageStageProps> = ({
   videoUrl,
@@ -38,6 +43,8 @@ export const BrollCollageStage: React.FC<BrollCollageStageProps> = ({
   durationFrames,
   clipMaxSec = MAX_BROLL_CLIP_SEC,
   framed = true,
+  focalX = 0.5,
+  focalY = 0.45,
 }) => {
   const frame = useCurrentFrame();
   const { fps, width, height } = useVideoConfig();
@@ -57,9 +64,15 @@ export const BrollCollageStage: React.FC<BrollCollageStageProps> = ({
   });
   const driftScale = 1.02 + progress * 0.07;
   const driftX = (progress - 0.5) * -22;
+  const clampedFx = Math.max(0.25, Math.min(0.75, focalX));
+  const clampedFy = Math.max(0.25, Math.min(0.75, focalY));
+  const focalOrigin = `${(clampedFx * 100).toFixed(1)}% ${(clampedFy * 100).toFixed(1)}%`;
   const accentHex = resolveAccentColor(accent);
   const resolvedVideo = videoUrl ? resolvePublicStaticFile(videoUrl) : undefined;
   const fallbackImg = fallbackMediaUrl || bgBlurUrl || null;
+  const staticVignetteAsset = isLandscape
+    ? "assets/static_vignette_overlay_16x9.png"
+    : "assets/static_vignette_overlay.png";
 
   const frameW = isLandscape ? (framed ? 1360 : width) : framed ? 930 : width;
   const frameH = isLandscape ? (framed ? 640 : height) : framed ? 960 : height;
@@ -71,6 +84,7 @@ export const BrollCollageStage: React.FC<BrollCollageStageProps> = ({
         data-accent={accent}
         data-has-video={resolvedVideo ? "true" : "false"}
         data-clip-max-sec={String(clampedClipMaxSec)}
+        data-focal={`${clampedFx.toFixed(2)},${clampedFy.toFixed(2)}`}
         style={{
           display: "flex",
           alignItems: "center",
@@ -89,7 +103,6 @@ export const BrollCollageStage: React.FC<BrollCollageStageProps> = ({
               : undefined,
             backgroundColor: "#0B0D11",
             border: framed ? `2px solid ${accentHex}` : undefined,
-            boxShadow: framed ? "0 28px 64px rgba(0, 0, 0, 0.80)" : undefined,
             padding: framed ? 10 : 0,
           }}
         >
@@ -116,13 +129,14 @@ export const BrollCollageStage: React.FC<BrollCollageStageProps> = ({
                       width: "100%",
                       height: "100%",
                       objectFit: "cover",
+                      objectPosition: focalOrigin,
                       transform: `scale(${driftScale.toFixed(4)}) translate3d(${driftX.toFixed(1)}px, 0px, 0px)`,
-                      filter: "contrast(1.06) saturate(0.82) brightness(0.86)",
+                      transformOrigin: focalOrigin,
                     }}
                   />
                 ) : null}
                 <Loop durationInFrames={loopFrames} layout="none">
-                  <OffthreadVideo
+                  <Video
                     src={resolvedVideo}
                     muted
                     style={{
@@ -131,8 +145,9 @@ export const BrollCollageStage: React.FC<BrollCollageStageProps> = ({
                       width: "100%",
                       height: "100%",
                       objectFit: "cover",
+                      objectPosition: focalOrigin,
                       transform: `scale(${driftScale.toFixed(4)}) translate3d(${driftX.toFixed(1)}px, 0px, 0px)`,
-                      filter: "contrast(1.06) saturate(0.84) brightness(0.92)",
+                      transformOrigin: focalOrigin,
                     }}
                   />
                 </Loop>
@@ -145,8 +160,9 @@ export const BrollCollageStage: React.FC<BrollCollageStageProps> = ({
                   width: "100%",
                   height: "100%",
                   objectFit: "cover",
+                  objectPosition: focalOrigin,
                   transform: `scale(${driftScale.toFixed(4)}) translate3d(${driftX.toFixed(1)}px, 0px, 0px)`,
-                  filter: "contrast(1.06) saturate(0.82) brightness(0.90)",
+                  transformOrigin: focalOrigin,
                 }}
               />
             ) : (
@@ -160,10 +176,7 @@ export const BrollCollageStage: React.FC<BrollCollageStageProps> = ({
                   display: "flex",
                   alignItems: "center",
                   justifyContent: "center",
-                  backgroundImage: [
-                    `radial-gradient(circle at ${(35 + progress * 30).toFixed(1)}% 42%, ${accent === "crimson" ? "rgba(198,40,40,0.34)" : "rgba(212,175,55,0.30)"} 0%, transparent 58%)`,
-                    "linear-gradient(145deg, #1E222B 0%, #12151B 60%, #1A1D24 100%)",
-                  ].join(", "),
+                  backgroundColor: COLLAGE_PALETTE.canvasSurface,
                 }}
               >
                 <svg
@@ -183,17 +196,20 @@ export const BrollCollageStage: React.FC<BrollCollageStageProps> = ({
               </div>
             )}
 
-            {/* Unified dark-gold/crimson editorial grade wash */}
-            <AbsoluteFill
+            {/* Pre-baked static transparent PNG vignette overlay (ZERO CSS radial-gradient cost!) */}
+            <SafeImg
+              src={staticVignetteAsset}
+              alt=""
+              fallback={null}
               aria-hidden
               style={{
+                position: "absolute",
+                inset: 0,
+                width: "100%",
+                height: "100%",
+                objectFit: "cover",
                 pointerEvents: "none",
-                backgroundImage: [
-                  "linear-gradient(180deg, rgba(14,16,20,0.40) 0%, rgba(14,16,20,0.08) 40%, rgba(14,16,20,0.62) 100%)",
-                  accent === "crimson"
-                    ? "radial-gradient(circle at 20% 80%, rgba(198,40,40,0.22) 0%, transparent 56%)"
-                    : "radial-gradient(circle at 80% 20%, rgba(212,175,55,0.18) 0%, transparent 56%)",
-                ].join(", "),
+                zIndex: 2,
               }}
             />
 
@@ -205,6 +221,7 @@ export const BrollCollageStage: React.FC<BrollCollageStageProps> = ({
                 inset: 18,
                 pointerEvents: "none",
                 border: "1px solid rgba(242,239,233,0.18)",
+                zIndex: 3,
               }}
             />
 
@@ -218,6 +235,7 @@ export const BrollCollageStage: React.FC<BrollCollageStageProps> = ({
                 height: 4,
                 width: `${(progress * 100).toFixed(1)}%`,
                 backgroundColor: accentHex,
+                zIndex: 3,
               }}
             />
 
@@ -235,13 +253,13 @@ export const BrollCollageStage: React.FC<BrollCollageStageProps> = ({
                   padding: "8px 18px",
                   backgroundColor: "rgba(14, 16, 20, 0.90)",
                   borderRight: `4px solid ${accentHex}`,
-                  boxShadow: "0 10px 26px rgba(0, 0, 0, 0.65)",
                   color: COLLAGE_PALETTE.textPrimary,
                   fontFamily: ARABIC_FONT_FAMILIES.body,
                   fontSize: isLandscape ? 21 : 24,
                   fontWeight: 700,
                   whiteSpace: "normal",
                   overflowWrap: "break-word",
+                  zIndex: 4,
                 }}
               >
                 {normalizeArabicDisplayTypos(plateLabel)}
@@ -261,7 +279,6 @@ export const BrollCollageStage: React.FC<BrollCollageStageProps> = ({
                   height: 20,
                   backgroundColor: COLLAGE_PALETTE.tapeTint,
                   transform: "rotate(-4deg)",
-                  boxShadow: "0 2px 6px rgba(0,0,0,0.45)",
                 }}
               />
               <ArchivalPushPin

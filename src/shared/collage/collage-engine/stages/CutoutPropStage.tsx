@@ -34,6 +34,11 @@ export interface CutoutPropStageProps {
   showHandCrossX?: boolean;
   /** Optional trigger_word-resolved local frame for micro-accent entrance */
   accentStartFrame?: number;
+  /** True when Python Visual Director locked `editorial_scene_full` (full-bleed pre-harmonized image, zero white keying!) */
+  isEditorialSceneFull?: boolean;
+  /** Saliency focal point in normalized [0.25..0.75] from Module 3 */
+  focalX?: number;
+  focalY?: number;
 }
 
 /**
@@ -60,6 +65,9 @@ export const CutoutPropStage: React.FC<CutoutPropStageProps> = ({
   showHandCircle = true,
   showHandCrossX = false,
   accentStartFrame,
+  isEditorialSceneFull = false,
+  focalX = 0.5,
+  focalY = 0.45,
 }) => {
   const frame = useCurrentFrame();
   const { fps, width, height } = useVideoConfig();
@@ -131,6 +139,67 @@ export const CutoutPropStage: React.FC<CutoutPropStageProps> = ({
   const plateW = Math.round((isLandscape ? 430 : 490) * sizeScale);
   const plateH = Math.round((isLandscape ? 450 : 520) * sizeScale);
   const effectiveAccentStart = accentStartFrame ?? (isPowerHook ? 4 : 8);
+  const clampedFx = Math.max(0.25, Math.min(0.75, focalX));
+  const clampedFy = Math.max(0.25, Math.min(0.75, focalY));
+  const focalOrigin = `${(clampedFx * 100).toFixed(1)}% ${(clampedFy * 100).toFixed(1)}%`;
+
+  // Full-bleed pre-harmonized & pre-vignetted `editorial_scene_full` (ZERO white keying, ZERO CSS box-shadow/filter!)
+  if (isEditorialSceneFull && !isCutoutPng && activeSrc) {
+    return (
+      <AbsoluteFill
+        data-component="CutoutPropStage"
+        data-mode="editorial_scene_full"
+        data-accent={accent}
+        data-has-cutout="false"
+        data-has-visible-asset="true"
+        data-focal={`${clampedFx.toFixed(2)},${clampedFy.toFixed(2)}`}
+        style={{ backgroundColor: COLLAGE_PALETTE.canvasBase, overflow: "hidden" }}
+      >
+        <SafeImg
+          src={activeSrc}
+          alt={propLabel || "editorial scene"}
+          onImageFail={() => markFailed(activeSrc)}
+          style={{
+            position: "absolute",
+            inset: 0,
+            width: "100%",
+            height: "100%",
+            objectFit: "cover",
+            objectPosition: focalOrigin,
+            transform: `translate3d(${(heroX * 0.25).toFixed(1)}px, ${(heroY * 0.2).toFixed(1)}px, 0px) scale(${(1.03 + progress * 0.08).toFixed(4)})`,
+            transformOrigin: focalOrigin,
+          }}
+        />
+        {safePropLabel ? (
+          <div
+            data-parallax-layer="foreground-tag"
+            dir="rtl"
+            lang="ar"
+            style={{
+              position: "absolute",
+              bottom: isLandscape ? 110 : 280,
+              right: isLandscape ? 64 : 52,
+              padding: "9px 20px",
+              backgroundColor: "rgba(20, 23, 29, 0.90)",
+              borderRight: `6px solid ${accentHex}`,
+              zIndex: 8,
+            }}
+          >
+            <span
+              style={{
+                fontFamily: ARABIC_FONT_FAMILIES.display,
+                fontSize: isLandscape ? 24 : 26,
+                fontWeight: 800,
+                color: COLLAGE_PALETTE.textPrimary,
+              }}
+            >
+              {safePropLabel}
+            </span>
+          </div>
+        ) : null}
+      </AbsoluteFill>
+    );
+  }
 
   return (
     <DarkPaperCanvas
@@ -173,7 +242,6 @@ export const CutoutPropStage: React.FC<CutoutPropStageProps> = ({
               transform: `translate3d(${(plateX + 24).toFixed(1)}px, ${(plateY + 18).toFixed(1)}px, 0px) rotate(${(-tiltDeg * 1.6).toFixed(2)}deg) scale(${isPowerHook ? (0.94 + Math.min(1, enter) * 0.06).toFixed(4) : (0.88 + enter * 0.12).toFixed(4)})`,
               backgroundColor: accentSoft,
               border: `2.5px solid ${accentHex}`,
-              boxShadow: "0 20px 44px rgba(0, 0, 0, 0.56)",
               zIndex: 1,
             }}
           >
@@ -183,9 +251,6 @@ export const CutoutPropStage: React.FC<CutoutPropStageProps> = ({
                 position: "absolute",
                 inset: 14,
                 border: "1px dashed rgba(242, 239, 233, 0.28)",
-                backgroundImage:
-                  "radial-gradient(circle, rgba(242,239,233,0.18) 1.5px, transparent 2px)",
-                backgroundSize: "18px 18px",
                 opacity: 0.62,
               }}
             />
@@ -253,7 +318,6 @@ export const CutoutPropStage: React.FC<CutoutPropStageProps> = ({
                     padding: 8,
                     backgroundColor: COLLAGE_PALETTE.canvasElevated,
                     border: `4px solid ${COLLAGE_PALETTE.paperLight}`,
-                    boxShadow: "0 20px 44px rgba(0,0,0,0.70)",
                     borderBottom: `5px solid ${accentHex}`,
                     overflow: "hidden",
                     position: "relative",
@@ -277,7 +341,7 @@ export const CutoutPropStage: React.FC<CutoutPropStageProps> = ({
                             ? "66% 38%"
                             : isZoomCroppedFallback
                               ? "50% 34%"
-                              : "50% 50%",
+                              : focalOrigin,
                       transform: isZoomCroppedFallback
                         ? `scale(${(1.2 + progress * 0.08).toFixed(4)})`
                         : undefined,
@@ -286,10 +350,9 @@ export const CutoutPropStage: React.FC<CutoutPropStageProps> = ({
                           ? "34% 38%"
                           : fallbackFraming === "pan_right"
                             ? "66% 38%"
-                            : "50% 38%",
+                            : focalOrigin,
                       opacity: 1,
                       mixBlendMode: "normal",
-                      filter: "brightness(1.06) contrast(1.08) saturate(0.95)",
                     }}
                   />
                 </div>
@@ -459,7 +522,6 @@ export const CutoutPropStage: React.FC<CutoutPropStageProps> = ({
                 backgroundColor: COLLAGE_PALETTE.canvasSurface,
                 border: `1.5px solid ${accentHex}`,
                 borderRight: `6px solid ${accentHex}`,
-                boxShadow: "0 14px 32px rgba(0,0,0,0.75)",
                 transform: `translate3d(${badgeX.toFixed(1)}px, ${badgeY.toFixed(1)}px, 0px) rotate(${(tiltDeg * -0.9).toFixed(2)}deg)`,
                 zIndex: 8,
               }}
@@ -489,7 +551,6 @@ export const CutoutPropStage: React.FC<CutoutPropStageProps> = ({
               height: 22,
               backgroundColor: COLLAGE_PALETTE.tapeTint,
               transform: `translate3d(${(plateX + tapeBoil.offsetX).toFixed(2)}px, ${(plateY + tapeBoil.offsetY).toFixed(2)}px, 0px) rotate(${(36 + tapeBoil.rotateDeg).toFixed(2)}deg)`,
-              boxShadow: "0 3px 8px rgba(0,0,0,0.4)",
               zIndex: 7,
             }}
           />

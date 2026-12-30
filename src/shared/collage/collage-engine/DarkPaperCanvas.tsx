@@ -39,15 +39,9 @@ export const DarkPaperCanvas: React.FC<DarkPaperCanvasProps> = ({
   const gridStep = isLandscape ? 64 : 56;
   const driftX = (t * 4.5) % gridStep;
   const driftY = (t * 2.8) % gridStep;
-
-  const accentGlow =
-    accent === "crimson"
-      ? "rgba(198, 40, 40, 0.19)"
-      : "rgba(212, 175, 55, 0.18)";
-  const secondaryGlow =
-    accent === "crimson"
-      ? "rgba(212, 175, 55, 0.12)"
-      : "rgba(198, 40, 40, 0.11)";
+  const vignetteAsset = isLandscape
+    ? "assets/static_vignette_overlay_16x9.png"
+    : "assets/static_vignette_overlay.png";
 
   return (
     <AbsoluteFill
@@ -58,14 +52,10 @@ export const DarkPaperCanvas: React.FC<DarkPaperCanvasProps> = ({
         overflow: "hidden",
       }}
     >
-      {/* 1. Deep charcoal paper surface gradient */}
+      {/* 1. Solid matte charcoal archival paper surface (ZERO per-frame CSS radial-gradient cost!) */}
       <AbsoluteFill
         style={{
-          backgroundImage: [
-            `radial-gradient(ellipse 68% 60% at ${(26 + Math.sin(t * 0.35) * 10).toFixed(1)}% 32%, ${accentGlow} 0%, transparent 72%)`,
-            `radial-gradient(ellipse 56% 52% at ${(76 + Math.cos(t * 0.28) * 9).toFixed(1)}% 70%, ${secondaryGlow} 0%, transparent 70%)`,
-            `linear-gradient(155deg, ${COLLAGE_PALETTE.canvasSurface} 0%, ${COLLAGE_PALETTE.canvasBase} 58%, #0A0C0F 100%)`,
-          ].join(", "),
+          backgroundColor: COLLAGE_PALETTE.canvasBase,
         }}
       />
 
@@ -92,26 +82,24 @@ export const DarkPaperCanvas: React.FC<DarkPaperCanvasProps> = ({
           />
           <AbsoluteFill
             style={{
-              background:
-                "linear-gradient(180deg, rgba(14,16,20,0.48) 0%, rgba(14,16,20,0.22) 45%, rgba(14,16,20,0.68) 100%)",
+              backgroundColor: "rgba(14, 16, 20, 0.34)",
             }}
           />
         </AbsoluteFill>
       ) : null}
 
-      {/* 3. Subtle procedural archival notebook grid */}
+      {/* 3. Subtle procedural archival notebook grid (transform/position only) */}
       <AbsoluteFill
         data-layer="notebook-grid"
         style={{
           pointerEvents: "none",
           backgroundImage: [
-            `radial-gradient(circle, ${COLLAGE_PALETTE.gridDot} 1.1px, transparent 1.4px)`,
             `linear-gradient(to right, ${COLLAGE_PALETTE.gridLine} 1px, transparent 1px)`,
             `linear-gradient(to bottom, ${COLLAGE_PALETTE.gridLine} 1px, transparent 1px)`,
           ].join(", "),
-          backgroundSize: `${gridStep}px ${gridStep}px, ${gridStep}px ${gridStep}px, ${gridStep}px ${gridStep}px`,
+          backgroundSize: `${gridStep}px ${gridStep}px, ${gridStep}px ${gridStep}px`,
           backgroundPosition: `${driftX.toFixed(1)}px ${driftY.toFixed(1)}px`,
-          opacity: bgBlurUrl ? 0.62 : 0.88,
+          opacity: bgBlurUrl ? 0.56 : 0.85,
         }}
       />
 
@@ -130,14 +118,20 @@ export const DarkPaperCanvas: React.FC<DarkPaperCanvasProps> = ({
       {/* 5. Stage content */}
       {children ? <AbsoluteFill style={{ zIndex: 2 }}>{children}</AbsoluteFill> : null}
 
-      {/* 6. Soft documentary corner vignette */}
-      <AbsoluteFill
+      {/* 6. Pre-baked static transparent PNG perimeter vignette (CPU-zero vs CSS radial-gradient!) */}
+      <SafeImg
+        src={vignetteAsset}
+        alt=""
+        fallback={null}
         aria-hidden
         style={{
+          position: "absolute",
+          inset: 0,
+          width: "100%",
+          height: "100%",
+          objectFit: "cover",
           pointerEvents: "none",
           zIndex: 3,
-          backgroundImage:
-            "radial-gradient(ellipse 88% 82% at 50% 48%, rgba(14,16,20,0) 54%, rgba(10,12,15,0.48) 88%, rgba(7,8,10,0.72) 100%)",
         }}
       />
     </AbsoluteFill>

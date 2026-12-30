@@ -54,7 +54,7 @@ export const VISION_REQUEST_TIMEOUT_MS = 18000;
 export const MAX_VISION_THUMBS_PER_BATCH = 12;
 export const UNSPLASH_PER_PAGE = 8;
 export const SHORT_PHOTO_FLOOR_RATIO = 0.5;
-export const DEFAULT_GEMINI_VISION_MODEL = "gemini-2.5-flash";
+export const DEFAULT_GEMINI_VISION_MODEL = "gemini-helium";
 export const DEFAULT_WIKIMEDIA_USER_AGENT =
   "AtharMotionStudio/1.0 (https://github.com/mosabking40-svg/motion-studio)";
 

@@ -322,12 +322,12 @@ test("Step 3: Dark Paper-Collage palette, chrome, camera choreography, and all 5
     }
   }
 
-  // Confirm BrollCollageStage renders muted <OffthreadVideo> for videoUrl in Remotion runtime
+  // Confirm BrollCollageStage renders muted <Video> from @remotion/media for videoUrl in Remotion runtime
   const brollSrc = fs.readFileSync(
     path.join(REPO_ROOT, "src/shared/collage/collage-engine/stages/BrollCollageStage.tsx"),
     "utf8",
   );
-  assert.ok(brollSrc.includes("<OffthreadVideo") && brollSrc.includes("muted"));
+  assert.ok(brollSrc.includes('from "@remotion/media"') && brollSrc.includes("<Video") && brollSrc.includes("muted"));
 
   // Test Step 2 storyboard field wiring into buildCollageBeatTimeline (3.5s-4.5s pacing)
   const timeline = engine.buildCollageBeatTimeline(

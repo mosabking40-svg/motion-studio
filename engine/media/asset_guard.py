@@ -51,6 +51,15 @@ from engine.guards.asset_guard import (
     validate_remote_image_url,
     validate_scene_asset,
 )
+from engine.media.color_harmonizer import (
+    DEFAULT_DHASH_MAX_HAMMING,
+    compute_dhash,
+    compute_sobel_saliency_focal_point,
+    format_dhash_hex,
+    generate_static_vignette_overlay,
+    harmonize_editorial_scene,
+    is_dhash_duplicate,
+)
 from engine.media.cutout_processor import (
     CutoutSanityError,
     compute_chroma_key_ratios,
@@ -64,37 +73,8 @@ _LOGGER = logging.getLogger(__name__)
 
 USER_AGENT = "AtharStudioBot/1.0 (https://github.com/mosabking40-svg/motion-studio)"
 
-PSYCHOLOGY_FALLBACK_QUERIES: tuple[str, ...] = (
-    "firm raised hand setting boundary dramatic light",
-    "two people standing apart glass barrier",
-    "exhausted person carrying heavy box hallway",
-    "person pausing at closed wooden door shadow",
-    "hands untangling knotted rope close up",
-    "person stepping back from crowded table",
-    "cracked clear glass pane dramatic light",
-    "dramatic closeup human eye dark",
-    "open door warm light dark room",
-)
-
-FINANCE_FALLBACK_QUERIES: tuple[str, ...] = (
-    "Dutch Golden Age still life painting",
-    "17th century Amsterdam canal painting",
-    "gold coins stack dark stone table",
-    "stock market crash newspaper headline",
-    "historical bank facade facade lighting",
-    "Amsterdam stock exchange 17th century engraving",
-)
-
-# Neutral documentary fallback queries (ZERO antique desk clichés!)
-TIER2_FALLBACK_QUERIES: tuple[str, ...] = (
-    "person pausing at closed wooden door shadow",
-    "two people across table tense posture",
-    "hands setting down heavy briefcase",
-    "minimalist dark architectural corridor light",
-    "classical portrait chiaroscuro painting",
-    "firm raised hand dramatic studio light",
-)
-
+# Module 0 Architectural Invariant: ZERO hardcoded fallback prop/metaphor arrays.
+# All visual subjects must originate from the scene's own 5D tags / Visual Director output.
 _VAGUE_SINGLE_WORDS: frozenset[str] = frozenset(
     {
         "greed", "crowd", "fear", "money", "panic", "wealth", "illusion", "power",
@@ -103,66 +83,19 @@ _VAGUE_SINGLE_WORDS: frozenset[str] = frozenset(
     }
 )
 
-_TOPIC_ANCHOR_RULES: tuple[tuple[re.Pattern[str], tuple[str, ...]], ...] = (
-    (
-        re.compile(r"(?:tulip|توليب|haarlem|هارلم|amsterdam|أمستردام|dutch|هولند|1634|1637|semper\s+augustus)", re.IGNORECASE),
-        (
-            "Dutch Golden Age tulip still life painting",
-            "17th century Amsterdam canal painting",
-            "antique gold coins historical",
-            "Amsterdam stock exchange 17th century engraving",
-            "stock market crash newspaper archive",
-        ),
-    ),
-    (
-        re.compile(r"(?:barings|بارينج|leeson|ليسون|simex|سيمكس|singapore|سنغافور|1995|827|1\.3)", re.IGNORECASE),
-        (
-            "London financial district historic bank building",
-            "1990s stock trading floor archive",
-            "financial newspaper crash headline archive",
-            "antique gold coins ledger historical",
-        ),
-    ),
-    (
-        re.compile(r"(?:stoic|رواق|seneca|سينيكا|marcus\s+aurelius|أوريليوس|epictetus|plato|أفلاطون|greece|يونان)", re.IGNORECASE),
-        (
-            "ancient Greek marble architecture colonnade",
-            "classical Roman forum ruins dark sky",
-            "antique leather philosophy books library",
-        ),
-    ),
-    (
-        re.compile(
-            r"(?:psychology|psychologist|neuroscience|brain|mind|autopilot|habit|habits|"
-            r"decision|cognitive|bias|conscious|unconscious|impulse|attention|memory|emotion|"
-            r"timothy\s+wilson|wilson|kahneman|tversky|علم\s+النفس|نفسي|الدماغ|دماغ|العقل|عقل|"
-            r"طيار\s+آلي|لاوعي|اللاوعي|وعي|الوعي|عادة|عادات|انفعال|اندفاع|قرار|انتباه|ذاكرة|"
-            r"تحيز|انحياز|تفكير|سلوك|تلقائي|ويلسون|كانيمان)",
-            re.IGNORECASE,
-        ),
-        PSYCHOLOGY_FALLBACK_QUERIES,
-    ),
-    (
-        re.compile(r"(?:ponzi|بونزي|madoff|مادوف|lehman|ليمان|enron|إنرون|wall\s+street|وول\s+ستريت|bubble|فقاعة|debt|دين|bank|بنك|بورصة|أسهم|stock\s+market)", re.IGNORECASE),
-        FINANCE_FALLBACK_QUERIES,
-    ),
-)
-
 
 def derive_topic_anchor_queries(
     topic_context: str = "",
     *,
     pillar_tag: str = "",
 ) -> tuple[str, ...]:
-    """Return concrete, era- and topic-specific English archival queries for the episode."""
-    ctx = str(topic_context or "")
-    for pat, queries in _TOPIC_ANCHOR_RULES:
-        if pat.search(ctx):
-            return queries
-    pillar_seeds = _PILLAR_ENGLISH_QUERY_SEEDS.get(str(pillar_tag or "").strip().lower())
-    if pillar_seeds:
-        return pillar_seeds
-    return TIER2_FALLBACK_QUERIES
+    """Derive clean English query tokens strictly from caller-supplied `topic_context` (ZERO canned pools)."""
+    _ = pillar_tag
+    cleaned = re.sub(r"[^A-Za-z0-9\s\-]", " ", str(topic_context or "")).strip()
+    words = [w for w in cleaned.split() if len(w) >= 3 and w.lower() not in _VAGUE_SINGLE_WORDS]
+    if len(words) >= 2:
+        return (" ".join(words[:6]),)
+    return ()
 
 
 def synthesize_english_visual_query(
@@ -173,25 +106,35 @@ def synthesize_english_visual_query(
     scene_index: int = 0,
     topic_context: str = "",
 ) -> str:
-    """Return a concrete, topic-anchored English Wikimedia/B-roll query, rejecting vague single words."""
-    anchors = derive_topic_anchor_queries(topic_context, pillar_tag=pillar_tag)
+    """Return a concrete English query derived strictly from the scene's 5D tags / explicit query fields.
+
+    ZERO canned fallback prop/metaphor pools! Returns `""` if no concrete English query exists.
+    """
+    _ = (pillar_tag, scene_index)
     cleaned = re.sub(r"[^A-Za-z0-9\s\-]", " ", str(raw_query or "")).strip()
     words = [w for w in cleaned.split() if len(w) >= 3]
     non_vague = [w for w in words if w.lower() not in _VAGUE_SINGLE_WORDS]
     if len(words) >= 2 and len(non_vague) >= 2:
         return " ".join(words[:7])
-    if len(words) == 1 or len(non_vague) < 2:
-        # Enrich vague queries like "greed" / "crowd" with the episode's actual historical anchor
-        return anchors[scene_index % len(anchors)]
 
     if scene is not None:
-        for key in ("visual_search_query_en", "image_query", "entity_name", "topic_en"):
-            val = re.sub(r"[^A-Za-z0-9\s\-]", " ", str(scene.get(key) or "")).strip()
+        tags_5d = scene.get("tags_5d") if isinstance(scene.get("tags_5d"), Mapping) else {}
+        for candidate in (
+            f"{tags_5d.get('scene_setting') or ''} {tags_5d.get('core_action') or ''}".strip(),
+            str(scene.get("broll_query") or ""),
+            str(scene.get("literal_prop_prompt") or ""),
+            str(scene.get("visual_search_query_en") or ""),
+            str(scene.get("image_query") or ""),
+            str(scene.get("entity_name") or ""),
+            str(scene.get("topic_en") or ""),
+        ):
+            val = re.sub(r"[^A-Za-z0-9\s\-]", " ", candidate).strip()
             val_words = [w for w in val.split() if len(w) >= 3 and w.lower() not in _VAGUE_SINGLE_WORDS]
             if len(val_words) >= 2:
                 return " ".join(val_words[:7])
 
-    return anchors[scene_index % len(anchors)]
+    anchors = derive_topic_anchor_queries(topic_context)
+    return anchors[0] if anchors else ""
 
 TIER1_MIN_VIDEO_DURATION_SEC: float = 5.0
 TIER1_MAX_VIDEO_DURATION_SEC: float = 15.0
@@ -234,18 +177,6 @@ _GENERIC_CLICHE_RE = re.compile(
     r"business\s+handshake|thumbs\s+up|clipart|cartoon|mascot|emoji|stick\s+figure)\b",
     re.IGNORECASE,
 )
-
-_PILLAR_ENGLISH_QUERY_SEEDS: dict[str, tuple[str, ...]] = {
-    "money_psychology": FINANCE_FALLBACK_QUERIES,
-    "decision_biases": PSYCHOLOGY_FALLBACK_QUERIES,
-    "rare_cases": (
-        "person pausing at closed wooden door shadow",
-        "cracked clear glass shield dramatic light",
-        "classical portrait chiaroscuro painting",
-        "hands untangling heavy knotted rope",
-    ),
-    "brain_habits": PSYCHOLOGY_FALLBACK_QUERIES,
-}
 
 _AWKWARD_CROP_HINT_RE = re.compile(
     r"\b(?:extreme\s+close[- ]?up\s+(?:mouth|chin|nose|lips|teeth)|macro\s+(?:mouth|chin|nose|lips))\b",
@@ -341,18 +272,38 @@ HttpPostFn = Callable[[str, dict[str, str], bytes, float], tuple[int, dict[str, 
 VisionCallerFn = Callable[[bytes, str, str, bool], dict[str, Any]]
 StyleImageGenFn = Callable[[str, Path], str | None]
 
-STEP2_COLLAGE_MODES: frozenset[str] = frozenset({"cutout_prop", "broll_video", "editorial_scene"})
-CLOUDFLARE_FLUX_MODEL = "@cf/black-forest-labs/flux-1-schnell"
+STEP2_COLLAGE_MODES: frozenset[str] = frozenset(
+    {
+        "integrated_cutout",
+        "editorial_scene_full",
+        "cutout_prop",
+        "broll_video",
+        "editorial_scene",
+    }
+)
+# Quota-aware Cloudflare Workers AI FLUX.2 -> FLUX.1 Schnell tiered generation ladder
+CLOUDFLARE_FLUX_PRIMARY_MODEL = "@cf/black-forest-labs/flux-2-klein-4b"
+CLOUDFLARE_FLUX_FALLBACK_MODEL = "@cf/black-forest-labs/flux-1-schnell"
+CLOUDFLARE_FLUX_MODEL = CLOUDFLARE_FLUX_PRIMARY_MODEL
+CLOUDFLARE_FLUX_PRIMARY_NEURONS = 104
+CLOUDFLARE_FLUX_FALLBACK_NEURONS = 58
 PIXABAY_MAX_VIDEO_BYTES = 25 * 1024 * 1024
 PIXABAY_MIN_HD_WIDTH_PX = 1280
+BROLL_RERANK_MIN_SCORE = 3.0
+BROLL_RERANK_MAX_CANDIDATES = 5
 
 FLUX_CUTOUT_PROMPT_TEMPLATE = (
-    "Single isolated concrete editorial illustration subject: {prompt}, "
-    "centered on pure flat solid white background #FFFFFF, "
-    "clean contemporary editorial realism showing clear body language, an everyday object, or a direct human metaphor matching the exact spoken situation, "
-    "rich muted warm color palette (ochre gold, terracotta crimson, muted teal, warm cream), "
-    "soft crisp studio lighting, high legibility, tactile realistic textures, "
-    "bold clean outer edges, single centered subject filling frame cleanly, blank clean surface"
+    "Single isolated physical object: {prompt}, "
+    "centered cleanly on pure flat solid white background #FFFFFF, "
+    "tactile dark archival editorial realism, muted gold #D4AF37 and crimson #C62828 accents, "
+    "crisp outer silhouette, soft directional studio lighting, blank clean surface"
+)
+
+FLUX_EDITORIAL_SCENE_PROMPT_TEMPLATE = (
+    "{prompt}, dark archival editorial documentary illustration, "
+    "deep charcoal shadows #0E1014, warm tungsten gold rim light #D4AF37, "
+    "subtle crimson focal accent #C62828, tactile linen paper grain, "
+    "cinematic documentary framing, clean surfaces"
 )
 
 BANNED_VAGUE_DARK_PROMPT_RE = re.compile(
@@ -379,80 +330,6 @@ BANNED_ANTIQUE_CLICHE_RULES: tuple[tuple[re.Pattern[str], re.Pattern[str]], ...]
     (re.compile(r"\btypewriter\b", re.IGNORECASE), re.compile(r"(?:آل[ةه]\s+كاتب[ةه]|ال[ةه]\s+كاتب[ةه])")),
     (re.compile(r"\beuro\s+bills?\b", re.IGNORECASE), re.compile(r"(?:يورو|أموال|اموال|فلوس|نقود|عمل[ةه]|وراق\s+نقدي[ةه]|ورق[ةه]\s+نقدي[ةه])")),
     (re.compile(r"\b(?:archival\s+desk|detective\s+desk|vintage\s+office|antique\s+desk)\b", re.IGNORECASE), re.compile(r"(?:مكتب\s+(?:أثري|عتيق|تحقيق|محقق))")),
-)
-
-VIVID_PROP_FALLBACKS: tuple[str, ...] = (
-    "firm open human hand raised clearly forward forming a calm stop gesture, warm editorial realism",
-    "cracked clear glass shield standing upright with warm crimson fracture lines, editorial realism",
-    "heavy dark wooden door tightly closed with warm brass deadbolt latch, editorial realism",
-    "pair of tired arms holding up stacked heavy iron weights under warm light, editorial realism",
-    "taut glowing crimson barrier cord stretched horizontally between two steel posts, editorial realism",
-    "tangled thick hemp rope pulled apart cleanly by two steady hands, editorial realism",
-    "clean glass wall dividing two opposing wooden chairs under warm studio light, editorial realism",
-    "small paper boat staying steady behind a low concrete breakwater, editorial realism",
-)
-
-HOOK_CUTOUT_METAPHOR_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
-    (
-        re.compile(r"(?:حدود|رفض|كلمة\s+لا|قل\s+لا|تقول\s+لا|boundar(?:y|ies)|saying\s+no)", re.IGNORECASE),
-        "firm open human hand raised forward behind a glowing crimson barrier line, warm editorial realism, crisp lighting",
-    ),
-    (
-        re.compile(r"(?:طيب[ةه]|استغلال|تضحية|إرهاق|مرهق|استنزاف|ثقل|عبء|manipulat|exhaust|burden)", re.IGNORECASE),
-        "exhausted person hands holding heavy iron weights tied with taut cords, warm editorial realism, crisp lighting",
-    ),
-    (
-        re.compile(r"(?:ثغر[ةه]|حماية|درع|دفاع|تجاوز|shield|crack)", re.IGNORECASE),
-        "cracked clear glass shield showing hairline fracture under warm crimson rim light, editorial realism, crisp lighting",
-    ),
-    (
-        re.compile(r"(?:آلة\s+مبرمجة|مبرمج[ةه]?|ماكينة|تروس|ميكانيك|machine|gear|clockwork)", re.IGNORECASE),
-        "exposed industrial steel gear mechanism with tension springs, warm editorial realism, crisp lighting",
-    ),
-    (
-        re.compile(r"(?:دمية|دميه|ماريونيت|خيوط|محرك|puppet|marionette|strings)", re.IGNORECASE),
-        "carved wood marionette control bar with taut linen strings cutting loose, warm editorial realism, crisp lighting",
-    ),
-    (
-        re.compile(r"(?:شطرنج|بيادق|chess|pawn)", re.IGNORECASE),
-        "hand-carved walnut chess piece standing under warm directional studio light, editorial realism, crisp lighting",
-    ),
-    (
-        re.compile(r"(?:قناع|أقنعة|mask)", re.IGNORECASE),
-        "painted ceramic theater mask cracked down the center under warm studio light, warm editorial realism, crisp lighting",
-    ),
-    (
-        re.compile(r"(?:بوصلة)", re.IGNORECASE),
-        "open brass compass with crimson painted needle and cracked glass face, warm editorial realism, crisp lighting",
-    ),
-    (
-        re.compile(r"(?:منبه|alarm)", re.IGNORECASE),
-        "metal tabletop alarm bell mechanism vibrating with ringing hammers, warm editorial realism, crisp lighting",
-    ),
-    (
-        re.compile(r"(?:تسوق|عربة|سلة|شراء|shopping|cart)", re.IGNORECASE),
-        "realistic steel wire store basket filled with wrapped kraft paper parcels, editorial realism, crisp lighting",
-    ),
-    (
-        re.compile(r"(?:محفظة|نقود|فلوس|مال|wallet|coins)", re.IGNORECASE),
-        "worn dark chestnut bifold leather wallet opened beside crisp paper banknotes, editorial realism, crisp lighting",
-    ),
-    (
-        re.compile(r"(?:ساعة\s+جيب|ساعة\s+حائط|ساعتك|الساعة)", re.IGNORECASE),
-        "minimalist wrist watch with cracked dial and dark leather strap, warm editorial realism, crisp lighting",
-    ),
-    (
-        re.compile(r"(?:ميزان|موازنة|scale|balance)", re.IGNORECASE),
-        "metal balance scale tilted sharply between heavy stone weights and light feathers, warm editorial realism, crisp lighting",
-    ),
-    (
-        re.compile(r"(?:قفل|مفتاح|باب\s+مغلق|lock|padlock|key)", re.IGNORECASE),
-        "heavy steel deadbolt lock securing a thick wooden door with crimson ribbon, warm editorial realism, crisp lighting",
-    ),
-    (
-        re.compile(r"(?:مرآة|مرايا|انعكاس|mirror|reflection)", re.IGNORECASE),
-        "frameless hand mirror with cracked diagonal line across clear glass, warm editorial realism, crisp lighting",
-    ),
 )
 
 _VAGUE_HOOK_PROMPT_RE = re.compile(
@@ -485,14 +362,21 @@ def is_banned_antique_cliche_prompt(prompt: str, spoken_text: str = "") -> bool:
 
 
 def strip_or_replace_antique_cliche_prompt(raw_prompt: str, spoken_text: str = "", fallback_idx: int = 0) -> str:
-    """Replace banned antique desk filler props with concrete human-situation metaphors matching `spoken_text`."""
+    """Strip banned antique desk filler clichés NOT literally mentioned in `spoken_text`.
+
+    ZERO canned replacement prop arrays — returns cleaned prompt or `""` so Visual Director
+    regenerates an authentic scene-specific subject instead of smuggling unrelated props.
+    """
+    _ = fallback_idx
     p = re.sub(r"\s+", " ", str(raw_prompt or "").strip())
     if not is_banned_antique_cliche_prompt(p, spoken_text):
         return p
-    for pat, metaphor_prompt in HOOK_CUTOUT_METAPHOR_RULES:
-        if pat.search(str(spoken_text or "")):
-            return metaphor_prompt
-    return VIVID_PROP_FALLBACKS[fallback_idx % len(VIVID_PROP_FALLBACKS)]
+    cleaned = p
+    for prop_re, literal_ar_re in BANNED_ANTIQUE_CLICHE_RULES:
+        if prop_re.search(cleaned) and not literal_ar_re.search(str(spoken_text or "")):
+            cleaned = prop_re.sub(" ", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" ,;-")
+    return cleaned if len(cleaned.split()) >= 2 else ""
 
 
 _FLUX_NEGATIVE_PAREN_RE = re.compile(
@@ -524,23 +408,10 @@ _FLUX_CLUTTER_WRAPPER_RE = re.compile(
     re.IGNORECASE,
 )
 
-SHORT_RECOVERY_BROLL_QUERIES: tuple[str, ...] = (
-    "closed wooden door",
-    "hands untangling rope",
-    "person walking away",
-    "two people talking table",
-    "hands typing laptop",
-    "turning book pages",
-    "shopping aisle store",
-    "city traffic night",
-)
-
 
 def strip_negative_phrases_for_flux(prompt: str) -> str:
     """Strip ALL negative clauses ('no ...', 'avoid ...', 'without ...', 'strictly no ...',
-    'zero text') and clutter wrappers ('vintage desk', 'detective', 'surrounded by ...')
-    because `@cf/black-forest-labs/flux-1-schnell` has NO negative-prompt understanding and
-    LITERALLY DRAWS negated nouns.
+    'zero text') and clutter wrappers strictly in Python before sending positive prompts to Flux.
     """
     text = str(prompt or "")
     if not text:
@@ -558,45 +429,29 @@ def strip_negative_phrases_for_flux(prompt: str) -> str:
 
 
 def sanitize_flux_style_prompt(raw_prompt: str, fallback_idx: int = 0, *, spoken_text: str = "") -> str:
-    """Run Python-side banlists & strip negative clauses BEFORE sending a positive prompt to Flux."""
+    """Run Python-side banlists & strip negative clauses BEFORE sending a positive prompt to Flux.
+
+    ZERO canned fallback props — returns `""` when the prompt collapses below 3 valid tokens.
+    """
+    _ = fallback_idx
     positive_only = strip_negative_phrases_for_flux(raw_prompt)
     cleaned = BANNED_CARTOON_STYLE_RE.sub(" ", positive_only)
     cleaned = re.sub(r"\s+", " ", cleaned).strip(" ,;-")
     if len(cleaned.split()) < 3 or is_banned_vague_dark_prompt(cleaned):
-        return VIVID_PROP_FALLBACKS[fallback_idx % len(VIVID_PROP_FALLBACKS)]
+        return ""
     if is_banned_antique_cliche_prompt(cleaned, spoken_text):
-        return strip_or_replace_antique_cliche_prompt(cleaned, spoken_text, fallback_idx)
-    return cleaned
+        cleaned = strip_or_replace_antique_cliche_prompt(cleaned, spoken_text, 0)
+    return cleaned if len(cleaned.split()) >= 3 else ""
 
 
 def enforce_hook_cutout_prompt(raw_prompt: str, spoken_text: str = "") -> str:
-    """Enforce concrete, vivid warm editorial illustrations for cutouts (zero silhouettes or vague dots)."""
-    p = re.sub(r"\s+", " ", str(raw_prompt or "").strip())
-    ctx = f"{spoken_text} {p}"
-    has_cartoon = is_banned_cartoon_style_prompt(p)
-    if has_cartoon:
-        p = re.sub(r"\s+", " ", BANNED_CARTOON_STYLE_RE.sub(" ", p)).strip(" ,;-")
-    is_vague = (
-        (not p)
-        or len(p.split()) < 3
-        or bool(_VAGUE_HOOK_PROMPT_RE.search(p))
-        or is_banned_vague_dark_prompt(p)
-        or has_cartoon
-    )
-
-    for pat, iconic_prompt in HOOK_CUTOUT_METAPHOR_RULES:
-        if pat.search(str(spoken_text or "")):
-            key_words = [w for w in iconic_prompt.lower().split()[:3] if len(w) >= 4]
-            if is_vague or not any(kw in p.lower() for kw in key_words):
-                return iconic_prompt
-
-    if is_vague:
-        for pat, iconic_prompt in HOOK_CUTOUT_METAPHOR_RULES:
-            if pat.search(ctx):
-                return iconic_prompt
-        return VIVID_PROP_FALLBACKS[0]
+    """Clean a scene-directed cutout prompt strictly in Python (ZERO canned metaphor arrays)."""
+    p = strip_negative_phrases_for_flux(raw_prompt)
+    p = re.sub(r"\s+", " ", BANNED_CARTOON_STYLE_RE.sub(" ", p)).strip(" ,;-")
     if is_banned_antique_cliche_prompt(p, spoken_text):
-        return strip_or_replace_antique_cliche_prompt(p, spoken_text, 0)
+        p = strip_or_replace_antique_cliche_prompt(p, spoken_text, 0)
+    if len(p.split()) < 3 or _VAGUE_HOOK_PROMPT_RE.search(p) or is_banned_vague_dark_prompt(p):
+        return ""
     return p
 
 
@@ -685,14 +540,6 @@ def enforce_episode_wide_asset_uniqueness(scenes: Sequence[dict[str, Any]]) -> i
     return cleared
 
 
-FLUX_EDITORIAL_SCENE_PROMPT_TEMPLATE = (
-    "Clean single-subject editorial realism documentary illustration of {prompt}, "
-    "contemporary everyday setting with expressive natural body language and clear focal composition, "
-    "rich warm gold, ochre, terracotta crimson, and muted slate tones, clear legible studio lighting, "
-    "harmonized for dark charcoal framing, blank clean surfaces"
-)
-
-
 @dataclass(frozen=True)
 class BrollVideoCandidate:
     asset_id: str
@@ -743,14 +590,16 @@ class VisionGateDecision:
 
 class EpisodeAssetRegistry:
     """
-    Strict episode-wide deduplication registry.
-    Guarantees NO image or moving B-roll clip is EVER reused twice in the same episode.
+    Strict episode-wide deduplication registry (ID + URL + SHA-256 + 64-bit perceptual dHash).
+    Guarantees NO image or moving B-roll clip (or near-duplicate within Hamming <= 10)
+    is EVER reused twice in the same episode.
     """
 
     def __init__(self, initial_ids: Sequence[str] | None = None) -> None:
         self.used_asset_ids: set[str] = {str(x).strip().lower() for x in (initial_ids or ()) if str(x).strip()}
         self.used_urls: set[str] = set()
         self.used_hashes: set[str] = set()
+        self.used_dhashes: list[int] = []
 
     @staticmethod
     def _norm_id(asset_id: str) -> str:
@@ -760,7 +609,29 @@ class EpisodeAssetRegistry:
     def _norm_url(url: str) -> str:
         return str(url or "").strip().split("#", 1)[0]
 
-    def has_asset(self, asset_id: str, url: str = "", content_hash: str = "") -> bool:
+    def has_dhash(self, dhash_val: int | None, *, max_distance: int = DEFAULT_DHASH_MAX_HAMMING) -> bool:
+        if dhash_val is None:
+            return False
+        return is_dhash_duplicate(int(dhash_val), self.used_dhashes, max_distance=max_distance)
+
+    def register_dhash(self, dhash_val: int | None, *, max_distance: int = DEFAULT_DHASH_MAX_HAMMING) -> bool:
+        if dhash_val is None:
+            return True
+        val = int(dhash_val)
+        if is_dhash_duplicate(val, self.used_dhashes, max_distance=max_distance):
+            return False
+        self.used_dhashes.append(val)
+        return True
+
+    def has_asset(
+        self,
+        asset_id: str,
+        url: str = "",
+        content_hash: str = "",
+        dhash_val: int | None = None,
+        *,
+        max_dhash_distance: int = DEFAULT_DHASH_MAX_HAMMING,
+    ) -> bool:
         nid = self._norm_id(asset_id)
         if nid and nid in self.used_asset_ids:
             return True
@@ -770,14 +641,30 @@ class EpisodeAssetRegistry:
         nh = str(content_hash or "").strip().lower()
         if nh and nh in self.used_hashes:
             return True
+        if dhash_val is not None and self.has_dhash(dhash_val, max_distance=max_dhash_distance):
+            return True
         return False
 
-    def register(self, asset_id: str, url: str = "", content_hash: str = "") -> bool:
+    def register(
+        self,
+        asset_id: str,
+        url: str = "",
+        content_hash: str = "",
+        dhash_val: int | None = None,
+        *,
+        max_dhash_distance: int = DEFAULT_DHASH_MAX_HAMMING,
+    ) -> bool:
         """
-        Atomically register an asset if unused.
-        Returns True when newly claimed, False if already used in this episode.
+        Atomically register an asset if unused (including perceptual dHash Hamming <= 10 check).
+        Returns True when newly claimed, False if duplicate / near-duplicate.
         """
-        if self.has_asset(asset_id, url=url, content_hash=content_hash):
+        if self.has_asset(
+            asset_id,
+            url=url,
+            content_hash=content_hash,
+            dhash_val=dhash_val,
+            max_dhash_distance=max_dhash_distance,
+        ):
             return False
         nid = self._norm_id(asset_id)
         if nid:
@@ -788,6 +675,8 @@ class EpisodeAssetRegistry:
         nh = str(content_hash or "").strip().lower()
         if nh:
             self.used_hashes.add(nh)
+        if dhash_val is not None:
+            self.used_dhashes.append(int(dhash_val))
         return True
 
     def snapshot_ids(self) -> list[str]:
@@ -1744,25 +1633,37 @@ def _decode_cloudflare_flux_image_bytes(
     resp_headers: dict[str, str],
     raw_body: bytes,
 ) -> bytes | None:
-    """Decode Cloudflare Workers AI `@cf/black-forest-labs/flux-1-schnell` payloads.
+    """Decode Cloudflare Workers AI FLUX.2 (`flux-2-klein-4b`) & FLUX.1 (`flux-1-schnell`) payloads.
 
-    Supports BOTH:
-    1) Raw PNG / JPEG / WebP binary bytes (via `Content-Type` or magic bytes `\\x89PNG`, `\\xff\\xd8`, `RIFF`)
-    2) JSON envelope `{ "result": { "image": "<base64>" } }` (including data URI prefixes & whitespace)
+    Supports ALL 3 response formats cleanly:
+    1) Raw PNG / JPEG / WebP binary bytes (`Content-Type: image/*` or magic bytes)
+    2) JSON envelope `{ "result": { "image": "<base64>" } }` (including data URI prefixes)
+    3) Multipart binary/form-data responses carrying an embedded PNG/JPEG/WebP part
     """
     if not raw_body:
         return None
     ctype = str(resp_headers.get("content-type") or "").lower()
     stripped_head = raw_body.lstrip()
     is_json_envelope = ("application/json" in ctype) or stripped_head.startswith(b"{")
+    is_multipart = "multipart/" in ctype
     is_raw_image = (
         ("image/" in ctype)
         or raw_body.startswith(b"\x89PNG")
         or raw_body.startswith(b"\xff\xd8")
         or (len(raw_body) >= 12 and raw_body[:4] == b"RIFF" and raw_body[8:12] == b"WEBP")
     )
-    if is_raw_image and not is_json_envelope:
+    if is_raw_image and not is_json_envelope and not is_multipart:
         return raw_body
+    if is_multipart:
+        # Extract embedded PNG/JPEG image payload from multipart response body
+        png_idx = raw_body.find(b"\x89PNG\r\n\x1a\n")
+        if png_idx >= 0:
+            end_marker = raw_body.find(b"\r\n--", png_idx + 8)
+            return raw_body[png_idx:end_marker] if end_marker > png_idx else raw_body[png_idx:]
+        jpg_idx = raw_body.find(b"\xff\xd8\xff")
+        if jpg_idx >= 0:
+            end_marker = raw_body.find(b"\r\n--", jpg_idx + 4)
+            return raw_body[jpg_idx:end_marker] if end_marker > jpg_idx else raw_body[jpg_idx:]
     if is_json_envelope:
         try:
             parsed = json.loads(raw_body.decode("utf-8", errors="replace"))
@@ -2072,21 +1973,28 @@ def is_pixabay_hit_relevant(tags: str, query: str, topic_context: str = "") -> t
     return True, "ok"
 
 
-def generate_cloudflare_flux_image(
+def generate_cloudflare_flux_with_ladder(
     prompt: str,
     *,
-    visual_mode: str = "cutout_prop",
+    visual_mode: str = "editorial_scene_full",
     spoken_text: str = "",
     account_id: str = "",
     api_token: str = "",
-    max_retries: int = 2,
+    remaining_neurons_budget: int | None = None,
+    style_reference_b64: str | None = None,
+    max_retries: int = 1,
     timeout_sec: float = 45.0,
     http_post: HttpPostFn | None = None,
     sleep_fn: Callable[[float], None] = time.sleep,
-) -> bytes | None:
-    """Generate a single Flux-1-Schnell image via Cloudflare Workers AI (Tier 1A).
+) -> tuple[bytes | None, str]:
+    """Quota-aware FLUX.2 -> FLUX.1 Schnell tiered generation ladder.
 
-    Gracefully retries HTTP 429 / 5xx with bounded exponential backoff and returns None on failure.
+    1. Primary: `@cf/black-forest-labs/flux-2-klein-4b` (~104 neurons/image) with explicit HEX
+       anchors (`#0E1014`, `#D4AF37`, `#C62828`) and optional Scene-0 style reference.
+    2. Automatic Safe Failover: `@cf/black-forest-labs/flux-1-schnell` (~58 neurons/image)
+       when primary returns HTTP 402/403/404/429/5xx, schema decode error, or remaining daily
+       neuron budget is tight.
+    Returns `(image_bytes_or_none, used_model_id)`.
     """
     acct = (account_id or os.environ.get("CLOUDFLARE_ACCOUNT_ID", "")).strip()
     token = (api_token or os.environ.get("CLOUDFLARE_API_TOKEN", "")).strip()
@@ -2097,69 +2005,241 @@ def generate_cloudflare_flux_image(
             f"token_set={bool(token)} prompt_len={len(clean_prompt)}"
         )
         _LOGGER.warning(msg)
-        print(msg, flush=True)
-        return None
+        return None, ""
 
-    template = (
-        FLUX_CUTOUT_PROMPT_TEMPLATE
-        if visual_mode == "cutout_prop"
-        else FLUX_EDITORIAL_SCENE_PROMPT_TEMPLATE
-    )
+    is_cutout = visual_mode in ("cutout_prop", "integrated_cutout")
+    template = FLUX_CUTOUT_PROMPT_TEMPLATE if is_cutout else FLUX_EDITORIAL_SCENE_PROMPT_TEMPLATE
     full_prompt = strip_negative_phrases_for_flux(template.format(prompt=clean_prompt))
-    endpoint = f"https://api.cloudflare.com/client/v4/accounts/{urllib.parse.quote(acct, safe='')}/ai/run/{CLOUDFLARE_FLUX_MODEL}"
     headers = {
         "Authorization": f"Bearer {token}",
         "Content-Type": "application/json",
     }
-    payload_bytes = json.dumps({"prompt": full_prompt}).encode("utf-8")
     poster = http_post or _default_http_post_raw
 
-    for attempt in range(max_retries + 1):
-        try:
-            status, resp_headers, raw_body = poster(endpoint, headers, payload_bytes, timeout_sec)
-        except Exception as exc:
-            msg = f"[asset-guard][cf-flux] attempt {attempt + 1} exception for prompt={clean_prompt[:60]!r}: {type(exc).__name__}: {exc}"
-            _LOGGER.warning(msg)
-            print(msg, flush=True)
-            if attempt < max_retries:
-                sleep_fn(0.8 * (2 ** attempt))
-                continue
-            return None
+    # Choose model ladder based on neuron budget (never fail a render!)
+    if remaining_neurons_budget is not None and remaining_neurons_budget < (CLOUDFLARE_FLUX_PRIMARY_NEURONS * 2):
+        ladder = [CLOUDFLARE_FLUX_FALLBACK_MODEL]
+    else:
+        ladder = [CLOUDFLARE_FLUX_PRIMARY_MODEL, CLOUDFLARE_FLUX_FALLBACK_MODEL]
 
-        ctype = str(resp_headers.get("content-type") or "unknown")
-        if 200 <= status < 300:
-            img_bytes = _decode_cloudflare_flux_image_bytes(resp_headers, raw_body)
-            if img_bytes:
-                return img_bytes
-            snippet = raw_body[:160].decode("utf-8", errors="replace").replace("\n", " ")
-            msg = (
-                f"[asset-guard][cf-flux] HTTP {status} missing decodable image bytes "
-                f"(content-type={ctype}, len={len(raw_body)}, head={snippet!r})"
-            )
-            _LOGGER.warning(msg)
-            print(msg, flush=True)
-            return None
-
-        err_snippet = raw_body[:240].decode("utf-8", errors="replace").replace("\n", " ")
-        if status in (429, 500, 502, 503, 504) and attempt < max_retries:
-            msg = (
-                f"[asset-guard][cf-flux] HTTP {status} (content-type={ctype}); "
-                f"retrying ({attempt + 1}/{max_retries}) body={err_snippet!r}"
-            )
-            _LOGGER.warning(msg)
-            print(msg, flush=True)
-            sleep_fn(1.0 * (2 ** attempt))
-            continue
-
-        msg = (
-            f"[asset-guard][cf-flux] non-retryable HTTP {status} (content-type={ctype}) "
-            f"prompt={clean_prompt[:80]!r} body={err_snippet!r}"
+    for model_id in ladder:
+        endpoint = (
+            f"https://api.cloudflare.com/client/v4/accounts/"
+            f"{urllib.parse.quote(acct, safe='')}/ai/run/{model_id}"
         )
-        _LOGGER.warning(msg)
-        print(msg, flush=True)
-        return None
+        payload_dict: dict[str, Any] = {"prompt": full_prompt}
+        if model_id == CLOUDFLARE_FLUX_PRIMARY_MODEL and style_reference_b64:
+            payload_dict["image_b64"] = style_reference_b64
+        payload_bytes = json.dumps(payload_dict).encode("utf-8")
 
-    return None
+        for attempt in range(max_retries + 1):
+            try:
+                status, resp_headers, raw_body = poster(endpoint, headers, payload_bytes, timeout_sec)
+            except Exception as exc:
+                _LOGGER.warning(
+                    "[asset-guard][cf-flux] model=%s attempt=%d exception: %s: %s",
+                    model_id, attempt + 1, type(exc).__name__, exc,
+                )
+                if attempt < max_retries:
+                    sleep_fn(0.4 * (2 ** attempt))
+                    continue
+                break
+
+            if 200 <= status < 300:
+                img_bytes = _decode_cloudflare_flux_image_bytes(resp_headers, raw_body)
+                if img_bytes:
+                    return img_bytes, model_id
+                _LOGGER.warning(
+                    "[asset-guard][cf-flux] model=%s HTTP %d returned undecodable payload; failing over.",
+                    model_id, status,
+                )
+                break  # schema error -> fail over cleanly to next model in ladder
+
+            if status in (402, 403, 404, 429):
+                _LOGGER.warning(
+                    "[asset-guard][cf-flux] model=%s HTTP %d; failing over to next tier.",
+                    model_id, status,
+                )
+                break  # immediate ladder failover (never stall!)
+
+            if status in (500, 502, 503, 504) and attempt < max_retries:
+                sleep_fn(0.5 * (2 ** attempt))
+                continue
+            _LOGGER.warning("[asset-guard][cf-flux] model=%s HTTP %d; failing over.", model_id, status)
+            break
+
+    return None, ""
+
+
+def generate_cloudflare_flux_image(
+    prompt: str,
+    *,
+    visual_mode: str = "cutout_prop",
+    spoken_text: str = "",
+    account_id: str = "",
+    api_token: str = "",
+    max_retries: int = 1,
+    timeout_sec: float = 45.0,
+    http_post: HttpPostFn | None = None,
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> bytes | None:
+    """Backward-compatible wrapper around `generate_cloudflare_flux_with_ladder`."""
+    img_bytes, _used_model = generate_cloudflare_flux_with_ladder(
+        prompt,
+        visual_mode=visual_mode,
+        spoken_text=spoken_text,
+        account_id=account_id,
+        api_token=api_token,
+        max_retries=max_retries,
+        timeout_sec=timeout_sec,
+        http_post=http_post,
+        sleep_fn=sleep_fn,
+    )
+    return img_bytes
+
+
+def score_broll_candidate_against_5d(
+    candidate: BrollVideoCandidate,
+    tags_5d: Mapping[str, Any] | None = None,
+    *,
+    query: str = "",
+) -> float:
+    """Crayotter-style candidate reranker scoring video tags/title against 5D tags (`T_scene, T_act, T_shot`)."""
+    t5 = tags_5d or {}
+    tag_blob = f"{candidate.title} {candidate.description}".lower()
+    tag_words = set(re.findall(r"[a-z]{3,}", tag_blob))
+    if not tag_words:
+        return 0.0
+
+    def _tokens(val: Any) -> set[str]:
+        return {
+            w for w in re.findall(r"[a-z]{3,}", str(val or "").lower())
+            if w not in _PIXABAY_STOP_WORDS
+        }
+
+    scene_toks = _tokens(t5.get("scene_setting"))
+    act_toks = _tokens(t5.get("core_action"))
+    shot_toks = _tokens(t5.get("shot_evidence"))
+    q_toks = _tokens(query)
+
+    score = 0.0
+    for tok in scene_toks:
+        if tok in tag_blob:
+            score += 2.2
+    for tok in act_toks:
+        if tok in tag_blob:
+            score += 2.5
+    for tok in shot_toks:
+        if tok in tag_blob:
+            score += 1.6
+    for tok in q_toks:
+        if tok in tag_blob:
+            score += 1.0
+
+    # Resolution & ideal documentary duration bonus
+    if candidate.width >= 1920:
+        score += 0.6
+    if 4.0 <= candidate.duration_sec <= 20.0:
+        score += 0.4
+
+    # Heavy penalty for unrelated nature/forest hits unless scene_setting/query requests nature
+    intent_all = f"{t5.get('scene_setting', '')} {t5.get('core_action', '')} {query}".lower()
+    nature_penalty_terms = ("forest", "trees", "woodland", "jungle", "meadow", "waterfall", "mountain")
+    if any(term in tag_blob for term in nature_penalty_terms) and not any(
+        term in intent_all for term in nature_penalty_terms
+    ):
+        score -= 5.0
+
+    return round(score, 3)
+
+
+def fetch_and_rerank_pixabay_broll(
+    query: str,
+    *,
+    tags_5d: Mapping[str, Any] | None = None,
+    api_key: str = "",
+    max_candidates: int = BROLL_RERANK_MAX_CANDIDATES,
+    min_relevance_score: float = BROLL_RERANK_MIN_SCORE,
+    topic_context: str = "",
+    registry: EpisodeAssetRegistry | None = None,
+    http_get_json: HttpJsonFn | None = None,
+    http_get_bytes: HttpJsonFn | HttpBytesFn | None = None,
+) -> tuple[BrollVideoCandidate | None, dict[str, Any]]:
+    """Fetch up to 5 Pixabay candidates, filter chroma/negative/dHash, and rerank against 5D tags.
+
+    Returns `(winning_candidate_or_none, diagnostics_dict)`.
+    When `winning_candidate` is `None`, the caller MUST convert that beat to `editorial_scene_full` via Flux!
+    """
+    t5 = tags_5d or {}
+    combined_q = " ".join(
+        p for p in (
+            str(t5.get("scene_setting") or "").strip(),
+            str(t5.get("core_action") or "").strip(),
+        ) if p
+    ).strip() or str(query or "").strip()
+
+    raw_cands = search_pixabay_broll_hd(
+        combined_q,
+        api_key=api_key,
+        per_page=max(5, int(max_candidates) * 2),
+        topic_context=topic_context,
+        http_get_json=http_get_json,
+    )
+    bytes_getter = http_get_bytes or _default_http_get_bytes
+    scored: list[tuple[float, int | None, tuple[float, float], BrollVideoCandidate]] = []
+    rejected_notes: list[str] = []
+
+    for cand in raw_cands[: max(1, int(max_candidates))]:
+        if registry is not None and registry.has_asset(cand.asset_id, url=cand.video_url):
+            rejected_notes.append(f"{cand.asset_id}:duplicate_id")
+            continue
+        dh_val: int | None = None
+        focal = (0.5, 0.45)
+        if cand.thumbnail_url and HAS_PIL and Image is not None:
+            try:
+                tb = bytes_getter(cand.thumbnail_url, 10.0) if callable(bytes_getter) else None
+                if isinstance(tb, (bytes, bytearray)) and tb:
+                    with Image.open(io.BytesIO(tb)) as tim:
+                        chroma = compute_chroma_key_ratios(tim)
+                        if (
+                            float(chroma["chroma_green_ratio"]) > MAX_CHROMA_KEY_RATIO
+                            or float(chroma["chroma_blue_ratio"]) > MAX_CHROMA_KEY_RATIO
+                        ):
+                            rejected_notes.append(f"{cand.asset_id}:chroma_key_thumb")
+                            continue
+                        dh_val = compute_dhash(tim)
+                        if registry is not None and registry.has_dhash(dh_val):
+                            rejected_notes.append(f"{cand.asset_id}:dhash_duplicate")
+                            continue
+                        focal = compute_sobel_saliency_focal_point(tim)
+            except Exception:
+                pass
+        s = score_broll_candidate_against_5d(cand, tags_5d=t5, query=combined_q)
+        scored.append((s, dh_val, focal, cand))
+
+    scored.sort(key=lambda item: item[0], reverse=True)
+    if not scored or scored[0][0] < float(min_relevance_score):
+        return None, {
+            "query": combined_q,
+            "candidates_evaluated": len(scored),
+            "best_score": scored[0][0] if scored else 0.0,
+            "min_required": float(min_relevance_score),
+            "rejected": rejected_notes,
+            "fallback": "editorial_scene_full",
+        }
+
+    best_score, best_dh, best_focal, best_cand = scored[0]
+    if registry is not None:
+        registry.register(best_cand.asset_id, url=best_cand.video_url, dhash_val=best_dh)
+    return best_cand, {
+        "query": combined_q,
+        "candidates_evaluated": len(scored),
+        "best_score": best_score,
+        "dhash_hex": format_dhash_hex(best_dh) if best_dh is not None else "",
+        "focal_x": best_focal[0],
+        "focal_y": best_focal[1],
+        "rejected": rejected_notes,
+    }
 
 
 def search_pixabay_broll_hd(
@@ -2421,6 +2501,18 @@ def source_episode_visual_assets(
 
     assets_dir = Path(output_dir) if output_dir else Path("public") / "assets" / slug
     tier3_dir = assets_dir / "generated" if output_dir is None else assets_dir
+    # Pre-generate reusable static transparent vignette overlays ONCE in Python (zero Remotion CSS radial-gradient cost!)
+    vignette_root = Path("public") / "assets" if output_dir is None else assets_dir.parent
+    try:
+        if HAS_PIL and Image is not None:
+            v916 = vignette_root / "static_vignette_overlay.png"
+            v169 = vignette_root / "static_vignette_overlay_16x9.png"
+            if not v916.is_file():
+                generate_static_vignette_overlay(v916, width=1080, height=1920)
+            if not v169.is_file():
+                generate_static_vignette_overlay(v169, width=1920, height=1080)
+    except Exception as _vig_exc:
+        _LOGGER.debug("[asset-guard] static vignette pre-bake skipped: %s", _vig_exc)
 
     tier1_count = 0
     tier2_count = 0
@@ -2484,9 +2576,9 @@ def source_episode_visual_assets(
             ):
                 eff_prompt = sanitize_flux_style_prompt(eff_prompt, flux_api_calls, spoken_text=spoken_text)
         flux_api_calls += 1
-        img_bytes = generate_cloudflare_flux_image(
+        img_bytes, _used_flux_model = generate_cloudflare_flux_with_ladder(
             eff_prompt,
-            visual_mode="cutout_prop",
+            visual_mode="integrated_cutout",
             spoken_text=spoken_text,
             account_id=eff_cf_acct,
             api_token=eff_cf_token,
@@ -2504,8 +2596,15 @@ def source_episode_visual_assets(
             print(f"[asset-guard][lum-guard] {raw_reason}", flush=True)
             return None
         digest = hashlib.sha256(img_bytes).hexdigest()[:12]
+        dh_raw: int | None = None
+        if HAS_PIL and Image is not None:
+            try:
+                with Image.open(io.BytesIO(img_bytes)) as _dim:
+                    dh_raw = compute_dhash(_dim)
+            except Exception:
+                dh_raw = None
         asset_id = f"cf-flux-cutout:{digest}"
-        if not reg.register(asset_id, content_hash=digest):
+        if not reg.register(asset_id, content_hash=digest, dhash_val=dh_raw):
             return None
         assets_dir.mkdir(parents=True, exist_ok=True)
         raw_path = assets_dir / f"{sid}_{label}_raw.png"
@@ -2534,45 +2633,18 @@ def source_episode_visual_assets(
             rejected_count += 1
             rejection_reasons.append({"asset_id": f"cf-cutout:{sid}", "tier": "cf_cutout", "reason": str(exc)})
             print(
-                f"[asset-guard][cutout] Cutout keying failed for {sid} ({exc}); falling back to unkeyed editorial scene.",
+                f"[asset-guard][cutout] Cutout keying failed for {sid} ({exc}); auto-switching to editorial_scene_full.",
                 flush=True,
             )
 
-        # If cutout keying failed, NEVER expose a stark white-background raw PNG as a blank white card.
-        # Check border brightness too: if white studio corners exist or mean > 205, fall back to dark Flux editorial scene.
+        # If cutout keying failed (white box / border / corner white / debris), NEVER expose white background!
+        # Immediately auto-switch to `editorial_scene_full` via Flux inside #0E1014/#D4AF37 world.
         if not cutout_ref:
-            raw_mean = float(raw_stats.get("mean_luminance") or 0.0)
-            has_white_border = False
-            if HAS_PIL and Image is not None:
-                try:
-                    import numpy as _np
-                    with Image.open(raw_path) as _rim:
-                        _arr = _np.array(_rim.convert("RGB"), dtype=_np.float32)
-                    _h, _w = _arr.shape[:2]
-                    _edge = max(4, min(_h, _w) // 24)
-                    _corners = _np.concatenate([
-                        _arr[:_edge, :_edge].reshape(-1, 3),
-                        _arr[:_edge, -_edge:].reshape(-1, 3),
-                        _arr[-_edge:, :_edge].reshape(-1, 3),
-                        _arr[-_edge:, -_edge:].reshape(-1, 3),
-                    ], axis=0)
-                    has_white_border = float(_corners.mean()) > 220.0
-                except Exception:
-                    has_white_border = False
-            if raw_mean > 205.0 or has_white_border:
-                raw_path.unlink(missing_ok=True)
-                ed_fb = _run_cf_editorial(sid, f"{label}_edfb", prop_prompt)
-                if ed_fb is not None:
-                    return ed_fb
-                return None
-            try:
-                blur_path = assets_dir / f"{sid}_{label}_bg_blur.jpg"
-                create_25d_blurred_backdrop(raw_path, blur_path, blur_radius=14)
-                blur_ref = _to_asset_rel_or_str(blur_path)
-            except Exception as exc:
-                _LOGGER.warning("[asset-guard][cutout-fb-blur] failed for %s: %s", sid, exc)
-            flux_scenes += 1
-            return _to_asset_rel_or_str(raw_path), (f"__BLUR__:{blur_ref}" if blur_ref else "")
+            raw_path.unlink(missing_ok=True)
+            ed_fb = _run_cf_editorial(sid, f"{label}_edfb", prop_prompt, spoken_text)
+            if ed_fb is not None:
+                return ed_fb[0], (f"__BLUR__:{ed_fb[1]}" if ed_fb[1] else "__EDFULL__:")
+            return None
 
         flux_cutouts += 1
         raw_ref = _to_asset_rel_or_str(raw_path)
@@ -2590,9 +2662,9 @@ def source_episode_visual_assets(
         ):
             eff_prompt = sanitize_flux_style_prompt(eff_prompt, flux_api_calls, spoken_text=spoken_text)
         flux_api_calls += 1
-        img_bytes = generate_cloudflare_flux_image(
+        img_bytes, _used_flux_model = generate_cloudflare_flux_with_ladder(
             eff_prompt,
-            visual_mode="editorial_scene",
+            visual_mode="editorial_scene_full",
             spoken_text=spoken_text,
             account_id=eff_cf_acct,
             api_token=eff_cf_token,
@@ -2610,13 +2682,25 @@ def source_episode_visual_assets(
             print(f"[asset-guard][lum-guard] {raw_reason}", flush=True)
             return None
         digest = hashlib.sha256(img_bytes).hexdigest()[:12]
+        dh_scene: int | None = None
+        if HAS_PIL and Image is not None:
+            try:
+                with Image.open(io.BytesIO(img_bytes)) as _dim:
+                    dh_scene = compute_dhash(_dim)
+            except Exception:
+                dh_scene = None
         asset_id = f"cf-flux-scene:{digest}"
-        if not reg.register(asset_id, content_hash=digest):
+        if not reg.register(asset_id, content_hash=digest, dhash_val=dh_scene):
             return None
         assets_dir.mkdir(parents=True, exist_ok=True)
         raw_path = assets_dir / f"{sid}_{label}_scene.png"
         blur_path = assets_dir / f"{sid}_{label}_bg_blur.jpg"
         raw_path.write_bytes(img_bytes)
+        # Module 3.3 & 3.5: Pre-bake CIE-LAB Reinhard transfer (0.55) + #0E1014 vignette + grain + saliency ONCE in Python!
+        try:
+            harmonize_editorial_scene(raw_path, raw_path, seed=flux_scenes)
+        except Exception as _harm_exc:
+            _LOGGER.warning("[asset-guard][lab-harmonize] failed for %s: %s", sid, _harm_exc)
         try:
             create_25d_blurred_backdrop(raw_path, blur_path, blur_radius=14)
             blur_ref = _to_asset_rel_or_str(blur_path)
@@ -2668,61 +2752,38 @@ def source_episode_visual_assets(
             return media_ref, blur_ref
         return None
 
-    def _run_pixabay_broll(sid: str, label: str, broll_q: str) -> tuple[str, str] | None:
+    def _run_pixabay_broll(sid: str, label: str, broll_q: str, tags_5d: Mapping[str, Any] | None = None) -> tuple[str, str] | None:
         nonlocal pixabay_videos, rejected_count
         if not eff_pixabay:
             return None
-        p_cands = search_pixabay_broll_hd(
+        winner, diag = fetch_and_rerank_pixabay_broll(
             broll_q,
+            tags_5d=tags_5d,
             api_key=eff_pixabay,
-            per_page=8,
+            max_candidates=BROLL_RERANK_MAX_CANDIDATES,
             topic_context=topic_context,
+            registry=reg,
             http_get_json=http_get_json,
+            http_get_bytes=bytes_getter,
         )
-        for cand in p_cands:
-            if reg.has_asset(cand.asset_id, url=cand.video_url):
-                continue
-            # Pixel-level chroma-key check on thumbnail before accepting Pixabay clip
-            if cand.thumbnail_url and HAS_PIL and Image is not None:
-                thumb_bytes = bytes_getter(cand.thumbnail_url, 10.0)
-                if thumb_bytes:
-                    try:
-                        with Image.open(io.BytesIO(thumb_bytes)) as t_im:
-                            t_chroma = compute_chroma_key_ratios(t_im)
-                        if (
-                            float(t_chroma["chroma_green_ratio"]) > MAX_CHROMA_KEY_RATIO
-                            or float(t_chroma["chroma_blue_ratio"]) > MAX_CHROMA_KEY_RATIO
-                        ):
-                            rejected_count += 1
-                            msg = (
-                                f"chroma_key_thumb green={t_chroma['chroma_green_ratio']:.3f} "
-                                f"blue={t_chroma['chroma_blue_ratio']:.3f}"
-                            )
-                            rejection_reasons.append({"asset_id": cand.asset_id, "tier": "pixabay_video", "reason": msg})
-                            print(f"[asset-guard][pixabay-hd] REJECT chroma-key thumb {cand.asset_id}: {msg}", flush=True)
-                            continue
-                    except Exception:
-                        pass
-            if not reg.register(cand.asset_id, url=cand.video_url):
-                continue
-            vid_ref = cand.video_url
-            vid_bytes = bytes_getter(cand.video_url, 20.0)
-            if vid_bytes and len(vid_bytes) <= PIXABAY_MAX_VIDEO_BYTES:
-                assets_dir.mkdir(parents=True, exist_ok=True)
-                short_id = cand.asset_id.split(":", 1)[-1]
-                mp4_path = assets_dir / f"{sid}_{label}_pixabay_{short_id}.mp4"
-                mp4_path.write_bytes(vid_bytes)
-                # Pixel-level chroma-key check on downloaded video first frame when cv2 is available
-                if _is_video_first_frame_chroma_key(mp4_path):
-                    mp4_path.unlink(missing_ok=True)
-                    rejected_count += 1
-                    rejection_reasons.append({"asset_id": cand.asset_id, "tier": "pixabay_video", "reason": "chroma_key_first_frame"})
-                    print(f"[asset-guard][pixabay-hd] REJECT chroma-key first frame {cand.asset_id}", flush=True)
-                    continue
-                vid_ref = _to_asset_rel_or_str(mp4_path)
-            pixabay_videos += 1
-            return vid_ref, cand.thumbnail_url
-        return None
+        if winner is None:
+            rejected_count += len(diag.get("rejected") or [])
+            return None
+        vid_ref = winner.video_url
+        vid_bytes = bytes_getter(winner.video_url, 20.0)
+        if vid_bytes and len(vid_bytes) <= PIXABAY_MAX_VIDEO_BYTES:
+            assets_dir.mkdir(parents=True, exist_ok=True)
+            short_id = winner.asset_id.split(":", 1)[-1]
+            mp4_path = assets_dir / f"{sid}_{label}_pixabay_{short_id}.mp4"
+            mp4_path.write_bytes(vid_bytes)
+            if _is_video_first_frame_chroma_key(mp4_path):
+                mp4_path.unlink(missing_ok=True)
+                rejected_count += 1
+                rejection_reasons.append({"asset_id": winner.asset_id, "tier": "pixabay_video", "reason": "chroma_key_first_frame"})
+                return None
+            vid_ref = _to_asset_rel_or_str(mp4_path)
+        pixabay_videos += 1
+        return vid_ref, winner.thumbnail_url
 
     for sc_idx, sc in enumerate(scenes):
         if not isinstance(sc, dict):
@@ -2765,41 +2826,41 @@ def source_episode_visual_assets(
                 sc.get("literal_prop_prompt")
                 or sc.get("visual_search_query_en")
                 or sc.get("image_query")
-                or topic_anchors[sc_idx % len(topic_anchors)]
+                or (topic_anchors[sc_idx % len(topic_anchors)] if topic_anchors else "")
             ).strip()
+            tags_5d_sc = sc.get("tags_5d") if isinstance(sc.get("tags_5d"), Mapping) else None
             if is_hook and is_scene0_statue_mismatch(prop_prompt, sc_text, topic_context):
-                if re.search(r"(?:قميص|ملابس|ثوب|تيشيرت|جاكيت|سعر|مشطوب|تخفيض|خصم|بطاقة\s+سعر)", sc_text):
-                    prop_prompt = "folded crisp cotton shirt with bold red crossed-out price tag hanging by twine, warm editorial illustration"
-                else:
-                    prop_prompt = enforce_hook_cutout_prompt("", sc_text)
+                prop_prompt = enforce_hook_cutout_prompt("", sc_text)
                 sc["literal_prop_prompt"] = prop_prompt
-            if is_hook and sc_visual_mode == "cutout_prop":
-                prop_prompt = enforce_hook_cutout_prompt(prop_prompt, sc_text)
-                sc["literal_prop_prompt"] = prop_prompt
+            if is_hook and sc_visual_mode in ("cutout_prop", "integrated_cutout"):
+                cleaned_h = enforce_hook_cutout_prompt(prop_prompt, sc_text)
+                if cleaned_h:
+                    prop_prompt = cleaned_h
+                    sc["literal_prop_prompt"] = prop_prompt
             elif is_banned_vague_dark_prompt(prop_prompt) or is_banned_cartoon_style_prompt(prop_prompt) or is_banned_antique_cliche_prompt(prop_prompt, sc_text):
-                prop_prompt = enforce_hook_cutout_prompt(prop_prompt, sc_text)
-                if is_banned_vague_dark_prompt(prop_prompt) or is_banned_cartoon_style_prompt(prop_prompt) or is_banned_antique_cliche_prompt(prop_prompt, sc_text):
-                    prop_prompt = sanitize_flux_style_prompt(prop_prompt, sc_idx, spoken_text=sc_text)
-                sc["literal_prop_prompt"] = prop_prompt
+                cleaned_p = sanitize_flux_style_prompt(prop_prompt, sc_idx, spoken_text=sc_text)
+                if cleaned_p:
+                    prop_prompt = cleaned_p
+                    sc["literal_prop_prompt"] = prop_prompt
             broll_q = str(
                 sc.get("broll_query")
                 or sc.get("visual_search_query_en")
                 or sc.get("image_query")
-                or "closed wooden door hallway"
+                or ""
             ).strip()
             if is_banned_antique_cliche_prompt(broll_q, sc_text):
-                broll_q = "person setting boundary hand"
+                broll_q = strip_or_replace_antique_cliche_prompt(broll_q, sc_text)
                 sc["broll_query"] = broll_q
 
             source_provider = ""
             # Respect quota cap on youtube_master: route over-cap Flux scenes cleanly to short-cut Pixabay HD clips!
             effective_mode = sc_visual_mode
-            if sc_visual_mode in ("cutout_prop", "editorial_scene") and not _flux_budget_remaining() and eff_pixabay:
+            if sc_visual_mode in ("cutout_prop", "integrated_cutout", "editorial_scene", "editorial_scene_full") and not _flux_budget_remaining() and eff_pixabay:
                 effective_mode = "broll_video"
                 sc["flux_budget_rerouted"] = True
 
             if effective_mode == "broll_video":
-                pix_res = _run_pixabay_broll(sid, "main", broll_q)
+                pix_res = _run_pixabay_broll(sid, "main", broll_q, tags_5d=tags_5d_sc)
                 if pix_res is not None:
                     v_ref, thumb_ref = pix_res
                     sc["video_url"] = v_ref
@@ -2836,6 +2897,10 @@ def source_episode_visual_assets(
                                 if b_fb:
                                     sc["bg_blur_url"] = b_fb
                                 source_provider = "cloudflare_flux_scene"
+                            elif c_ref.startswith("__EDFULL__:"):
+                                sc["visual_mode"] = "editorial_scene_full"
+                                sc["collage_visual_mode"] = "editorial_scene_full"
+                                source_provider = "cloudflare_flux_scene"
                             elif c_ref:
                                 sc["cutout_url"] = c_ref
                                 source_provider = "cloudflare_flux_cutout"
@@ -2853,7 +2918,10 @@ def source_episode_visual_assets(
                                     sc["bg_blur_url"] = b_ref
                                 source_provider = "unsplash"
                                 tier2_count += 1
-            elif sc_visual_mode == "cutout_prop":
+                if source_provider == "cloudflare_flux_scene":
+                    sc["visual_mode"] = "editorial_scene_full"
+                    sc["collage_visual_mode"] = "editorial_scene_full"
+            elif sc_visual_mode in ("cutout_prop", "integrated_cutout"):
                 cf_cut = _run_cf_cutout(sid, "prop", prop_prompt, sc_text)
                 if cf_cut is not None:
                     m_ref, c_ref = cf_cut
@@ -2864,27 +2932,37 @@ def source_episode_visual_assets(
                         b_fb = c_ref.split("__BLUR__:", 1)[1]
                         if b_fb:
                             sc["bg_blur_url"] = b_fb
+                        sc["visual_mode"] = "editorial_scene_full"
+                        sc["collage_visual_mode"] = "editorial_scene_full"
+                        source_provider = "cloudflare_flux_scene"
+                    elif c_ref.startswith("__EDFULL__:"):
+                        sc["visual_mode"] = "editorial_scene_full"
+                        sc["collage_visual_mode"] = "editorial_scene_full"
                         source_provider = "cloudflare_flux_scene"
                     elif c_ref:
                         sc["cutout_url"] = c_ref
                         source_provider = "cloudflare_flux_cutout"
                     else:
+                        sc["visual_mode"] = "editorial_scene_full"
+                        sc["collage_visual_mode"] = "editorial_scene_full"
                         source_provider = "cloudflare_flux_scene"
                     tier1_count += 1
                 else:
-                    # Full guaranteed fallback chain: Flux cutout -> Flux editorial -> clean Pixabay -> Unsplash
+                    # Cutout failed -> auto-switch immediately to `editorial_scene_full` via Flux
                     cf_ed = _run_cf_editorial(sid, "fb_scene", prop_prompt, sc_text)
                     if cf_ed is not None:
                         m_ref, b_ref = cf_ed
                         sc["media_url"] = m_ref
                         sc["mediaPath"] = m_ref
                         sc["imageUrl"] = m_ref
+                        sc["visual_mode"] = "editorial_scene_full"
+                        sc["collage_visual_mode"] = "editorial_scene_full"
                         if b_ref:
                             sc["bg_blur_url"] = b_ref
                         source_provider = "cloudflare_flux_scene"
                         tier1_count += 1
                     else:
-                        pix_res = _run_pixabay_broll(sid, "fb_pix", broll_q)
+                        pix_res = _run_pixabay_broll(sid, "fb_pix", broll_q, tags_5d=tags_5d_sc)
                         if pix_res is not None:
                             v_ref, thumb_ref = pix_res
                             sc["video_url"] = v_ref
@@ -2946,40 +3024,31 @@ def source_episode_visual_assets(
                             source_provider = "unsplash"
                             tier2_count += 1
 
-            # Recovery guarantee for Shorts & split/closing beats: retry with distinct clean Pixabay query
-            # or alternate positive Flux subject so NO beat enters Remotion empty!
-            if not source_provider and is_short_episode:
-                alt_prompt = VIVID_PROP_FALLBACKS[(sc_idx + 2) % len(VIVID_PROP_FALLBACKS)]
-                if eff_cf_acct and eff_cf_token and _flux_budget_remaining() and alt_prompt.lower() != prop_prompt.lower():
-                    cf_rec = _run_cf_editorial(sid, "rec_scene", alt_prompt, sc_text)
-                    if cf_rec is not None:
-                        m_ref, b_ref = cf_rec
-                        sc["media_url"] = m_ref
-                        sc["mediaPath"] = m_ref
-                        sc["imageUrl"] = m_ref
-                        if b_ref:
-                            sc["bg_blur_url"] = b_ref
-                        source_provider = "cloudflare_flux_scene"
-                        tier1_count += 1
-                if not source_provider and eff_pixabay:
-                    for q_off in range(len(SHORT_RECOVERY_BROLL_QUERIES)):
-                        rec_q = SHORT_RECOVERY_BROLL_QUERIES[(sc_idx + q_off) % len(SHORT_RECOVERY_BROLL_QUERIES)]
-                        if rec_q.lower() == broll_q.lower():
-                            continue
-                        pix_rec = _run_pixabay_broll(sid, f"rec_pix_{q_off}", rec_q)
-                        if pix_rec is not None:
-                            v_ref, thumb_ref = pix_rec
-                            sc["video_url"] = v_ref
-                            sc["brollUrl"] = v_ref
-                            sc["clip_max_sec"] = TIER1_MAX_CLIP_PLAY_SEC
-                            sc["trim_end_sec"] = TIER1_MAX_CLIP_PLAY_SEC
-                            if thumb_ref:
-                                sc["media_url"] = thumb_ref
-                                sc["mediaPath"] = thumb_ref
-                                sc["imageUrl"] = thumb_ref
-                            source_provider = "pixabay_video"
-                            tier1_count += 1
-                            break
+            # ZERO canned recovery prop arrays: never smuggle unrelated visuals into a Short!
+            if not source_provider:
+                abstract_stage_fallback_count += 1
+            if source_provider:
+                sc["source_provider"] = source_provider
+
+            # Populate saliency focal_x/focal_y & dHash on sourced local image when available
+            local_img_ref = str(sc.get("cutout_url") or sc.get("media_url") or sc.get("mediaPath") or "").strip()
+            if local_img_ref and not local_img_ref.startswith(("http://", "https://")) and HAS_PIL and Image is not None:
+                cand_p = (Path("public") / local_img_ref) if output_dir is None else (assets_dir / Path(local_img_ref).name)
+                if cand_p.is_file():
+                    try:
+                        fx, fy = compute_sobel_saliency_focal_point(cand_p)
+                        sc["focal_x"] = fx
+                        sc["focal_y"] = fy
+                        sc["focalPoint"] = {"x": round(fx * 100.0, 2), "y": round(fy * 100.0, 2)}
+                        sc["dhash_hex"] = format_dhash_hex(compute_dhash(cand_p))
+                    except Exception:
+                        pass
+
+            # Handle cutout -> editorial_scene_full marker cleanly
+            if str(sc.get("bg_blur_url") or "").startswith("__EDFULL__:"):
+                sc["bg_blur_url"] = ""
+                sc["visual_mode"] = "editorial_scene_full"
+                sc["collage_visual_mode"] = "editorial_scene_full"
 
             # Mirror sourced asset onto any nested motion_beats for backward compatibility
             for beat in sc.get("motion_beats") or []:
@@ -2998,11 +3067,6 @@ def source_episode_visual_assets(
                             pl.setdefault("bg_blur_url", sc["bg_blur_url"])
                         if source_provider:
                             pl.setdefault("source_provider", source_provider)
-
-            if source_provider:
-                sc["source_provider"] = source_provider
-            else:
-                abstract_stage_fallback_count += 1
 
             if is_short_episode:
                 for fk in ("video_url", "videoUrl", "brollUrl", "cutout_url", "media_url", "mediaPath", "imageUrl", "mediaUrl"):
@@ -3125,11 +3189,12 @@ def source_episode_visual_assets(
             # Tier 2: Authentic topic-anchored archival photos & dark classical paintings (ONLY when Wikimedia is permitted)
             if chosen_video is None and sc_allow_wiki:
                 arch_queries: list[tuple[str, bool]] = [(query, True)]
-                fb_start = sc_idx % len(topic_anchors)
-                for fb_off in range(min(3, len(topic_anchors))):
-                    fb_q = topic_anchors[(fb_start + fb_off) % len(topic_anchors)]
-                    if fb_q.lower() != query.lower():
-                        arch_queries.append((fb_q, True))
+                if topic_anchors:
+                    fb_start = sc_idx % len(topic_anchors)
+                    for fb_off in range(min(3, len(topic_anchors))):
+                        fb_q = topic_anchors[(fb_start + fb_off) % len(topic_anchors)]
+                        if fb_q.lower() != query.lower():
+                            arch_queries.append((fb_q, True))
 
                 for q_idx, (arch_q, use_bitmap_filter) in enumerate(arch_queries):
                     arch_cands = fetch_tier2_wikimedia_archival(
@@ -3384,7 +3449,6 @@ __all__ = [
     "TIER1_POST_DROP_BROLL_WINDOW_SEC",
     "MAX_YOUTUBE_FLUX_IMAGES",
     "SHORTS_MAX_FLUX_BEATS",
-    "TIER2_FALLBACK_QUERIES",
     "TIER2_MIN_ARCHIVAL_HEIGHT_PX",
     "TIER2_MIN_ARCHIVAL_WIDTH_PX",
     "USER_AGENT",
@@ -3392,13 +3456,17 @@ __all__ = [
     "BANNED_ANTIQUE_CLICHE_RULES",
     "BANNED_CARTOON_STYLE_RE",
     "BANNED_VAGUE_DARK_PROMPT_RE",
-    "VIVID_PROP_FALLBACKS",
     "BrollVideoCandidate",
+    "BROLL_RERANK_MAX_CANDIDATES",
+    "BROLL_RERANK_MIN_SCORE",
+    "CLOUDFLARE_FLUX_FALLBACK_MODEL",
+    "CLOUDFLARE_FLUX_FALLBACK_NEURONS",
     "CLOUDFLARE_FLUX_MODEL",
+    "CLOUDFLARE_FLUX_PRIMARY_MODEL",
+    "CLOUDFLARE_FLUX_PRIMARY_NEURONS",
     "EpisodeAssetRegistry",
     "FLUX_CUTOUT_PROMPT_TEMPLATE",
     "FLUX_EDITORIAL_SCENE_PROMPT_TEMPLATE",
-    "SHORT_RECOVERY_BROLL_QUERIES",
     "ImageCandidate",
     "PIXABAY_MAX_VIDEO_BYTES",
     "PIXABAY_MIN_HD_WIDTH_PX",
@@ -3414,11 +3482,13 @@ __all__ = [
     "enforce_hook_cutout_prompt",
     "enforce_no_consecutive_asset_reuse",
     "extract_paper_cutout",
-    "HOOK_CUTOUT_METAPHOR_RULES",
+    "fetch_and_rerank_pixabay_broll",
+    "generate_cloudflare_flux_with_ladder",
     "is_banned_antique_cliche_prompt",
     "is_banned_cartoon_style_prompt",
     "is_banned_vague_dark_prompt",
     "sanitize_flux_style_prompt",
+    "score_broll_candidate_against_5d",
     "strip_negative_phrases_for_flux",
     "strip_or_replace_antique_cliche_prompt",
     "fetch_tier1_broll_candidates",

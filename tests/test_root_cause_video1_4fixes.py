@@ -52,20 +52,16 @@ class TestRootCauseVideo1FourFixes(unittest.TestCase):
                 self.assertNotIn(cliché, cleaned_flux.lower(), cleaned_flux)
                 self.assertNotIn(cliché, cleaned_dir.lower(), cleaned_dir)
 
-        # Fallback pools themselves must be 100% free of antique desk clichés
-        all_fallbacks = (
-            list(asset_guard.VIVID_PROP_FALLBACKS)
-            + list(asset_guard.PSYCHOLOGY_FALLBACK_QUERIES)
-            + list(asset_guard.TIER2_FALLBACK_QUERIES)
-            + list(cloud_director.LITERAL_PROP_FALLBACKS)
-            + list(cloud_director.CONCRETE_BROLL_FALLBACKS)
-            + list(cloud_director.CONCRETE_QUERY_FALLBACKS)
-            + [motion_choreography.DEFAULT_NEUTRAL_VISUAL_QUERY, motion_choreography.DEFAULT_PSYCHOLOGY_VISUAL_QUERY]
-        )
-        for item in all_fallbacks:
-            low = item.lower()
-            for cliché in BANNED_CLICHES:
-                self.assertNotIn(cliché, low, f"Antique cliché {cliché!r} leaked into fallback {item!r}")
+        # Module 0: Legacy fallback prop pools are permanently deleted
+        for pool_mod, pool_name in (
+            (asset_guard, "VIVID_PROP_FALLBACKS"),
+            (asset_guard, "PSYCHOLOGY_FALLBACK_QUERIES"),
+            (asset_guard, "TIER2_FALLBACK_QUERIES"),
+            (cloud_director, "LITERAL_PROP_FALLBACKS"),
+            (cloud_director, "CONCRETE_BROLL_FALLBACKS"),
+            (cloud_director, "CONCRETE_QUERY_FALLBACKS"),
+        ):
+            self.assertFalse(hasattr(pool_mod, pool_name), f"Deleted fallback pool {pool_name} resurfaced")
 
         # Literal Arabic mention MUST still be allowed
         self.assertFalse(asset_guard.is_banned_antique_cliche_prompt("brass compass", "أمسك القبطان بوصلة مكسورة"))

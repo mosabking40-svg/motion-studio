@@ -199,10 +199,10 @@ export function resolveActiveMicroAccent(
     return { kind: "cross_out", triggerLocalFrame: crossFrame };
   }
   const circleFrame = findEventFrame("draw_circle");
-  if (circleFrame !== undefined && hasVisibleCutoutAsset && slice.stageKind === "cutout_prop") {
+  if (circleFrame !== undefined && hasVisibleCutoutAsset && slice.stageKind === "cutout_prop" && slice.allowHandCircle !== false) {
     return { kind: "draw_circle", triggerLocalFrame: circleFrame };
   }
-  if (hasVisibleCutoutAsset && slice.stageKind === "cutout_prop") {
+  if (hasVisibleCutoutAsset && slice.stageKind === "cutout_prop" && slice.allowHandCircle === true) {
     return { kind: "draw_circle" };
   }
   return { kind: "none" };
@@ -339,6 +339,9 @@ export const CollageBeatRenderer: React.FC<CollageBeatRendererProps> = ({
             showHandCircle={microAccent.kind === "draw_circle"}
             showHandCrossX={microAccent.kind === "cross_out"}
             accentStartFrame={microAccent.triggerLocalFrame}
+            isEditorialSceneFull={slice.isEditorialSceneFull}
+            focalX={slice.focalX}
+            focalY={slice.focalY}
           />
         );
       case "broll_video":
@@ -352,6 +355,8 @@ export const CollageBeatRenderer: React.FC<CollageBeatRendererProps> = ({
             durationFrames={slice.durationFrames}
             clipMaxSec={slice.clipMaxSec}
             framed={beatGlobalIndex % 2 === 1}
+            focalX={slice.focalX}
+            focalY={slice.focalY}
           />
         );
       case "archival_doc":
@@ -414,6 +419,9 @@ export const CollageBeatRenderer: React.FC<CollageBeatRendererProps> = ({
             showHandCircle={microAccent.kind === "draw_circle"}
             showHandCrossX={microAccent.kind === "cross_out"}
             accentStartFrame={microAccent.triggerLocalFrame}
+            isEditorialSceneFull={slice.isEditorialSceneFull}
+            focalX={slice.focalX}
+            focalY={slice.focalY}
           />
         );
     }
@@ -434,6 +442,8 @@ export const CollageBeatRenderer: React.FC<CollageBeatRendererProps> = ({
         durationFrames={slice.durationFrames}
         accent={slice.accent}
         shakeFrame={slamLocalFrame}
+        focalX={slice.focalX}
+        focalY={slice.focalY}
       >
         {renderStage()}
       </CameraChoreography>

@@ -38,26 +38,32 @@ EXCLUDED_MODEL_KEYWORDS: tuple[str, ...] = (
     "image-generation",
     "transcribe",
     "nano-banana",
+    "gemini-4-carbon",
+    "carbon",
     "antigravity-preview",
     "customtools",
 )
 
 DEFAULT_FALLBACK_GEMINI_MODELS: tuple[str, ...] = (
+    "gemini-helium",
+    "gemini-3.8-flash",
+    "gemini-2.5-flash",
     "gemini-3.5-flash-lite",
     "gemini-flash-latest",
     "gemini-2.5-pro",
-    "gemini-2.5-flash-lite",
-    "gemini-2.0-flash",
-    "gemini-2.5-flash",
 )
 
 FAST_HIGH_QUOTA_MODELS: tuple[str, ...] = (
+    "gemini-helium",
+    "gemini-3.8-flash",
+    "gemini-2.5-flash",
     "gemini-3.5-flash-lite",
     "gemini-flash-latest",
-    "gemini-2.5-flash",
 )
 
-_DEPRIORITIZED_MODELS: frozenset[str] = frozenset({"gemini-2.5-flash"})
+VALID_THINKING_LEVELS: frozenset[str] = frozenset({"minimal", "low", "medium", "high"})
+
+_DEPRIORITIZED_MODELS: frozenset[str] = frozenset({"gemini-2.0-flash"})
 
 TRANSIENT_WATERFALL_HTTP_CODES: frozenset[int] = frozenset({429, 500, 502, 503, 504})
 NO_RETRY_WATERFALL_HTTP_CODES: frozenset[int] = frozenset({429, 503})
@@ -263,20 +269,36 @@ def _extract_version_tuple(clean_id: str) -> tuple[int, int]:
     return (0, 0)
 
 
-def _rank_model_key(clean_id: str) -> tuple[int, int, int, int, int, int, int, int, str]:
+def is_gemini_helium_or_38_plus(model_id: str) -> bool:
+    """Return True for `gemini-helium` or Gemini >= 3.8 models where `top_k` & ignored sampling params must be omitted."""
+    low = normalize_model_id(model_id).lower()
+    if "helium" in low:
+        return True
+    major, minor = _extract_version_tuple(low)
+    return (major > 3) or (major == 3 and minor >= 8)
+
+
+def _rank_model_key(clean_id: str) -> tuple[int, int, int, int, int, int, int, int, int, str]:
     low = clean_id.lower()
+    is_helium = "helium" in low
     is_flash = "flash" in low
     is_lite = 1 if (("lite" in low) or ("8b" in low)) else 0
     is_pro = "pro" in low
 
-    if is_flash:
+    major, minor = _extract_version_tuple(clean_id)
+    if is_helium:
+        preferred_tier = 0
+    elif (major > 3 or (major == 3 and minor >= 8)) and is_flash:
+        preferred_tier = 1
+    else:
+        preferred_tier = 2
+
+    if is_helium or is_flash:
         family_tier = 0
     elif is_pro:
         family_tier = 1
     else:
         family_tier = 2
-
-    major, minor = _extract_version_tuple(clean_id)
 
     if "exp" in low or "experimental" in low:
         stability_rank = 2
@@ -289,6 +311,7 @@ def _rank_model_key(clean_id: str) -> tuple[int, int, int, int, int, int, int, i
     non_gemini = 0 if "gemini" in low else 1
     return (
         non_gemini,
+        preferred_tier,
         deprecated_rank,
         family_tier,
         stability_rank,
@@ -569,8 +592,8 @@ def extract_json_object_from_gemini_response(parsed: dict[str, Any]) -> dict[str
     return obj
 
 
-def _is_400_compat_fallback(diag_lower: str) -> tuple[bool, bool, bool]:
-    """Return `(strip_system_instruction, strip_json_mime, adjust_max_tokens)` for 400 errors."""
+def _is_400_compat_fallback(diag_lower: str) -> tuple[bool, bool, bool, bool]:
+    """Return `(strip_system_instruction, strip_json_mime, adjust_max_tokens, strip_thinking)` for 400 errors."""
     strip_sys = "instruction" in diag_lower or "developer" in diag_lower
     strip_mime = (
         "mime" in diag_lower
@@ -583,7 +606,8 @@ def _is_400_compat_fallback(diag_lower: str) -> tuple[bool, bool, bool]:
         or "max_output_tokens" in diag_lower
         or "output token" in diag_lower
     )
-    return strip_sys, strip_mime, adjust_tokens
+    strip_thinking = "thinking" in diag_lower or "thinkinglevel" in diag_lower or "thinkingconfig" in diag_lower
+    return strip_sys, strip_mime, adjust_tokens, strip_thinking
 
 
 def _is_timeout_error(exc: BaseException) -> bool:
@@ -604,13 +628,51 @@ def _emit_diag_warning(msg: str) -> None:
         print(msg, flush=True)
 
 
+def build_generation_config(
+    *,
+    model_id: str,
+    temperature: float | None = None,
+    top_p: float | None = None,
+    response_mime_type: str | None = None,
+    max_output_tokens: int | None = None,
+    thinking_level: str | None = None,
+) -> dict[str, Any]:
+    """Build API-safe `generationConfig` for Gemini requests.
+
+    CRITICAL COMPATIBILITY RULE for `gemini-helium` / Gemini 3.8+:
+    - NEVER emit `top_k` / `topK` (causes HTTP 400).
+    - OMIT ignored sampling params (`temperature`, `topP`) on `gemini-helium` / Gemini 3.8+.
+    - Emit `thinkingConfig: {"thinkingLevel": ...}` when `thinking_level` is specified.
+    """
+    gen_cfg: dict[str, Any] = {}
+    modern = is_gemini_helium_or_38_plus(model_id)
+    if not modern:
+        if temperature is not None:
+            gen_cfg["temperature"] = float(temperature)
+        if top_p is not None:
+            gen_cfg["topP"] = float(top_p)
+    if response_mime_type:
+        gen_cfg["responseMimeType"] = response_mime_type
+    if max_output_tokens is not None and int(max_output_tokens) > 0:
+        gen_cfg["maxOutputTokens"] = int(max_output_tokens)
+    if thinking_level:
+        tl = str(thinking_level).strip().lower()
+        if tl in VALID_THINKING_LEVELS:
+            gen_cfg["thinkingConfig"] = {"thinkingLevel": tl}
+    # Defensive hard ban: never allow top_k or topK in payload
+    gen_cfg.pop("top_k", None)
+    gen_cfg.pop("topK", None)
+    return gen_cfg
+
+
 def _execute_single_model_attempt(
     *,
     model_id: str,
     clean_key: str,
     parts: Sequence[dict[str, Any]],
     system_prompt: str,
-    temperature: float,
+    temperature: float | None,
+    thinking_level: str | None,
     attempt_timeout_sec: float,
     response_mime_type: str | None,
     max_output_tokens: int | None,
@@ -624,21 +686,24 @@ def _execute_single_model_attempt(
     - `"cooldown"` (`HTTP 429` or `TimeoutError` — zero retries, skipped for rest of run)
     - `"no_retry"` (`HTTP 503`, `403`, `404`, `400`, parse/validation errors — zero retries)
     - `None` (success)
-    Only adjusts incompatible `systemInstruction`, `responseMimeType`, or `maxOutputTokens`
-    if a 400 explicitly indicates those request parameters are unsupported/exceeded.
+    Only adjusts incompatible `systemInstruction`, `responseMimeType`, `thinkingConfig`,
+    or `maxOutputTokens` if a 400 explicitly indicates those parameters are unsupported.
     """
     url = build_generate_content_url(model_id, clean_key)
     redacted_url = redact_api_key(url, clean_key)
     use_json_mime = bool(response_mime_type)
     use_system_instruction = bool(system_prompt)
     active_max_tokens = int(max_output_tokens) if max_output_tokens and max_output_tokens > 0 else None
+    active_thinking = str(thinking_level).strip().lower() if thinking_level else None
 
-    for _compat_step in range(5):
-        gen_cfg: dict[str, Any] = {"temperature": temperature}
-        if use_json_mime and response_mime_type:
-            gen_cfg["responseMimeType"] = response_mime_type
-        if active_max_tokens is not None:
-            gen_cfg["maxOutputTokens"] = active_max_tokens
+    for _compat_step in range(6):
+        gen_cfg = build_generation_config(
+            model_id=model_id,
+            temperature=temperature,
+            response_mime_type=(response_mime_type if use_json_mime else None),
+            max_output_tokens=active_max_tokens,
+            thinking_level=active_thinking,
+        )
 
         active_parts = list(parts)
         if system_prompt and not use_system_instruction:
@@ -678,13 +743,10 @@ def _execute_single_model_attempt(
                 return None, diag, "no_retry"
 
             if exc.code == 429:
-                # Zero retries + run-scoped cooldown so critic & later calls skip exhausted models
                 mark_model_cooldown(model_id, clean_key)
                 return None, diag, "cooldown"
 
             if exc.code == 503:
-                # Immediately cool down 503 UNAVAILABLE models within the same run window
-                # so subsequent calls fail straight over to healthy models (0 retries).
                 mark_model_cooldown(model_id, clean_key, duration_sec=DEFAULT_503_COOLDOWN_SEC)
                 return None, diag, "cooldown_503"
 
@@ -692,7 +754,10 @@ def _execute_single_model_attempt(
                 return None, diag, "no_retry"
 
             if exc.code == 400:
-                strip_sys, strip_mime, adjust_tokens = _is_400_compat_fallback(diag.lower())
+                strip_sys, strip_mime, adjust_tokens, strip_thinking = _is_400_compat_fallback(diag.lower())
+                if active_thinking and strip_thinking:
+                    active_thinking = None
+                    continue
                 if use_system_instruction and strip_sys:
                     use_system_instruction = False
                     continue
@@ -715,7 +780,6 @@ def _execute_single_model_attempt(
             diag = f"model={model_id} url={redacted_url} error={err_text}"
             _emit_diag_warning(f"{log_prefix} Call error: {diag}")
             if _is_timeout_error(exc):
-                # Strictly 0 retries + run-scoped cooldown on TimeoutError
                 mark_model_cooldown(model_id, clean_key)
                 return None, diag, "cooldown"
             return None, diag, "no_retry"
@@ -733,7 +797,8 @@ def call_gemini_generate_content(
     api_key: str,
     parts: Sequence[dict[str, Any]],
     system_prompt: str = "",
-    temperature: float = 0.2,
+    temperature: float | None = 0.2,
+    thinking_level: str | None = None,
     timeout_sec: float = DEFAULT_READ_TIMEOUT_SEC,
     connect_timeout_sec: float = DEFAULT_CONNECT_TIMEOUT_SEC,
     max_output_tokens: int | None = None,
@@ -743,13 +808,12 @@ def call_gemini_generate_content(
     log_prefix: str = "[gemini]",
     second_sweep_backoff_sec: float = SECOND_SWEEP_BACKOFF_SEC,
 ) -> dict[str, Any]:
-    """Execute a Gemini `:generateContent` JSON request with zero-waste single-attempt failover.
+    """Execute a Gemini `:generateContent` JSON request preferring `gemini-helium`.
 
     - Strictly 0 retries (1 attempt max) per model on `TimeoutError`, `HTTP 429`, and `HTTP 503`.
-    - Any model hitting `429` or `TimeoutError` is added to the run-scoped cooldown blacklist so
-      subsequent calls (`cloud_director`, `pitch_court`, `critic`) immediately skip it.
-    - After 2 consecutive `429`/`TimeoutError` failures, remaining fast high-quota models
-      (`gemini-3.5-flash-lite`, `gemini-flash-latest`, `gemini-2.5-flash`) are promoted to the front.
+    - Omits `top_k` everywhere and omits ignored sampling params (`temperature`/`topP`) on
+      `gemini-helium` / Gemini 3.8+, forwarding `thinkingConfig.thinkingLevel` when requested.
+    - Cleanly fails over `gemini-helium` -> `gemini-3.8-flash` -> `gemini-2.5-flash` -> discovered models.
     """
     _ = connect_timeout_sec
     _ = second_sweep_backoff_sec
@@ -787,8 +851,6 @@ def call_gemini_generate_content(
     cooldown_hits = 0
     promoted_fast = False
 
-    # Pass 1: Strictly 1 attempt per candidate model (0 retries on TimeoutError, 429, or 503;
-    # 503/429/TimeoutError models enter the run cooldown window and are immediately skipped).
     while queue:
         model_id = queue.pop(0)
         obj, diag, failure_kind = _execute_single_model_attempt(
@@ -797,6 +859,7 @@ def call_gemini_generate_content(
             parts=parts,
             system_prompt=system_prompt,
             temperature=temperature,
+            thinking_level=thinking_level,
             attempt_timeout_sec=first_sweep_timeout,
             response_mime_type=response_mime_type,
             max_output_tokens=effective_max_tokens,

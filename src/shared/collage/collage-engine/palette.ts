@@ -48,6 +48,8 @@ export const HEAVY_TRANSITION_MIN_GAP_SEC = 8.0;
 export const MAX_BROLL_CLIP_SEC = 4.0;
 export const SENTENCE_BEAT_MAX_SEC = 4.0;
 export const SENTENCE_BEAT_TARGET_SEC = 3.2;
+export const MAX_HAND_CIRCLES_PER_SHORT = 2;
+export const MIN_HAND_CIRCLE_GAP_SEC = 10.0;
 
 export const BANNED_HALLUCINATED_CHECKLIST_PHRASES: ReadonlyArray<string> = [
   "راقب أفعالك التلقائية",
@@ -94,6 +96,13 @@ export interface CollageBeatSlice {
   events?: TriggerWordEventSpec[];
   /** Hard playback cap for Pixabay B-roll clips (<= 4.0s) */
   clipMaxSec?: number;
+  /** Saliency focal point in normalized [0.25..0.75] coordinates from Module 3 */
+  focalX?: number;
+  focalY?: number;
+  /** Hard Remotion guard enforcing MAX_HAND_CIRCLES_PER_SHORT = 2 (min 10s apart) */
+  allowHandCircle?: boolean;
+  /** True when Python Visual Director locked `editorial_scene_full` (zero white-background keying) */
+  isEditorialSceneFull?: boolean;
 }
 
 /**
@@ -946,11 +955,12 @@ export function resolveSceneMediaUrls(scene: VideoSceneSpec): {
 
 /**
  * Selects the specialized Dark Paper-Collage stage component for a scene beat.
- * Strictly guarantees NO blank text-only dot-matrix dead screens.
+ * Module 0/5 SINGLE SOURCE OF TRUTH: executes Python Visual Director's explicit
+ * `visual_mode` / `collage_visual_mode` faithfully WITHOUT arbitrary modulo overrides.
  */
 export function selectCollageStageKind(
   scene: VideoSceneSpec,
-  sceneIndex: number,
+  _sceneIndex: number,
   beatIndex = 0,
 ): CollageStageKind {
   const { cutoutUrl, videoUrl, mediaUrl } = resolveSceneMediaUrls(scene);
@@ -958,10 +968,16 @@ export function selectCollageStageKind(
   const tpl = String(scene.template || "").trim().toLowerCase();
   const boardValid = hasValidInvestigationBoardCards(scene);
 
-  // First honor explicit Step 2 media availability on fast beats
+  // 1) Honor explicit Visual Director mode directly (ZERO modulo heuristic overrides!)
+  if (rawMode === "archival_doc" && beatIndex === 0) return "archival_doc";
+  if (rawMode === "broll_video" && videoUrl) return "broll_video";
+  if (rawMode === "editorial_scene_full" || rawMode === "editorial_scene") return "cutout_prop";
+  if (rawMode === "integrated_cutout" || rawMode === "cutout_prop") {
+    return cutoutUrl || mediaUrl ? "cutout_prop" : videoUrl ? "broll_video" : "cutout_prop";
+  }
+
+  // 2) Honor explicit semantic template fields emitted by Python
   if (beatIndex === 0) {
-    if ((rawMode === "broll_video" || videoUrl) && videoUrl) return "broll_video";
-    if ((rawMode === "cutout_prop" || cutoutUrl) && cutoutUrl) return "cutout_prop";
     if (tpl === "stat_timeline" || tpl === "comparison" || tpl === "animated_data_visual") {
       return "data_hud";
     }
@@ -971,22 +987,13 @@ export function selectCollageStageKind(
     if (boardValid && (tpl === "pause_dossier" || tpl === "practical")) {
       return "investigation_board";
     }
-    if (sceneIndex % 4 === 1 && hasNumericStatCue(scene)) return "data_hud";
-    if (cutoutUrl || mediaUrl) return "cutout_prop";
-    if (videoUrl) return "broll_video";
-    if (boardValid) return "investigation_board";
-    return "cutout_prop";
   }
 
-  // Subsequent 2.5s–4.0s sub-beats rotate cleanly across live visual stages (NO forced white paper card spam!)
-  const rotation: CollageStageKind[] = [];
-  if (cutoutUrl || mediaUrl) rotation.push("cutout_prop");
-  if (videoUrl) rotation.push("broll_video");
-  if (boardValid) rotation.push("investigation_board");
-  if (hasNumericStatCue(scene)) rotation.push("data_hud");
-  if (rotation.length === 0) rotation.push("cutout_prop");
-
-  return rotation[(sceneIndex + beatIndex) % rotation.length] ?? "cutout_prop";
+  if (cutoutUrl || mediaUrl) return "cutout_prop";
+  if (videoUrl) return "broll_video";
+  if (boardValid) return "investigation_board";
+  if (hasNumericStatCue(scene)) return "data_hud";
+  return "cutout_prop";
 }
 
 export function resolveNextShotSize(
@@ -1664,12 +1671,53 @@ export function buildCollageBeatTimeline(
     };
   });
 
+  // Attach normalized saliency focal point (focalX, focalY) in [0.25..0.75],
+  // editorial_scene_full flag, and enforce MAX_HAND_CIRCLES_PER_SHORT = 2 (min 10s apart).
+  let handCirclesUsed = 0;
+  let lastHandCircleFrame = -999999;
+  const minCircleGapFrames = Math.round(MIN_HAND_CIRCLE_GAP_SEC * safeFps);
+  const clampFocal = (val: unknown, fallback: number): number => {
+    const n = Number(val);
+    if (!Number.isFinite(n)) return fallback;
+    const norm = n > 1.0 ? n / 100.0 : n;
+    return Math.max(0.25, Math.min(0.75, norm));
+  };
+  const enrichedWithGuards = withRealVisualFallback.map((sl, idx) => {
+    const sc = sl.scene;
+    const vm = String(sc.collage_visual_mode || sc.visual_mode || "").trim().toLowerCase();
+    const isEdFull =
+      vm === "editorial_scene_full" ||
+      (vm === "editorial_scene" && !sl.cutoutUrl);
+    const fx = clampFocal(sc.focal_x ?? sc.focalPoint?.x ?? sc.focal_point?.x, 0.5);
+    const fy = clampFocal(sc.focal_y ?? sc.focalPoint?.y ?? sc.focal_point?.y, 0.45);
+    const wantsCircle =
+      sl.stageKind === "cutout_prop" &&
+      Boolean(sl.cutoutUrl || sl.mediaUrl || sl.fallbackAssetUrl) &&
+      (sc.allow_hand_circle === true ||
+        (sc.allow_hand_circle !== false &&
+          (idx === 0 || String(sc.emotion || "").toLowerCase() === "twist" || Boolean(sl.stampText))));
+    const gapOk = sl.startFrame - lastHandCircleFrame >= minCircleGapFrames;
+    const capOk = !isStrictZeroReuse || handCirclesUsed < MAX_HAND_CIRCLES_PER_SHORT;
+    const allowHandCircle = Boolean(wantsCircle && gapOk && capOk);
+    if (allowHandCircle) {
+      handCirclesUsed += 1;
+      lastHandCircleFrame = sl.startFrame;
+    }
+    return {
+      ...sl,
+      focalX: fx,
+      focalY: fy,
+      allowHandCircle,
+      isEditorialSceneFull: isEdFull,
+    };
+  });
+
   // Always re-index Short station labels sequentially (1, 2, 3...) and carry forward the last valid label
   if (options.isVertical) {
-    return reindexShortStationLabels(withRealVisualFallback);
+    return reindexShortStationLabels(enrichedWithGuards);
   }
   let carryStation = "المحطة 1: الفخ";
-  return withRealVisualFallback.map((sl) => {
+  return enrichedWithGuards.map((sl) => {
     const clean = String(sl.stationLabel || "").trim();
     if (clean) {
       carryStation = clean;

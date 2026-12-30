@@ -86,10 +86,9 @@ class TestVoiceAndPolishQA(unittest.TestCase):
             "emotion": "hook",
         }
         enriched = cloud_director.enrich_scene_collage_direction(sc, 0, 6, used_broll_queries=set())
+        # Module 0: mismatched Greek statue is strictly cleared (ZERO canned shirt/prop replacement arrays!)
         self.assertNotIn("marble bust", enriched["literal_prop_prompt"].lower())
         self.assertNotIn("greek statue", enriched["literal_prop_prompt"].lower())
-        self.assertIn("shirt", enriched["literal_prop_prompt"].lower())
-        self.assertIn("price tag", enriched["literal_prop_prompt"].lower())
 
         q = cloud_director.sanitize_visual_query(
             "greek statue marble bust",
@@ -143,8 +142,8 @@ class TestVoiceAndPolishQA(unittest.TestCase):
         )
         self.assertTrue(ok_rain)
 
-        # Verify default concrete B-roll fallbacks no longer contain "rain dark window"
-        self.assertNotIn("rain dark window", cloud_director.CONCRETE_BROLL_FALLBACKS)
+        # Module 0: Legacy CONCRETE_BROLL_FALLBACKS pool permanently deleted
+        self.assertFalse(hasattr(cloud_director, "CONCRETE_BROLL_FALLBACKS"))
 
     def test_4_pan_arab_currency_hygiene(self) -> None:
         general = "قميص بسعر 200 ريال مشطوب وتحته 80 ريالاً أو 50 درهم و100 جنيه"

@@ -235,14 +235,9 @@ export const ArchivalDocStage: React.FC<ArchivalDocStageProps> = ({
             maxWidth: "88%",
             padding: isLandscape ? "38px 54px 44px" : "44px 46px 50px",
             backgroundColor: COLLAGE_PALETTE.paperLight,
-            backgroundImage: [
-              "repeating-linear-gradient(0deg, rgba(23,26,32,0.06) 0px, rgba(23,26,32,0.06) 1px, transparent 1px, transparent 42px)",
-              "linear-gradient(145deg, #EFE9DC 0%, #DDD3BE 100%)",
-            ].join(", "),
             color: COLLAGE_PALETTE.paperInk,
             borderTop: `6px solid ${COLLAGE_PALETTE.paperInk}`,
             borderBottom: `4px solid ${accentHex}`,
-            boxShadow: "0 34px 72px rgba(0, 0, 0, 0.78), 10px 14px 0px rgba(0, 0, 0, 0.36)",
             transform: `rotateX(${rotX.toFixed(2)}deg) rotateY(${rotY.toFixed(2)}deg) rotateZ(-1.4deg) translate3d(0px, ${((1 - enter) * 44).toFixed(1)}px, 0px) scale(${(0.88 + enter * 0.12).toFixed(4)})`,
           }}
         >

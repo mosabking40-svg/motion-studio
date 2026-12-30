@@ -76,6 +76,13 @@ from engine.editorial import (  # noqa: E402
     validate_athar_tiktok_script,
     validate_pillar_tag,
 )
+from engine.editorial.visual_director import (  # noqa: E402
+    restore_arabic_hamzas,
+    sanitize_positive_prompt,
+    semantic_title_audit,
+    write_director_trace,
+)
+from engine.audio.prosody_cuts import apply_prosody_cuts_to_timings  # noqa: E402
 from engine.audio.word_aligner import (  # noqa: E402
     TTSInstructionLeakError,
     WordTiming as AlignedWordTiming,
@@ -86,7 +93,6 @@ from engine.audio.word_aligner import (  # noqa: E402
 from engine.media.asset_guard import (  # noqa: E402
     MAX_YOUTUBE_FLUX_IMAGES,
     TIER1_MAX_CLIP_PLAY_SEC,
-    VIVID_PROP_FALLBACKS,
     enforce_episode_wide_asset_uniqueness,
     enforce_hook_cutout_prompt,
     enforce_no_consecutive_asset_reuse,
@@ -99,6 +105,7 @@ from engine.media.asset_guard import (  # noqa: E402
     strip_or_replace_antique_cliche_prompt,
     synthesize_english_visual_query,
 )
+from engine.media.scene_vision_critic import run_global_local_vision_critic  # noqa: E402
 
 DEFAULT_CHANNEL_HANDLE = "@.athar953"
 DEFAULT_ELEVENLABS_VOICE_ID = "pNInz6obpgDQGcFmaJgB"  # Adam — locked primary documentary voice
@@ -233,15 +240,7 @@ def normalize_digits_for_tts(text: str) -> str:
     return re.sub(r"\s+", " ", s).strip()
 
 
-SCENE1_HUMAN_HOOK_QUERIES = [
-    "firm raised hand setting boundary light",
-    "two people standing apart glass wall",
-    "exhausted person carrying heavy box",
-    "person pausing closed wooden door",
-    "hands untangling knotted hemp rope",
-    "person stepping back crowded table",
-]
-
+# Module 0 Architectural Invariant: ZERO hardcoded fallback prop/metaphor arrays.
 CLASSICAL_STATUE_RE = re.compile(
     r"\b(?:greek\s+statue|marble\s+bust|roman\s+sculpture|classical\s+(?:marble\s+)?(?:bust|statue|sculpture)|marble\s+statue|stone\s+bust|philosopher\s+bust|ancient\s+bust)\b",
     re.IGNORECASE,
@@ -261,22 +260,8 @@ def is_classical_statue_mismatch(prompt: str, spoken_text: str = "", topic_conte
 
 
 def derive_literal_scene0_prop(spoken_text: str) -> str:
-    """Map concrete physical objects in Scene 0 sentence 1 into literal vivid illustration prompts."""
-    t = str(spoken_text or "")
-    if re.search(r"(?:قميص|تيشيرت|ملابس|سترة|جاكيت|بنطال|فستان|ثوب)", t) and re.search(r"(?:سعر|مشطوب|تخفيض|خصم|بطاقة|ورقة)", t):
-        return "folded crisp cotton shirt with bold red crossed-out price tag hanging by twine, warm editorial illustration"
-    if re.search(r"(?:قميص|تيشيرت|ملابس|سترة|جاكيت)", t):
-        return "tailored cotton shirt on wooden hanger with hanging paper tag, warm editorial illustration"
-    if re.search(r"(?:سعر|مشطوب|تخفيض|خصم|بطاقة\s+سعر)", t):
-        return "bold cream retail price tag with red crossed-out mark hanging from brass string, warm editorial illustration"
-    if re.search(r"(?:فاتورة|إيصال|مطعم|قائمة\s+طعام)", t):
-        return "folded paper restaurant receipt with bold red circled price line, warm editorial illustration"
-    if re.search(r"(?:محفظة|نقود|فلوس|مال|دولار)", t):
-        return "worn chestnut leather wallet opening with bright gold coins and crisp paper bills, warm editorial illustration"
-    if re.search(r"(?:هاتف|جوال|موبايل|إشعار)", t):
-        return "classic handheld smartphone glowing with red badge notification on dark walnut table, warm editorial illustration"
-    if re.search(r"(?:عربة|سلة|متجر|تسوق|شراء)", t):
-        return "realistic steel wire store basket filled with wrapped kraft paper parcels, warm editorial realism"
+    """Module 0 invariant: no canned prop substitution — Visual Director emits literal Scene 0 prompts."""
+    _ = spoken_text
     return ""
 
 VAGUE_BODY_QUERY_RE = re.compile(
@@ -346,36 +331,27 @@ def sanitize_visual_query(
 
     if is_hook_scene:
         if is_classical_statue_mismatch(cand, spoken_text, topic_context):
-            literal_obj = derive_literal_scene0_prop(spoken_text)
-            if literal_obj:
-                cand = " ".join(literal_obj.split()[:5])
-            else:
-                cand = SCENE1_HUMAN_HOOK_QUERIES[scene_idx % len(SCENE1_HUMAN_HOOK_QUERIES)]
-            words = cand.split()
+            cand = ""
+            words = []
         has_noise = bool(GENERIC_WALL_BUILDING_NOISE_RE.search(cand))
         has_human_or_subject = bool(SCENE1_HUMAN_OR_SUBJECT_RE.search(cand)) or bool(
-            re.search(r"\b(shirt|price|tag|wallet|coins|receipt|cart|phone|clock|scale|chess|book|desk)\b", cand, re.I)
+            re.search(r"\b(shirt|price|tag|wallet|coins|receipt|cart|phone|clock|scale|chess|book|desk|key|hourglass)\b", cand, re.I)
         )
-        if has_noise or not has_human_or_subject or len(cand.split()) < 2:
-            literal_obj = derive_literal_scene0_prop(spoken_text)
-            cand = " ".join(literal_obj.split()[:5]) if literal_obj else SCENE1_HUMAN_HOOK_QUERIES[scene_idx % len(SCENE1_HUMAN_HOOK_QUERIES)]
-            words = cand.split()
+        if has_noise or (cand and not has_human_or_subject):
+            cand = ""
+            words = []
 
     # Upgrade vague body/clothing queries (e.g. "man black shirt office") to face-centered portrait framing
     if VAGUE_BODY_QUERY_RE.search(cand) and not PORTRAIT_FRAMING_RE.search(cand):
-        cand = "close up portrait dramatic lighting serious face"
-        words = cand.split()
+        cand = " ".join(cand.split()[:4])
 
     if len(cand.split()) < 2:
-        motif_q = MOTIF_CONCRETE_QUERIES.get(fallback_motif, CONCRETE_QUERY_FALLBACKS[scene_idx % len(CONCRETE_QUERY_FALLBACKS)])
-        if is_hook_scene:
-            cand = SCENE1_HUMAN_HOOK_QUERIES[0]
-        elif scene_idx == 1 and book_title_en:
-            cand = f"{book_title_en} book desk".strip()
+        if scene_idx == 1 and book_title_en:
+            cand = f"{book_title_en} book".strip()
         elif author_en and scene_idx in (2, 3):
-            cand = f"{author_en} portrait painting".strip()
+            cand = f"{author_en} portrait".strip()
         else:
-            cand = motif_q
+            cand = ""
         words = [w for w in re.sub(r"[^A-Za-z0-9\s\-']", " ", cand).split() if len(w) > 1]
         cand = " ".join(words[:5]).strip()
 
@@ -384,33 +360,26 @@ def sanitize_visual_query(
     if len(tokens) > 5:
         tokens = tokens[:5]
     elif len(tokens) == 1:
-        tokens.append("portrait" if is_hook_scene else "photography")
+        tokens.append("editorial")
     cand = " ".join(tokens)
 
     # Deduplicate against previously used queries across the episode/campaign
     disambiguators = (
-        ["portrait", "shadow", "dramatic", "silhouette", "closeup", "studio"]
+        ["portrait", "shadow", "dramatic", "closeup", "studio"]
         if is_hook_scene
-        else ["closeup", "shadow", "desk", "archive", "dramatic", "window", "museum", "vintage"]
+        else ["closeup", "shadow", "archive", "dramatic", "window"]
     )
     base_norm = cand.lower()
-    if base_norm in used_queries:
+    if cand and base_norm in used_queries:
         for qual in disambiguators:
             base_tokens = tokens[:4] + [qual]
             trial = " ".join(base_tokens[:5])
             if trial.lower() not in used_queries:
                 cand = trial
                 break
-        if cand.lower() in used_queries:
-            pool = SCENE1_HUMAN_HOOK_QUERIES if is_hook_scene else CONCRETE_QUERY_FALLBACKS
-            cand = pool[scene_idx % len(pool)]
-            for qual in disambiguators:
-                trial = " ".join((cand.split()[:4] + [qual])[:5])
-                if trial.lower() not in used_queries:
-                    cand = trial
-                    break
 
-    used_queries.add(cand.lower())
+    if cand:
+        used_queries.add(cand.lower())
     return cand
 
 VALID_ARCHETYPES = {
@@ -479,7 +448,7 @@ VALID_MOTIFS = {
 }
 
 VALID_THEMES = {"power", "mind", "habits"}
-STEP2_VISUAL_MODES = ("cutout_prop", "broll_video", "editorial_scene")
+STEP2_VISUAL_MODES = ("integrated_cutout", "editorial_scene_full", "broll_video", "archival_doc", "cutout_prop", "editorial_scene")
 BANNED_BROLL_ABSTRACT_WORDS = {
     "autopilot", "control", "danger", "habit", "habits", "psychology",
     "psychological", "mindset", "success", "fear", "trap", "illusion",
@@ -491,26 +460,6 @@ BANNED_BROLL_ABSTRACT_WORDS = {
     "behaviour", "growth", "happiness", "wisdom", "philosophy", "abstract",
     "background", "silent", "hidden", "unspoken", "mental", "inner",
 }
-CONCRETE_BROLL_FALLBACKS = (
-    "closed wooden door hallway",
-    "person walking away crowd",
-    "hands untangling knotted rope",
-    "two people arguing table",
-    "tired person rubbing forehead",
-    "hands typing laptop",
-    "turning book pages",
-    "shopping aisle store",
-)
-LITERAL_PROP_FALLBACKS = (
-    "firm open human hand raised clearly forward forming a calm stop gesture, warm editorial realism",
-    "cracked clear glass shield standing upright with warm crimson fracture lines, editorial realism",
-    "heavy dark wooden door tightly closed with warm brass deadbolt latch, editorial realism",
-    "exhausted person arms holding stacked heavy iron weights under warm light, editorial realism",
-    "glowing crimson barrier cord stretched between two steel posts, editorial realism",
-    "tangled thick hemp rope pulled apart cleanly by two steady hands, editorial realism",
-    "clear glass partition separating two opposing chairs under warm studio light, editorial realism",
-    "person calmly placing a heavy dark briefcase down beside an open doorway, editorial realism",
-)
 BANNED_META_FILLER_RE = re.compile(
     r"(?:يعلمنا\s+الملف\s+الصارم(?:\s+هنا)?|القاعدة\s+الميدانية|سجل\s+التحقيق(?:\s+الوثائقي)?|ملف\s*#?\s*\d{1,4})"
 )
@@ -1293,8 +1242,9 @@ def sanitize_metric_unit(metric_obj: Dict[str, Any], display_text: str) -> Dict[
 def sanitize_broll_query(raw_query: Any, scene_idx: int = 0, used_queries: Optional[Set[str]] = None) -> str:
     """Return a concise 2-4 word concrete English query for Pixabay Video API.
 
-    Strictly strips abstract words like 'autopilot', 'control', 'danger', 'habit', 'psychology'.
+    ZERO canned fallback B-roll pools — strips abstract terms and returns `""` if insufficient.
     """
+    _ = scene_idx
     cleaned = re.sub(r"[^A-Za-z0-9\s]", " ", str(raw_query or "")).strip()
     tokens = [
         w.lower()
@@ -1303,12 +1253,7 @@ def sanitize_broll_query(raw_query: Any, scene_idx: int = 0, used_queries: Optio
     ]
     cand = " ".join(tokens[:4]).strip()
     if len(cand.split()) < 2:
-        cand = CONCRETE_BROLL_FALLBACKS[scene_idx % len(CONCRETE_BROLL_FALLBACKS)]
-    if used_queries is not None and cand in used_queries:
-        for fb in CONCRETE_BROLL_FALLBACKS:
-            if fb not in used_queries:
-                cand = fb
-                break
+        return ""
     if used_queries is not None:
         used_queries.add(cand)
     return cand
@@ -1321,14 +1266,15 @@ def sanitize_literal_prop_prompt(
     is_editorial: bool = False,
     spoken_text: str = "",
 ) -> str:
-    """Ensure a clean POSITIVE single-subject prompt (zero negative lists, silhouettes, cartoons, or antique desk clichés)."""
-    cleaned = strip_negative_phrases_for_flux(str(raw_prompt or "").strip())
+    """Ensure a clean POSITIVE single-subject prompt (zero negative lists, silhouettes, cartoons, clichés, or canned arrays)."""
+    _ = (fallback_idx, is_editorial)
+    cleaned = sanitize_positive_prompt(strip_negative_phrases_for_flux(str(raw_prompt or "").strip()))
     if is_banned_vague_dark_prompt(cleaned):
-        return VIVID_PROP_FALLBACKS[fallback_idx % len(VIVID_PROP_FALLBACKS)]
+        return ""
     if is_banned_antique_cliche_prompt(cleaned, spoken_text):
-        cleaned = strip_or_replace_antique_cliche_prompt(cleaned, spoken_text, fallback_idx)
+        cleaned = strip_or_replace_antique_cliche_prompt(cleaned, spoken_text, 0)
     if is_banned_cartoon_style_prompt(cleaned):
-        cleaned = sanitize_flux_style_prompt(cleaned, fallback_idx, spoken_text=spoken_text)
+        cleaned = sanitize_flux_style_prompt(cleaned, 0, spoken_text=spoken_text)
     cleaned = re.sub(r"\b(?:with\s+text|text|letters|words|caption|title|label|logo|watermark|typography|quote)\b", " ", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"[^A-Za-z0-9\s,\-']", " ", cleaned)
     words = [
@@ -1336,16 +1282,14 @@ def sanitize_literal_prop_prompt(
         for w in re.sub(r"\s+", " ", cleaned).strip().split()
         if w.lower().strip(",-'") not in BANNED_BROLL_ABSTRACT_WORDS or len(w) > 12
     ]
-    cand = strip_negative_phrases_for_flux(" ".join(words).strip(" ,-"))
+    cand = sanitize_positive_prompt(" ".join(words).strip(" ,-"))
     if (
         len(cand.split()) < 3
         or is_banned_vague_dark_prompt(cand)
         or is_banned_cartoon_style_prompt(cand)
         or is_banned_antique_cliche_prompt(cand, spoken_text)
     ):
-        cand = LITERAL_PROP_FALLBACKS[fallback_idx % len(LITERAL_PROP_FALLBACKS)]
-        if is_editorial and "editorial realism" not in cand.lower():
-            cand = f"editorial realism scene of {cand}"
+        return ""
     return cand
 
 
@@ -1506,17 +1450,14 @@ def enrich_scene_collage_direction(
         elif step2_mode == "cutout_prop":
             literal_s0 = derive_literal_scene0_prop(display_text)
             prop_prompt = literal_s0 if literal_s0 and len(str(raw_prop or "").split()) < 4 else enforce_hook_cutout_prompt(prop_prompt, display_text)
-    if used_prop_prompts is not None:
-        if prop_prompt.lower() in used_prop_prompts:
-            alt_fb = LITERAL_PROP_FALLBACKS[(idx + 3) % len(LITERAL_PROP_FALLBACKS)]
-            prop_prompt = f"{prop_prompt}, {alt_fb}" if alt_fb.lower() not in prop_prompt.lower() else alt_fb
+    if used_prop_prompts is not None and prop_prompt:
         used_prop_prompts.add(prop_prompt.lower())
     sc["literal_prop_prompt"] = prop_prompt
 
     raw_bq = sc.get("broll_query") or sc.get("visual_search_query_en") or sc.get("image_query") or ""
     sc["broll_query"] = sanitize_broll_query(raw_bq, idx, used_broll_queries)
     if is_banned_antique_cliche_prompt(sc["broll_query"], display_text):
-        sc["broll_query"] = CONCRETE_BROLL_FALLBACKS[idx % len(CONCRETE_BROLL_FALLBACKS)]
+        sc["broll_query"] = strip_or_replace_antique_cliche_prompt(sc["broll_query"], display_text)
     if step2_mode == "broll_video":
         sc["clip_max_sec"] = TIER1_MAX_CLIP_PLAY_SEC
         sc["trim_end_sec"] = TIER1_MAX_CLIP_PLAY_SEC
@@ -1708,45 +1649,6 @@ BANNED_ABSTRACT_QUERY_WORDS = {
     "background",
     "abstract",
 }
-
-MOTIF_CONCRETE_QUERIES = {
-    "bust": "dramatic thinker portrait dark studio",
-    "watch": "person checking wristwatch street",
-    "hourglass": "sand falling through clear glass",
-    "compass": "person choosing path fork corridor",
-    "scale": "balanced metal beam studio light",
-    "book": "hands turning pages open book",
-    "chess": "wooden chessboard dramatic shadow",
-    "handshake": "two people tense negotiation table",
-    "pen": "hand pausing before signing paper",
-    "brain": "close up person thinking deeply",
-    "pillar": "minimalist dark architectural hallway light",
-    "lantern": "open door warm hallway light",
-    "key": "heavy steel deadbolt closed door",
-    "crown": "lone empty chair dramatic spotlight",
-    "scroll": "hands folding paper letter calmly",
-    "ship": "small boat calm sea horizon",
-    "mirror": "close up portrait mirror reflection",
-    "mountain": "dramatic mountain ridge mist",
-    "eye": "dramatic closeup human eye dark portrait",
-    "heart": "hand pressed gently over chest",
-}
-
-CONCRETE_QUERY_FALLBACKS = [
-    "firm raised hand stop gesture",
-    "two people standing glass wall",
-    "exhausted person carrying heavy box",
-    "closed wooden door hallway light",
-    "hands untangling knotted hemp rope",
-    "person stepping back crowded table",
-    "cracked clear glass pane light",
-    "solitary figure misty bridge",
-    "person calmly setting down briefcase",
-    "empty conference room table",
-    "intense male portrait dark shadow",
-    "open door warm morning light",
-]
-
 
 ARABIC_CHAR_RE = re.compile(r"[\u0600-\u06FF]")
 PROMPT_NOISE_RE = re.compile(
@@ -2790,6 +2692,7 @@ def call_gemini_json(
     api_key: str,
     require_script_keys: bool = False,
     max_output_tokens: int | None = None,
+    thinking_level: str | None = None,
 ) -> Dict[str, Any]:
     candidates = discover_gemini_models(api_key)
     model_ids = [model_name for _, model_name in candidates]
@@ -2798,10 +2701,12 @@ def call_gemini_json(
         if max_output_tokens is not None
         else (YOUTUBE_LONG_MAX_OUTPUT_TOKENS if require_script_keys else DEFAULT_JSON_MAX_OUTPUT_TOKENS)
     )
+    resolved_thinking = thinking_level or ("medium" if require_script_keys else "low")
     return call_gemini_generate_content(
         api_key=api_key,
         parts=[{"text": prompt}],
-        temperature=0.65 if require_script_keys else 0.55,
+        temperature=None,  # Omitted automatically on gemini-helium / Gemini 3.8+; safe default otherwise
+        thinking_level=resolved_thinking,
         timeout_sec=45.0,
         connect_timeout_sec=15.0,
         max_output_tokens=resolved_max_tokens,
@@ -5424,7 +5329,40 @@ def write_remotion_props(
         resolve_trigger_word_events(script.get("scenes") or [], wm_words, fps=resolved_fps)
     choreograph_transitions_and_shot_sizes(script.get("scenes") or [])
 
-    # Wire Prompt 3 `engine/media/asset_guard.py` (3-tier B-roll + Wikimedia archival + Vision gate)
+    # Module 1: Semantic Title Audit & Arabic hamza preservation lock on display_text
+    t_audit = semantic_title_audit(
+        str(script.get("title") or ""),
+        thesis=str(script.get("subtitle") or script.get("title") or ""),
+    )
+    if not t_audit.get("passed"):
+        script["title"] = t_audit["corrected_title"]
+        print(f"[cloud-director][title-audit] {t_audit['issue']}", flush=True)
+    for sc in script.get("scenes") or []:
+        if isinstance(sc, dict):
+            disp = str(sc.get("display_text") or sc.get("displayText") or "").strip()
+            if disp:
+                restored = restore_arabic_hamzas(disp)
+                sc["display_text"] = restored
+                sc["displayText"] = restored
+
+    # Module 2: Acoustic Breath-Pause Cut Snapping (pure wave+numpy, contiguous frames + J-cuts)
+    try:
+        prosody_report = apply_prosody_cuts_to_timings(
+            script,
+            timings,
+            word_manifest=word_manifest,
+            audio_path=(voice_mp3_path if voice_mp3_path.is_file() else None),
+        )
+        print(
+            f"[prosody-cuts] valleys={len(prosody_report.valleys)} "
+            f"snapped={len(prosody_report.snapped_cuts)} j_cuts={len(prosody_report.j_cuts)} "
+            f"contiguous={prosody_report.contiguous}",
+            flush=True,
+        )
+    except Exception as exc:
+        print(f"[prosody-cuts] note (non-fatal): {exc}", flush=True)
+
+    # Wire Module 3 `engine/media/asset_guard.py` (FLUX.2 ladder, B-roll reranker, CIE-LAB, saliency, dHash)
     if not skip_asset_sourcing and not script.get("episode_asset_audit"):
         try:
             asset_audit = source_and_wire_episode_assets(
@@ -5441,6 +5379,48 @@ def write_remotion_props(
             )
         except Exception as exc:
             print(f"[cloud-director] asset_guard sourcing note (non-fatal): {exc}", flush=True)
+
+    # Module 4: Global-Local Multimodal Vision Critic BEFORE Remotion starts (fail-safe!)
+    trace_out_file = Path("out") / f"{slug}-director-trace.json"
+    if not skip_critic_council and isinstance(script.get("scenes"), list) and script["scenes"]:
+        try:
+            write_director_trace(
+                {
+                    "slug": slug,
+                    "platform": platform_val,
+                    "locked_title": script.get("title") or "",
+                    "title_audit": t_audit,
+                    "visual_bible": script.get("episode_visual_world") or {},
+                    "beats": [
+                        {
+                            "beat_id": s.get("id"),
+                            "visual_mode": s.get("visual_mode") or s.get("collage_visual_mode"),
+                            "camera_framing": s.get("camera_framing") or s.get("shot_size"),
+                            "focal_x": s.get("focal_x", 0.5),
+                            "focal_y": s.get("focal_y", 0.45),
+                            "dhash_hex": s.get("dhash_hex", ""),
+                            "asset_path": s.get("cutout_url") or s.get("media_url") or s.get("video_url") or "",
+                        }
+                        for s in script["scenes"]
+                        if isinstance(s, dict)
+                    ],
+                },
+                trace_out_file,
+            )
+            gemini_key_vc = os.environ.get("GEMINI_API_KEY", "").strip()
+            vc_res = run_global_local_vision_critic(
+                script["scenes"],
+                visual_bible=script.get("episode_visual_world") if isinstance(script.get("episode_visual_world"), dict) else None,
+                slug=slug,
+                public_dir=Path("public"),
+                out_dir=Path("out"),
+                gemini_api_key=gemini_key_vc,
+                trace_path=trace_out_file,
+                max_repair_passes=2,
+            )
+            script["vision_critic_report"] = vc_res.to_dict()
+        except Exception as vc_exc:
+            print(f"[vision-critic] non-fatal skip: {vc_exc}", flush=True)
 
     # Guarantee all 3 Test & Compare cover concepts (A/B/C) exist with hero media paths
     concepts = ensure_test_and_compare_concepts(script)

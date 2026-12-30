@@ -22,17 +22,19 @@ export interface CameraChoreographyProps {
   accent?: "gold" | "crimson";
   /** Optional subtle impact micro-shake offset frame relative to beat start */
   shakeFrame?: number | null;
+  /** Saliency focal point in normalized [0.25..0.75] from Module 3 */
+  focalX?: number;
+  focalY?: number;
   children: React.ReactNode;
 }
 
 /**
- * Infinite-Canvas Camera Choreography:
- * - Default crisp direct `cut` between sentence beats (clean editor rhythm!)
- * - `whip_pan` reserved strictly for major chapter/station shifts
- * - `zoom_punch` reserved strictly for surprises/twists/stamps
+ * Infinite-Canvas Camera Choreography (CPU-Optimal Transform-Only):
+ * - Default crisp direct `cut` between sentence beats
+ * - `whip_pan` strictly for major shifts; `zoom_punch` strictly for genuine twists
  * - Alternating `shotSize` (`wide` | `medium` | `close`) scale across consecutive beats
- * - Continuous subtle camera drift so zero static frozen frames ever exist
- * - ZERO live CSS `filter: blur()` overhead (fast CPU-safe GPU/software compositing)
+ * - Saliency-targeted `transformOrigin` (`focalX`, `focalY`) for intelligent drift/zoom
+ * - ZERO live CSS `filter: blur()` / `radial-gradient` / `linear-gradient` per frame
  */
 export const CameraChoreography: React.FC<CameraChoreographyProps> = ({
   beatIndex,
@@ -41,8 +43,11 @@ export const CameraChoreography: React.FC<CameraChoreographyProps> = ({
   durationFrames,
   accent = "gold",
   shakeFrame = null,
+  focalX = 0.5,
+  focalY = 0.45,
   children,
 }) => {
+  void accent;
   const localFrame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const safeFps = Math.max(1, fps);
@@ -130,6 +135,8 @@ export const CameraChoreography: React.FC<CameraChoreographyProps> = ({
   }
 
   const shotScale = SHOT_SIZE_SCALE_MAP[shotSize] ?? 1.0;
+  const clampedFx = Math.max(0.25, Math.min(0.75, focalX));
+  const clampedFy = Math.max(0.25, Math.min(0.75, focalY));
   const accentHex = accent === "crimson" ? COLLAGE_PALETTE.crimson : COLLAGE_PALETTE.gold;
 
   return (
@@ -137,12 +144,13 @@ export const CameraChoreography: React.FC<CameraChoreographyProps> = ({
       data-component="CameraChoreography"
       data-transition={transitionKind}
       data-shot-size={shotSize}
+      data-focal={`${clampedFx.toFixed(2)},${clampedFy.toFixed(2)}`}
       style={{ overflow: "hidden" }}
     >
       <AbsoluteFill
         style={{
           transform: `translate3d(${(driftX + transX + shakeX).toFixed(1)}px, ${(driftY + transY + shakeY).toFixed(1)}px, 0px) scale(${(driftScale * transScale * shotScale).toFixed(4)}) rotate(${driftRot.toFixed(2)}deg)`,
-          transformOrigin: "50% 48%",
+          transformOrigin: `${(clampedFx * 100).toFixed(1)}% ${(clampedFy * 100).toFixed(1)}%`,
           willChange: "transform",
         }}
       >
@@ -174,21 +182,6 @@ export const CameraChoreography: React.FC<CameraChoreographyProps> = ({
             />
           ))}
         </AbsoluteFill>
-      ) : null}
-
-      {/* Brief directional light streak for `whip_pan` / `zoom_punch` */}
-      {!showGridPullback && streakOpacity > 0.01 ? (
-        <AbsoluteFill
-          aria-hidden
-          style={{
-            pointerEvents: "none",
-            opacity: streakOpacity,
-            background:
-              transitionKind === "zoom_punch"
-                ? `radial-gradient(circle at 50% 48%, transparent 38%, ${accentHex}44 100%)`
-                : `linear-gradient(90deg, transparent 0%, ${accentHex}38 50%, transparent 100%)`,
-          }}
-        />
       ) : null}
     </AbsoluteFill>
   );

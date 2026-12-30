@@ -1,0 +1,509 @@
+"""Comprehensive Unit & Integration Tests for Athar Studio SOTA Architectural Rebuild
+(`tests/test_sota_director_pipeline.py`).
+
+Verifies every invariant from Modules 0-4 in pure Python (`numpy`, `Pillow`, `wave`, stdlib):
+1. Module 0: Zero hardcoded fallback prop/metaphor arrays remain in `asset_guard` or `cloud_director`.
+2. Module 0: Gemini client prefers `gemini-helium`, excludes paid-only `nano-banana` / `gemini-4-carbon`,
+   NEVER sends `top_k`, omits ignored sampling params (`temperature`/`topP`) on `gemini-helium` / 3.8+,
+   and sends `thinkingConfig.thinkingLevel`.
+3. Module 1: Two-Pass Visual Director separates `display_text` (intact Arabic hamzas) from `tts_text`,
+   catches inverted title `"فن الهزيمة قبل البدء"`, enforces `integrated_cutout` vs `editorial_scene_full`
+   geometry, alternates `camera_framing`, caps `hand_circle <= 2` (min 10s apart), `stamp <= 2`,
+   `archival_doc <= 1`, strips negative noun lists, and emits `director-trace.json`.
+4. Module 2: `prosody_cuts.py` detects synthetic silence valleys (>=160ms), snaps cuts within ±180ms
+   without slicing mid-word, enforces contiguous frame coverage `0..durationInFrames`, locks
+   `archival_doc` to spoken word bounds, and emits 4-6f J-cut cues before `whip_pan`.
+5. Module 3: FLUX.2 tiered ladder attempts `flux-2-klein-4b` and transparently fails over to
+   `flux-1-schnell` on HTTP 402/429/schema error; decodes raw binary, JSON base64, and multipart.
+6. Module 3: Multi-candidate Pixabay B-roll reranker rejects off-topic forest/unrelated clips and
+   falls back to `editorial_scene_full` when none clear the minimum score.
+7. Module 3: `color_harmonizer.py` moves harsh cyan pixels measurably closer to Athar's LAB profile,
+   pre-bakes vignette/grain and static transparent overlay PNG, tracks off-center Sobel `(focal_x, focal_y)`,
+   and flags perceptual `dHash` near-duplicates (`hamming <= 10`).
+8. Module 3: `cutout_processor.py` rejects white-box rectangular border fill (`opaque_ratio > 0.78`)
+   and fragmented debris, switching cleanly to `editorial_scene_full`.
+9. Module 4: `scene_vision_critic.py` composites `#0E1014` contact sheet, parses Global+Local JSON,
+   runs targeted repair loop up to 2 passes, writes traceable JSON, and fails safe on timeout.
+"""
+
+from __future__ import annotations
+
+import base64
+import io
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest import mock
+import wave
+
+import numpy as np
+from PIL import Image, ImageDraw
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+if str(REPO_ROOT / "scripts") not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT / "scripts"))
+
+import cloud_director  # noqa: E402
+from engine.audio.prosody_cuts import (  # noqa: E402
+    compute_rms_envelope,
+    detect_silence_valleys,
+    load_pcm_mono_wav,
+    snap_cuts_to_prosody,
+)
+from engine.core.gemini_models import (  # noqa: E402
+    DEFAULT_FALLBACK_GEMINI_MODELS,
+    build_generation_config,
+    call_gemini_generate_content,
+    clear_model_cache,
+    filter_and_rank_models,
+    is_gemini_helium_or_38_plus,
+)
+from engine.editorial.visual_director import (  # noqa: E402
+    build_clean_tts_text,
+    enforce_geometry_visual_mode,
+    restore_arabic_hamzas,
+    run_two_pass_visual_director,
+    sanitize_positive_prompt,
+    semantic_title_audit,
+)
+from engine.media import asset_guard  # noqa: E402
+from engine.media.color_harmonizer import (  # noqa: E402
+    ATHAR_MASTER_LAB_PROFILE,
+    compute_dhash,
+    compute_sobel_saliency_focal_point,
+    dhash_hamming_distance,
+    generate_static_vignette_overlay,
+    harmonize_editorial_scene,
+    is_dhash_duplicate,
+    reinhard_color_transfer_lab,
+    rgb_to_lab,
+)
+from engine.media.cutout_processor import (  # noqa: E402
+    CutoutSanityError,
+    extract_paper_cutout,
+)
+from engine.media.scene_vision_critic import (  # noqa: E402
+    parse_vision_critic_payload,
+    render_vision_audit_contact_sheet,
+    run_global_local_vision_critic,
+)
+
+
+def _make_png_bytes(width: int = 256, height: int = 256, rgb: tuple[int, int, int] = (180, 120, 60)) -> bytes:
+    im = Image.new("RGB", (width, height), rgb)
+    draw = ImageDraw.Draw(im)
+    draw.ellipse((48, 48, width - 48, height - 48), fill=(212, 175, 55))
+    buf = io.BytesIO()
+    im.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+class TestSotaDirectorPipeline(unittest.TestCase):
+    def setUp(self) -> None:
+        clear_model_cache()
+
+    def tearDown(self) -> None:
+        clear_model_cache()
+
+    def test_module0_zero_hardcoded_fallback_prop_arrays(self) -> None:
+        forbidden_names_ag = (
+            "VIVID_PROP_FALLBACKS",
+            "HOOK_CUTOUT_METAPHOR_RULES",
+            "PSYCHOLOGY_FALLBACK_QUERIES",
+            "FINANCE_FALLBACK_QUERIES",
+            "TIER2_FALLBACK_QUERIES",
+            "SHORT_RECOVERY_BROLL_QUERIES",
+        )
+        for name in forbidden_names_ag:
+            self.assertFalse(hasattr(asset_guard, name), f"Legacy fallback pool {name} still exists in asset_guard!")
+
+        forbidden_names_cd = (
+            "SCENE1_HUMAN_HOOK_QUERIES",
+            "CONCRETE_BROLL_FALLBACKS",
+            "LITERAL_PROP_FALLBACKS",
+            "CONCRETE_QUERY_FALLBACKS",
+            "MOTIF_CONCRETE_QUERIES",
+        )
+        for name in forbidden_names_cd:
+            self.assertFalse(hasattr(cloud_director, name), f"Legacy fallback pool {name} still exists in cloud_director!")
+
+    def test_module0_gemini_helium_omits_top_k_and_supports_failover(self) -> None:
+        self.assertEqual(DEFAULT_FALLBACK_GEMINI_MODELS[0], "gemini-helium")
+        self.assertTrue(is_gemini_helium_or_38_plus("gemini-helium"))
+        self.assertTrue(is_gemini_helium_or_38_plus("gemini-3.8-flash"))
+        self.assertFalse(is_gemini_helium_or_38_plus("gemini-2.5-flash"))
+
+        ranked = filter_and_rank_models(
+            [
+                {"name": "models/gemini-4-carbon", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-nano-banana-pro", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-2.5-flash", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-3.8-flash", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-helium", "supportedGenerationMethods": ["generateContent"]},
+            ]
+        )
+        self.assertEqual(ranked[:3], ["gemini-helium", "gemini-3.8-flash", "gemini-2.5-flash"])
+        self.assertNotIn("gemini-4-carbon", ranked)
+        self.assertNotIn("gemini-nano-banana-pro", ranked)
+
+        cfg_h = build_generation_config(
+            model_id="gemini-helium",
+            temperature=0.7,
+            top_p=0.9,
+            response_mime_type="application/json",
+            max_output_tokens=16384,
+            thinking_level="medium",
+        )
+        self.assertNotIn("top_k", cfg_h)
+        self.assertNotIn("topK", cfg_h)
+        self.assertNotIn("temperature", cfg_h)
+        self.assertNotIn("topP", cfg_h)
+        self.assertEqual(cfg_h["thinkingConfig"], {"thinkingLevel": "medium"})
+        self.assertEqual(cfg_h["maxOutputTokens"], 16384)
+
+        seen_payloads: list[tuple[str, dict]] = []
+
+        class _FakeResp:
+            def __init__(self, body: dict) -> None:
+                self._b = json.dumps(body).encode("utf-8")
+
+            def read(self) -> bytes:
+                return self._b
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_a):
+                return False
+
+        import urllib.error
+
+        def fake_urlopen(req, timeout=30):
+            url = req.full_url
+            payload = json.loads(req.data.decode("utf-8"))
+            seen_payloads.append((url, payload))
+            if "gemini-helium" in url:
+                raise urllib.error.HTTPError(url, 429, "quota", None, io.BytesIO(b'{"error":"quota"}'))
+            return _FakeResp({"candidates": [{"content": {"parts": [{"text": '{"ok": true}'}]}}]})
+
+        with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            res = call_gemini_generate_content(
+                api_key="test-key",
+                parts=[{"text": "hi"}],
+                thinking_level="low",
+                models=["gemini-helium", "gemini-3.8-flash"],
+            )
+        self.assertEqual(res, {"ok": True})
+        self.assertEqual(len(seen_payloads), 2)
+        self.assertNotIn("top_k", seen_payloads[0][1]["generationConfig"])
+        self.assertNotIn("temperature", seen_payloads[0][1]["generationConfig"])
+
+    def test_module1_two_pass_visual_director_and_trace_artifact(self) -> None:
+        audit = semantic_title_audit("فن الهزيمة قبل البدء", thesis="احذر فخ الهزيمة قبل أن تبدأ")
+        self.assertFalse(audit["passed"])
+        self.assertEqual(audit["corrected_title"], "فخ الهزيمة قبل البدء")
+
+        hamza_fixed = restore_arabic_hamzas("ان الى لانهم الاخرين اوراقك انك")
+        for expected_tok in ("أن", "إلى", "لأنهم", "الآخرين", "أوراقك", "إنك"):
+            self.assertIn(expected_tok, hamza_fixed)
+
+        tts_clean = build_clean_tts_text("تقدم ثغرة مجانية", "تُقدِّم ثغرةً مجانيةً واضحةً")
+        self.assertNotIn("ً", tts_clean)
+        self.assertNotIn("ٌ", tts_clean)
+        self.assertNotIn("ٍ", tts_clean)
+
+        # Geometry check: room/door MUST route to editorial_scene_full, never integrated_cutout!
+        m_room, r_room = enforce_geometry_visual_mode("integrated_cutout", prompt="dark wooden door inside narrow office room")
+        self.assertEqual(m_room, "editorial_scene_full")
+        self.assertEqual(r_room, "geometry_too_complex_for_cutout")
+
+        m_obj, _ = enforce_geometry_visual_mode("integrated_cutout", prompt="single cracked brass hourglass")
+        self.assertEqual(m_obj, "integrated_cutout")
+
+        cleaned_pos = sanitize_positive_prompt("broken hourglass, no pocket watch, without compass (avoid text)")
+        self.assertNotIn("pocket watch", cleaned_pos.lower())
+        self.assertNotIn("compass", cleaned_pos.lower())
+
+        pass1 = {
+            "title": "فن الهزيمة قبل البدء",
+            "thesis": "احذر فخ الهزيمة قبل أن تبدأ",
+            "beats": [
+                {"beat_id": f"Scene{i+1:02d}", "display_text": "ان الآخرين يراقبون أوراقك لأنهم يريدون الخطأ", "tts_text": "إن الآخرين يراقبون أوراقك لأنهم يريدون الخطأ", "estimated_duration_sec": 3.5, "narrative_role": ("hook" if i == 0 else ("twist" if i in (2, 4) else "setup")), "stamp_text": ("فخ" if i in (0, 2, 4) else None)}
+                for i in range(6)
+            ],
+        }
+        pass2 = {
+            "visual_bible": {
+                "world_title": "قاعة التفاوض المظلمة",
+                "world_setting": "modern executive negotiation room",
+                "illustration_texture": "grainy editorial ink wash",
+                "lighting_mood": "warm tungsten side key",
+                "motif_family": ["hourglass", "chess"],
+            },
+            "directed_beats": [
+                {
+                    "beat_id": f"Scene{i+1:02d}",
+                    "visual_mode": "integrated_cutout" if i in (0, 2, 4) else ("archival_doc" if i in (1, 5) else "integrated_cutout"),
+                    "camera_framing": "wide",  # intentionally monotonous -> director must alternate!
+                    "transition": "whip_pan",
+                    "scene_setting": "" if i in (0, 2, 4) else "crowded conference room",
+                    "core_action": "" if i in (0, 2, 4) else "argument across table",
+                    "visual_style": "grainy editorial ink wash",
+                    "narrative_role": "hook" if i == 0 else ("twist" if i in (2, 4) else "setup"),
+                    "shot_evidence": f"evidence_{i}",
+                    "visual_bridge": "opening" if i == 0 else "contrast",
+                    "positive_prompt": f"single brass key variant {i}" if i in (0, 2, 4) else f"crowded conference room scene {i}, no pocket watch",
+                    "allow_hand_circle": True,
+                }
+                for i in range(6)
+            ],
+        }
+
+        with tempfile.TemporaryDirectory() as td:
+            trace_file = Path(td) / "ep-director-trace.json"
+            trace = run_two_pass_visual_director(
+                "كيف تتجنب الهزيمة",
+                slug="ep",
+                platform="tiktok",
+                pass1_override=pass1,
+                pass2_override=pass2,
+                trace_out_path=trace_file,
+            )
+            self.assertTrue(trace_file.is_file())
+            self.assertEqual(trace.locked_title, "فخ الهزيمة قبل البدء")
+            self.assertLessEqual(trace.budget_usage["archival_docs_used"], 1)
+            self.assertLessEqual(trace.budget_usage["hand_circles_used"], 2)
+            self.assertLessEqual(trace.budget_usage["stamps_used"], 2)
+            self.assertNotEqual(trace.beats[-1].visual_mode, "archival_doc")
+            # Alternating framing
+            for i in range(1, len(trace.beats)):
+                self.assertNotEqual(trace.beats[i - 1].camera_framing, trace.beats[i].camera_framing)
+            # Negative noun stripped
+            for b in trace.beats:
+                self.assertNotIn("pocket watch", b.positive_prompt.lower())
+
+    def test_module2_prosody_cuts_silence_snapping_and_contiguous_timeline(self) -> None:
+        sr = 8000
+        # 4.0s synthetic waveform: tone [0..1.90s], silence [1.90..2.22s] (320ms!), tone [2.22..4.0s]
+        t = np.arange(int(sr * 4.0), dtype=np.float32) / sr
+        sig = 0.45 * np.sin(2.0 * np.pi * 220.0 * t)
+        sig[int(sr * 1.90) : int(sr * 2.22)] = 0.001
+        pcm16 = (np.clip(sig, -1.0, 1.0) * 32767.0).astype(np.int16)
+
+        with tempfile.TemporaryDirectory() as td:
+            wav_p = Path(td) / "synth.wav"
+            with wave.open(str(wav_p), "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(sr)
+                wf.writeframes(pcm16.tobytes())
+
+            loaded, loaded_sr = load_pcm_mono_wav(wav_p)
+            self.assertEqual(loaded_sr, sr)
+            env = compute_rms_envelope(loaded, loaded_sr, hop_ms=10.0)
+            valleys = detect_silence_valleys(env, hop_ms=10.0, min_pause_ms=160.0)
+            self.assertGreaterEqual(len(valleys), 1)
+            self.assertAlmostEqual(valleys[0].center_ms, 2060.0, delta=30.0)
+
+            scenes = [
+                {"id": "Scene01", "startMs": 0, "endMs": 1950, "transition": "cut"},
+                {"id": "Scene02", "startMs": 1950, "endMs": 4000, "transition": "whip_pan"},
+            ]
+            words = [
+                {"scene_id": "Scene01", "word": "كلمة", "start_ms": 100, "end_ms": 1850},
+                {"scene_id": "Scene02", "word": "أخرى", "start_ms": 2250, "end_ms": 3850},
+            ]
+            snapped, report = snap_cuts_to_prosody(
+                scenes, words, fps=60, duration_in_frames=240, audio_path=wav_p
+            )
+            self.assertTrue(report.contiguous)
+            self.assertEqual(snapped[0]["startFrame"], 0)
+            self.assertEqual(snapped[0]["endFrame"], snapped[1]["startFrame"])
+            self.assertEqual(snapped[1]["endFrame"], 240)
+            self.assertEqual(report.snapped_cuts[0].snap_source, "silence_valley")
+            # J-cut anticipation: 4-6 frames before whip_pan cut
+            self.assertEqual(len(report.j_cuts), 1)
+            jc = report.j_cuts[0]
+            self.assertTrue(4 <= jc.cut_frame - jc.sfx_trigger_frame <= 6)
+
+    def test_module3_flux2_ladder_failover_and_broll_reranker(self) -> None:
+        png = _make_png_bytes()
+        calls: list[str] = []
+
+        def fake_post_429(url, _hdrs, _body, _timeout):
+            calls.append(url)
+            if "flux-2-klein-4b" in url:
+                return 429, {"content-type": "application/json"}, b'{"error":"quota"}'
+            b64 = base64.b64encode(png).decode("ascii")
+            return 200, {"content-type": "application/json"}, json.dumps({"result": {"image": b64}}).encode("utf-8")
+
+        data, used_model = asset_guard.generate_cloudflare_flux_with_ladder(
+            "brass balance scale on table",
+            visual_mode="editorial_scene_full",
+            account_id="acct",
+            api_token="tok",
+            http_post=fake_post_429,
+            sleep_fn=lambda _s: None,
+        )
+        self.assertIsNotNone(data)
+        self.assertEqual(used_model, asset_guard.CLOUDFLARE_FLUX_FALLBACK_MODEL)
+        self.assertTrue(any("flux-2-klein-4b" in u for u in calls))
+        self.assertTrue(any("flux-1-schnell" in u for u in calls))
+
+        # Multipart decode check
+        multipart_body = b"--abc\r\nContent-Type: image/png\r\n\r\n" + png + b"\r\n--abc--\r\n"
+        decoded_mp = asset_guard._decode_cloudflare_flux_image_bytes(
+            {"content-type": "multipart/form-data; boundary=abc"}, multipart_body
+        )
+        self.assertEqual(decoded_mp, png)
+
+        # Multi-candidate B-roll reranker rejects forest on workplace beat and falls back cleanly
+        def fake_pixabay_json(_url, _hdrs, _timeout):
+            return {
+                "hits": [
+                    {
+                        "id": 101,
+                        "tags": "forest trees woodland green nature",
+                        "duration": 10,
+                        "videos": {"large": {"url": "https://cdn.example/forest.mp4", "width": 1920, "height": 1080, "size": 5_000_000, "thumbnail": ""}},
+                    }
+                ]
+            }
+
+        winner, diag = asset_guard.fetch_and_rerank_pixabay_broll(
+            "office meeting confrontation",
+            tags_5d={"scene_setting": "modern office desk", "core_action": "signing contract", "shot_evidence": "hands pen paper"},
+            api_key="px-key",
+            http_get_json=fake_pixabay_json,
+        )
+        self.assertIsNone(winner)
+        self.assertEqual(diag["fallback"], "editorial_scene_full")
+
+    def test_module3_lab_harmonizer_vignette_saliency_dhash_and_cutout_reject(self) -> None:
+        # Harsh bright cyan image should shift measurably closer to Athar's warm dark LAB profile
+        harsh_cyan = np.full((256, 256, 3), (30, 235, 245), dtype=np.uint8)
+        harsh_cyan[80:180, 80:180] = (10, 190, 235)
+        harmonized = reinhard_color_transfer_lab(harsh_cyan, target_profile=ATHAR_MASTER_LAB_PROFILE, blend=0.55)
+        lab_before = rgb_to_lab(harsh_cyan).mean(axis=(0, 1))
+        lab_after = rgb_to_lab(harmonized).mean(axis=(0, 1))
+        target_vec = np.array([ATHAR_MASTER_LAB_PROFILE.l_mean, ATHAR_MASTER_LAB_PROFILE.a_mean, ATHAR_MASTER_LAB_PROFILE.b_mean])
+        self.assertLess(np.linalg.norm(lab_after - target_vec), np.linalg.norm(lab_before - target_vec))
+
+        # Off-center salient bright high-edge object -> focal_x pushed right of 0.5!
+        offcenter = np.full((256, 256, 3), (14, 16, 20), dtype=np.uint8)
+        im_off = Image.fromarray(offcenter, mode="RGB")
+        draw_off = ImageDraw.Draw(im_off)
+        draw_off.rectangle((165, 90, 235, 165), fill=(240, 200, 90), outline=(255, 255, 255), width=4)
+        fx, fy = compute_sobel_saliency_focal_point(im_off)
+        self.assertGreater(fx, 0.56)
+        self.assertTrue(0.25 <= fx <= 0.75 and 0.25 <= fy <= 0.75)
+
+        # dHash near-duplicate detection (hamming <= 10)
+        h1 = compute_dhash(im_off)
+        im_off_near = Image.fromarray(np.clip(np.asarray(im_off, dtype=np.int16) + 2, 0, 255).astype(np.uint8), mode="RGB")
+        h2 = compute_dhash(im_off_near)
+        self.assertLessEqual(dhash_hamming_distance(h1, h2), 10)
+        self.assertTrue(is_dhash_duplicate(h2, [h1], max_distance=10))
+
+        with tempfile.TemporaryDirectory() as td:
+            src_ed = Path(td) / "ed.png"
+            im_off.save(src_ed)
+            info = harmonize_editorial_scene(src_ed, src_ed, seed=1)
+            self.assertIn("dhash_hex", info)
+
+            vig_p = generate_static_vignette_overlay(Path(td) / "vig.png", width=240, height=420)
+            self.assertTrue(vig_p.is_file())
+            with Image.open(vig_p) as vim:
+                self.assertEqual(vim.mode, "RGBA")
+
+            # White-box rectangular image MUST be rejected by cutout_processor!
+            white_box = np.full((256, 256, 3), (200, 140, 90), dtype=np.uint8)
+            white_box_p = Path(td) / "white_box.png"
+            Image.fromarray(white_box, mode="RGB").save(white_box_p)
+            with self.assertRaises(CutoutSanityError):
+                extract_paper_cutout(white_box_p, Path(td) / "out_cut.png")
+
+    def test_module4_global_local_vision_critic_repair_and_timeout_failsafe(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            pub = Path(td) / "public"
+            out = Path(td) / "out"
+            img_dir = pub / "assets" / "demo"
+            img_dir.mkdir(parents=True)
+            p1 = img_dir / "s1.png"
+            p2 = img_dir / "s2.png"
+            p1.write_bytes(_make_png_bytes(rgb=(40, 45, 55)))
+            p2.write_bytes(_make_png_bytes(rgb=(100, 60, 40)))
+
+            scenes = [
+                {"id": "Scene01", "visual_mode": "editorial_scene_full", "camera_framing": "wide", "display_text": "أول جملة", "media_url": "assets/demo/s1.png"},
+                {"id": "Scene02", "visual_mode": "broll_video", "camera_framing": "close", "display_text": "ثاني جملة", "media_url": "assets/demo/s2.png"},
+            ]
+            sheet = render_vision_audit_contact_sheet(scenes, public_dir=pub, out_path=out / "sheet.jpg")
+            self.assertTrue(sheet.is_file())
+
+            call_count = 0
+
+            def fake_vision(_bytes, _prompt):
+                nonlocal call_count
+                call_count += 1
+                if call_count == 1:
+                    return {
+                        "global_audit": {"global_cohesion_score": 6.5, "hook_impact_score": 8.0, "style_harmony_note": "beat 2 off-topic", "monotonous_runs": [], "flagged_beats": [2]},
+                        "beats": [
+                            {"beat_index": 1, "beat_id": "Scene01", "semantic_alignment": 9, "aesthetic_integration": 9, "artifact_free": 9, "is_duplicate": False, "repair_action": "keep"},
+                            {"beat_index": 2, "beat_id": "Scene02", "semantic_alignment": 3, "aesthetic_integration": 5, "artifact_free": 8, "is_duplicate": False, "repair_action": "replace_broll_with_editorial_scene", "rewritten_prompt": "tense negotiation table tungsten lamp"},
+                        ],
+                    }
+                return {
+                    "global_audit": {"global_cohesion_score": 9.0, "hook_impact_score": 9.0, "style_harmony_note": "cohesive", "monotonous_runs": [], "flagged_beats": []},
+                    "beats": [
+                        {"beat_index": 1, "beat_id": "Scene01", "semantic_alignment": 9, "aesthetic_integration": 9, "artifact_free": 9, "is_duplicate": False, "repair_action": "keep"},
+                        {"beat_index": 2, "beat_id": "Scene02", "semantic_alignment": 9, "aesthetic_integration": 9, "artifact_free": 9, "is_duplicate": False, "repair_action": "keep"},
+                    ],
+                }
+
+            def fake_regen(sc, action, prompt):
+                self.assertEqual(action, "replace_broll_with_editorial_scene")
+                new_p = img_dir / "s2_repaired.png"
+                new_p.write_bytes(_make_png_bytes(rgb=(30, 32, 38)))
+                return {**sc, "visual_mode": "editorial_scene_full", "media_url": "assets/demo/s2_repaired.png", "literal_prop_prompt": prompt}
+
+            trace_p = out / "demo-director-trace.json"
+            res = run_global_local_vision_critic(
+                scenes,
+                slug="demo",
+                public_dir=pub,
+                out_dir=out,
+                trace_path=trace_p,
+                max_repair_passes=2,
+                vision_caller=fake_vision,
+                regenerate_fn=fake_regen,
+            )
+            self.assertTrue(res.passed)
+            self.assertEqual(res.repair_passes_used, 1)
+            self.assertEqual(scenes[1]["visual_mode"], "editorial_scene_full")
+            self.assertTrue(trace_p.is_file())
+            trace_json = json.loads(trace_p.read_text(encoding="utf-8"))
+            self.assertEqual(trace_json["global_cohesion_score"], 9.0)
+
+            # Fail-safe on timeout
+            def timeout_vision(_b, _p):
+                raise TimeoutError("simulated 35s timeout")
+
+            res_to = run_global_local_vision_critic(
+                scenes,
+                slug="demo-timeout",
+                public_dir=pub,
+                out_dir=out,
+                vision_caller=timeout_vision,
+            )
+            self.assertTrue(res_to.passed)
+            self.assertTrue(res_to.fallback_used)
+
+
+if __name__ == "__main__":
+    unittest.main()

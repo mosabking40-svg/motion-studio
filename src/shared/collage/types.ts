@@ -366,7 +366,12 @@ export interface VideoSceneSpec {
   chapterNumber?: number;
   isChapterStart?: boolean;
   template?: SceneTemplateName | string;
-  visual_mode?: "photo" | "archival_person" | "graphic_only";
+  visual_mode?: "photo" | "archival_person" | "graphic_only" | "integrated_cutout" | "editorial_scene_full" | "broll_video" | "archival_doc" | "cutout_prop" | "editorial_scene";
+  camera_framing?: "wide" | "medium" | "close";
+  focal_x?: number;
+  focal_y?: number;
+  allow_hand_circle?: boolean;
+  dhash_hex?: string;
   image_query?: string;
   entity_name?: string;
   visual_search_query_en?: string;
@@ -423,7 +428,7 @@ export interface VideoSceneSpec {
   checklist_items?: string[];
   checklist_title?: string | null;
   target_beat_sec?: number;
-  collage_visual_mode?: "cutout_prop" | "broll_video" | "editorial_scene" | string;
+  collage_visual_mode?: "integrated_cutout" | "editorial_scene_full" | "cutout_prop" | "broll_video" | "editorial_scene" | "archival_doc" | string;
   legacy_visual_mode?: string;
   custom_override_url?: string | null;
   custom_override_type?: "image" | "video" | null;

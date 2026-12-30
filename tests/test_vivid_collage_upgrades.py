@@ -207,7 +207,7 @@ def test_pixabay_rejects_foreign_signage_corridor_logos_and_keeps_chroma_block()
 
     ok_clean, _ = is_pixabay_hit_relevant("clock, desk, vintage, time", "ticking wall clock")
     assert ok_clean
-    assert "empty dark hallway" not in cloud_director.CONCRETE_BROLL_FALLBACKS
+    assert not hasattr(cloud_director, "CONCRETE_BROLL_FALLBACKS")
 
 
 def test_sentence_beat_splitting_and_hallucinated_checklist_ban() -> None:

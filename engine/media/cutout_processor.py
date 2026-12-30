@@ -3,11 +3,14 @@
 Pure Pillow + numpy implementation (<0.25s per image on CPU; zero rembg / onnxruntime / torch).
 Designed for Athar Studio's Dark Paper-Collage Documentary Engine:
 - Border-connected white background flood-fill removal preserving internal white highlights.
-- 1-2px anti-aliased edge feathering + fringe decontamination for dark charcoal canvases.
-- Rich, muted warm editorial/vintage illustration colors with lifted shadows so props
-  pop vividly with expressive storytelling detail against `#0E1014` dark paper (never crushed B&W).
-- Baked **3px warm off-white cut-paper sticker border (`#EAE4D7`)** around the alpha silhouette
-  + subtle offset outer drop shadow generated ONCE in Pillow (zero Remotion CPU cost).
+- **1-2px alpha edge erosion + interior neighbor color decontamination (de-fringing)**
+  replacing bright white halo pixels with interior foreground colors.
+- **Strict white-box & broken-keying rejection**: rejects `opaque_ratio > 0.78` rectangular
+  border fill, corner white retention, `visible_ratio < 0.08`, or fragmented debris so the
+  caller immediately switches that beat to `editorial_scene_full`.
+- Partial **CIE-LAB Reinhard color transfer (`blend=0.45`)** on visible foreground pixels ONLY.
+- Baked **crisp torn-paper `#EAE4D7` sticker rim** + **dual-layer physical shadow**
+  (tight dark contact shadow + wide soft ambient shadow) generated ONCE in Pillow (zero Remotion CPU cost).
 - Pre-rendered darkened + Gaussian-blurred 2.5D JPEG backdrop so Remotion runs fast
   with ZERO runtime CSS blur() overhead.
 """
@@ -20,15 +23,36 @@ from typing import Any, Dict, Tuple
 import numpy as np
 from PIL import Image, ImageEnhance, ImageFilter
 
+from engine.media.color_harmonizer import (
+    ATHAR_CUTOUT_LAB_PROFILE,
+    DEFAULT_CUTOUT_LAB_BLEND,
+    reinhard_color_transfer_lab,
+)
+
 STICKER_BORDER_COLOR_RGB: Tuple[int, int, int] = (234, 228, 215)  # #EAE4D7 warm cut paper
 STICKER_BORDER_PX: int = 3
-SHADOW_OFFSET_XY: Tuple[int, int] = (8, 11)
-SHADOW_BLUR_RADIUS: float = 5.5
-SHADOW_ALPHA: int = 128
+# Dual-layer physical shadow (tight contact + wide soft ambient) pre-baked once in Python
+CONTACT_SHADOW_OFFSET_XY: Tuple[int, int] = (3, 5)
+CONTACT_SHADOW_BLUR_RADIUS: float = 2.4
+CONTACT_SHADOW_ALPHA: int = 152
+AMBIENT_SHADOW_OFFSET_XY: Tuple[int, int] = (10, 15)
+AMBIENT_SHADOW_BLUR_RADIUS: float = 9.0
+AMBIENT_SHADOW_ALPHA: int = 112
+SHADOW_OFFSET_XY: Tuple[int, int] = AMBIENT_SHADOW_OFFSET_XY
+SHADOW_BLUR_RADIUS: float = AMBIENT_SHADOW_BLUR_RADIUS
+SHADOW_ALPHA: int = AMBIENT_SHADOW_ALPHA
+
+MAX_BORDER_OPAQUE_RATIO: float = 0.78
+MAX_CORNER_WHITE_RATIO: float = 0.45
+MIN_LARGEST_COMPONENT_RATIO: float = 0.35
 
 
 class CutoutSanityError(ValueError):
-    """Raised when a keyed cutout fails pixel-sanity checks (blank, transparent, or unkeyed)."""
+    """Raised when a keyed cutout fails pixel-sanity checks (white box, debris, blank, or unkeyed)."""
+
+    def __init__(self, message: str, *, reason_code: str = "cutout_sanity_failed") -> None:
+        super().__init__(message)
+        self.reason_code = reason_code
 
 
 def _border_connected_bg_mask(candidate_mask: np.ndarray) -> np.ndarray:
@@ -63,6 +87,140 @@ def _border_connected_bg_mask(candidate_mask: np.ndarray) -> np.ndarray:
         bg = next_bg
 
     return bg
+
+
+def _erode_bool_1px(mask: np.ndarray) -> np.ndarray:
+    """4-connected 1-pixel binary erosion in pure numpy (kills residual white edge halos)."""
+    h, w = mask.shape
+    if h < 3 or w < 3:
+        return mask.copy()
+    out = np.zeros_like(mask, dtype=bool)
+    out[1:-1, 1:-1] = (
+        mask[1:-1, 1:-1]
+        & mask[:-2, 1:-1]
+        & mask[2:, 1:-1]
+        & mask[1:-1, :-2]
+        & mask[1:-1, 2:]
+    )
+    return out
+
+
+def _decontaminate_edge_with_interior(
+    rgb_u8: np.ndarray,
+    solid_interior_mask: np.ndarray,
+    edge_mask: np.ndarray,
+    *,
+    iters: int = 4,
+) -> np.ndarray:
+    """Replace bright white halo pixels on boundary edges with nearest interior neighbor RGB colors."""
+    out = rgb_u8.copy().astype(np.float32)
+    known = solid_interior_mask.copy()
+    pending = edge_mask & (~known)
+    if not bool(known.any()) or not bool(pending.any()):
+        return rgb_u8.copy()
+
+    for _ in range(max(1, iters)):
+        if not bool(pending.any()):
+            break
+        acc = np.zeros_like(out)
+        cnt = np.zeros(known.shape, dtype=np.float32)
+        for dy, dx in ((-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (-1, 1), (1, -1), (1, 1)):
+            s_y0 = max(0, -dy)
+            s_y1 = known.shape[0] - max(0, dy)
+            s_x0 = max(0, -dx)
+            s_x1 = known.shape[1] - max(0, dx)
+            d_y0 = max(0, dy)
+            d_y1 = known.shape[0] - max(0, -dy)
+            d_x0 = max(0, dx)
+            d_x1 = known.shape[1] - max(0, -dx)
+            nb_known = known[s_y0:s_y1, s_x0:s_x1]
+            acc[d_y0:d_y1, d_x0:d_x1][nb_known] += out[s_y0:s_y1, s_x0:s_x1][nb_known]
+            cnt[d_y0:d_y1, d_x0:d_x1] += nb_known.astype(np.float32)
+
+        fillable = pending & (cnt > 0.0)
+        if not bool(fillable.any()):
+            break
+        out[fillable] = acc[fillable] / cnt[fillable, None]
+        known |= fillable
+        pending &= ~fillable
+
+    return np.clip(out, 0.0, 255.0).round().astype(np.uint8)
+
+
+def _compute_white_box_and_fragment_metrics(
+    orig_rgb: np.ndarray,
+    alpha_u8: np.ndarray,
+) -> Dict[str, float]:
+    """Measure outer-border opaque ratio, corner white retention, and largest connected component."""
+    h, w = alpha_u8.shape[:2]
+    fg = alpha_u8 > 24
+    fg_total = int(fg.sum())
+
+    # Outer rectangular border strip (4px thick)
+    b = max(2, min(8, min(h, w) // 32))
+    border_mask = np.zeros((h, w), dtype=bool)
+    border_mask[:b, :] = True
+    border_mask[-b:, :] = True
+    border_mask[:, :b] = True
+    border_mask[:, -b:] = True
+    border_opaque_ratio = float(fg[border_mask].mean()) if bool(border_mask.any()) else 0.0
+
+    # Corner white retention (opaque near-white pixels trapped in the 4 corners)
+    c = max(6, min(h, w) // 12)
+    corner_slices = (
+        (slice(0, c), slice(0, c)),
+        (slice(0, c), slice(w - c, w)),
+        (slice(h - c, h), slice(0, c)),
+        (slice(h - c, h), slice(w - c, w)),
+    )
+    white_corner_hits = 0
+    corner_pixels = 0
+    for ys, xs in corner_slices:
+        patch_rgb = orig_rgb[ys, xs]
+        patch_a = alpha_u8[ys, xs]
+        is_white = (patch_rgb.min(axis=2) >= 225) & ((patch_rgb.max(axis=2) - patch_rgb.min(axis=2)) <= 26)
+        white_corner_hits += int((is_white & (patch_a > 120)).sum())
+        corner_pixels += int(patch_a.size)
+    corner_white_ratio = float(white_corner_hits) / float(max(1, corner_pixels))
+
+    # Largest connected foreground component ratio (fast 64x64 downsample BFS in pure Python/numpy)
+    if fg_total == 0:
+        return {
+            "border_opaque_ratio": round(border_opaque_ratio, 4),
+            "corner_white_ratio": round(corner_white_ratio, 4),
+            "largest_component_ratio": 0.0,
+            "fragment_count": 0.0,
+        }
+    small = np.array(
+        Image.fromarray(fg.astype(np.uint8) * 255, mode="L").resize((min(64, w), min(64, h)), Image.Resampling.NEAREST)
+    ) > 127
+    sh, sw = small.shape
+    visited = np.zeros((sh, sw), dtype=bool)
+    comp_sizes: list[int] = []
+    for ry in range(sh):
+        for rx in range(sw):
+            if small[ry, rx] and not visited[ry, rx]:
+                stack = [(ry, rx)]
+                visited[ry, rx] = True
+                sz = 0
+                while stack:
+                    cy, cx = stack.pop()
+                    sz += 1
+                    for dy, dx in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                        ny, nx = cy + dy, cx + dx
+                        if 0 <= ny < sh and 0 <= nx < sw and small[ny, nx] and not visited[ny, nx]:
+                            visited[ny, nx] = True
+                            stack.append((ny, nx))
+                if sz >= 2:
+                    comp_sizes.append(sz)
+    total_small = max(1, sum(comp_sizes))
+    largest_ratio = (max(comp_sizes) / float(total_small)) if comp_sizes else 1.0
+    return {
+        "border_opaque_ratio": round(border_opaque_ratio, 4),
+        "corner_white_ratio": round(corner_white_ratio, 4),
+        "largest_component_ratio": round(largest_ratio, 4),
+        "fragment_count": float(len(comp_sizes)),
+    }
 
 
 def _dilate_bool_1px(mask: np.ndarray) -> np.ndarray:
@@ -306,24 +464,31 @@ def extract_paper_cutout(
     padding: int = 16,
     strict_sanity: bool = True,
     min_visible_ratio: float = 0.08,
-    max_visible_ratio: float = 0.94,
+    max_visible_ratio: float = 0.78,
+    max_border_opaque_ratio: float = MAX_BORDER_OPAQUE_RATIO,
+    max_corner_white_ratio: float = MAX_CORNER_WHITE_RATIO,
+    min_largest_component_ratio: float = MIN_LARGEST_COMPONENT_RATIO,
     min_bbox_area_ratio: float = 0.09,
     min_bbox_fill_ratio: float = 0.12,
     min_mean_luminance: float = 24.0,
     max_mean_luminance: float = 235.0,
     min_std_dev: float = 12.0,
+    erosion_px: int = 1,
+    apply_lab_harmonize: bool = True,
+    lab_blend: float = DEFAULT_CUTOUT_LAB_BLEND,
 ) -> Path:
     """Extract an isolated object on pure white (#FFFFFF) into a crisp RGBA paper cutout PNG.
 
     Steps:
     1. Identify near-white, low-saturation background candidates.
     2. Run border-connected flood-fill so internal white highlights remain 100% intact.
-    3. Compute smooth 1-2px anti-aliased alpha feathering exclusively on the outer silhouette.
-    4. Decontaminate white fringe pixels on semi-transparent boundary edges.
-    5. Apply Athar silver-gelatin B&W editorial tone curve (lifted shadows + bright highlights).
-    6. Bake crisp **3px warm off-white cut-paper sticker border (`#EAE4D7`)** around silhouette.
-    7. Bake subtle offset outer drop shadow ONCE in Pillow (zero Remotion runtime blur cost).
-    8. Trim transparent margins cleanly (preserving room for border + shadow) and save RGBA PNG.
+    3. Strictly reject white-box rectangular border fills (`opaque_ratio > 0.78`),
+       corner white retention, tiny subjects (`visible_ratio < 0.08`), or fragmented debris.
+    4. Erode silhouette mask 1-2px + decontaminate white halo edge pixels from interior neighbors.
+    5. Apply partial CIE-LAB Reinhard color transfer (`blend=0.45`) on visible foreground pixels.
+    6. Bake crisp torn-paper `#EAE4D7` sticker rim + **dual-layer physical shadow**
+       (tight contact + wide ambient) ONCE in Pillow (zero Remotion CPU cost).
+    7. Trim transparent margins cleanly and save RGBA PNG.
     """
     src = Path(input_path)
     dst = Path(output_png_path)
@@ -350,30 +515,38 @@ def extract_paper_cutout(
         bg_connected = _border_connected_bg_mask(strict_candidate)
         pre_trim_fg_ratio = float(np.mean(~bg_connected))
 
-    # Reject completely erased transparent subjects or unkeyed solid rectangles before wasting work
+    # Reject completely erased transparent subjects or unkeyed white-box rectangles before wasting work
     if strict_sanity and int(orig_alpha.min()) == 255:
         if pre_trim_fg_ratio < float(min_visible_ratio):
             if dst.is_file():
                 dst.unlink(missing_ok=True)
             raise CutoutSanityError(
-                f"Cutout foreground erased/too tiny before trim: visible_ratio={pre_trim_fg_ratio:.4f} < {min_visible_ratio:.2f}"
+                f"Cutout foreground erased/too tiny before trim: visible_ratio={pre_trim_fg_ratio:.4f} < {min_visible_ratio:.2f}",
+                reason_code="visible_ratio_too_low",
             )
         if pre_trim_fg_ratio > float(max_visible_ratio):
             if dst.is_file():
                 dst.unlink(missing_ok=True)
             raise CutoutSanityError(
-                f"Cutout background failed to key (unkeyed opaque block): visible_ratio={pre_trim_fg_ratio:.4f} > {max_visible_ratio:.2f}"
+                f"Cutout background failed to key (white-box/opaque block): visible_ratio={pre_trim_fg_ratio:.4f} > {max_visible_ratio:.2f}",
+                reason_code="white_box_border",
             )
 
-    # Start with crisp foreground alpha
-    alpha = np.where(bg_connected, 0.0, 255.0).astype(np.float32)
+    # Start with foreground mask and apply 1-2px erosion to eliminate residual white halos
+    fg_mask = ~bg_connected
+    for _ in range(max(0, min(2, int(erosion_px)))):
+        eroded = _erode_bool_1px(fg_mask)
+        if float(eroded.mean()) >= float(min_visible_ratio) * 0.5:
+            fg_mask = eroded
 
-    # Smooth transition ramp inside border-connected near-white pixels touching the object edge
+    alpha = np.where(fg_mask, 255.0, 0.0).astype(np.float32)
+
+    # Smooth transition ramp inside near-white boundary pixels touching the object edge
     if soft_band > 0:
-        edge_bg = bg_connected & (min_rgb < white_threshold)
+        edge_bg = (~fg_mask) & _dilate_bool_1px(fg_mask) & (min_rgb < white_threshold)
         if bool(edge_bg.any()):
             ramp = (float(white_threshold) - min_rgb[edge_bg].astype(np.float32)) / float(max(1, soft_band))
-            alpha[edge_bg] = np.clip(ramp * 155.0, 0.0, 155.0)
+            alpha[edge_bg] = np.clip(ramp * 145.0, 0.0, 145.0)
 
     # Apply subtle 1-2px anti-aliased feather ONLY around the exterior silhouette edge
     if feather_radius > 0:
@@ -382,9 +555,9 @@ def extract_paper_cutout(
             alpha_img.filter(ImageFilter.GaussianBlur(radius=float(feather_radius))),
             dtype=np.float32,
         )
-        bg_expanded = _dilate_bool_1px(bg_connected)
+        bg_expanded = _dilate_bool_1px(~fg_mask)
         bg_expanded_2 = _dilate_bool_1px(bg_expanded)
-        outer_band = bg_expanded_2 & (~bg_connected | (alpha > 0.0))
+        outer_band = bg_expanded_2 & (fg_mask | (alpha > 0.0))
         inner_solid = ~bg_expanded_2
         alpha = np.where(outer_band, blurred_alpha, alpha)
         alpha = np.where(inner_solid, 255.0, alpha)
@@ -393,13 +566,43 @@ def extract_paper_cutout(
     if int(orig_alpha.min()) < 255:
         alpha = alpha * (orig_alpha.astype(np.float32) / 255.0)
 
-    # Fringe decontamination on semi-transparent boundary pixels
+    # Color decontamination (de-fringing): replace bright white edge halo pixels with interior neighbor colors
+    solid_interior = fg_mask & (~_dilate_bool_1px(~fg_mask))
+    halo_edge = (alpha > 2.0) & (~solid_interior)
+    rgb_clean = _decontaminate_edge_with_interior(rgb, solid_interior, halo_edge, iters=4)
+    # Also apply linear alpha un-premultiplication on semi-transparent near-white pixels
     semi_mask = (alpha > 2.0) & (alpha < 245.0) & (min_rgb >= soft_floor)
-    rgb_clean = rgb.copy()
     if bool(semi_mask.any()):
-        a_norm = np.clip(alpha[semi_mask] / 255.0, 0.12, 1.0)[..., None]
+        a_norm = np.clip(alpha[semi_mask] / 255.0, 0.14, 1.0)[..., None]
         fg_est = (rgb_clean[semi_mask].astype(np.float32) - (1.0 - a_norm) * 245.0) / a_norm
         rgb_clean[semi_mask] = np.clip(fg_est, 0.0, 255.0).round().astype(np.uint8)
+
+    alpha_u8_pre = np.clip(alpha.round(), 0, 255).astype(np.uint8)
+
+    # Strict white-box / corner white retention / fragmented debris rejection
+    if strict_sanity:
+        box_metrics = _compute_white_box_and_fragment_metrics(rgb, alpha_u8_pre)
+        if box_metrics["border_opaque_ratio"] > float(max_border_opaque_ratio):
+            if dst.is_file():
+                dst.unlink(missing_ok=True)
+            raise CutoutSanityError(
+                f"Cutout rejected (white-box/opaque border fill): border_opaque_ratio={box_metrics['border_opaque_ratio']:.3f} > {max_border_opaque_ratio:.2f}",
+                reason_code="white_box_border",
+            )
+        if box_metrics["corner_white_ratio"] > float(max_corner_white_ratio):
+            if dst.is_file():
+                dst.unlink(missing_ok=True)
+            raise CutoutSanityError(
+                f"Cutout rejected (corner white retention): corner_white_ratio={box_metrics['corner_white_ratio']:.3f} > {max_corner_white_ratio:.2f}",
+                reason_code="corner_white_retention",
+            )
+        if box_metrics["largest_component_ratio"] < float(min_largest_component_ratio):
+            if dst.is_file():
+                dst.unlink(missing_ok=True)
+            raise CutoutSanityError(
+                f"Cutout rejected (fragmented debris): largest_component_ratio={box_metrics['largest_component_ratio']:.3f} < {min_largest_component_ratio:.2f}",
+                reason_code="fragmented_debris",
+            )
 
     # Grade foreground subject according to requested mode
     if mode == "high_contrast_noir":
@@ -409,7 +612,16 @@ def extract_paper_cutout(
     else:
         graded_rgb = rgb_clean
 
-    alpha_u8 = np.clip(alpha.round(), 0, 255).astype(np.uint8)
+    # Partial CIE-LAB Reinhard transfer on visible foreground pixels ONLY (never alters alpha or #EAE4D7 rim)
+    if apply_lab_harmonize and mode != "high_contrast_noir" and bool((alpha_u8_pre > 24).any()):
+        graded_rgb = reinhard_color_transfer_lab(
+            graded_rgb,
+            target_profile=ATHAR_CUTOUT_LAB_PROFILE,
+            blend=float(lab_blend),
+            mask=(alpha_u8_pre > 24),
+        )
+
+    alpha_u8 = alpha_u8_pre
 
     # Check pre-trim bounding box fill & solidity BEFORE cropping so tiny dots or sparse hollow rings get rejected
     bbox_metrics = compute_cutout_bbox_metrics(alpha_u8)
@@ -479,15 +691,28 @@ def extract_paper_cutout(
         silhouette_for_shadow = padded_alpha
         subject_with_border = fg_canvas
 
-    # Bake subtle outer drop shadow ONCE in Pillow behind the sticker border
+    # Bake dual-layer physical shadow ONCE in Pillow behind the torn-paper sticker border:
+    # 1) Tight dark contact shadow  2) Wide soft ambient shadow (zero Remotion CSS drop-shadow cost!)
     if bake_drop_shadow and has_visible:
-        shadow_mask = silhouette_for_shadow.filter(ImageFilter.GaussianBlur(radius=float(shadow_blur_radius)))
-        shadow_arr = (np.array(shadow_mask, dtype=np.float32) / 255.0) * float(shadow_alpha)
-        shadow_layer = Image.new("RGBA", (cw, ch), (4, 5, 7, 0))
-        shadow_layer.putalpha(Image.fromarray(np.clip(shadow_arr, 0, 255).round().astype(np.uint8), mode="L"))
-        shadow_shifted = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
-        shadow_shifted.paste(shadow_layer, (ox, oy))
-        composed = Image.alpha_composite(shadow_shifted, subject_with_border)
+        composed = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
+        # Layer 1: wide soft ambient shadow
+        amb_mask = silhouette_for_shadow.filter(ImageFilter.GaussianBlur(radius=float(max(AMBIENT_SHADOW_BLUR_RADIUS, shadow_blur_radius))))
+        amb_arr = (np.array(amb_mask, dtype=np.float32) / 255.0) * float(AMBIENT_SHADOW_ALPHA)
+        amb_layer = Image.new("RGBA", (cw, ch), (4, 5, 7, 0))
+        amb_layer.putalpha(Image.fromarray(np.clip(amb_arr, 0, 255).round().astype(np.uint8), mode="L"))
+        amb_shifted = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
+        amb_shifted.paste(amb_layer, (ox, oy))
+        composed = Image.alpha_composite(composed, amb_shifted)
+        # Layer 2: tight crisp contact shadow
+        cnt_mask = silhouette_for_shadow.filter(ImageFilter.GaussianBlur(radius=float(CONTACT_SHADOW_BLUR_RADIUS)))
+        cnt_arr = (np.array(cnt_mask, dtype=np.float32) / 255.0) * float(CONTACT_SHADOW_ALPHA)
+        cnt_layer = Image.new("RGBA", (cw, ch), (2, 3, 5, 0))
+        cnt_layer.putalpha(Image.fromarray(np.clip(cnt_arr, 0, 255).round().astype(np.uint8), mode="L"))
+        cnt_shifted = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
+        cnt_shifted.paste(cnt_layer, CONTACT_SHADOW_OFFSET_XY)
+        composed = Image.alpha_composite(composed, cnt_shifted)
+        # Layer 3: subject + baked #EAE4D7 torn-paper rim
+        composed = Image.alpha_composite(composed, subject_with_border)
     else:
         composed = subject_with_border
 
@@ -584,8 +809,12 @@ def create_25d_blurred_backdrop(
 
 __all__ = [
     "CutoutSanityError",
+    "MAX_BORDER_OPAQUE_RATIO",
+    "MAX_CORNER_WHITE_RATIO",
+    "MIN_LARGEST_COMPONENT_RATIO",
     "STICKER_BORDER_COLOR_RGB",
     "STICKER_BORDER_PX",
+    "_compute_white_box_and_fragment_metrics",
     "compute_chroma_key_ratios",
     "compute_color_saturation_stats",
     "compute_cutout_bbox_metrics",
