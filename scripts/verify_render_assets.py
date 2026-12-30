@@ -410,17 +410,40 @@ def verify_script_assets(
     def _network_repair_scene(sc: Dict[str, Any], sid: str, sc_results: Dict[str, AssetCheckResult]) -> None:
         nonlocal modified
         try:
-            from engine.media.asset_guard import STEP2_COLLAGE_MODES, source_episode_visual_assets
+            from engine.media.asset_guard import (
+                STEP2_COLLAGE_MODES,
+                ensure_non_empty_scene_flux_prompt,
+                source_episode_visual_assets,
+            )
+            eff_bible = (
+                script.get("visual_bible")
+                if isinstance(script.get("visual_bible"), dict)
+                else (
+                    script.get("episode_visual_world")
+                    if isinstance(script.get("episode_visual_world"), dict)
+                    else None
+                )
+            )
+            eff_gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
+            topic_ctx = str(script.get("topic") or script.get("title") or slug)
+            repaired_prompt, was_synth = ensure_non_empty_scene_flux_prompt(
+                sc,
+                visual_bible=eff_bible,
+                topic_context=topic_ctx,
+                gemini_api_key=eff_gemini_key,
+            )
             cur_mode = str(sc.get("visual_mode") or "").strip().lower()
-            if cur_mode not in STEP2_COLLAGE_MODES:
-                # Default repaired legacy/empty/graphic_only beats to editorial_scene_full so
+            if cur_mode not in STEP2_COLLAGE_MODES or was_synth or (
+                not repaired_prompt and cur_mode in ("cutout_prop", "integrated_cutout")
+            ):
+                # Default repaired legacy/empty/synthesized beats to editorial_scene_full so
                 # Flux produces a full-bleed harmonized image matching _scene_expects_visual cleanly.
                 sc["visual_mode"] = "editorial_scene_full"
                 sc["collage_visual_mode"] = "editorial_scene_full"
             single_script: Dict[str, Any] = {
                 "slug": slug,
                 "title": script.get("title") or slug,
-                "topic": script.get("topic") or script.get("title") or slug,
+                "topic": topic_ctx,
                 "platform": script.get("platform") or "tiktok",
                 "pillar_tag": script.get("pillar_tag") or "",
                 "scenes": [sc],
@@ -432,7 +455,7 @@ def verify_script_assets(
             source_episode_visual_assets(
                 single_script,
                 output_dir=public_dir / "assets" / slug,
-                gemini_api_key=os.environ.get("GEMINI_API_KEY", "").strip(),
+                gemini_api_key=eff_gemini_key,
                 registry=_build_used_registry(),
             )
             modified = True

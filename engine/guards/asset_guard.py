@@ -866,6 +866,70 @@ def build_programmatic_visual_beat_fallback(scene: Mapping[str, Any]) -> list[di
     ]
 
 
+_STEP2_EDITORIAL_AND_FLUX_MODES: frozenset[str] = frozenset(
+    {
+        "integrated_cutout",
+        "editorial_scene_full",
+        "cutout_prop",
+        "broll_video",
+        "editorial_scene",
+        "archival_doc",
+    }
+)
+
+
+def _resolve_scene_min_dims(
+    scene: Mapping[str, Any],
+    raw_ref: str,
+    resolved: Path,
+    default_min_width: int,
+    default_min_height: int,
+) -> tuple[int, int]:
+    """Compute context-aware minimum dimensions so valid Flux scenes (`1024px`) and
+    tightly cropped transparent cutouts (`>=256px`) are NEVER falsely downgraded.
+    """
+    ref_low = str(raw_ref or "").strip().lower()
+    cutout_ref = str(scene.get("cutout_url") or "").strip().lower()
+    vis_mode = str(scene.get("visual_mode") or scene.get("collage_visual_mode") or "").strip().lower()
+    provider = str(scene.get("source_provider") or "").strip().lower()
+
+    is_named_cutout = (
+        ref_low.endswith("_cutout.png")
+        or (bool(cutout_ref) and ref_low == cutout_ref)
+    )
+    if is_named_cutout:
+        return min(int(default_min_width), 256), min(int(default_min_height), 256)
+
+    if not HAS_PIL or Image is None or not resolved.is_file():
+        return int(default_min_width), int(default_min_height)
+
+    try:
+        with Image.open(resolved) as im:
+            w, h = im.size
+            has_transparency = False
+            if im.mode in ("RGBA", "LA") or (im.mode == "P" and "transparency" in im.info):
+                alpha_ext = im.convert("RGBA").getchannel("A").getextrema()
+                if alpha_ext and int(alpha_ext[0]) < 240:
+                    has_transparency = True
+    except Exception:
+        return int(default_min_width), int(default_min_height)
+
+    # Tightly cropped transparent cutouts (>= 256x256)
+    if has_transparency and vis_mode in ("cutout_prop", "integrated_cutout") and w >= 256 and h >= 256:
+        return min(int(default_min_width), 256), min(int(default_min_height), 256)
+
+    # Valid native Flux editorial scenes / raw Flux outputs (e.g. 1024x1024, 768x1024, 1024x768)
+    is_flux_like = (
+        provider.startswith("cloudflare_flux")
+        or vis_mode in _STEP2_EDITORIAL_AND_FLUX_MODES
+        or any(tag in resolved.name.lower() for tag in ("_scene.", "_raw.", "_cf_", "_edfb_", "_doc_bg_"))
+    )
+    if (is_flux_like or w >= 1024 or h >= 1024) and (w >= 1024 or h >= 1024) and min(w, h) >= 512:
+        return min(int(default_min_width), w), min(int(default_min_height), h)
+
+    return int(default_min_width), int(default_min_height)
+
+
 def validate_scene_asset(
     scene: dict[str, Any],
     *,
@@ -979,12 +1043,19 @@ def validate_scene_asset(
         )
         if scene.get(k)
     )
+    eff_min_w, eff_min_h = _resolve_scene_min_dims(
+        scene,
+        str(raw_ref),
+        resolved,
+        min_width,
+        min_height,
+    )
     result = inspect_image_asset(
         resolved,
         is_frame_zero=is_frame_zero,
         scene_index=scene_index,
-        min_width=min_width,
-        min_height=min_height,
+        min_width=eff_min_w,
+        min_height=eff_min_h,
         alt_or_metadata_text=str(scene.get("imageAlt") or scene.get("imagePrompt") or ""),
         scene_topic_text=topic_context,
         visual_mode=str(scene.get("visualMode") or scene.get("visual_mode") or ""),

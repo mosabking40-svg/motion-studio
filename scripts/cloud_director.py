@@ -99,6 +99,7 @@ from engine.media.asset_guard import (  # noqa: E402
     is_banned_antique_cliche_prompt,
     is_banned_cartoon_style_prompt,
     is_banned_vague_dark_prompt,
+    ensure_non_empty_scene_flux_prompt,
     resolve_scene_flux_prompt,
     sanitize_flux_style_prompt,
     source_episode_visual_assets,
@@ -1386,6 +1387,88 @@ def _pick_beat_highlight_words(spoken_or_display: str, candidates: Any = None, *
     return out[:12] if is_doc_or_quote else out[:3]
 
 
+_PLACEHOLDER_ASSET_PROMPT_RE = re.compile(
+    r"concrete\s+human-situation\s+visual\s+metaphor\s+matching\s+the\s+exact\s+arabic\s+sentence",
+    re.IGNORECASE,
+)
+
+
+def _is_existing_local_public_asset(ref: str, slug: str, public_dir: Path = Path("public")) -> bool:
+    clean = str(ref or "").strip().replace("\\", "/")
+    if not clean:
+        return False
+    if clean.lower().startswith(("http://", "https://", "data:", "blob:")):
+        return True
+    rel = clean.lstrip("/")
+    if rel.startswith("public/"):
+        rel = rel[len("public/"):]
+    if (public_dir / rel).is_file():
+        return True
+    if "/" not in rel and slug and (public_dir / "assets" / slug / rel).is_file():
+        return True
+    return False
+
+
+def _strip_hallucinated_local_asset_refs(
+    scene: Dict[str, Any],
+    slug: str,
+    public_dir: Path = Path("public"),
+) -> int:
+    """Remove non-existent LLM-hallucinated local filenames (e.g. `street-queue-scene.png`,
+    `joining-queue.png`) BEFORE asset acquisition so `[media-verify]` never sees ghost paths.
+    Salvages any real concrete English `prompt` onto `literal_prop_prompt` if currently empty.
+    """
+    removed = 0
+    raw_assets = scene.get("assets")
+    if isinstance(raw_assets, list):
+        kept_assets: List[Dict[str, Any]] = []
+        for entry in raw_assets:
+            if isinstance(entry, str):
+                if _is_existing_local_public_asset(entry, slug, public_dir):
+                    kept_assets.append({"filename": Path(entry).name, "localPath": entry})
+                else:
+                    removed += 1
+                continue
+            if not isinstance(entry, dict):
+                removed += 1
+                continue
+            e_prompt = str(entry.get("prompt") or "").strip()
+            if (
+                e_prompt
+                and re.search(r"[A-Za-z]", e_prompt)
+                and not _PLACEHOLDER_ASSET_PROMPT_RE.search(e_prompt)
+                and not str(scene.get("literal_prop_prompt") or "").strip()
+            ):
+                scene["literal_prop_prompt"] = e_prompt
+            cand_ref = str(entry.get("localPath") or entry.get("filename") or "").strip()
+            if cand_ref and _is_existing_local_public_asset(cand_ref, slug, public_dir):
+                kept_assets.append(entry)
+            else:
+                removed += 1
+        scene["assets"] = kept_assets
+
+    for ref_key in (
+        "media_url",
+        "mediaPath",
+        "imageUrl",
+        "mediaUrl",
+        "photoUrl",
+        "backgroundImage",
+        "cutout_url",
+        "bg_blur_url",
+        "video_url",
+        "videoUrl",
+        "brollUrl",
+        "backgroundVideo",
+    ):
+        val = scene.get(ref_key)
+        if isinstance(val, str) and val.strip():
+            if not _is_existing_local_public_asset(val, slug, public_dir):
+                scene[ref_key] = ""
+                removed += 1
+    return removed
+
+
 def enrich_scene_collage_direction(
     sc: Dict[str, Any],
     idx: int,
@@ -1455,7 +1538,17 @@ def enrich_scene_collage_direction(
             prop_prompt = literal_s0 or enforce_hook_cutout_prompt("", display_text)
         elif step2_mode in ("cutout_prop", "integrated_cutout"):
             literal_s0 = derive_literal_scene0_prop(display_text)
-            prop_prompt = literal_s0 if literal_s0 and len(str(raw_prop or "").split()) < 4 else enforce_hook_cutout_prompt(prop_prompt, display_text)
+            hook_prompt = literal_s0 if literal_s0 and len(str(raw_prop or "").split()) < 4 else enforce_hook_cutout_prompt(prop_prompt, display_text)
+            if hook_prompt:
+                prop_prompt = hook_prompt
+            elif raw_prop:
+                # Never wipe a concrete Scene01 editorial prompt to "" just because cutout heuristics rejected it!
+                ed_s0 = sanitize_literal_prop_prompt(raw_prop, idx, is_editorial=True, spoken_text=display_text)
+                if ed_s0:
+                    prop_prompt = ed_s0
+                    step2_mode = "editorial_scene_full"
+                    sc["visual_mode"] = "editorial_scene_full"
+                    sc["collage_visual_mode"] = "editorial_scene_full"
     if used_prop_prompts is not None and prop_prompt:
         used_prop_prompts.add(prop_prompt.lower())
     sc["literal_prop_prompt"] = prop_prompt
@@ -3006,24 +3099,39 @@ def postprocess_director_output(
             sfx_cue = "chime-gold"
 
         assets_out: List[Dict[str, Any]] = []
+        salvaged_asset_prompt = ""
         primary_motif = "chess" if is_first else ("book" if "book" in archetype.lower() else "bust")
         if not (platform == "youtube" and archetype in ("signature-outro", "SignatureOutroScene")):
             raw_assets = sc.get("assets") if isinstance(sc.get("assets"), list) else []
             for a_idx, a in enumerate(raw_assets[:2]):
+                if isinstance(a, str):
+                    if _is_existing_local_public_asset(a, slug, Path("public")):
+                        assets_out.append({"id": sanitize_asset_id(Path(a).stem, f"scene{idx + 1:02d}-asset-{a_idx + 1}"), "filename": Path(a).name, "localPath": a, "type": "cutout", "motif": primary_motif})
+                    continue
                 if not isinstance(a, dict):
                     continue
-                aid = sanitize_asset_id(str(a.get("id") or ""), f"scene{idx + 1:02d}-asset-{a_idx + 1}")
-                fname = str(a.get("filename") or f"{aid}.png").strip()
-                if not fname.endswith(".png"):
-                    fname = f"{aid}.png"
-                if fname in seen_filenames:
-                    fname = f"{scene_id.lower()}-{fname}"
-                seen_filenames.add(fname)
+                raw_ap = str(a.get("prompt") or "").strip()
+                if (
+                    raw_ap
+                    and re.search(r"[A-Za-z]", raw_ap)
+                    and not _PLACEHOLDER_ASSET_PROMPT_RE.search(raw_ap)
+                    and not salvaged_asset_prompt
+                ):
+                    salvaged_asset_prompt = raw_ap
                 motif = str(a.get("motif") or "bust").strip().lower()
                 if motif not in VALID_MOTIFS:
                     motif = "bust"
                 if a_idx == 0:
                     primary_motif = motif
+                cand_local = str(a.get("localPath") or a.get("filename") or "").strip()
+                if not cand_local or not _is_existing_local_public_asset(cand_local, slug, Path("public")):
+                    # Strip hallucinated non-existent local filenames emitted by LLM (e.g. street-queue-scene.png)
+                    continue
+                aid = sanitize_asset_id(str(a.get("id") or ""), f"scene{idx + 1:02d}-asset-{a_idx + 1}")
+                fname = Path(cand_local).name
+                if fname in seen_filenames:
+                    fname = f"{scene_id.lower()}-{fname}"
+                seen_filenames.add(fname)
                 atype = "backdrop" if a.get("type") == "backdrop" else "cutout"
                 if atype == "cutout" and first_cutout_filename is None:
                     first_cutout_filename = fname
@@ -3031,25 +3139,12 @@ def postprocess_director_output(
                     {
                         "id": aid,
                         "filename": fname,
-                        "prompt": str(a.get("prompt") or f"concrete human-situation visual metaphor matching the exact Arabic sentence ({motif})").strip(),
+                        "localPath": str(a.get("localPath") or f"assets/{slug}/{fname}"),
+                        "prompt": raw_ap or f"editorial visual matching {scene_id} ({motif})",
                         "type": atype,
                         "motif": motif,
                         **({"tint": a["tint"]} if a.get("tint") in ("obsidian", "gold", "crimson", "parchment", "monochrome") else {}),
                         **({"bottomFeather": True} if a.get("bottomFeather") or motif in ("bust", "pillar") else {}),
-                    }
-                )
-            if not assets_out:
-                fname = f"{scene_id.lower()}-{primary_motif}.png"
-                seen_filenames.add(fname)
-                if first_cutout_filename is None:
-                    first_cutout_filename = fname
-                assets_out.append(
-                    {
-                        "id": f"{scene_id.lower()}-{primary_motif}",
-                        "filename": fname,
-                        "prompt": f"concrete human-situation visual metaphor matching the exact Arabic sentence ({primary_motif})",
-                        "type": "cutout",
-                        "motif": primary_motif,
                     }
                 )
 
@@ -3095,6 +3190,8 @@ def postprocess_director_output(
             "editorial_scene_prompt",
             "literal_prop_prompt",
             "visual_prompt",
+            "image_prompt",
+            "imagePrompt",
             "positive_prompt",
             "broll_query",
             "search_query",
@@ -3107,6 +3204,8 @@ def postprocess_director_output(
             pv = sc.get(prompt_key)
             if isinstance(pv, str) and pv.strip():
                 scene_obj[prompt_key] = pv.strip()
+        if salvaged_asset_prompt and not scene_obj.get("literal_prop_prompt") and not scene_obj.get("flux_prompt"):
+            scene_obj["literal_prop_prompt"] = salvaged_asset_prompt
         if isinstance(sc.get("tags_5d"), dict) and sc["tags_5d"]:
             scene_obj["tags_5d"] = dict(sc["tags_5d"])
 
@@ -5031,11 +5130,22 @@ def source_and_wire_episode_assets(
     `LivingCanvas.tsx`, `MotionBeatStage.tsx`, `AudioRig.tsx`, and `CoverPoster.tsx`.
     """
     scenes = script.get("scenes") if isinstance(script.get("scenes"), list) else []
+    slug_for_strip = str(script.get("slug") or "episode").strip()
     pillar_tag = str(script.get("pillar_tag") or "").strip()
+    ghost_refs_removed = 0
     for idx, sc in enumerate(scenes):
         if not isinstance(sc, dict):
             continue
         sc.setdefault("id", f"Scene{idx + 1:02d}")
+        ghost_refs_removed += _strip_hallucinated_local_asset_refs(sc, slug_for_strip, Path("public"))
+    if ghost_refs_removed:
+        print(
+            f"[cloud-director] stripped {ghost_refs_removed} hallucinated non-existent local asset ref(s) before acquisition.",
+            flush=True,
+        )
+    for idx, sc in enumerate(scenes):
+        if not isinstance(sc, dict):
+            continue
         if not str(sc.get("visual_search_query_en") or "").strip():
             synthesized_q = synthesize_english_visual_query(
                 str(sc.get("image_query") or ""),
@@ -5260,6 +5370,7 @@ def write_remotion_props(
     word_timings_path: Optional[Path] = None,
     skip_asset_sourcing: bool = False,
     skip_critic_council: bool = False,
+    skip_vision_critic: bool = False,
 ) -> Dict[str, Any]:
     try:
         from media_fetcher import verify_and_sanitize_script_assets  # type: ignore
@@ -5434,17 +5545,26 @@ def write_remotion_props(
         except Exception as exc:
             print(f"[cloud-director] asset_guard sourcing note (non-fatal): {exc}", flush=True)
 
-    # Module 4: Global-Local Multimodal Vision Critic BEFORE Remotion starts (fail-safe!)
+    # Module 4: Global-Local Multimodal Vision Critic BEFORE Remotion starts (runs in draft/tiktok_viral too, fail-safe!)
     trace_out_file = Path("out") / f"{slug}-director-trace.json"
-    if not skip_critic_council and isinstance(script.get("scenes"), list) and script["scenes"]:
+    if not skip_vision_critic and isinstance(script.get("scenes"), list) and script["scenes"]:
         try:
+            eff_vc_bible = (
+                script.get("visual_bible")
+                if isinstance(script.get("visual_bible"), dict)
+                else (
+                    script.get("episode_visual_world")
+                    if isinstance(script.get("episode_visual_world"), dict)
+                    else {}
+                )
+            )
             write_director_trace(
                 {
                     "slug": slug,
                     "platform": platform_val,
                     "locked_title": script.get("title") or "",
                     "title_audit": t_audit,
-                    "visual_bible": script.get("episode_visual_world") or {},
+                    "visual_bible": eff_vc_bible,
                     "beats": [
                         {
                             "beat_id": s.get("id"),
@@ -5462,9 +5582,15 @@ def write_remotion_props(
                 trace_out_file,
             )
             gemini_key_vc = os.environ.get("GEMINI_API_KEY", "").strip()
+            print(
+                f"[vision-critic] auditing {len(script['scenes'])} beat(s) "
+                f"(slug={slug}, mode={script.get('production_mode') or platform_val}, "
+                f"fast_test_45s={bool(script.get('fast_test_45s'))})",
+                flush=True,
+            )
             vc_res = run_global_local_vision_critic(
                 script["scenes"],
-                visual_bible=script.get("episode_visual_world") if isinstance(script.get("episode_visual_world"), dict) else None,
+                visual_bible=eff_vc_bible or None,
                 slug=slug,
                 public_dir=Path("public"),
                 out_dir=Path("out"),

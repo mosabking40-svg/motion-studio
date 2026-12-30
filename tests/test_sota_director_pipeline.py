@@ -32,6 +32,7 @@ import base64
 import io
 import json
 from pathlib import Path
+import re
 import sys
 import tempfile
 import unittest
@@ -91,6 +92,17 @@ from engine.media.scene_vision_critic import (  # noqa: E402
     render_vision_audit_contact_sheet,
     run_global_local_vision_critic,
 )
+
+
+def _extract_prompt_from_flux_request(headers: dict[str, str], body: bytes) -> str:
+    ctype = str(headers.get("Content-Type") or headers.get("content-type") or "").lower()
+    if "multipart/form-data" in ctype:
+        m = re.search(rb'name="prompt"\r\n\r\n(.*?)\r\n--', body, re.DOTALL)
+        if m:
+            return m.group(1).decode("utf-8", errors="replace")
+        return ""
+    payload = json.loads(body.decode("utf-8"))
+    return str(payload.get("prompt") or "")
 
 
 def _make_png_bytes(width: int = 256, height: int = 256, rgb: tuple[int, int, int] = (180, 120, 60)) -> bytes:
@@ -577,9 +589,8 @@ class TestSotaDirectorPipeline(unittest.TestCase):
                 "editorial_scene_prompt": "tense executive sliding unsigned folded contract across dimly lit walnut conference table"
             }
 
-        def fake_flux_post(_url, _hdrs, body, _timeout):
-            payload = json.loads(body.decode("utf-8"))
-            captured_flux_prompts.append(payload["prompt"])
+        def fake_flux_post(_url, hdrs, body, _timeout):
+            captured_flux_prompts.append(_extract_prompt_from_flux_request(hdrs, body))
             b64 = base64.b64encode(png).decode("ascii")
             return 200, {"content-type": "application/json"}, json.dumps({"result": {"image": b64}}).encode("utf-8")
 
@@ -628,9 +639,8 @@ class TestSotaDirectorPipeline(unittest.TestCase):
         def fake_pixabay_empty(_url, _hdrs, _timeout):
             return {"hits": []}
 
-        def fake_flux_post(_url, _hdrs, body, _timeout):
-            payload = json.loads(body.decode("utf-8"))
-            captured_flux_prompts.append(payload["prompt"])
+        def fake_flux_post(_url, hdrs, body, _timeout):
+            captured_flux_prompts.append(_extract_prompt_from_flux_request(hdrs, body))
             b64 = base64.b64encode(png).decode("ascii")
             return 200, {"content-type": "application/json"}, json.dumps({"result": {"image": b64}}).encode("utf-8")
 
@@ -691,6 +701,271 @@ class TestSotaDirectorPipeline(unittest.TestCase):
             self.assertEqual(doc_scene["visual_mode"], "archival_doc")
             self.assertTrue(doc_scene.get("media_url"))
             self.assertTrue(doc_scene.get("bg_blur_url"))
+
+    def test_ci_live_fix1_scene01_hallucinated_assets_and_non_empty_prompt(self) -> None:
+        scene01 = {
+            "id": "Scene01",
+            "visual_mode": "cutout_prop",
+            "display_text": "يقف الناس في طابور طويل أمام المبنى دون أن يسأل أحد لماذا.",
+            "literal_prop_prompt": "",
+            "flux_prompt": "",
+            "assets": ["street-queue-scene.png", {"filename": "joining-queue.png", "prompt": ""}],
+            "tags_5d": {
+                "literal_subject": "long morning queue outside concrete office entrance",
+                "scene_setting": "overcast city sidewalk beside glass doors",
+                "core_action": "commuters waiting patiently in single file",
+                "shot_evidence": "overhead street shadows along waiting line",
+            },
+        }
+        removed = cloud_director._strip_hallucinated_local_asset_refs(
+            scene01, "athar-tt-live", Path("public")
+        )
+        self.assertEqual(removed, 2)
+        self.assertEqual(scene01["assets"], [])
+
+        # Resolves strictly from 5D tags (NEVER prompt_len=0!)
+        resolved = asset_guard.resolve_scene_flux_prompt(scene01)
+        self.assertGreater(len(resolved), 20)
+        self.assertIn("queue", resolved.lower())
+
+        # Scene01 with ZERO English fields still synthesizes via Gemini (no canned props!)
+        scene01_ar_only = {
+            "id": "Scene01",
+            "visual_mode": "cutout_prop",
+            "display_text": "لماذا يقف الجميع في نفس الطابور دون تفكير؟",
+            "literal_prop_prompt": "",
+            "assets": ["street-queue-scene.png"],
+        }
+        cloud_director._strip_hallucinated_local_asset_refs(scene01_ar_only, "athar-tt-live", Path("public"))
+        synth_p, was_synth = asset_guard.ensure_non_empty_scene_flux_prompt(
+            scene01_ar_only,
+            gemini_api_key="gem-key",
+            prompt_synthesizer=lambda **_kw: {
+                "editorial_scene_prompt": "long row of commuters standing silently outside glass entrance under tungsten streetlamp"
+            },
+        )
+        self.assertTrue(was_synth)
+        self.assertGreater(len(synth_p), 20)
+        self.assertEqual(scene01_ar_only["flux_prompt"], synth_p)
+
+        # verify_render_assets also resolves Scene01 prompt cleanly before re-sourcing
+        seen_prompts: list[str] = []
+        call_colors = [(58, 72, 92), (165, 118, 52), (48, 88, 70)]
+
+        def fake_post(_url, hdrs, body, _timeout):
+            seen_prompts.append(_extract_prompt_from_flux_request(hdrs, body))
+            idx_c = len(seen_prompts) - 1
+            col = call_colors[idx_c % len(call_colors)]
+            # First call returns cutout-friendly white-bg shape; subsequent calls return distinct editorial scenes
+            if idx_c == 0:
+                im_c = Image.new("RGB", (512, 512), (255, 255, 255))
+                dr_c = ImageDraw.Draw(im_c)
+                dr_c.ellipse((110, 110, 402, 402), fill=col, outline=(30, 26, 20), width=8)
+                dr_c.rectangle((210, 210, 302, 302), fill=(235, 212, 165))
+                buf_c = io.BytesIO()
+                im_c.save(buf_c, format="PNG")
+                img_b = buf_c.getvalue()
+            else:
+                img_b = _make_png_bytes(width=512, height=512, rgb=col)
+            b64 = base64.b64encode(img_b).decode("ascii")
+            return 200, {"content-type": "application/json"}, json.dumps({"result": {"image": b64}}).encode("utf-8")
+
+        import verify_render_assets
+
+        with tempfile.TemporaryDirectory() as td:
+            pub = Path(td) / "public"
+            script = {
+                "slug": "athar-tt-repair",
+                "platform": "tiktok",
+                "scenes": [
+                    {
+                        "id": "Scene01",
+                        "visual_mode": "cutout_prop",
+                        "display_text": "الجميع يقلد الشخص الأول في الطابور.",
+                        "literal_prop_prompt": "",
+                        "tags_5d": {
+                            "scene_setting": "dim city sidewalk beside glass doors",
+                            "core_action": "people forming a straight waiting line",
+                        },
+                    }
+                ],
+            }
+            with mock.patch("engine.media.asset_guard._default_http_post_raw", side_effect=fake_post), mock.patch.dict(
+                "os.environ", {"CLOUDFLARE_ACCOUNT_ID": "acct", "CLOUDFLARE_API_TOKEN": "tok"}, clear=False
+            ):
+                ok, _res, errs = verify_render_assets.verify_script_assets(
+                    script,
+                    public_dir=pub,
+                    auto_repair=True,
+                    allow_network_repair=True,
+                    strict=True,
+                )
+            self.assertTrue(ok, f"Unexpected errors: {errs}")
+            self.assertTrue(seen_prompts and len(seen_prompts[0]) > 20)
+
+    def test_ci_live_fix2_media_verify_accepts_1024_flux_and_cutouts_and_upscales_hd(self) -> None:
+        from engine.guards import asset_guard as guards_ag
+        from engine.guards.asset_guard import validate_scene_asset
+
+        face_patch = (
+            mock.patch.object(guards_ag, "_detect_faces_and_eyes_cv2", return_value=([], [], "mock_no_cv2"))
+            if not guards_ag.HAS_CV2
+            else mock.MagicMock()
+        )
+        with tempfile.TemporaryDirectory() as td, (face_patch if not guards_ag.HAS_CV2 else mock.patch.dict("os.environ", {})):
+            root = Path(td)
+            # 1) 1024x1024 valid Flux editorial scene MUST pass validate_scene_asset (never downgraded!)
+            arr = np.full((1024, 1024, 3), 50, dtype=np.uint8)
+            arr[:, 512:] = 195
+            flux_p = root / "Scene02_scene.png"
+            Image.fromarray(arr, mode="RGB").save(flux_p)
+            sc_flux = {
+                "id": "Scene02",
+                "visual_mode": "editorial_scene_full",
+                "source_provider": "cloudflare_flux_scene",
+                "mediaPath": str(flux_p),
+                "displayText": "مشهد تجريبي واضح",
+            }
+            res_flux = validate_scene_asset(sc_flux, scene_index=1, base_dir=root)
+            self.assertTrue(res_flux.passed, res_flux.reason)
+            self.assertEqual(sc_flux["mediaPath"], str(flux_p))
+            self.assertNotEqual(sc_flux.get("technique_id"), "clean_typography")
+
+            # 2) Tightly cropped 320x320 transparent cutout MUST pass validate_scene_asset!
+            cut_im = Image.new("RGBA", (320, 320), (0, 0, 0, 0))
+            cut_draw = ImageDraw.Draw(cut_im)
+            cut_draw.ellipse((48, 48, 272, 272), fill=(210, 165, 65, 255))
+            cut_p = root / "Scene03_prop_cutout.png"
+            cut_im.save(cut_p, format="PNG")
+            sc_cut = {
+                "id": "Scene03",
+                "visual_mode": "integrated_cutout",
+                "cutout_url": str(cut_p),
+                "mediaPath": str(cut_p),
+                "displayText": "مجسم مقصوص شفاف",
+            }
+            res_cut = validate_scene_asset(sc_cut, scene_index=2, base_dir=root)
+            self.assertTrue(res_cut.passed, res_cut.reason)
+            self.assertEqual(sc_cut["mediaPath"], str(cut_p))
+
+            # 3) harmonize_editorial_scene cleanly Lanczos-upscales 1024x1024 -> exact 1080x1920 vertical FHD
+            info_v = harmonize_editorial_scene(flux_p, root / "ed_v.png", target_size=(1080, 1920), seed=3)
+            with Image.open(info_v["output_path"]) as im_v:
+                self.assertEqual(im_v.size, (1080, 1920))
+            self.assertGreaterEqual(info_v["width"], 1080)
+
+            info_h = harmonize_editorial_scene(flux_p, root / "ed_h.png", target_size=(1920, 1080), seed=4)
+            with Image.open(info_h["output_path"]) as im_h:
+                self.assertEqual(im_h.size, (1920, 1080))
+
+    def test_ci_live_fix3_flux2_multipart_form_data_body_logging_and_schnell_failover(self) -> None:
+        png = _make_png_bytes(width=512, height=512)
+        requests_seen: list[tuple[str, dict[str, str], bytes]] = []
+
+        def fake_post(url, hdrs, body, _timeout):
+            requests_seen.append((url, dict(hdrs), body))
+            if "flux-2-klein-4b" in url:
+                return (
+                    400,
+                    {"content-type": "application/json"},
+                    b'{"errors":[{"code":5006,"message":"simulated multipart schema detail"}]}',
+                )
+            b64 = base64.b64encode(png).decode("ascii")
+            return 200, {"content-type": "application/json"}, json.dumps({"result": {"image": b64}}).encode("utf-8")
+
+        with self.assertLogs(asset_guard._LOGGER, level="WARNING") as cm:
+            out_bytes, used_model = asset_guard.generate_cloudflare_flux_with_ladder(
+                "row of commuters waiting outside concrete entrance\x07\x00",
+                visual_mode="editorial_scene_full",
+                orientation="portrait",
+                steps=99,  # must clamp to 8 on flux-1-schnell!
+                account_id="acct",
+                api_token="tok",
+                http_post=fake_post,
+                sleep_fn=lambda _s: None,
+            )
+
+        self.assertIsNotNone(out_bytes)
+        self.assertEqual(used_model, asset_guard.CLOUDFLARE_FLUX_FALLBACK_MODEL)
+        self.assertEqual(len(requests_seen), 2)
+
+        # Verify FLUX.2 request used multipart/form-data (NOT application/json, NO num_steps, NO steps)
+        f2_url, f2_hdrs, f2_body = requests_seen[0]
+        self.assertIn("flux-2-klein-4b", f2_url)
+        self.assertTrue(f2_hdrs["Content-Type"].startswith("multipart/form-data; boundary="))
+        self.assertIn(b'name="prompt"', f2_body)
+        self.assertIn(b'name="width"\r\n\r\n768', f2_body)
+        self.assertIn(b'name="height"\r\n\r\n1024', f2_body)
+        self.assertNotIn(b'name="num_steps"', f2_body)
+        self.assertNotIn(b'name="steps"', f2_body)
+
+        # Verify HTTP 400 body snippet was logged transparently
+        joined_logs = "\n".join(cm.output)
+        self.assertIn("body=", joined_logs)
+        self.assertIn("simulated multipart schema detail", joined_logs)
+
+        # Verify FLUX.1 Schnell failover used application/json, sanitized prompt, clamped steps=8 (no num_steps)
+        f1_url, f1_hdrs, f1_body = requests_seen[1]
+        self.assertIn("flux-1-schnell", f1_url)
+        self.assertEqual(f1_hdrs["Content-Type"], "application/json")
+        f1_payload = json.loads(f1_body.decode("utf-8"))
+        self.assertEqual(f1_payload["steps"], 8)
+        self.assertNotIn("num_steps", f1_payload)
+        self.assertNotIn("\x07", f1_payload["prompt"])
+        self.assertNotIn("\x00", f1_payload["prompt"])
+        self.assertLessEqual(len(f1_payload["prompt"]), 1800)
+
+    def test_ci_live_fix4_vision_critic_runs_in_tiktok_viral_draft_mode(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            script_p = root / "script.json"
+            timings_p = root / "timings.json"
+            props_p = root / "props.json"
+            script_data = {
+                "slug": "athar-tt-vc-draft",
+                "platform": "tiktok",
+                "production_mode": "tiktok_viral",
+                "fast_test_45s": True,
+                "title": "فخ الطابور الصامت",
+                "scenes": [
+                    {
+                        "id": "Scene01",
+                        "display_text": "لماذا ينتظر الجميع دون سؤال؟",
+                        "displayText": "لماذا ينتظر الجميع دون سؤال؟",
+                        "visual_mode": "editorial_scene_full",
+                        "camera_framing": "wide",
+                        "estimatedDurationSec": 3.0,
+                    }
+                ],
+            }
+            script_p.write_text(json.dumps(script_data, ensure_ascii=False), encoding="utf-8")
+            timings_p.write_text(
+                json.dumps({"totalDurationSec": 3.0, "scenes": [{"sceneId": "Scene01", "startMs": 0, "endMs": 3000}]}),
+                encoding="utf-8",
+            )
+            fake_vc_res = mock.Mock()
+            fake_vc_res.to_dict.return_value = {"passed": True, "fallback_used": False, "beat_verdicts": []}
+
+            with mock.patch("cloud_director.run_global_local_vision_critic", return_value=fake_vc_res) as vc_mock, mock.patch(
+                "cloud_director.write_episode_workspace"
+            ), mock.patch(
+                "cloud_director.fetch_studio_settings_from_supabase", return_value={}
+            ), mock.patch(
+                "cloud_director.write_director_trace"
+            ), mock.patch(
+                "media_fetcher.verify_and_sanitize_script_assets"
+            ):
+                cloud_director.write_remotion_props(
+                    "athar-tt-vc-draft",
+                    script_p,
+                    timings_p,
+                    props_p,
+                    skip_asset_sourcing=True,
+                    skip_critic_council=True,  # exactly how draft_tiktok_viral invokes it!
+                )
+            vc_mock.assert_called_once()
+            saved_script = json.loads(script_p.read_text(encoding="utf-8"))
+            self.assertIn("vision_critic_report", saved_script)
 
 
 if __name__ == "__main__":

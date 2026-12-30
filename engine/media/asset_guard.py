@@ -293,6 +293,8 @@ _EXPLICIT_FLUX_PROMPT_KEYS: tuple[str, ...] = (
     "editorial_scene_prompt",
     "literal_prop_prompt",
     "visual_prompt",
+    "image_prompt",
+    "imagePrompt",
     "positive_prompt",
 )
 _QUERY_FLUX_PROMPT_KEYS: tuple[str, ...] = (
@@ -541,8 +543,18 @@ def resolve_scene_flux_prompt(
         or scene.get("tts_text")
         or ""
     ).strip()
-    eff_bible = visual_bible if isinstance(visual_bible, Mapping) else (
-        scene.get("visual_bible") if isinstance(scene.get("visual_bible"), Mapping) else None
+    eff_bible = (
+        visual_bible
+        if isinstance(visual_bible, Mapping)
+        else (
+            scene.get("visual_bible")
+            if isinstance(scene.get("visual_bible"), Mapping)
+            else (
+                scene.get("episode_visual_world")
+                if isinstance(scene.get("episode_visual_world"), Mapping)
+                else None
+            )
+        )
     )
     bible_hint = _extract_visual_bible_hint(eff_bible)
 
@@ -692,13 +704,63 @@ def synthesize_flux_prompt_from_arabic_beat(
         raw_prompt = raw_res.strip()
 
     cleaned = sanitize_flux_style_prompt(raw_prompt, spoken_text=arabic_text)
+    if not cleaned and raw_prompt:
+        # Salvage valid >=2-word English synthesized output if strict 3-word/cliché filter trimmed it down
+        fallback_clean = _clean_english_prompt_fragment(raw_prompt, spoken_text=arabic_text)
+        if len(fallback_clean.split()) >= 2:
+            cleaned = f"{fallback_clean}, editorial documentary framing" if len(fallback_clean.split()) == 2 else fallback_clean
     if cleaned:
         _LOGGER.info(
             "[asset-guard][prompt-synth] synthesized editorial prompt (len=%d) from Arabic beat %r",
             len(cleaned),
             arabic_text[:48],
         )
+    else:
+        _LOGGER.warning(
+            "[asset-guard][prompt-synth] Gemini returned unusable/empty prompt for beat %r (raw=%r)",
+            arabic_text[:48],
+            raw_prompt[:120],
+        )
     return cleaned
+
+
+def ensure_non_empty_scene_flux_prompt(
+    scene: Mapping[str, Any] | None,
+    *,
+    visual_bible: Mapping[str, Any] | None = None,
+    topic_context: str = "",
+    spoken_text: str = "",
+    gemini_api_key: str = "",
+    timeout_sec: float = SYNTH_PROMPT_TIMEOUT_SEC,
+    prompt_synthesizer: Callable[..., Any] | None = None,
+) -> tuple[str, bool]:
+    """Unified single-source prompt guarantee: `resolve_scene_flux_prompt` -> Gemini synthesis fallback.
+
+    Returns `(prompt, was_synthesized)`. Persists resolved/synthesized prompt onto mutable `scene` dicts.
+    """
+    if not isinstance(scene, Mapping):
+        return "", False
+    resolved = resolve_scene_flux_prompt(scene, visual_bible=visual_bible, spoken_text=spoken_text)
+    if resolved:
+        if isinstance(scene, dict):
+            if not str(scene.get("literal_prop_prompt") or "").strip():
+                scene["literal_prop_prompt"] = resolved
+            if not str(scene.get("flux_prompt") or "").strip():
+                scene["flux_prompt"] = resolved
+        return resolved, False
+    synth = synthesize_flux_prompt_from_arabic_beat(
+        scene,
+        visual_bible=visual_bible,
+        topic_context=topic_context,
+        gemini_api_key=gemini_api_key,
+        timeout_sec=timeout_sec,
+        gemini_caller=prompt_synthesizer,
+    )
+    if synth and isinstance(scene, dict):
+        scene["literal_prop_prompt"] = synth
+        scene["flux_prompt"] = synth
+        scene["visual_prompt_synthesized"] = True
+    return synth, bool(synth)
 
 
 def _asset_dedup_key(url: Any) -> str:
@@ -1868,7 +1930,7 @@ def _default_http_post_raw(
     except urllib.error.HTTPError as exc:
         err_body = b""
         try:
-            err_body = exc.read(1024)
+            err_body = exc.read(2048)
         except Exception:
             pass
         resp_headers = {str(k).lower(): str(v) for k, v in (exc.headers.items() if exc.headers else ())}
@@ -2219,10 +2281,89 @@ def is_pixabay_hit_relevant(tags: str, query: str, topic_context: str = "") -> t
     return True, "ok"
 
 
+_CTRL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]+")
+MAX_FLUX_PROMPT_CHARS = 1800
+
+
+def _sanitize_flux_request_prompt(prompt: str, *, max_chars: int = MAX_FLUX_PROMPT_CHARS) -> str:
+    """Strip control characters, collapse whitespace, ensure clean UTF-8 & cap length cleanly <= 1800 chars."""
+    text = _CTRL_CHARS_RE.sub(" ", str(prompt or ""))
+    text = text.encode("utf-8", errors="ignore").decode("utf-8", errors="ignore")
+    text = re.sub(r"\s+", " ", text).strip()
+    if len(text) > int(max_chars):
+        trimmed = text[: int(max_chars)]
+        last_space = trimmed.rfind(" ")
+        text = (trimmed[:last_space] if last_space > int(max_chars) * 0.6 else trimmed).rstrip(" ,;-")
+    return text
+
+
+def _round_dim_mult16(val: int, *, minimum: int = 256, maximum: int = 1024) -> int:
+    clamped = max(int(minimum), min(int(maximum), int(val)))
+    return max(int(minimum), (clamped // 16) * 16)
+
+
+def _resolve_flux2_dimensions(
+    visual_mode: str,
+    orientation: str = "portrait",
+    *,
+    width: int | None = None,
+    height: int | None = None,
+) -> tuple[int, int]:
+    """Return valid FLUX.2 `(width, height)` multiples of 16 within `[256..1024]`."""
+    if width is not None and height is not None:
+        return _round_dim_mult16(width), _round_dim_mult16(height)
+    mode_low = str(visual_mode or "").strip().lower()
+    if mode_low in ("cutout_prop", "integrated_cutout"):
+        return 1024, 1024
+    orient_low = str(orientation or "portrait").strip().lower()
+    if orient_low in ("portrait", "vertical", "9:16", "tiktok"):
+        return 768, 1024
+    if orient_low in ("landscape", "horizontal", "16:9", "youtube"):
+        return 1024, 768
+    return 1024, 1024
+
+
+def _encode_multipart_form_data(
+    fields: Mapping[str, str],
+    *,
+    binary_files: Mapping[str, tuple[str, str, bytes]] | None = None,
+) -> tuple[bytes, str]:
+    """Pure stdlib RFC 7578 `multipart/form-data` encoder (returns `(body_bytes, content_type_header)`)."""
+    boundary = f"----AtharBoundary{hashlib.sha256(os.urandom(16)).hexdigest()[:24]}"
+    chunks: list[bytes] = []
+    for name, value in fields.items():
+        chunks.append(f"--{boundary}\r\n".encode("ascii"))
+        chunks.append(f'Content-Disposition: form-data; name="{name}"\r\n\r\n'.encode("utf-8"))
+        chunks.append(str(value).encode("utf-8"))
+        chunks.append(b"\r\n")
+    if binary_files:
+        for field_name, (filename, mime_type, data_bytes) in binary_files.items():
+            chunks.append(f"--{boundary}\r\n".encode("ascii"))
+            chunks.append(
+                f'Content-Disposition: form-data; name="{field_name}"; filename="{filename}"\r\n'.encode("utf-8")
+            )
+            chunks.append(f"Content-Type: {mime_type}\r\n\r\n".encode("ascii"))
+            chunks.append(data_bytes)
+            chunks.append(b"\r\n")
+    chunks.append(f"--{boundary}--\r\n".encode("ascii"))
+    return b"".join(chunks), f"multipart/form-data; boundary={boundary}"
+
+
+def _format_cf_error_body(raw_body: bytes, *, max_chars: int = 250) -> str:
+    if not raw_body:
+        return ""
+    text = raw_body.decode("utf-8", errors="replace")
+    return re.sub(r"\s+", " ", text).strip()[: int(max_chars)]
+
+
 def generate_cloudflare_flux_with_ladder(
     prompt: str,
     *,
     visual_mode: str = "editorial_scene_full",
+    orientation: str = "portrait",
+    width: int | None = None,
+    height: int | None = None,
+    steps: int = 4,
     spoken_text: str = "",
     scene: Mapping[str, Any] | None = None,
     visual_bible: Mapping[str, Any] | None = None,
@@ -2239,11 +2380,12 @@ def generate_cloudflare_flux_with_ladder(
 ) -> tuple[bytes | None, str]:
     """Quota-aware FLUX.2 -> FLUX.1 Schnell tiered generation ladder.
 
-    1. Primary: `@cf/black-forest-labs/flux-2-klein-4b` (~104 neurons/image) with explicit HEX
-       anchors (`#0E1014`, `#D4AF37`, `#C62828`) and optional Scene-0 style reference.
-    2. Automatic Safe Failover: `@cf/black-forest-labs/flux-1-schnell` (~58 neurons/image)
-       when primary returns HTTP 402/403/404/429/5xx, schema decode error, or remaining daily
-       neuron budget is tight.
+    1. Primary: `@cf/black-forest-labs/flux-2-klein-4b` (~104 neurons/image) — strictly
+       `multipart/form-data` (`prompt`, `width`, `height` multiples of 16; NO `num_steps` and
+       NO `steps` because FLUX.2 [klein] 4B uses fixed 4-step inference on Workers AI).
+    2. Automatic Safe Failover: `@cf/black-forest-labs/flux-1-schnell` (~58 neurons/image) —
+       `application/json` with sanitized UTF-8 `prompt` (`<= 1800` chars) and `steps` clamped `4..8`.
+    Always logs the first 250 chars of non-2xx HTTP response bodies (`body=...`).
     Returns `(image_bytes_or_none, used_model_id)`.
     """
     acct = (account_id or os.environ.get("CLOUDFLARE_ACCOUNT_ID", "")).strip()
@@ -2260,6 +2402,10 @@ def generate_cloudflare_flux_with_ladder(
         )
         if synth_p:
             clean_prompt = synth_p
+            if isinstance(scene, dict):
+                scene["literal_prop_prompt"] = synth_p
+                scene["flux_prompt"] = synth_p
+                scene["visual_prompt_synthesized"] = True
             visual_mode = "editorial_scene_full"
     if not acct or not token or not clean_prompt:
         msg = (
@@ -2271,11 +2417,16 @@ def generate_cloudflare_flux_with_ladder(
 
     is_cutout = visual_mode in ("cutout_prop", "integrated_cutout")
     template = FLUX_CUTOUT_PROMPT_TEMPLATE if is_cutout else FLUX_EDITORIAL_SCENE_PROMPT_TEMPLATE
-    full_prompt = strip_negative_phrases_for_flux(template.format(prompt=clean_prompt))
-    headers = {
-        "Authorization": f"Bearer {token}",
-        "Content-Type": "application/json",
-    }
+    full_prompt = _sanitize_flux_request_prompt(
+        strip_negative_phrases_for_flux(template.format(prompt=clean_prompt)),
+        max_chars=MAX_FLUX_PROMPT_CHARS,
+    )
+    if not full_prompt:
+        _LOGGER.warning("[asset-guard][cf-flux] skipped: sanitized full_prompt empty")
+        return None, ""
+
+    flux2_w, flux2_h = _resolve_flux2_dimensions(visual_mode, orientation, width=width, height=height)
+    safe_steps = max(4, min(8, int(steps)))
     poster = http_post or _default_http_post_raw
 
     # Choose model ladder based on neuron budget (never fail a render!)
@@ -2289,10 +2440,37 @@ def generate_cloudflare_flux_with_ladder(
             f"https://api.cloudflare.com/client/v4/accounts/"
             f"{urllib.parse.quote(acct, safe='')}/ai/run/{model_id}"
         )
-        payload_dict: dict[str, Any] = {"prompt": full_prompt}
-        if model_id == CLOUDFLARE_FLUX_PRIMARY_MODEL and style_reference_b64:
-            payload_dict["image_b64"] = style_reference_b64
-        payload_bytes = json.dumps(payload_dict).encode("utf-8")
+        if model_id == CLOUDFLARE_FLUX_PRIMARY_MODEL:
+            # FLUX.2 [klein] 4B REQUIRES multipart/form-data (fixed 4-step distilled; omit steps & num_steps!)
+            mp_fields = {
+                "prompt": full_prompt,
+                "width": str(flux2_w),
+                "height": str(flux2_h),
+            }
+            mp_files: dict[str, tuple[str, str, bytes]] | None = None
+            if style_reference_b64:
+                try:
+                    raw_ref_b = base64.b64decode(re.sub(r"\s+", "", style_reference_b64))
+                    if raw_ref_b:
+                        mp_files = {"input_image_0": ("style_ref.png", "image/png", raw_ref_b)}
+                except Exception:
+                    mp_files = None
+            payload_bytes, mp_content_type = _encode_multipart_form_data(mp_fields, binary_files=mp_files)
+            headers = {
+                "Authorization": f"Bearer {token}",
+                "Content-Type": mp_content_type,
+            }
+        else:
+            # FLUX.1 Schnell expects application/json with `steps` clamped strictly to 4..8 (NOT num_steps!)
+            payload_dict: dict[str, Any] = {
+                "prompt": full_prompt,
+                "steps": safe_steps,
+            }
+            payload_bytes = json.dumps(payload_dict, ensure_ascii=False).encode("utf-8")
+            headers = {
+                "Authorization": f"Bearer {token}",
+                "Content-Type": "application/json",
+            }
 
         for attempt in range(max_retries + 1):
             try:
@@ -2312,22 +2490,30 @@ def generate_cloudflare_flux_with_ladder(
                 if img_bytes:
                     return img_bytes, model_id
                 _LOGGER.warning(
-                    "[asset-guard][cf-flux] model=%s HTTP %d returned undecodable payload; failing over.",
-                    model_id, status,
+                    "[asset-guard][cf-flux] model=%s HTTP %d returned undecodable payload body=%s; failing over.",
+                    model_id, status, _format_cf_error_body(raw_body),
                 )
                 break  # schema error -> fail over cleanly to next model in ladder
 
-            if status in (402, 403, 404, 429):
+            err_snippet = _format_cf_error_body(raw_body, max_chars=250)
+            if status in (400, 402, 403, 404, 429):
                 _LOGGER.warning(
-                    "[asset-guard][cf-flux] model=%s HTTP %d; failing over to next tier.",
-                    model_id, status,
+                    "[asset-guard][cf-flux] model=%s HTTP %d body=%s; failing over to next tier.",
+                    model_id, status, err_snippet,
                 )
                 break  # immediate ladder failover (never stall!)
 
             if status in (500, 502, 503, 504) and attempt < max_retries:
+                _LOGGER.warning(
+                    "[asset-guard][cf-flux] model=%s HTTP %d body=%s; retrying.",
+                    model_id, status, err_snippet,
+                )
                 sleep_fn(0.5 * (2 ** attempt))
                 continue
-            _LOGGER.warning("[asset-guard][cf-flux] model=%s HTTP %d; failing over.", model_id, status)
+            _LOGGER.warning(
+                "[asset-guard][cf-flux] model=%s HTTP %d body=%s; failing over.",
+                model_id, status, err_snippet,
+            )
             break
 
     return None, ""
@@ -2858,28 +3044,31 @@ def source_episode_visual_assets(
             ):
                 eff_prompt = sanitize_flux_style_prompt(eff_prompt, flux_api_calls, spoken_text=spoken_text)
         if not eff_prompt and scene_ref is not None:
-            eff_prompt = resolve_scene_flux_prompt(scene_ref, visual_bible=visual_bible, spoken_text=spoken_text)
-        if not eff_prompt and scene_ref is not None and (eff_gemini_key or prompt_synthesizer is not None):
-            eff_prompt = synthesize_flux_prompt_from_arabic_beat(
+            eff_prompt, was_synth = ensure_non_empty_scene_flux_prompt(
                 scene_ref,
                 visual_bible=visual_bible,
                 topic_context=topic_context,
+                spoken_text=spoken_text,
                 gemini_api_key=eff_gemini_key,
-                gemini_caller=prompt_synthesizer,
+                prompt_synthesizer=prompt_synthesizer,
             )
-            if eff_prompt:
-                scene_ref["literal_prop_prompt"] = eff_prompt
-                scene_ref["flux_prompt"] = eff_prompt
-                scene_ref["visual_prompt_synthesized"] = True
+            if eff_prompt and was_synth:
                 # Synthesized Arabic-only beats go straight to editorial_scene_full (richer framing, never empty!)
                 ed_direct = _run_cf_editorial(sid, f"{label}_synth", eff_prompt, spoken_text, scene_ref=scene_ref)
                 if ed_direct is not None:
                     return ed_direct[0], (f"__BLUR__:{ed_direct[1]}" if ed_direct[1] else "__EDFULL__:")
                 return None
+        if not eff_prompt:
+            _LOGGER.warning(
+                "[asset-guard][cf-flux] %s skipped cutout: no resolvable prompt (prompt_len=0)",
+                sid,
+            )
+            return None
         flux_api_calls += 1
         img_bytes, _used_flux_model = generate_cloudflare_flux_with_ladder(
             eff_prompt,
             visual_mode="integrated_cutout",
+            orientation=resolved_orient,
             spoken_text=spoken_text,
             scene=scene_ref,
             visual_bible=visual_bible,
@@ -2975,23 +3164,25 @@ def source_episode_visual_assets(
         ):
             eff_prompt = sanitize_flux_style_prompt(eff_prompt, flux_api_calls, spoken_text=spoken_text)
         if not eff_prompt and scene_ref is not None:
-            eff_prompt = resolve_scene_flux_prompt(scene_ref, visual_bible=visual_bible, spoken_text=spoken_text)
-        if not eff_prompt and scene_ref is not None and (eff_gemini_key or prompt_synthesizer is not None):
-            eff_prompt = synthesize_flux_prompt_from_arabic_beat(
+            eff_prompt, _was_synth = ensure_non_empty_scene_flux_prompt(
                 scene_ref,
                 visual_bible=visual_bible,
                 topic_context=topic_context,
+                spoken_text=spoken_text,
                 gemini_api_key=eff_gemini_key,
-                gemini_caller=prompt_synthesizer,
+                prompt_synthesizer=prompt_synthesizer,
             )
-            if eff_prompt:
-                scene_ref["literal_prop_prompt"] = eff_prompt
-                scene_ref["flux_prompt"] = eff_prompt
-                scene_ref["visual_prompt_synthesized"] = True
+        if not eff_prompt:
+            _LOGGER.warning(
+                "[asset-guard][cf-flux] %s skipped editorial: no resolvable prompt (prompt_len=0)",
+                sid,
+            )
+            return None
         flux_api_calls += 1
         img_bytes, _used_flux_model = generate_cloudflare_flux_with_ladder(
             eff_prompt,
             visual_mode="editorial_scene_full",
+            orientation=resolved_orient,
             spoken_text=spoken_text,
             scene=scene_ref,
             visual_bible=visual_bible,
@@ -3027,9 +3218,15 @@ def source_episode_visual_assets(
         raw_path = assets_dir / f"{sid}_{label}_scene.png"
         blur_path = assets_dir / f"{sid}_{label}_bg_blur.jpg"
         raw_path.write_bytes(img_bytes)
-        # Module 3.3 & 3.5: Pre-bake CIE-LAB Reinhard transfer (0.55) + #0E1014 vignette + grain + saliency ONCE in Python!
+        # Module 3.3 & 3.5: Pre-bake CIE-LAB Reinhard transfer (0.55) + Lanczos HD/FHD upscale + #0E1014 vignette + grain!
+        editorial_target_size = (1080, 1920) if resolved_orient == "portrait" else (1920, 1080)
         try:
-            harmonize_editorial_scene(raw_path, raw_path, seed=flux_scenes)
+            harmonize_editorial_scene(
+                raw_path,
+                raw_path,
+                target_size=editorial_target_size,
+                seed=flux_scenes,
+            )
         except Exception as _harm_exc:
             _LOGGER.warning("[asset-guard][lab-harmonize] failed for %s: %s", sid, _harm_exc)
         try:
@@ -3163,8 +3360,20 @@ def source_episode_visual_assets(
                 )
             if is_hook and prop_prompt and is_scene0_statue_mismatch(prop_prompt, sc_text, topic_context):
                 prop_prompt = ""
+            pre_hook_prompt = prop_prompt
+            switched_hook_to_editorial = False
             if is_hook and prop_prompt and sc_visual_mode in ("cutout_prop", "integrated_cutout"):
-                prop_prompt = enforce_hook_cutout_prompt(prop_prompt, sc_text)
+                hook_checked = enforce_hook_cutout_prompt(prop_prompt, sc_text)
+                if hook_checked:
+                    prop_prompt = hook_checked
+                else:
+                    # Keep concrete editorial Scene01 prompt rather than dropping to prompt_len=0!
+                    ed_s0 = sanitize_flux_style_prompt(pre_hook_prompt, sc_idx, spoken_text=sc_text)
+                    if ed_s0:
+                        prop_prompt = ed_s0
+                        switched_hook_to_editorial = True
+                    else:
+                        prop_prompt = ""
             elif prop_prompt and (
                 is_banned_vague_dark_prompt(prop_prompt)
                 or is_banned_cartoon_style_prompt(prop_prompt)
@@ -3172,20 +3381,17 @@ def source_episode_visual_assets(
             ):
                 prop_prompt = sanitize_flux_style_prompt(prop_prompt, sc_idx, spoken_text=sc_text)
 
-            # Fix 2: On-the-fly Gemini synthesis for empty Arabic-only beats (ZERO canned props!)
+            # Fix 2: Unified Gemini synthesis for empty Arabic-only beats (ZERO canned props!)
             synthesized_for_beat = False
             if not prop_prompt and (eff_gemini_key or prompt_synthesizer is not None):
-                synth_p = synthesize_flux_prompt_from_arabic_beat(
+                prop_prompt, synthesized_for_beat = ensure_non_empty_scene_flux_prompt(
                     sc,
                     visual_bible=visual_bible,
                     topic_context=topic_context,
+                    spoken_text=sc_text,
                     gemini_api_key=eff_gemini_key,
-                    gemini_caller=prompt_synthesizer,
+                    prompt_synthesizer=prompt_synthesizer,
                 )
-                if synth_p:
-                    prop_prompt = synth_p
-                    synthesized_for_beat = True
-                    sc["visual_prompt_synthesized"] = True
             if prop_prompt:
                 sc["literal_prop_prompt"] = prop_prompt
                 sc["flux_prompt"] = prop_prompt
@@ -3208,7 +3414,7 @@ def source_episode_visual_assets(
             source_provider = ""
             # Respect quota cap on youtube_master: route over-cap Flux scenes cleanly to short-cut Pixabay HD clips!
             effective_mode = sc_visual_mode
-            if synthesized_for_beat and sc_visual_mode in ("cutout_prop", "integrated_cutout"):
+            if (synthesized_for_beat or switched_hook_to_editorial) and sc_visual_mode in ("cutout_prop", "integrated_cutout"):
                 effective_mode = "editorial_scene_full"
                 sc["visual_mode"] = "editorial_scene_full"
                 sc["collage_visual_mode"] = "editorial_scene_full"

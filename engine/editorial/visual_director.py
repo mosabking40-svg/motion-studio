@@ -722,6 +722,7 @@ def run_two_pass_visual_director(
             str(
                 b2.get("positive_prompt")
                 or b2.get("flux_prompt")
+                or b2.get("image_prompt")
                 or b2.get("literal_prop_prompt")
                 or ", ".join(
                     part

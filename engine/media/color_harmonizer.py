@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any, Iterable, Tuple
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageOps
 
 CHARCOAL_BASE_RGB: Tuple[int, int, int] = (14, 16, 20)  # #0E1014
 GOLD_ACCENT_RGB: Tuple[int, int, int] = (212, 175, 55)  # #D4AF37
@@ -380,6 +380,7 @@ def harmonize_editorial_scene(
     *,
     blend: float = DEFAULT_EDITORIAL_LAB_BLEND,
     target_profile: LabTargetProfile = ATHAR_MASTER_LAB_PROFILE,
+    target_size: Tuple[int, int] | None = None,
     vignette_strength: float = 0.56,
     grain_sigma: float = 2.6,
     seed: int = 0,
@@ -387,9 +388,10 @@ def harmonize_editorial_scene(
 ) -> dict[str, Any]:
     """Run full Module 3 harmonization on an `editorial_scene_full` image ONCE in Python:
     1) Partial CIE-LAB Reinhard color transfer (`blend=0.55`)
-    2) Pre-baked feathered `#0E1014` perimeter vignette + subtle archival grain
-    3) Sobel saliency `(focal_x, focal_y)` in `[0.25..0.75]`
-    4) 64-bit perceptual `dHash`
+    2) Optional Lanczos cover-upscale to exact target frame dimensions (`1080x1920` / `1920x1080`)
+    3) Pre-baked feathered `#0E1014` perimeter vignette + subtle archival grain
+    4) Sobel saliency `(focal_x, focal_y)` in `[0.25..0.75]`
+    5) 64-bit perceptual `dHash`
     """
     src = Path(input_path)
     dst = Path(output_path) if output_path is not None else src
@@ -399,6 +401,16 @@ def harmonize_editorial_scene(
         rgb = np.asarray(im.convert("RGB"), dtype=np.uint8)
 
     transferred = reinhard_color_transfer_lab(rgb, target_profile=target_profile, blend=blend)
+    if target_size is not None:
+        tw, th = int(target_size[0]), int(target_size[1])
+        if tw >= 64 and th >= 64 and (transferred.shape[1] != tw or transferred.shape[0] != th):
+            fitted = ImageOps.fit(
+                Image.fromarray(transferred, mode="RGB"),
+                (tw, th),
+                method=Image.Resampling.LANCZOS,
+            )
+            transferred = np.asarray(fitted, dtype=np.uint8)
+
     harmonized = bake_vignette_and_grain(
         transferred,
         vignette_strength=vignette_strength,
@@ -415,6 +427,8 @@ def harmonize_editorial_scene(
     dh = compute_dhash(harmonized)
     return {
         "output_path": str(dst),
+        "width": int(out_im.width),
+        "height": int(out_im.height),
         "focal_x": fx,
         "focal_y": fy,
         "focalPoint": {"x": round(fx * 100.0, 2), "y": round(fy * 100.0, 2)},

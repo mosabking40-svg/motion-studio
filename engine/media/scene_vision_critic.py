@@ -652,6 +652,9 @@ def run_global_local_vision_critic(
     return result
 
 
+run_vision_critic = run_global_local_vision_critic
+
+
 __all__ = [
     "BeatVisionVerdict",
     "GlobalAuditVerdict",
@@ -662,4 +665,5 @@ __all__ = [
     "parse_vision_critic_payload",
     "render_vision_audit_contact_sheet",
     "run_global_local_vision_critic",
+    "run_vision_critic",
 ]
