@@ -7,6 +7,7 @@ import { HandUnderline } from "../HandDrawnMarks";
 import {
   COLLAGE_PALETTE,
   filterHighlightWords,
+  isArabicHighlightStopWord,
   isCitationOrBookGrounded,
   normalizeArabicDisplayTypos,
   resolveAccentColor,
@@ -148,6 +149,7 @@ export const ArchivalDocStage: React.FC<ArchivalDocStageProps> = ({
   const highlightSweepStarts = useMemo(() => {
     const targetIndices: number[] = [];
     tokens.forEach((tok, idx) => {
+      if (isArabicHighlightStopWord(tok)) return;
       const norm = normalizeArabicToken(tok);
       const stripped = norm.replace(/^(?:و|ف|ب|ل)?ال/, "").replace(/^[وفبل]/, "");
       const isTarget =
@@ -207,8 +209,8 @@ export const ArchivalDocStage: React.FC<ArchivalDocStageProps> = ({
     isCitationOrBookGrounded(docTitle, excerpt) || !docTitle
       ? docTitle
       : "ملف أثر الأرشيفي";
-  const sanitizedStamp =
-    sourceStamp && isCitationOrBookGrounded(sourceStamp, excerpt) ? sourceStamp : "";
+  // Internal station pill (`المحطة ...`) is DELETED because PaperCollageChrome top-left pill already displays it.
+  void sourceStamp;
 
   return (
     <DarkPaperCanvas bgBlurUrl={bgBlurUrl} accent={accent} backdropScale={1.07 + progress * 0.03}>
@@ -244,12 +246,12 @@ export const ArchivalDocStage: React.FC<ArchivalDocStageProps> = ({
             transform: `rotateX(${rotX.toFixed(2)}deg) rotateY(${rotY.toFixed(2)}deg) rotateZ(-1.4deg) translate3d(0px, ${((1 - enter) * 44).toFixed(1)}px, 0px) scale(${(0.88 + enter * 0.12).toFixed(4)})`,
           }}
         >
-          {/* Newspaper masthead */}
+          {/* Newspaper masthead (no duplicate المحطة badge inside card) */}
           <div
             style={{
               display: "flex",
               alignItems: "center",
-              justifyContent: "space-between",
+              justifyContent: "flex-start",
               borderBottom: "2px solid rgba(23,26,32,0.72)",
               paddingBottom: 14,
               marginBottom: 26,
@@ -273,21 +275,6 @@ export const ArchivalDocStage: React.FC<ArchivalDocStageProps> = ({
                 style={{ position: "absolute", left: 0, right: 0, bottom: -8, height: 14 }}
               />
             </span>
-            {sanitizedStamp ? (
-              <span
-                style={{
-                  fontFamily: ARABIC_FONT_FAMILIES.body,
-                  fontSize: isLandscape ? 19 : 21,
-                  fontWeight: 700,
-                  padding: "4px 14px",
-                  border: `1.5px solid ${accentHex}`,
-                  color: accent === "crimson" ? COLLAGE_PALETTE.crimson : "#6A5012",
-                  backgroundColor: "rgba(255,255,255,0.45)",
-                }}
-              >
-                {sanitizedStamp}
-              </span>
-            ) : null}
           </div>
 
           {/* Body text with word-synced highlighter sweep (quote marks strictly wrap quote body only) */}
@@ -378,7 +365,7 @@ export const ArchivalDocStage: React.FC<ArchivalDocStageProps> = ({
             </div>
           ) : null}
 
-          {/* Subtle archival column lines */}
+          {/* Subtle editorial footer (no robotic "سجل التحقيق" filler) */}
           <div
             aria-hidden
             style={{
@@ -386,14 +373,13 @@ export const ArchivalDocStage: React.FC<ArchivalDocStageProps> = ({
               paddingTop: 12,
               borderTop: "1px solid rgba(23,26,32,0.28)",
               display: "flex",
-              justifyContent: "space-between",
+              justifyContent: "flex-end",
               fontSize: 16,
               color: "rgba(23,26,32,0.58)",
               fontFamily: ARABIC_FONT_FAMILIES.body,
               fontWeight: 600,
             }}
           >
-            <span>سجل التحقيق الوثائقي</span>
             <span>أَثَر</span>
           </div>
 

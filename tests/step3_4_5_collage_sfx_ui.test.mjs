@@ -425,10 +425,13 @@ test("Step 4: Dead Silence dip before stamped reveals & unified Cinema LUT filte
 
   const cues = collectMotionBeatFoleyCues({ scenes, timings, fps });
   assert.ok(cues.some((c) => c.cue === "paper_rustle"));
-  assert.ok(cues.some((c) => c.cue === "stamp_slam"));
   assert.ok(cues.some((c) => c.cue === "sub_impact"));
   assert.ok(cues.some((c) => c.cue === "riser"));
-  assert.ok(cues.some((c) => c.cue === "ping"));
+  // Impact/stamp/ping hits are strictly rate-limited by the 4.5s cooldown (no simultaneous sub_impact+ping+stamp spam)
+  const impactHits = cues.filter((c) => ["sub_impact", "sfx_sub_hit", "stamp_slam", "sfx_stamp", "ping"].includes(c.cue));
+  for (let i = 1; i < impactHits.length; i += 1) {
+    assert.ok((impactHits[i].from - impactHits[i - 1].from) / fps >= 4.5);
+  }
 
   const fullChain = buildVideoFilterChain({ scaleFilter: "scale=2560:1440:flags=lanczos", enableLut: true, tier: "full" });
   assert.ok(fullChain.includes("scale=2560:1440:flags=lanczos"));
@@ -1039,7 +1042,7 @@ test("Vivid Collage Upgrades: purge filler templates, cut/shot-size rhythm, 5f w
   assert.equal(whooshes.length, 1, "whoosh.wav must fire on whip_pan ONLY, never on direct cut");
   assert.equal(whooshes[0].from, 235, "whoosh.wav must start 5 frames (4-6f) before whip_pan at frame 240");
 
-  // 10) BrollCollageStage exposes <= 4.0s clip cap and enforces endAt on <OffthreadVideo>
+  // 10) BrollCollageStage exposes <= 4.0s clip cap and loops seamlessly via Remotion <Loop> (zero early blank cutoff)
   const brollHtml = renderWithRemotionContext(
     React.createElement(engine.BrollCollageStage, {
       fallbackMediaUrl: "https://example.com/blur.jpg",
@@ -1052,6 +1055,7 @@ test("Vivid Collage Upgrades: purge filler templates, cut/shot-size rhythm, 5f w
     path.join(REPO_ROOT, "src/shared/collage/collage-engine/stages/BrollCollageStage.tsx"),
     "utf8",
   );
-  assert.ok(brollSrc.includes("endAt={effectiveEndAt}"), "BrollCollageStage must pass endAt cap to <OffthreadVideo>");
+  assert.ok(brollSrc.includes("<Loop durationInFrames={loopFrames}"), "BrollCollageStage must wrap <OffthreadVideo> in <Loop>");
+  assert.equal(brollSrc.includes("endAt={effectiveEndAt}"), false, "BrollCollageStage must not truncate early via endAt");
   assert.ok(brollSrc.includes("Math.min(MAX_BROLL_CLIP_SEC, clipMaxSec)"), "BrollCollageStage must clamp clipMaxSec <= 4.0s");
 });

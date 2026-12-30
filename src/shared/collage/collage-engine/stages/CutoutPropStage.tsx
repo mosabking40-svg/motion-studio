@@ -146,7 +146,6 @@ export const CutoutPropStage: React.FC<CutoutPropStageProps> = ({
           paddingTop: isLandscape ? 70 : 120,
         }}
       >
-        {hasVisibleAsset || safePropLabel ? (
         <div
           style={{
             position: "relative",
@@ -216,7 +215,7 @@ export const CutoutPropStage: React.FC<CutoutPropStageProps> = ({
               alignItems: "center",
               justifyContent: "center",
               transform: `translate3d(${(heroX + heroBoil.offsetX).toFixed(2)}px, ${(heroY + heroBoil.offsetY + (isPowerHook ? (1 - Math.min(1, enter)) * 18 : (1 - enter) * 42)).toFixed(2)}px, 0px) rotate(${(tiltDeg * 0.65 + heroBoil.rotateDeg).toFixed(3)}deg) scale(${isPowerHook ? (1.28 - Math.min(1, enter) * 0.28).toFixed(4) : (0.86 + enter * 0.14).toFixed(4)})`,
-              opacity: isPowerHook ? 1 : Math.min(1, Math.max(0.92, enter * 1.35)),
+              opacity: 1,
               zIndex: 6,
             }}
           >
@@ -324,7 +323,67 @@ export const CutoutPropStage: React.FC<CutoutPropStageProps> = ({
                   }}
                 />
               </div>
-            ) : null}
+            ) : (
+              /* Atmospheric visual metaphor backdrop when no image asset is attached —
+                 guarantees ZERO blank black gaps while never rendering placeholder text! */
+              <div
+                data-layer="cutout-metaphor-backdrop"
+                aria-hidden
+                style={{
+                  width: plateW - 28,
+                  height: plateH - 28,
+                  backgroundColor: COLLAGE_PALETTE.canvasElevated,
+                  backgroundImage: [
+                    `radial-gradient(circle at 50% 42%, ${accentSoft} 0%, transparent 64%)`,
+                    "linear-gradient(155deg, rgba(232,225,211,0.08) 0%, rgba(14,16,20,0.42) 100%)",
+                  ].join(", "),
+                  border: `2px solid ${accentHex}`,
+                  boxShadow: "0 20px 46px rgba(0,0,0,0.72)",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  position: "relative",
+                  overflow: "hidden",
+                  zIndex: 6,
+                }}
+              >
+                <svg
+                  width="82%"
+                  height="82%"
+                  viewBox="0 0 320 320"
+                  style={{
+                    transform: `scale(${(0.97 + progress * 0.06).toFixed(4)}) rotate(${(progress * 4 - 2).toFixed(2)}deg)`,
+                  }}
+                >
+                  <circle cx="160" cy="160" r="118" fill="none" stroke={accentHex} strokeWidth="3.5" strokeDasharray="16 10" opacity="0.68" />
+                  <circle cx="160" cy="160" r="78" fill={accentSoft} stroke={COLLAGE_PALETTE.paperLight} strokeWidth="2" opacity="0.72" />
+                  <path
+                    d={
+                      isPowerHook
+                        ? "M160 72 L160 198 M160 228 L160 242"
+                        : "M64 160 L256 160 M160 88 L160 232"
+                    }
+                    stroke={isPowerHook ? accentHex : COLLAGE_PALETTE.paperLight}
+                    strokeWidth={isPowerHook ? "18" : "3.5"}
+                    strokeLinecap="round"
+                    opacity={isPowerHook ? "0.92" : "0.52"}
+                  />
+                  {!isPowerHook ? (
+                    <rect
+                      x="118"
+                      y="118"
+                      width="84"
+                      height="84"
+                      transform="rotate(45 160 160)"
+                      fill="none"
+                      stroke={accentHex}
+                      strokeWidth="3"
+                      opacity="0.78"
+                    />
+                  ) : null}
+                </svg>
+              </div>
+            )}
 
             {/* Max 1 hand-drawn micro-accent ONLY when a valid visible image asset is rendered */}
             {hasVisibleAsset && showHandCrossX ? (
@@ -410,7 +469,6 @@ export const CutoutPropStage: React.FC<CutoutPropStageProps> = ({
             }}
           />
         </div>
-        ) : null}
       </AbsoluteFill>
     </DarkPaperCanvas>
   );

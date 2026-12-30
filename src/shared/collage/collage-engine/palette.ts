@@ -488,9 +488,54 @@ export function isNumberGroundedInText(value: number, spokenText: string | null 
 export const STAMP_MAX_WORDS = 2;
 export const STAMP_MAX_CHARS = 14;
 
+export const BANNED_META_FILLER_RE =
+  /(?:يعلمنا\s+الملف\s+الصارم(?:\s+هنا)?|القاعدة\s+الميدانية|سجل\s+التحقيق(?:\s+الوثائقي)?|ملف\s*#?\s*\d{1,4})/;
+
+export const MAX_ARCHIVAL_DOCS_PER_SHORT = 1;
+
+export function isClosingQuestionText(rawText: string | null | undefined): boolean {
+  const s = String(rawText || "").trim();
+  return s.length >= 6 && /[؟?]\s*$/.test(s);
+}
+
+/**
+ * Enforces hard contiguous timeline invariant across every frame `[0, durationInFrames)`:
+ * - `slices[0].startFrame === 0`
+ * - `slices[i].endFrame === slices[i + 1].startFrame`
+ * - `slices[slices.length - 1].endFrame === durationInFrames`
+ * - `durationFrames === endFrame - startFrame >= 1`
+ */
+export function normalizeContiguousCollageTimeline(
+  rawSlices: ReadonlyArray<CollageBeatSlice>,
+  durationInFrames: number,
+): CollageBeatSlice[] {
+  if (rawSlices.length === 0) return [];
+  const total = Math.max(rawSlices.length, Math.round(durationInFrames));
+  const n = rawSlices.length;
+  const starts: number[] = new Array(n).fill(0);
+  starts[0] = 0;
+  for (let i = 1; i < n; i += 1) {
+    const minStart = starts[i - 1] + 1;
+    const maxStart = total - (n - i);
+    const desired = Math.round(rawSlices[i].startFrame);
+    starts[i] = Math.max(minStart, Math.min(maxStart, desired));
+  }
+  return rawSlices.map((sl, i) => {
+    const startFrame = starts[i];
+    const endFrame = i === n - 1 ? total : starts[i + 1];
+    return {
+      ...sl,
+      startFrame,
+      endFrame,
+      durationFrames: Math.max(1, endFrame - startFrame),
+    };
+  });
+}
+
 /**
  * Enforces strict editorial stamp hygiene:
  * - Hard length cap: `<= 2` words AND `<= 14` chars
+ * - Never stamps meta-filler (`ملف 64`, `سجل التحقيق`, `يعلمنا الملف الصارم هنا`, `القاعدة الميدانية`)
  * - Never stamps ungrounded `"المصدر العلمي"` citations
  * - Never stamps a book title (exact or partial overlap) not explicitly spoken in that beat
  */
@@ -505,6 +550,9 @@ export function sanitizeStampText(
     .trim();
   if (!cleaned) return null;
 
+  if (BANNED_META_FILLER_RE.test(cleaned)) {
+    return null;
+  }
   if (UNGROUNDED_SOURCE_STAMP_RE.test(cleaned) && !isCitationOrBookGrounded(cleaned, spokenText)) {
     return null;
   }
@@ -922,18 +970,17 @@ export function selectCollageStageKind(
     if (sceneIndex % 4 === 1 && hasNumericStatCue(scene)) return "data_hud";
     if (cutoutUrl || mediaUrl) return "cutout_prop";
     if (videoUrl) return "broll_video";
-    if (sceneIndex % 3 === 1) return "archival_doc";
     if (boardValid) return "investigation_board";
     return "cutout_prop";
   }
 
-  // Subsequent 2.5s–4.0s sub-beats rotate cleanly across REAL live collage stages (NO empty boards!)
+  // Subsequent 2.5s–4.0s sub-beats rotate cleanly across live visual stages (NO forced white paper card spam!)
   const rotation: CollageStageKind[] = [];
   if (cutoutUrl || mediaUrl) rotation.push("cutout_prop");
   if (videoUrl) rotation.push("broll_video");
-  rotation.push("archival_doc");
   if (boardValid) rotation.push("investigation_board");
   if (hasNumericStatCue(scene)) rotation.push("data_hud");
+  if (rotation.length === 0) rotation.push("cutout_prop");
 
   return rotation[(sceneIndex + beatIndex) % rotation.length] ?? "cutout_prop";
 }
@@ -1032,10 +1079,10 @@ export function buildCollageBeatTimeline(
   let lastHeavyFrame = -99999;
   let lastShotSize: CollageShotSize | null = null;
   let lastStation = "";
+  let archivalDocCount = 0;
   const antiRepeatRotation: CollageStageKind[] = [
     "cutout_prop",
     "broll_video",
-    "archival_doc",
     "data_hud",
   ];
 
@@ -1283,12 +1330,37 @@ export function buildCollageBeatTimeline(
       lastShotSize = shotSize;
 
       const boardValid = hasValidInvestigationBoardCards(scene);
-      const isQuestionOutroBeat = hasSplitClosingQuestion && bi === subCount - 1;
-      let stageKind = hasSplitClosingQuestion && bi === 0
+      const isFinalBeatOfShort = isLastScene && bi === subCount - 1;
+      const isPureClosingQuestion =
+        isFinalBeatOfShort && !hasSplitClosingQuestion && isClosingQuestionText(displayFull);
+      const isQuestionOutroBeat = (hasSplitClosingQuestion && bi === subCount - 1) || isPureClosingQuestion;
+      const prevSliceForDocCheck = slices.length > 0 ? slices[slices.length - 1] : null;
+      const archivalDocBlocked =
+        isStrictZeroReuse &&
+        (archivalDocCount >= MAX_ARCHIVAL_DOCS_PER_SHORT ||
+          prevSliceForDocCheck?.stageKind === "archival_doc" ||
+          isQuestionOutroBeat ||
+          isFinalBeatOfShort ||
+          isClosingQuestionText(hasSplitClosingQuestion && bi === 0 ? splitClosing.quotePart : displayFull));
+
+      let stageKind = hasSplitClosingQuestion && bi === 0 && !archivalDocBlocked
         ? "archival_doc"
         : isQuestionOutroBeat
           ? (urls.cutoutUrl || urls.mediaUrl ? "cutout_prop" : urls.videoUrl ? "broll_video" : "cutout_prop")
           : selectCollageStageKind(scene, sceneIdx, bi);
+
+      // Hard cap on ArchivalDocStage: MAX 1 per Short, NEVER back-to-back, NEVER on closing question/final beat!
+      if (stageKind === "archival_doc" && archivalDocBlocked) {
+        stageKind = urls.videoUrl
+          ? "broll_video"
+          : urls.cutoutUrl || urls.mediaUrl
+            ? "cutout_prop"
+            : hasNumericStatCue(scene)
+              ? "data_hud"
+              : boardValid
+                ? "investigation_board"
+                : "cutout_prop";
+      }
 
       // Never route to empty InvestigationBoardStage lacking distinct image-backed evidence cards
       if (stageKind === "investigation_board" && !boardValid) {
@@ -1380,7 +1452,9 @@ export function buildCollageBeatTimeline(
       // Final guard: cap any individual archival_doc beat strictly at <= 4.5s
       if (stageKind === "archival_doc" && bEnd - bStart > maxDocFrames) {
         const docEnd = bStart + maxDocFrames;
-        registerUsedShortSliceKeys({ videoUrl: effVideoUrl, cutoutUrl: effCutoutUrl, mediaUrl: effMediaUrl });
+        // ArchivalDocStage only renders its paper card + bgBlurUrl — DO NOT burn unused scene visuals
+        // so the following visual beat (-tail) keeps its real image/cutout/video instead of going blank!
+        archivalDocCount += 1;
         slices.push({
           id: `${scene.id}-b${bi}`,
           scene,
@@ -1396,21 +1470,23 @@ export function buildCollageBeatTimeline(
           stationLabel,
           highlightWords,
           stampText: bi === 0 ? stampText : null,
-          cutoutUrl: effCutoutUrl,
+          cutoutUrl: null,
           bgBlurUrl: urls.bgBlurUrl,
-          videoUrl: effVideoUrl,
-          mediaUrl: effMediaUrl,
+          videoUrl: null,
+          mediaUrl: null,
           activeMotionBeat: scene.motion_beats?.[bi] ?? scene.motion_beats?.[0],
           overrideDisplayText: hasSplitClosingQuestion && bi === 0 ? splitClosing.quotePart : undefined,
           detectedPercent,
           events: bi === 0 ? scene.events : undefined,
         });
         const altStage: CollageStageKind =
-          !isStrictZeroReuse && (effCutoutUrl || effMediaUrl)
-            ? "cutout_prop"
-            : !isStrictZeroReuse && effVideoUrl
-              ? "broll_video"
-              : "cutout_prop";
+          effVideoUrl && !effCutoutUrl && !effMediaUrl
+            ? "broll_video"
+            : effCutoutUrl || effMediaUrl
+              ? "cutout_prop"
+              : effVideoUrl
+                ? "broll_video"
+                : "cutout_prop";
         const tailShot = resolveNextShotSize(undefined, shotSize, slices.length);
         const tailTrans = resolveCollageTransition(scene, slices.length, transitionKind, {
           fps: safeFps,
@@ -1421,9 +1497,10 @@ export function buildCollageBeatTimeline(
         lastShotSize = tailShot;
         lastTransition = tailTrans;
         const tailFallback = pickNonAdjacentFallbackAsset(slices[slices.length - 1], sceneIdx + bi + 2);
-        const tailCutout = isStrictZeroReuse ? null : (tailFallback?.cutoutUrl ?? null);
-        const tailMedia = isStrictZeroReuse ? null : (tailFallback?.mediaUrl ?? null);
-        registerUsedShortSliceKeys({ videoUrl: null, cutoutUrl: tailCutout, mediaUrl: tailMedia });
+        const tailCutout = effCutoutUrl ?? (isStrictZeroReuse ? null : (tailFallback?.cutoutUrl ?? null));
+        const tailMedia = effMediaUrl ?? (isStrictZeroReuse ? null : (tailFallback?.mediaUrl ?? null));
+        const tailVideo = altStage === "broll_video" ? effVideoUrl : null;
+        registerUsedShortSliceKeys({ videoUrl: tailVideo, cutoutUrl: tailCutout, mediaUrl: tailMedia });
         slices.push({
           id: `${scene.id}-b${bi}-tail`,
           scene,
@@ -1441,7 +1518,7 @@ export function buildCollageBeatTimeline(
           stampText: splitClosing.questionPart ? (stampText || "فخ") : null,
           cutoutUrl: tailCutout,
           bgBlurUrl: tailFallback?.bgBlurUrl ?? urls.bgBlurUrl,
-          videoUrl: null,
+          videoUrl: tailVideo,
           mediaUrl: tailMedia,
           activeMotionBeat: scene.motion_beats?.[bi] ?? scene.motion_beats?.[0],
           overrideDisplayText: splitClosing.questionPart ?? undefined,
@@ -1451,7 +1528,14 @@ export function buildCollageBeatTimeline(
         continue;
       }
 
-      registerUsedShortSliceKeys({ videoUrl: effVideoUrl, cutoutUrl: effCutoutUrl, mediaUrl: effMediaUrl });
+      if (stageKind === "archival_doc") {
+        archivalDocCount += 1;
+      }
+      // Don't burn unused scene visuals on archival_doc slices so subsequent beats (e.g. closing question) keep real media!
+      const emittedVideoUrl = stageKind === "archival_doc" ? null : effVideoUrl;
+      const emittedCutoutUrl = stageKind === "archival_doc" ? null : effCutoutUrl;
+      const emittedMediaUrl = stageKind === "archival_doc" ? null : effMediaUrl;
+      registerUsedShortSliceKeys({ videoUrl: emittedVideoUrl, cutoutUrl: emittedCutoutUrl, mediaUrl: emittedMediaUrl });
       slices.push({
         id: `${scene.id}-b${bi}`,
         scene,
@@ -1467,10 +1551,10 @@ export function buildCollageBeatTimeline(
         stationLabel,
         highlightWords,
         stampText: isQuestionOutroBeat ? (stampText || "فخ") : bi === 0 ? stampText : null,
-        cutoutUrl: effCutoutUrl,
+        cutoutUrl: emittedCutoutUrl,
         bgBlurUrl: urls.bgBlurUrl,
-        videoUrl: effVideoUrl,
-        mediaUrl: effMediaUrl,
+        videoUrl: emittedVideoUrl,
+        mediaUrl: emittedMediaUrl,
         activeMotionBeat: scene.motion_beats?.[bi] ?? scene.motion_beats?.[0],
         overrideDisplayText:
           hasSplitClosingQuestion
@@ -1488,12 +1572,15 @@ export function buildCollageBeatTimeline(
     }
   });
 
+  // Enforce strict contiguous coverage from frame 0 to durationInFrames with ZERO uncovered gaps!
+  const contiguous = normalizeContiguousCollageTimeline(slices, durationInFrames);
+
   // Always re-index Short station labels sequentially (1, 2, 3...) and carry forward the last valid label
   if (options.isVertical) {
-    return reindexShortStationLabels(slices);
+    return reindexShortStationLabels(contiguous);
   }
   let carryStation = "المحطة 1: الفخ";
-  return slices.map((sl) => {
+  return contiguous.map((sl) => {
     const clean = String(sl.stationLabel || "").trim();
     if (clean) {
       carryStation = clean;

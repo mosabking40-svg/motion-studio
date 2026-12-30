@@ -283,6 +283,7 @@ test("Prompt 3: AudioRig strict volume=0 pre-drop, 3-mood crossfade, ducking & F
       id: "Scene02",
       displayText: "وثيقة هارلم تؤكد المزاد الصامت",
       template: "document_highlighter",
+      transition: "whip_pan",
       emotion: "tension",
       motion_beats: [
         { beat_id: "b3", visual_mode: "flying_documents", trigger_word: "وثيقة", trigger_sec: 6.5, visual_payload: { documents: [{ title: "عقد هارلم" }] } },
@@ -299,13 +300,17 @@ test("Prompt 3: AudioRig strict volume=0 pre-drop, 3-mood crossfade, ducking & F
   };
   const cues = collectMotionBeatFoleyCues({ scenes: foleyScenes, timings: foleyTimings, fps, musicDropSec });
   assert.ok(cues.some((c) => c.cue === "sfx_sub_hit" && c.from === 144 && c.reason === "music_drop_sec"));
-  assert.ok(cues.some((c) => c.cue === "sfx_sub_hit" && c.from === Math.round(2.6 * fps) && c.reason === "kinetic_counter_shock"));
-  assert.ok(cues.some((c) => c.cue === "sfx_sub_hit" && c.from === Math.round(4.2 * fps) && c.reason === "crash_curve"));
   assert.ok(cues.some((c) => c.cue === "sfx_paper" && c.from === Math.round(6.5 * fps) && c.reason === "flying_documents"));
   assert.ok(cues.some((c) => c.cue === "sfx_stamp" && c.from === Math.round(6.5 * fps) + Math.round(0.4 * fps) && c.reason === "flying_documents_stamp_slam"));
   assert.ok(cues.some((c) => c.cue === "sfx_marker" && c.from === Math.round(8.0 * fps) && c.reason === "marker_highlight"));
-  assert.ok(cues.some((c) => c.cue === "sfx_stamp" && c.from === Math.round(9.5 * fps) && c.reason === "animated_scale_tip"));
-  assert.ok(cues.some((c) => c.cue === "sfx_whoosh" && c.from === 360 - Math.round(0.06 * fps) && c.reason === "camera_rig_transition"));
+  assert.ok(cues.some((c) => c.cue === "sfx_whoosh" && c.from === 360 - 5 && c.reason === "whip_pan_pre_roll"));
+  // Verify impact/stamp/ping SFX hits enforce >= 4.5s cooldown
+  const gatedImpactCues = cues
+    .filter((c) => ["sfx_sub_hit", "sub_impact", "sfx_stamp", "stamp_slam", "ping", "chime-gold", "bass-boom"].includes(c.cue))
+    .sort((a, b) => a.from - b.from);
+  for (let i = 1; i < gatedImpactCues.length; i += 1) {
+    assert.ok((gatedImpactCues[i].from - gatedImpactCues[i - 1].from) / fps >= 4.5);
+  }
 });
 
 test("Prompt 3: Test & Compare 3-Thumbnail Generator (A/B/C @ 1280x720) & TikTok Cover — zero clutter", async () => {

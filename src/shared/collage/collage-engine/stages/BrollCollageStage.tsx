@@ -1,5 +1,5 @@
 import React from "react";
-import { AbsoluteFill, OffthreadVideo, interpolate, spring, useCurrentFrame, useVideoConfig } from "remotion";
+import { AbsoluteFill, Loop, OffthreadVideo, interpolate, spring, useCurrentFrame, useVideoConfig } from "remotion";
 import { ARABIC_FONT_FAMILIES } from "../../ArabicKineticText";
 import { SafeImg, resolvePublicStaticFile } from "../../SafeImg";
 import { ArchivalPushPin, DarkPaperCanvas } from "../DarkPaperCanvas";
@@ -44,8 +44,7 @@ export const BrollCollageStage: React.FC<BrollCollageStageProps> = ({
   const isLandscape = width > height;
   const safeFps = Math.max(1, fps);
   const clampedClipMaxSec = Math.max(1.0, Math.min(MAX_BROLL_CLIP_SEC, clipMaxSec));
-  const maxClipFrames = Math.max(1, Math.round(clampedClipMaxSec * safeFps));
-  const effectiveEndAt = Math.min(maxClipFrames, Math.max(1, durationFrames));
+  const loopFrames = Math.max(1, Math.min(durationFrames, Math.round(clampedClipMaxSec * safeFps)));
 
   const enter = spring({
     frame,
@@ -105,18 +104,39 @@ export const BrollCollageStage: React.FC<BrollCollageStageProps> = ({
             }}
           >
             {resolvedVideo ? (
-              <OffthreadVideo
-                src={resolvedVideo}
-                muted
-                endAt={effectiveEndAt}
-                style={{
-                  width: "100%",
-                  height: "100%",
-                  objectFit: "cover",
-                  transform: `scale(${driftScale.toFixed(4)}) translate3d(${driftX.toFixed(1)}px, 0px, 0px)`,
-                  filter: "contrast(1.06) saturate(0.84) brightness(0.92)",
-                }}
-              />
+              <>
+                {fallbackImg ? (
+                  <SafeImg
+                    src={fallbackImg}
+                    alt=""
+                    aria-hidden
+                    style={{
+                      position: "absolute",
+                      inset: 0,
+                      width: "100%",
+                      height: "100%",
+                      objectFit: "cover",
+                      transform: `scale(${driftScale.toFixed(4)}) translate3d(${driftX.toFixed(1)}px, 0px, 0px)`,
+                      filter: "contrast(1.06) saturate(0.82) brightness(0.86)",
+                    }}
+                  />
+                ) : null}
+                <Loop durationInFrames={loopFrames} layout="none">
+                  <OffthreadVideo
+                    src={resolvedVideo}
+                    muted
+                    style={{
+                      position: "relative",
+                      zIndex: 1,
+                      width: "100%",
+                      height: "100%",
+                      objectFit: "cover",
+                      transform: `scale(${driftScale.toFixed(4)}) translate3d(${driftX.toFixed(1)}px, 0px, 0px)`,
+                      filter: "contrast(1.06) saturate(0.84) brightness(0.92)",
+                    }}
+                  />
+                </Loop>
+              </>
             ) : fallbackImg ? (
               <SafeImg
                 src={fallbackImg}
@@ -129,7 +149,39 @@ export const BrollCollageStage: React.FC<BrollCollageStageProps> = ({
                   filter: "contrast(1.06) saturate(0.82) brightness(0.90)",
                 }}
               />
-            ) : null}
+            ) : (
+              <div
+                data-layer="broll-visual-backdrop"
+                aria-hidden
+                style={{
+                  position: "relative",
+                  width: "100%",
+                  height: "100%",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  backgroundImage: [
+                    `radial-gradient(circle at ${(35 + progress * 30).toFixed(1)}% 42%, ${accent === "crimson" ? "rgba(198,40,40,0.34)" : "rgba(212,175,55,0.30)"} 0%, transparent 58%)`,
+                    "linear-gradient(145deg, #1E222B 0%, #12151B 60%, #1A1D24 100%)",
+                  ].join(", "),
+                }}
+              >
+                <svg
+                  width="64%"
+                  height="64%"
+                  viewBox="0 0 360 360"
+                  style={{
+                    transform: `scale(${(0.96 + progress * 0.08).toFixed(4)})`,
+                    opacity: 0.72,
+                  }}
+                >
+                  <circle cx="180" cy="180" r="132" fill="none" stroke={accentHex} strokeWidth="2.5" strokeDasharray="10 10" opacity="0.55" />
+                  <circle cx="180" cy="180" r="88" fill="none" stroke={COLLAGE_PALETTE.paperLight} strokeWidth="1.5" opacity="0.32" />
+                  <line x1="62" y1="180" x2="298" y2="180" stroke={accentHex} strokeWidth="3.5" opacity="0.72" />
+                  <line x1="180" y1="62" x2="180" y2="298" stroke={COLLAGE_PALETTE.paperLight} strokeWidth="1.5" opacity="0.28" />
+                </svg>
+              </div>
+            )}
 
             {/* Unified dark-gold/crimson editorial grade wash */}
             <AbsoluteFill

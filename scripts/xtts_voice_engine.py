@@ -75,7 +75,9 @@ def strip_leaked_tts_directive(text: str) -> str:
 
 
 def strip_final_case_endings(text: str) -> str:
-    """Strip final grammatical case vowels & tanween while preserving internal disambiguation marks."""
+    """Strip ALL Arabic tanween (ً ٌ ٍ) and ALL final-letter harakat (َ ُ ِ ْ) on EVERY word,
+    preserving ONLY shadda (ّ) and internal vowel marks on non-final letters where needed.
+    """
     tokens = str(text or "").split()
     out: List[str] = []
     for tok in tokens:
@@ -85,11 +87,10 @@ def strip_final_case_endings(text: str) -> str:
             continue
         core, trail = m.group(1), m.group(2)
         if core and re.search(r"[\u0621-\u064A]", core):
-            core = re.sub(r"([\u0621-\u064A\u0651])[\u064B-\u0650\u0652]+$", r"\1", core)
+            core = re.sub(r"[\u064B\u064C\u064D]+", "", core)
+            core = re.sub(r"[\u064E\u064F\u0650\u0652]*(\u0651)[\u064E\u064F\u0650\u0652]*$", r"\1", core)
+            core = re.sub(r"[\u064E\u064F\u0650\u0652]+$", "", core)
             core = re.sub(r"([\u0621-\u064A])[\u064E\u064F\u0650](\u0647)$", r"\1\2", core)
-            core = re.sub(r"\u064B(\u0627)$", r"\1", core)
-            if trail and re.search(r"[\u0629\u0647\u064A\u0648\u0627]$", core):
-                core = re.sub(r"([\u0629\u0647\u064A\u0648\u0627])[\u064B-\u0650\u0652]+$", r"\1", core)
         out.append(f"{core}{trail}")
     return " ".join(out)
 

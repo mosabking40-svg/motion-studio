@@ -12,6 +12,7 @@ import type { WordTiming, WordTimingEntry } from "../types";
 import {
   COLLAGE_PALETTE,
   filterHighlightWords,
+  isArabicHighlightStopWord,
   normalizeArabicDisplayTypos,
   resolveAccentColor,
   stripCaptionQuoteMarks,
@@ -242,8 +243,10 @@ export const KineticArabicCallout: React.FC<KineticArabicCalloutProps> = ({
       }}
     >
       {activeBeat.words.map((item, idx) => {
+        const isStopWord = isArabicHighlightStopWord(item.word);
         const norm = normalizeArabicToken(item.word);
         const isHighlighted =
+          !isStopWord &&
           norm.length >= 2 &&
           (highlightNormSet.has(norm) ||
             Array.from(highlightNormSet).some((h) => norm.length >= 4 && h.length >= 4 && (norm.includes(h) || h.includes(norm))));
@@ -269,7 +272,7 @@ export const KineticArabicCallout: React.FC<KineticArabicCalloutProps> = ({
               },
             )
           : 0;
-        const popScale = isSpokenNow ? 1.04 : 1.0;
+        const popScale = isSpokenNow && !isStopWord ? 1.04 : 1.0;
 
         return (
           <span
@@ -286,7 +289,7 @@ export const KineticArabicCallout: React.FC<KineticArabicCalloutProps> = ({
               fontSize,
               fontWeight: 900,
               lineHeight: 1.4,
-              color: isSpokenNow
+              color: isSpokenNow && !isStopWord
                 ? COLLAGE_PALETTE.gold
                 : hasBeenSpoken
                   ? isHighlighted && accent === "gold" && sweepProgress > 0.55

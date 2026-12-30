@@ -65,34 +65,34 @@ _LOGGER = logging.getLogger(__name__)
 USER_AGENT = "AtharStudioBot/1.0 (https://github.com/mosabking40-svg/motion-studio)"
 
 PSYCHOLOGY_FALLBACK_QUERIES: tuple[str, ...] = (
-    "classical thinker portrait dark studio",
-    "vintage library reading room shadows",
-    "wooden chess board dramatic shadow",
-    "antique pocket watch walnut desk",
-    "minimalist dark architectural shadow",
-    "moody study desk candle lamp",
-    "human silhouette window shadow",
+    "firm raised hand setting boundary dramatic light",
+    "two people standing apart glass barrier",
+    "exhausted person carrying heavy box hallway",
+    "person pausing at closed wooden door shadow",
+    "hands untangling knotted rope close up",
+    "person stepping back from crowded table",
+    "cracked clear glass pane dramatic light",
     "dramatic closeup human eye dark",
-    "vintage hourglass sand dark desk",
+    "open door warm light dark room",
 )
 
 FINANCE_FALLBACK_QUERIES: tuple[str, ...] = (
     "Dutch Golden Age still life painting",
     "17th century Amsterdam canal painting",
-    "antique gold coins historical",
-    "stock market crash newspaper archive",
-    "historical bank architecture engraving",
+    "gold coins stack dark stone table",
+    "stock market crash newspaper headline",
+    "historical bank facade facade lighting",
     "Amsterdam stock exchange 17th century engraving",
 )
 
-# Neutral documentary fallback queries (NEVER default to Dutch fruit paintings, tax newspapers, or banknotes)
+# Neutral documentary fallback queries (ZERO antique desk clichés!)
 TIER2_FALLBACK_QUERIES: tuple[str, ...] = (
-    "vintage library reading room archive",
-    "antique pocket watch walnut desk",
-    "wooden chess board dramatic shadow",
-    "minimalist dark architectural shadow",
+    "person pausing at closed wooden door shadow",
+    "two people across table tense posture",
+    "hands setting down heavy briefcase",
+    "minimalist dark architectural corridor light",
     "classical portrait chiaroscuro painting",
-    "moody study desk lamp shadow",
+    "firm raised hand dramatic studio light",
 )
 
 _VAGUE_SINGLE_WORDS: frozenset[str] = frozenset(
@@ -239,10 +239,10 @@ _PILLAR_ENGLISH_QUERY_SEEDS: dict[str, tuple[str, ...]] = {
     "money_psychology": FINANCE_FALLBACK_QUERIES,
     "decision_biases": PSYCHOLOGY_FALLBACK_QUERIES,
     "rare_cases": (
-        "vintage library reading room shadows",
-        "antique pocket watch walnut desk",
+        "person pausing at closed wooden door shadow",
+        "cracked clear glass shield dramatic light",
         "classical portrait chiaroscuro painting",
-        "vintage laboratory apparatus dark",
+        "hands untangling heavy knotted rope",
     ),
     "brain_habits": PSYCHOLOGY_FALLBACK_QUERIES,
 }
@@ -347,12 +347,13 @@ PIXABAY_MAX_VIDEO_BYTES = 25 * 1024 * 1024
 PIXABAY_MIN_HD_WIDTH_PX = 1280
 
 FLUX_CUTOUT_PROMPT_TEMPLATE = (
-    "Single isolated physical subject: {prompt}, centered on pure flat solid white background #FFFFFF, "
-    "editorial vintage realism style, realistic illustrated physical objects, "
-    "rich muted warm vintage editorial illustration color palette (ochre gold, terracotta crimson, muted teal, warm cream), "
-    "clear soft studio lighting, high legibility, tactile realistic material textures and authentic storytelling details, "
+    "Single isolated concrete visual metaphor or human-situation subject: {prompt}, centered on pure flat solid white background #FFFFFF, "
+    "editorial realism style showing clear body language, everyday objects, or direct human metaphors matching the spoken situation, "
+    "rich muted warm editorial color palette (ochre gold, terracotta crimson, muted teal, warm cream), "
+    "clear soft studio lighting, high legibility, tactile realistic textures and authentic storytelling details, "
     "bold clean outer edges, fills frame cleanly, "
     "zero text, no letters, no watermark, no frame, no extra background clutter, "
+    "STRICTLY NO generic antique desk props (NO compass, NO fountain pen, NO inkwell, NO magnifying glass, NO pocket watch, NO wall clock, NO typewriter, NO euro bills, NO vintage office clutter), "
     "STRICTLY NO cartoon, NO anime, NO pirate, NO treasure chest, NO chibi, NO 2d comic characters, NO game characters, NO cartoonish proportions, "
     "NO black silhouette, NO shadow head, NO dark figure from behind, NO abstract glowing orb, NO minimalist dot, NO gloomy monochrome shadows"
 )
@@ -372,63 +373,88 @@ BANNED_CARTOON_STYLE_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Ban antique desk filler clichés unless the exact Arabic sentence literally mentions that object!
+BANNED_ANTIQUE_CLICHE_RULES: tuple[tuple[re.Pattern[str], re.Pattern[str]], ...] = (
+    (re.compile(r"\bcompass\b", re.IGNORECASE), re.compile(r"بوصل[ةه]")),
+    (re.compile(r"\b(?:fountain\s+pen|inkwell|quill)\b", re.IGNORECASE), re.compile(r"(?:قلم|حبر|محبر[ةه]|ريش[ةه])")),
+    (re.compile(r"\bmagnifying\s+glass\b", re.IGNORECASE), re.compile(r"(?:عدس[ةه]|مكبر[ةه])")),
+    (re.compile(r"\b(?:pocket\s+watch|wall\s+clock|grandfather\s+clock)\b", re.IGNORECASE), re.compile(r"(?:ساع[ةه]|منب[ةه])")),
+    (re.compile(r"\btypewriter\b", re.IGNORECASE), re.compile(r"(?:آل[ةه]\s+كاتب[ةه]|ال[ةه]\s+كاتب[ةه])")),
+    (re.compile(r"\beuro\s+bills?\b", re.IGNORECASE), re.compile(r"(?:يورو|أموال|اموال|فلوس|نقود|عمل[ةه]|وراق\s+نقدي[ةه]|ورق[ةه]\s+نقدي[ةه])")),
+    (re.compile(r"\b(?:archival\s+desk|detective\s+desk|vintage\s+office|antique\s+desk)\b", re.IGNORECASE), re.compile(r"(?:مكتب\s+(?:أثري|عتيق|تحقيق|محقق))")),
+)
+
 VIVID_PROP_FALLBACKS: tuple[str, ...] = (
-    "antique brass compass with cracked glass dial and oxidized needle, editorial vintage realism",
-    "aged fountain pen resting beside a brass inkwell and yellowed ledger page, editorial vintage realism",
-    "exposed brass clockwork escapement gear assembly on a mahogany base, editorial vintage realism",
-    "vintage mechanical metronome with dark walnut case and brass pendulum, editorial vintage realism",
-    "antique brass magnifying glass resting over torn archival paper, editorial vintage realism",
-    "weathered leather-bound field notebook tied securely with hemp twine, editorial vintage realism",
+    "firm open human hand raised clearly forward forming a calm stop gesture, warm editorial realism",
+    "cracked clear glass shield standing upright with warm crimson fracture lines, editorial realism",
+    "heavy dark wooden door tightly closed with warm brass deadbolt latch, editorial realism",
+    "pair of tired arms holding up stacked heavy iron weights under warm light, editorial realism",
+    "taut glowing crimson barrier cord stretched horizontally between two steel posts, editorial realism",
+    "tangled thick hemp rope pulled apart cleanly by two steady hands, editorial realism",
+    "clean glass wall dividing two opposing wooden chairs under warm studio light, editorial realism",
+    "small paper boat staying steady behind a low concrete breakwater, editorial realism",
 )
 
 HOOK_CUTOUT_METAPHOR_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     (
+        re.compile(r"(?:حدود|رفض|كلمة\s+لا|قل\s+لا|تقول\s+لا|boundar(?:y|ies)|saying\s+no)", re.IGNORECASE),
+        "firm open human hand raised forward behind a glowing crimson barrier line, warm editorial realism, crisp lighting",
+    ),
+    (
+        re.compile(r"(?:طيب[ةه]|استغلال|تضحية|إرهاق|مرهق|استنزاف|ثقل|عبء|manipulat|exhaust|burden)", re.IGNORECASE),
+        "exhausted person hands holding heavy iron weights tied with taut cords, warm editorial realism, crisp lighting",
+    ),
+    (
+        re.compile(r"(?:ثغر[ةه]|حماية|درع|دفاع|تجاوز|shield|crack)", re.IGNORECASE),
+        "cracked clear glass shield showing hairline fracture under warm crimson rim light, editorial realism, crisp lighting",
+    ),
+    (
         re.compile(r"(?:آلة\s+مبرمجة|مبرمج[ةه]?|ماكينة|تروس|ميكانيك|machine|gear|clockwork)", re.IGNORECASE),
-        "antique brass mechanical gear assembly with steel springs and punch card reel, editorial vintage realism, crisp lighting",
+        "exposed industrial steel gear mechanism with tension springs, warm editorial realism, crisp lighting",
     ),
     (
         re.compile(r"(?:دمية|دميه|ماريونيت|خيوط|محرك|puppet|marionette|strings)", re.IGNORECASE),
-        "vintage carved wood marionette control bar with taut linen strings, editorial vintage realism, crisp lighting",
+        "carved wood marionette control bar with taut linen strings cutting loose, warm editorial realism, crisp lighting",
     ),
     (
         re.compile(r"(?:شطرنج|بيادق|chess|pawn)", re.IGNORECASE),
-        "hand-carved walnut chess piece standing under warm directional studio light, editorial vintage realism, crisp lighting",
+        "hand-carved walnut chess piece standing under warm directional studio light, editorial realism, crisp lighting",
     ),
     (
         re.compile(r"(?:قناع|أقنعة|mask)", re.IGNORECASE),
-        "painted vintage ceramic theater mask cracked down the center revealing brass gears, warm editorial illustration, crisp lighting",
+        "painted ceramic theater mask cracked down the center under warm studio light, warm editorial realism, crisp lighting",
     ),
     (
-        re.compile(r"(?:بوصلة|اتجاه|طريق|compass)", re.IGNORECASE),
-        "antique open brass compass with crimson painted needle and cracked glass face, warm editorial illustration, crisp lighting",
+        re.compile(r"(?:بوصلة)", re.IGNORECASE),
+        "open brass compass with crimson painted needle and cracked glass face, warm editorial realism, crisp lighting",
     ),
     (
         re.compile(r"(?:منبه|alarm)", re.IGNORECASE),
-        "vintage brass tabletop alarm bell mechanism with exposed steel gears, editorial vintage realism, crisp lighting",
+        "metal tabletop alarm bell mechanism vibrating with ringing hammers, warm editorial realism, crisp lighting",
     ),
     (
         re.compile(r"(?:تسوق|عربة|سلة|شراء|shopping|cart)", re.IGNORECASE),
-        "realistic steel wire store basket filled with wrapped kraft paper parcels, editorial vintage realism, crisp lighting",
+        "realistic steel wire store basket filled with wrapped kraft paper parcels, editorial realism, crisp lighting",
     ),
     (
         re.compile(r"(?:محفظة|نقود|فلوس|مال|wallet|coins)", re.IGNORECASE),
-        "worn dark chestnut bifold leather wallet opened beside crisp paper banknotes, editorial vintage realism, crisp lighting",
+        "worn dark chestnut bifold leather wallet opened beside crisp paper banknotes, editorial realism, crisp lighting",
     ),
     (
-        re.compile(r"(?:ساعة|وقت|دقائق|ثوان|clock|watch|hourglass)", re.IGNORECASE),
-        "antique open brass pocket watch with vivid blue steel hands and exposed copper gears, warm editorial illustration, crisp lighting",
+        re.compile(r"(?:ساعة\s+جيب|ساعة\s+حائط|ساعتك|الساعة)", re.IGNORECASE),
+        "minimalist wrist watch with cracked dial and dark leather strap, warm editorial realism, crisp lighting",
     ),
     (
         re.compile(r"(?:ميزان|موازنة|scale|balance)", re.IGNORECASE),
-        "antique brass balance scale tilted dramatically between gold weights and paper receipts, warm editorial illustration, crisp lighting",
+        "metal balance scale tilted sharply between heavy stone weights and light feathers, warm editorial realism, crisp lighting",
     ),
     (
-        re.compile(r"(?:قفل|مفتاح|سجن|lock|padlock|key)", re.IGNORECASE),
-        "ornate antique brass padlock and warm copper skeleton key tied with crimson ribbon, warm editorial illustration, crisp lighting",
+        re.compile(r"(?:قفل|مفتاح|باب\s+مغلق|lock|padlock|key)", re.IGNORECASE),
+        "heavy steel deadbolt lock securing a thick wooden door with crimson ribbon, warm editorial realism, crisp lighting",
     ),
     (
         re.compile(r"(?:مرآة|مرايا|انعكاس|mirror|reflection)", re.IGNORECASE),
-        "ornate antique brass hand mirror with cracked glass and warm gilt handle, warm editorial illustration, crisp lighting",
+        "frameless hand mirror with cracked diagonal line across clear glass, warm editorial realism, crisp lighting",
     ),
 )
 
@@ -451,12 +477,35 @@ def is_banned_cartoon_style_prompt(prompt: str) -> bool:
     return bool(BANNED_CARTOON_STYLE_RE.search(str(prompt or "")))
 
 
-def sanitize_flux_style_prompt(raw_prompt: str, fallback_idx: int = 0) -> str:
-    """Strip banned cartoon/anime/pirate/treasure-chest/chibi/2d-comic terms and enforce editorial vintage realism."""
+def is_banned_antique_cliche_prompt(prompt: str, spoken_text: str = "") -> bool:
+    """Return True if prompt uses banned antique desk filler props not literally mentioned in `spoken_text`."""
+    p = str(prompt or "")
+    s = str(spoken_text or "")
+    for prop_re, literal_ar_re in BANNED_ANTIQUE_CLICHE_RULES:
+        if prop_re.search(p) and not literal_ar_re.search(s):
+            return True
+    return False
+
+
+def strip_or_replace_antique_cliche_prompt(raw_prompt: str, spoken_text: str = "", fallback_idx: int = 0) -> str:
+    """Replace banned antique desk filler props with concrete human-situation metaphors matching `spoken_text`."""
+    p = re.sub(r"\s+", " ", str(raw_prompt or "").strip())
+    if not is_banned_antique_cliche_prompt(p, spoken_text):
+        return p
+    for pat, metaphor_prompt in HOOK_CUTOUT_METAPHOR_RULES:
+        if pat.search(str(spoken_text or "")):
+            return metaphor_prompt
+    return VIVID_PROP_FALLBACKS[fallback_idx % len(VIVID_PROP_FALLBACKS)]
+
+
+def sanitize_flux_style_prompt(raw_prompt: str, fallback_idx: int = 0, *, spoken_text: str = "") -> str:
+    """Strip banned cartoon/anime/pirate/treasure-chest/chibi/2d-comic AND antique desk cliché props."""
     cleaned = BANNED_CARTOON_STYLE_RE.sub(" ", str(raw_prompt or ""))
     cleaned = re.sub(r"\s+", " ", cleaned).strip(" ,;-")
     if len(cleaned.split()) < 3 or is_banned_vague_dark_prompt(cleaned):
         return VIVID_PROP_FALLBACKS[fallback_idx % len(VIVID_PROP_FALLBACKS)]
+    if is_banned_antique_cliche_prompt(cleaned, spoken_text):
+        return strip_or_replace_antique_cliche_prompt(cleaned, spoken_text, fallback_idx)
     return cleaned
 
 
@@ -486,6 +535,8 @@ def enforce_hook_cutout_prompt(raw_prompt: str, spoken_text: str = "") -> str:
             if pat.search(ctx):
                 return iconic_prompt
         return VIVID_PROP_FALLBACKS[0]
+    if is_banned_antique_cliche_prompt(p, spoken_text):
+        return strip_or_replace_antique_cliche_prompt(p, spoken_text, 0)
     return p
 
 
@@ -575,11 +626,12 @@ def enforce_episode_wide_asset_uniqueness(scenes: Sequence[dict[str, Any]]) -> i
 
 
 FLUX_EDITORIAL_SCENE_PROMPT_TEMPLATE = (
-    "Editorial vintage realism documentary illustration of {prompt}, "
-    "realistic physical objects and grounded architectural textures, "
+    "Editorial realism documentary scene of {prompt}, "
+    "concrete human situations, expressive body language, everyday environments, and direct visual metaphors, "
     "rich warm gold, ochre, terracotta crimson, and muted slate tones, clear legible subject lighting, "
-    "harmonized for dark charcoal paper collage framing, "
+    "harmonized for dark charcoal framing, "
     "zero text, no letters, no watermark, "
+    "STRICTLY NO generic antique desk props (NO compass, NO fountain pen, NO inkwell, NO magnifying glass, NO pocket watch, NO wall clock, NO typewriter, NO euro bills, NO vintage office clutter), "
     "STRICTLY NO cartoon, NO anime, NO pirate, NO treasure chest, NO chibi, NO 2d comic characters, NO game characters, "
     "NO dark silhouettes, NO shadow heads, NO abstract glowing orbs, NO minimalist dots"
 )
@@ -1281,7 +1333,7 @@ def fetch_tier2_wikimedia_archival(
 
 def build_athar_chiaroscuro_prompt(subject: str) -> str:
     """Wrap any abstract psychological/historical concept in Athar's single locked chiaroscuro prompt."""
-    clean = re.sub(r"\s+", " ", str(subject or "").strip()) or "antique brass balance scale on dark walnut table"
+    clean = re.sub(r"\s+", " ", str(subject or "").strip()) or "firm open raised hand setting a glowing crimson boundary line"
     return ATHAR_CHIAROSCURO_STYLE_PROMPT.format(subject=clean)
 
 
@@ -2653,17 +2705,20 @@ def source_episode_visual_assets(
             if is_hook and sc_visual_mode == "cutout_prop":
                 prop_prompt = enforce_hook_cutout_prompt(prop_prompt, sc_text)
                 sc["literal_prop_prompt"] = prop_prompt
-            elif is_banned_vague_dark_prompt(prop_prompt) or is_banned_cartoon_style_prompt(prop_prompt):
+            elif is_banned_vague_dark_prompt(prop_prompt) or is_banned_cartoon_style_prompt(prop_prompt) or is_banned_antique_cliche_prompt(prop_prompt, sc_text):
                 prop_prompt = enforce_hook_cutout_prompt(prop_prompt, sc_text)
-                if is_banned_vague_dark_prompt(prop_prompt) or is_banned_cartoon_style_prompt(prop_prompt):
-                    prop_prompt = sanitize_flux_style_prompt(prop_prompt, sc_idx)
+                if is_banned_vague_dark_prompt(prop_prompt) or is_banned_cartoon_style_prompt(prop_prompt) or is_banned_antique_cliche_prompt(prop_prompt, sc_text):
+                    prop_prompt = sanitize_flux_style_prompt(prop_prompt, sc_idx, spoken_text=sc_text)
                 sc["literal_prop_prompt"] = prop_prompt
             broll_q = str(
                 sc.get("broll_query")
                 or sc.get("visual_search_query_en")
                 or sc.get("image_query")
-                or "ticking wall clock"
+                or "closed wooden door hallway"
             ).strip()
+            if is_banned_antique_cliche_prompt(broll_q, sc_text):
+                broll_q = "person setting boundary hand"
+                sc["broll_query"] = broll_q
 
             source_provider = ""
             # Respect quota cap on youtube_master: route over-cap Flux scenes cleanly to short-cut Pixabay HD clips!
@@ -3228,6 +3283,7 @@ __all__ = [
     "TIER2_MIN_ARCHIVAL_WIDTH_PX",
     "USER_AGENT",
     "VISION_MIN_RELEVANCE_SCORE",
+    "BANNED_ANTIQUE_CLICHE_RULES",
     "BANNED_CARTOON_STYLE_RE",
     "BANNED_VAGUE_DARK_PROMPT_RE",
     "VIVID_PROP_FALLBACKS",
@@ -3252,9 +3308,11 @@ __all__ = [
     "enforce_no_consecutive_asset_reuse",
     "extract_paper_cutout",
     "HOOK_CUTOUT_METAPHOR_RULES",
+    "is_banned_antique_cliche_prompt",
     "is_banned_cartoon_style_prompt",
     "is_banned_vague_dark_prompt",
     "sanitize_flux_style_prompt",
+    "strip_or_replace_antique_cliche_prompt",
     "fetch_tier1_broll_candidates",
     "fetch_tier2_wikimedia_archival",
     "gemini_vision_quality_gate",

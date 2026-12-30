@@ -121,24 +121,66 @@ export const UNDERSCORE_PAUSE_GAIN = 0.168; // ~-15.5dB gentle rise during breat
 export const UNDERSCORE_OUTRO_GAIN = 0.19; // ~-14.4dB warm outro sting lift
 export const UNDERSCORE_MAX_GAIN = 0.22;
 
+export const MIN_SFX_COOLDOWN_SEC = 4.5;
+export const TRANSITION_SFX_GAIN_MULTIPLIER = 0.501; // exact -6dB attenuation on transition SFX
+
 export const FOLEY_VOLUMES = {
-  subHitDrop: 0.16,
-  subHitBeat: 0.13,
-  paper: 0.095,
-  marker: 0.085,
-  stamp: 0.145,
-  whoosh: 0.085,
-  riser: 0.11,
-  ping: 0.095,
+  subHitDrop: 0.145,
+  subHitBeat: 0.115,
+  paper: 0.048,
+  marker: 0.052,
+  stamp: 0.125,
+  whoosh: Number((0.085 * TRANSITION_SFX_GAIN_MULTIPLIER).toFixed(4)), // -6dB transition SFX
+  riser: 0.085,
+  ping: Number((0.095 * TRANSITION_SFX_GAIN_MULTIPLIER).toFixed(4)), // -6dB station/ping SFX
 } as const;
 
 export const DEAD_SILENCE_DIP_SEC = 1.2;
 
-const SFX_VOLUME_CAP = 0.28;
-const ATHAR_STAMP_VOLUME = 0.24;
-const MICRO_SFX_LOW_VOL = 0.085;
-const MICRO_SFX_MID_VOL = 0.105;
-const MICRO_SFX_MAX_VOL = 0.125;
+const SFX_VOLUME_CAP = 0.24;
+const ATHAR_STAMP_VOLUME = 0.20;
+const MICRO_SFX_LOW_VOL = Number((0.085 * TRANSITION_SFX_GAIN_MULTIPLIER).toFixed(4));
+const MICRO_SFX_MID_VOL = 0.075;
+const MICRO_SFX_MAX_VOL = 0.105;
+
+const COOLDOWN_GATED_SFX_CUES: ReadonlySet<string> = new Set([
+  "sfx_sub_hit",
+  "sub_impact",
+  "sfx_stamp",
+  "stamp_slam",
+  "ping",
+  "chime-gold",
+  "bass-boom",
+]);
+
+/**
+ * Enforces a hard minimum cooldown (`>= 4.5s`) between impact/stamp/ping SFX hits
+ * so sound effects emphasize real moments instead of spamming every 2 seconds.
+ */
+export function enforceSfxCooldown(
+  cues: ReadonlyArray<FoleyCue>,
+  fps: number,
+  minCooldownSec = MIN_SFX_COOLDOWN_SEC,
+): FoleyCue[] {
+  if (cues.length <= 1) return [...cues];
+  const minGapFrames = Math.ceil(Math.max(0.5, minCooldownSec) * Math.max(1, fps));
+  const sorted = [...cues].sort((a, b) => a.from - b.from || b.volume - a.volume);
+  const kept: FoleyCue[] = [];
+  let lastAcceptedFrame = -Infinity;
+
+  for (const cue of sorted) {
+    const gated = COOLDOWN_GATED_SFX_CUES.has(String(cue.cue || ""));
+    if (!gated) {
+      kept.push(cue);
+      continue;
+    }
+    if (cue.from - lastAcceptedFrame >= minGapFrames) {
+      kept.push(cue);
+      lastAcceptedFrame = cue.from;
+    }
+  }
+  return kept;
+}
 
 export type MoodStemName = "mood_mystery" | "mood_tension" | "mood_resolution";
 
@@ -826,7 +868,7 @@ export function collectMotionBeatFoleyCues(params: {
     });
   });
 
-  return cues;
+  return enforceSfxCooldown(cues, safeFps, MIN_SFX_COOLDOWN_SEC);
 }
 
 const findAvailableRelativeFile = (

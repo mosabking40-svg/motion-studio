@@ -48,8 +48,8 @@ export function stripLeakedTtsDirective(text) {
 }
 
 /**
- * Deterministic selective-tashkeel post-filter: strips final grammatical case vowels/tanween
- * (`ريالٍ مشطوبٍ،` -> `ريال مشطوب،`, `ثمانينَ` -> `ثمانين`) while preserving internal disambiguation (`يُشطَب`).
+ * Strip ALL Arabic tanween (ً ٌ ٍ) and ALL final-letter harakat (َ ُ ِ ْ) on EVERY word,
+ * preserving ONLY shadda (ّ) and internal vowel marks on non-final letters where needed.
  */
 export function stripFinalCaseEndings(text) {
   const tokens = String(text || "").split(/\s+/).filter(Boolean);
@@ -60,12 +60,10 @@ export function stripFinalCaseEndings(text) {
       let core = m[1];
       const trail = m[2];
       if (core && /[\u0621-\u064A]/.test(core)) {
-        core = core.replace(/([\u0621-\u064A\u0651])[\u064B-\u0650\u0652]+$/g, "$1");
+        core = core.replace(/[\u064B\u064C\u064D]+/g, "");
+        core = core.replace(/[\u064E\u064F\u0650\u0652]*(\u0651)[\u064E\u064F\u0650\u0652]*$/g, "$1");
+        core = core.replace(/[\u064E\u064F\u0650\u0652]+$/g, "");
         core = core.replace(/([\u0621-\u064A])[\u064E\u064F\u0650](\u0647)$/g, "$1$2");
-        core = core.replace(/\u064B(\u0627)$/g, "$1");
-        if (trail && /[\u0629\u0647\u064A\u0648\u0627]$/.test(core)) {
-          core = core.replace(/([\u0629\u0647\u064A\u0648\u0627])[\u064B-\u0650\u0652]+$/g, "$1");
-        }
       }
       return `${core}${trail}`;
     })

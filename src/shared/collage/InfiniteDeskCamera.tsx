@@ -146,10 +146,14 @@ export const InfiniteDeskCamera: React.FC<InfiniteDeskCameraProps> = ({
   }, [scenes, isLandscape]);
 
   const activeCollageIdx = useCollage
-    ? Math.max(
-        0,
-        collageTimeline.findIndex((sl) => frame >= sl.startFrame && frame < sl.endFrame),
-      )
+    ? (() => {
+        const hit = collageTimeline.findIndex((sl) => frame >= sl.startFrame && frame < sl.endFrame);
+        if (hit >= 0) return hit;
+        if (collageTimeline.length === 0) return 0;
+        return frame >= collageTimeline[collageTimeline.length - 1].endFrame
+          ? collageTimeline.length - 1
+          : 0;
+      })()
     : 0;
   const activeCollageSlice = useCollage ? collageTimeline[activeCollageIdx] ?? collageTimeline[0] : null;
   const stationStartFrame = (() => {
@@ -186,8 +190,9 @@ export const InfiniteDeskCamera: React.FC<InfiniteDeskCameraProps> = ({
         style={{ backgroundColor: "#0E1014", overflow: "hidden" }}
       >
         <DarkPaperCanvas accent={activeCollageSlice.accent} bgBlurUrl={activeCollageSlice.bgBlurUrl}>
-          {collageTimeline.map((slice, bIdx) => {
-            if (frame < slice.startFrame || frame >= slice.endFrame) return null;
+          {(() => {
+            const slice = activeCollageSlice;
+            const bIdx = activeCollageIdx;
             const prevSlice = bIdx > 0 ? collageTimeline[bIdx - 1] : null;
             const prevAssetKeys = prevSlice
               ? [
@@ -204,7 +209,7 @@ export const InfiniteDeskCamera: React.FC<InfiniteDeskCameraProps> = ({
                 layout="none"
                 name={`CollageBeat-${slice.id}`}
               >
-                {hasCustomChartBeat && bIdx === activeCollageIdx ? (
+                {hasCustomChartBeat ? (
                   <MotionBeatStage
                     beats={slice.scene.motion_beats as MotionBeatSpec[]}
                     sceneStartSec={slice.startFrame / safeFps}
@@ -230,7 +235,7 @@ export const InfiniteDeskCamera: React.FC<InfiniteDeskCameraProps> = ({
                 )}
               </Sequence>
             );
-          })}
+          })()}
         </DarkPaperCanvas>
 
         {/* Persistent Documentary Chrome: Top-Right torn-paper title strip & Top-Left taped station pill */}

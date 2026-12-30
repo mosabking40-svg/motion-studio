@@ -106,8 +106,8 @@ VALID_TRIGGER_EVENT_ACTIONS: tuple[str, ...] = (
     "music_dip",
 )
 HEAVY_TRANSITION_MIN_GAP_SEC: float = 8.0
-DEFAULT_NEUTRAL_VISUAL_QUERY: str = "vintage library study desk dramatic shadow"
-DEFAULT_PSYCHOLOGY_VISUAL_QUERY: str = "moody study desk vintage pocket watch shadow"
+DEFAULT_NEUTRAL_VISUAL_QUERY: str = "closed wooden door dramatic hallway light"
+DEFAULT_PSYCHOLOGY_VISUAL_QUERY: str = "person pausing at closed door dramatic shadow"
 DEFAULT_FINANCE_VISUAL_QUERY: str = "historical stock exchange architecture engraving"
 _BANNED_PLACEHOLDERS: tuple[str, ...] = (
     "تصاعد الرهان",

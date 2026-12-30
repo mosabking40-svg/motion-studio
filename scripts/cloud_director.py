@@ -90,10 +90,12 @@ from engine.media.asset_guard import (  # noqa: E402
     enforce_episode_wide_asset_uniqueness,
     enforce_hook_cutout_prompt,
     enforce_no_consecutive_asset_reuse,
+    is_banned_antique_cliche_prompt,
     is_banned_cartoon_style_prompt,
     is_banned_vague_dark_prompt,
     sanitize_flux_style_prompt,
     source_episode_visual_assets,
+    strip_or_replace_antique_cliche_prompt,
     synthesize_english_visual_query,
 )
 
@@ -231,12 +233,12 @@ def normalize_digits_for_tts(text: str) -> str:
 
 
 SCENE1_HUMAN_HOOK_QUERIES = [
-    "person standing office window silhouette",
-    "man dark library medium editorial portrait",
-    "vintage mechanical dial dark wooden desk",
-    "two people talking dark silhouette",
-    "brass balance scale dark studio",
-    "hand holding leather wallet dark desk",
+    "firm raised hand setting boundary light",
+    "two people standing apart glass wall",
+    "exhausted person carrying heavy box",
+    "person pausing closed wooden door",
+    "hands untangling knotted hemp rope",
+    "person stepping back crowded table",
 ]
 
 CLASSICAL_STATUE_RE = re.compile(
@@ -489,25 +491,39 @@ BANNED_BROLL_ABSTRACT_WORDS = {
     "background", "silent", "hidden", "unspoken", "mental", "inner",
 }
 CONCRETE_BROLL_FALLBACKS = (
-    "driving car night",
-    "ticking wall clock",
-    "chess pieces wood",
-    "city traffic night",
-    "hands counting cash desk",
+    "closed wooden door hallway",
+    "person walking away crowd",
+    "hands untangling knotted rope",
+    "two people arguing table",
+    "tired person rubbing forehead",
     "hands typing laptop",
     "turning book pages",
     "shopping aisle store",
 )
 LITERAL_PROP_FALLBACKS = (
-    "antique brass compass with cracked glass dial and oxidized needle, editorial vintage realism",
-    "aged fountain pen resting beside a brass inkwell and yellowed ledger page, editorial vintage realism",
-    "exposed brass clockwork escapement gear assembly on a mahogany base, editorial vintage realism",
-    "vintage mechanical metronome with dark walnut case and brass pendulum, editorial vintage realism",
-    "antique brass magnifying glass resting over torn archival paper, editorial vintage realism",
-    "weathered leather-bound field notebook tied securely with hemp twine, editorial vintage realism",
-    "antique brass plumb bob suspended beside ruled drafting paper, editorial vintage realism",
-    "vintage mechanical typewriter key bar and inked linen ribbon, editorial vintage realism",
+    "firm open human hand raised clearly forward forming a calm stop gesture, warm editorial realism",
+    "cracked clear glass shield standing upright with warm crimson fracture lines, editorial realism",
+    "heavy dark wooden door tightly closed with warm brass deadbolt latch, editorial realism",
+    "exhausted person arms holding stacked heavy iron weights under warm light, editorial realism",
+    "glowing crimson barrier cord stretched between two steel posts, editorial realism",
+    "tangled thick hemp rope pulled apart cleanly by two steady hands, editorial realism",
+    "clear glass partition separating two opposing chairs under warm studio light, editorial realism",
+    "person calmly placing a heavy dark briefcase down beside an open doorway, editorial realism",
 )
+BANNED_META_FILLER_RE = re.compile(
+    r"(?:يعلمنا\s+الملف\s+الصارم(?:\s+هنا)?|القاعدة\s+الميدانية|سجل\s+التحقيق(?:\s+الوثائقي)?|ملف\s*#?\s*\d{1,4})"
+)
+
+
+def strip_meta_filler_phrases(text: str) -> str:
+    """Scrub robotic meta-filler phrases (`يعلمنا الملف الصارم هنا`, `القاعدة الميدانية`, `سجل التحقيق`, `ملف 64`)."""
+    s = str(text or "")
+    if not s:
+        return ""
+    s = BANNED_META_FILLER_RE.sub(" ", s)
+    s = re.sub(r"\s+([،.؛!؟:…])", r"\1", s)
+    s = re.sub(r"^[\s،,:؛\-—–]+", "", s)
+    return re.sub(r"\s+", " ", s).strip()
 BANNED_HALLUCINATED_CHECKLIST_PHRASES: Tuple[str, ...] = (
     "راقب أفعالك التلقائية",
     "توقف عند مفارق الطرق",
@@ -1128,11 +1144,8 @@ def normalize_regional_currency(text: str, topic_context: str = "") -> str:
 
 
 def strip_final_case_endings(text: str) -> str:
-    """Deterministic selective-tashkeel post-filter (تسكين الأواخر).
-
-    Strips final grammatical case vowels & tanween (ً ٌ ٍ َ ُ ِ) on word endings while
-    preserving internal disambiguation marks (e.g. `ريالٍ مشطوبٍ،` -> `ريال مشطوب،`,
-    `تحتَهُ ثمانينَ` -> `تحته ثمانين`, `يُشطَبُ` -> `يُشطَب`).
+    """Strip ALL Arabic tanween (ً ٌ ٍ) and ALL final-letter harakat (َ ُ ِ ْ) on EVERY word,
+    preserving ONLY shadda (ّ) and internal vowel marks on non-final letters where needed.
     """
     if not text:
         return ""
@@ -1145,21 +1158,16 @@ def strip_final_case_endings(text: str) -> str:
             continue
         core, trail = m.group(1), m.group(2)
         if core and re.search(r"[\u0621-\u064A]", core):
-            # Strip trailing tanween/case vowel right after the final consonant (or after final shadda)
-            core = re.sub(r"([\u0621-\u064A\u0651])[\u064B-\u0650\u0652]+$", r"\1", core)
-            # Strip classical case vowel immediately before an attached pronoun -ه (e.g. تحتَهُ -> تحته)
+            core = re.sub(r"[\u064B\u064C\u064D]+", "", core)
+            core = re.sub(r"[\u064E\u064F\u0650\u0652]*(\u0651)[\u064E\u064F\u0650\u0652]*$", r"\1", core)
+            core = re.sub(r"[\u064E\u064F\u0650\u0652]+$", "", core)
             core = re.sub(r"([\u0621-\u064A])[\u064E\u064F\u0650](\u0647)$", r"\1\2", core)
-            # Also handle Unicode order `fathatan + silent trailing alif` on pause words
-            core = re.sub(r"\u064B(\u0627)$", r"\1", core)
-            if trail and re.search(r"[\u0629\u0647\u064A\u0648\u0627]$", core):
-                core = re.sub(r"([\u0629\u0647\u064A\u0648\u0627])[\u064B-\u0650\u0652]+$", r"\1", core)
         out.append(f"{core}{trail}")
     return " ".join(out)
 
 
 def split_closing_question_from_doc_scene(scenes: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Automatically split any closing rhetorical question (`؟`) out of an archival_doc/peak_quote scene
-    into its own snappy final kinetic beat (`1.5s–2.5s`) with stamp `فخ`."""
+    """Ensure closing rhetorical questions (`؟`) NEVER stay trapped inside `ArchivalDocStage` / `peak_quote`."""
     if not scenes:
         return scenes
     out = list(scenes)
@@ -1176,6 +1184,16 @@ def split_closing_question_from_doc_scene(scenes: List[Dict[str, Any]]) -> List[
         disp,
     )
     if not m:
+        # Pure closing question scene: convert directly out of peak_quote/archival_doc into visual cutout beat!
+        if disp.endswith(("؟", "?")):
+            last_copy = dict(last)
+            last_copy["template"] = "cutout_story"
+            last_copy["archetype"] = "twist-card"
+            last_copy.pop("quoteText", None)
+            last_copy["is_closing_question"] = True
+            last_copy["visual_mode"] = "cutout_prop"
+            last_copy["collage_accent"] = "crimson"
+            out[-1] = last_copy
         return out
     quote_part, q_part = m.group(1).strip(), m.group(2).strip()
     spoken = str(last.get("narration_tashkeel") or last.get("spokenText") or disp).strip()
@@ -1287,13 +1305,16 @@ def sanitize_literal_prop_prompt(
     fallback_idx: int = 0,
     *,
     is_editorial: bool = False,
+    spoken_text: str = "",
 ) -> str:
-    """Ensure a concrete, realistic editorial-vintage physical subject prompt (ZERO text, abstract words, silhouettes, or cartoons)."""
+    """Ensure a concrete human-situation/metaphor prompt (ZERO text, abstract words, silhouettes, cartoons, or antique desk clichés)."""
     cleaned = str(raw_prompt or "").strip()
     if is_banned_vague_dark_prompt(cleaned):
         return VIVID_PROP_FALLBACKS[fallback_idx % len(VIVID_PROP_FALLBACKS)]
+    if is_banned_antique_cliche_prompt(cleaned, spoken_text):
+        cleaned = strip_or_replace_antique_cliche_prompt(cleaned, spoken_text, fallback_idx)
     if is_banned_cartoon_style_prompt(cleaned):
-        cleaned = sanitize_flux_style_prompt(cleaned, fallback_idx)
+        cleaned = sanitize_flux_style_prompt(cleaned, fallback_idx, spoken_text=spoken_text)
     cleaned = re.sub(r"\b(?:with\s+text|text|letters|words|caption|title|label|logo|watermark|typography|quote)\b", " ", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"[^A-Za-z0-9\s,\-']", " ", cleaned)
     words = [
@@ -1302,10 +1323,15 @@ def sanitize_literal_prop_prompt(
         if w.lower().strip(",-'") not in BANNED_BROLL_ABSTRACT_WORDS or len(w) > 12
     ]
     cand = " ".join(words).strip(" ,-")
-    if len(cand.split()) < 3 or is_banned_vague_dark_prompt(cand) or is_banned_cartoon_style_prompt(cand):
+    if (
+        len(cand.split()) < 3
+        or is_banned_vague_dark_prompt(cand)
+        or is_banned_cartoon_style_prompt(cand)
+        or is_banned_antique_cliche_prompt(cand, spoken_text)
+    ):
         cand = LITERAL_PROP_FALLBACKS[fallback_idx % len(LITERAL_PROP_FALLBACKS)]
-        if is_editorial and "editorial vintage realism" not in cand.lower():
-            cand = f"editorial vintage realism illustration of {cand}"
+        if is_editorial and "editorial realism" not in cand.lower():
+            cand = f"editorial realism scene of {cand}"
     return cand
 
 
@@ -1333,6 +1359,9 @@ def sanitize_stamp_text(
         return None
     cleaned = strip_diacritics(clean_label(str(raw_stamp))).strip()
     if not cleaned:
+        return None
+    # Strictly reject robotic meta-filler stamps (e.g. `ملف 64`, `سجل التحقيق`, `القاعدة الميدانية`)
+    if BANNED_META_FILLER_RE.search(cleaned):
         return None
     # Reject ungrounded scientific source labels
     if _UNGROUNDED_SOURCE_STAMP_RE.search(cleaned) and not is_citation_or_book_grounded(cleaned, spoken_text):
@@ -1450,7 +1479,12 @@ def enrich_scene_collage_direction(
     sc["visual_mode"] = step2_mode
 
     raw_prop = sc.get("literal_prop_prompt") or sc.get("visual_search_query_en") or sc.get("image_query") or ""
-    prop_prompt = sanitize_literal_prop_prompt(raw_prop, idx, is_editorial=(step2_mode == "editorial_scene"))
+    prop_prompt = sanitize_literal_prop_prompt(
+        raw_prop,
+        idx,
+        is_editorial=(step2_mode == "editorial_scene"),
+        spoken_text=display_text,
+    )
     if idx == 0:
         if is_classical_statue_mismatch(prop_prompt, display_text):
             literal_s0 = derive_literal_scene0_prop(display_text)
@@ -1467,6 +1501,8 @@ def enrich_scene_collage_direction(
 
     raw_bq = sc.get("broll_query") or sc.get("visual_search_query_en") or sc.get("image_query") or ""
     sc["broll_query"] = sanitize_broll_query(raw_bq, idx, used_broll_queries)
+    if is_banned_antique_cliche_prompt(sc["broll_query"], display_text):
+        sc["broll_query"] = CONCRETE_BROLL_FALLBACKS[idx % len(CONCRETE_BROLL_FALLBACKS)]
     if step2_mode == "broll_video":
         sc["clip_max_sec"] = TIER1_MAX_CLIP_PLAY_SEC
         sc["trim_end_sec"] = TIER1_MAX_CLIP_PLAY_SEC
@@ -1661,40 +1697,40 @@ BANNED_ABSTRACT_QUERY_WORDS = {
 
 MOTIF_CONCRETE_QUERIES = {
     "bust": "dramatic thinker portrait dark studio",
-    "watch": "antique pocket watch desk",
-    "hourglass": "brass hourglass falling sand",
-    "compass": "vintage brass compass map",
-    "scale": "brass balance scale justice",
-    "book": "open leather book candle",
+    "watch": "person checking wristwatch street",
+    "hourglass": "sand falling through clear glass",
+    "compass": "person choosing path fork corridor",
+    "scale": "balanced metal beam studio light",
+    "book": "hands turning pages open book",
     "chess": "wooden chessboard dramatic shadow",
-    "handshake": "business silhouette office negotiation",
-    "pen": "fountain pen handwritten journal",
-    "brain": "anatomical brain vintage sketch",
-    "pillar": "vintage library archway shadow",
-    "lantern": "brass lantern dark alley",
-    "key": "ornate iron skeleton key",
-    "crown": "antique gold crown shadow",
-    "scroll": "ancient parchment scroll desk",
-    "ship": "tall sailing ship stormy sea",
+    "handshake": "two people tense negotiation table",
+    "pen": "hand pausing before signing paper",
+    "brain": "close up person thinking deeply",
+    "pillar": "minimalist dark architectural hallway light",
+    "lantern": "open door warm hallway light",
+    "key": "heavy steel deadbolt closed door",
+    "crown": "lone empty chair dramatic spotlight",
+    "scroll": "hands folding paper letter calmly",
+    "ship": "small boat calm sea horizon",
     "mirror": "close up portrait mirror reflection",
     "mountain": "dramatic mountain ridge mist",
     "eye": "dramatic closeup human eye dark portrait",
-    "heart": "vintage anatomical heart drawing",
+    "heart": "hand pressed gently over chest",
 }
 
 CONCRETE_QUERY_FALLBACKS = [
-    "vintage chessboard dramatic shadow",
-    "close up portrait dramatic lighting serious face",
-    "antique pocket watch wooden desk",
-    "leather wallet gold coins dark desk",
-    "person checking wristwatch dark street",
-    "open hardcover notebook coffee table",
-    "brass balance scale dark studio",
+    "firm raised hand stop gesture",
+    "two people standing glass wall",
+    "exhausted person carrying heavy box",
+    "closed wooden door hallway light",
+    "hands untangling knotted hemp rope",
+    "person stepping back crowded table",
+    "cracked clear glass pane light",
     "solitary figure misty bridge",
-    "quill inkwell parchment desk",
+    "person calmly setting down briefcase",
     "empty conference room table",
     "intense male portrait dark shadow",
-    "brass lighthouse night ocean",
+    "open door warm morning light",
 ]
 
 
@@ -1982,7 +2018,7 @@ def enforce_word_parity(display_text: str, spoken_text: str) -> Tuple[str, str]:
         if re.search(r"[\d\u0660-\u0669]", tts_source or "")
         else tts_source
     )
-    clean_tashkeel = enforce_pausal_sukoon(sanitize_arabic_text(normalized_spoken, strip_tashkeel=False))
+    clean_tashkeel = strip_final_case_endings(sanitize_arabic_text(normalized_spoken, strip_tashkeel=False))
 
     if not clean_tashkeel and clean_display:
         expanded_disp = (
@@ -1990,7 +2026,7 @@ def enforce_word_parity(display_text: str, spoken_text: str) -> Tuple[str, str]:
             if re.search(r"[\d\u0660-\u0669]", clean_display)
             else clean_display
         )
-        clean_tashkeel = enforce_pausal_sukoon(sanitize_arabic_text(expanded_disp, strip_tashkeel=False))
+        clean_tashkeel = strip_final_case_endings(sanitize_arabic_text(expanded_disp, strip_tashkeel=False))
 
     return clean_display, clean_tashkeel
 
@@ -2077,14 +2113,15 @@ ATHAR BEHAVIORAL SCIENCE DIRECTOR CONSTITUTION (8 NON-NEGOTIABLE PRINCIPLES):
 5. SELF-REFERENCE + ONE CONCRETE 1-LINE PRACTICAL EXAMPLE:
    - Include a relatable second-person everyday micro-scenario AND **ONE crisp, concrete 1-line real-world practical example sentence** (showing verbatim what to say or do in that exact situation, e.g. `"قُل بهدوء: يبدو أن لديك سبباً وجيهاً لهذا..."`) while maintaining tight 28-35s pacing.
 6. COMPLETE PUNCHY ENDING & COGNITIVE DISSONANCE DEBATE PIN (NEVER TRUNCATE MID-SENTENCE):
-   - For ALL 9:16 TikTok/Reels/Shorts, NEVER generate a blank Q&A outro screen, AND **NEVER truncate mid-sentence or end on a hanging fragment!** Finish Final Scene (`template: "peak_quote"`, `archetype: "peak_quote"`, ~2.5-3.4s) with a **complete, punchy closing maxim (+ short attribution when citing an author, e.g. `«الصمت في اللحظة الصحيحة أقوى من أي حُجّة — كْرِيس فُوس»`)** so spoken audio finishes cleanly without cutoff.
-   - Move the polarizing debate trigger into `publish_kit.pinned_comment` as a sharp, hyper-specific real-world confession or Cunningham's Law debate test (NEVER a generic philosophical cliché). Only 16:9 YouTube may end with a traditional `signature-outro`.
-7. ZERO GENERIC FILLER CARD COPY & PEAK-END RULE:
-   - STRICTLY FORBIDDEN generic filler bullets anywhere inside `steps`, `dossier_items`, `comparisonData`, or `margin_note` (NEVER emit boilerplate like `"مؤشر الخطر الصامت"`, `"القرار غير المعلن"`, `"نقطة الانكسار الأولى"`, `"القاعدة المخفية في السياق"`). Every bullet point, comparison row, and step item MUST directly reflect specific facts or arguments spoken in THAT exact scene!
-   - Feature `"template": "peak_quote"` on the Final closing maxim plate in 9:16 vertical videos.
-8. NATURAL BREATHABLE ARABIC & SELECTIVE DISAMBIGUATING TASHKEEL (`فصحى بيضاء مسموعة` + تسكين الأواخر):
-   - Write in **natural, breathable spoken Modern Standard Arabic (`فصحى بيضاء مسموعة`)**: crisp short clauses, warm conversational storytelling rhythm, natural punctuation (`،`, `...`, `؟`) for micro-breaths — avoid stiff newspaper clichés and robotic classical case endings.
-   - Use **Selective Disambiguating Tashkeel ONLY** inside `tts_text` / `narration_tashkeel`: add internal vowel marks ONLY where needed to prevent mispronunciation or passive/active confusion (e.g., `يُشطَب`, `تُقارن`, `مُغرٍ`) and **NEVER** add classical end-of-word case endings or tanween (`ريالٍ مشطوبٍ... وتحتَهُ ثمانينَ` is FORBIDDEN; write `ريال مشطوب... وتحته ثمانين`).
+   - For ALL 9:16 TikTok/Reels/Shorts, NEVER generate a blank Q&A outro screen, AND **NEVER trap the closing question inside `ArchivalDocStage` / `peak_quote`!** Finish Final Scene (`template: "cutout_story"`, `archetype: "twist-card"`, `visual_mode: "cutout_prop"`, ~2.0-3.0s) with a concrete human-situation visual metaphor matching the closing debate question (`؟`)!
+   - Move extended debate triggers into `publish_kit.pinned_comment` as a sharp, hyper-specific real-world confession or Cunningham's Law debate test (NEVER a generic philosophical cliché). Only 16:9 YouTube may end with a traditional `signature-outro`.
+7. ZERO GENERIC FILLER CARD COPY & MAX 1 WHITE PAPER CARD:
+   - STRICTLY FORBIDDEN generic filler bullets anywhere inside `steps`, `dossier_items`, `comparisonData`, or `margin_note` (NEVER emit boilerplate like `"مؤشر الخطر الصامت"`, `"القرار غير المعلن"`, `"نقطة الانكسار الأولى"`, `"القاعدة المخفية في السياق"`, `"يعلمنا الملف الصارم هنا"`, `"القاعدة الميدانية"`). Every bullet point, comparison row, and step item MUST directly reflect specific facts or arguments spoken in THAT exact scene!
+   - On 9:16 Shorts, cap `ArchivalDocStage` (`peak_quote` / `pause_dossier` / `document_highlighter`) at **MAX 1 card per Short**, NEVER back-to-back, and NEVER on the closing question.
+8. SHORT, PUNCHY, DIRECT SPOKEN ARABIC & ZERO TANWEEN / FINAL CASE ENDINGS:
+   - Write **short, punchy, direct spoken Arabic sentences** (`فصحى بيضاء مسموعة`) — warm, human, conversational rhythm, zero stiff classical literary filler.
+   - STRICTLY BAN robotic meta-filler phrases anywhere in scripts, cards, or stamps: `"يعلمنا الملف الصارم هنا"`, `"يعلمنا الملف الصارم"`, `"القاعدة الميدانية"`, `"سجل التحقيق"`, `"ملف 64"`!
+   - NEVER add ANY Arabic tanween (`ً ٌ ٍ`) or final-letter case harakat (`َ ُ ِ`) on ANY word in `tts_text` / `narration_tashkeel`. Keep ONLY shadda (`ّ`) and internal vowel marks on non-final letters where strictly needed to disambiguate meaning (e.g., `يُشطَب`, `تُقارن`).
    - STRICT DUAL-TRACK DIGITS RULE: Keep clean Western digits (`1634`, `1637`, `3 ثوان`, `48`, `96%`, `$1.3B`) inside ALL visual/display tracks (`display_text`, `displayText`, `narration`, subtitles, `statData`, `hookHeadline`, `kineticAccent`, `steps`, `comparisonData`), and spell out numbers in Arabic words EXCLUSIVELY inside `tts_text` / `narration_tashkeel` / `spokenText` (sent ONLY to Gemini TTS). NEVER write `"ألف وستمائة وأربعة وثلاثين"` on screen!
    - Do NOT summarize or silently drop sections if the user supplied a full script/text — honor the full word target cleanly.
 """
@@ -2366,7 +2403,7 @@ def build_prompt(
         duration_guide = (
             f"- STRICT `athar_tiktok_ar` PACING (26-33s): Aim for {total_words} Arabic words (recommended 70-90 words; accepted 55-105 words) across {scene_count} (7-9) rapid scenes (~3.0-3.9s/scene). "
             "Store author/source name EXCLUSIVELY inside `metadata.author` (STRICTLY FORBIDDEN to speak any author/book-author name inside `narration` or `narration_tashkeel`). "
-            "Finish Final Scene (`template: \"peak_quote\"`) with a short, provocative closing debate question targeting comments (`outro_question`, ending with `؟`)."
+            "Finish Final Scene (`template: \"cutout_story\"`, `archetype: \"twist-card\"`, `visual_mode: \"cutout_prop\"`) with a short, provocative closing debate question targeting comments (`outro_question`, ending with `؟`). NEVER trap the closing question in `peak_quote` / `ArchivalDocStage`!"
         )
 
     dangling_guard_note = (
@@ -2379,8 +2416,8 @@ def build_prompt(
 BENCHMARK COMPLETE CLOSING & TENSION PROTOCOL (MANDATORY FOR ALL 9:16 SHORTS):
 - NEVER use a blank black Q&A outro card, AND NEVER truncate Final Scene mid-sentence.
 - Scene01 MUST open MID-CONSEQUENCE with explosive tension — ZERO greetings, ZERO "في كتاب...".
-- Final Scene MUST use `"template": "peak_quote"`, `"archetype": "peak_quote"`, ~2.5-3.4 seconds with a moody dark-dossier visual query, delivering a **COMPLETE, PUNCHY CLOSING MAXIM (+ brief attribution when citing an author, e.g. `«... — كْرِيس فُوس»`)** so narration never clips mid-sentence!
-- Move the engagement trigger into `publish_kit.pinned_comment`: write a hyper-specific real-world confession or Cunningham's Law debate question tied to the episode's exact behavior trap (NEVER a generic philosophical cliché)."""
+- Final Scene MUST deliver an expressive visual scene (NEVER `ArchivalDocStage` / `peak_quote` / white paper card on the closing question!): use `"template": "cutout_story"`, `"archetype": "twist-card"`, `"visual_mode": "cutout_prop"`, ~2.0-3.0 seconds with a **concrete human-situation visual metaphor** matching the closing question (`؟`).
+- Move extended debate prompts into `publish_kit.pinned_comment`: write a hyper-specific real-world confession or Cunningham's Law debate question tied to the episode's exact behavior trap (NEVER a generic philosophical cliché)."""
 
     tone_block = ""
     if resolved_tone == "sharp":
@@ -2390,18 +2427,18 @@ ELITE TRIBE POSITIONING & CUNNINGHAM'S LAW COMMENT-WAR (TONE: SHARP & PROVOCATIV
 - Trigger Cunningham's Law in `{("publish_kit.pinned_comment" if is_seamless else "Final Scene narration AND publish_kit.pinned_comment")}`: assert a daring, specific real-world confession prompt or provocative test that compels commenters to share a real situation or argue back!"""
 
     pause_bait_block = """
-INTENTIONAL VISUAL FRICTION (`pause_dossier` PAUSE-BAIT CARD):
-- Assign `"template": "pause_dossier"` to AT LEAST ONE mid-episode scene (`Scene03` in 15s mode, or `Scene03`/`Scene04` in longer videos), kept crisp at ~2.3-3.2 seconds.
+INTENTIONAL VISUAL FRICTION (MAX 1 `pause_dossier` / WHITE PAPER CARD PER SHORT):
+- On Shorts (`9:16`), emit AT MOST **1** `pause_dossier` / `peak_quote` white paper card in the entire video — NEVER back-to-back, and NEVER on the closing question beat!
 - On a `pause_dossier` scene you MUST include:
-  * `"hookHeadline"`: crisp editorial title (e.g. `"ملف سري • 4 علامات"` or the direct clue headline) — NEVER write literal phrases like `"أوقف الشاشة للقراءة"` or `"إيقاف مؤقت"`!
-  * `"dossierTag"` / `"stampText"`: `"ملف سري • مصنّف"`
-  * `"dossier_items"`: array of 4 concise Arabic bullet clues (3-5 words each, ZERO diacritics) printed visually on the classified dossier sheet
+  * `"hookHeadline"`: crisp editorial title (e.g. `"3 علامات واضحة"`) — NEVER write literal phrases like `"أوقف الشاشة للقراءة"` or `"إيقاف مؤقت"`, and NEVER invent fake file stamps like `"ملف 64"` or `"سجل التحقيق"`!
+  * `"dossierTag"` / `"stampText"`: optional short 1–2 word stamp (`"فخ"`, `"حقيقة"`, `"تحذير"`) — NO robotic meta-filler!
+  * `"dossier_items"`: array of 3-4 concise Arabic bullet clues (3-5 words each, ZERO diacritics) spoken verbatim in the scene
   * `"margin_note"`: sharp 3-6 word red margin note written beside the list (ZERO diacritics)
 - Keep numbered card lists to ONLY 2-3 crisp items (never <2 or >3 items) with 3-6 words per item while narration focuses on crisp high-tension meaning without reading boring instructions.""" + dangling_guard_note
 
     dossier_block = ""
-    if file_number:
-        dossier_block += f"\n- NUMBERED DOSSIER IDENTITY: This episode is classified Dossier `ملف #{file_number:02d}` (preserve high-authority investigative continuity)."
+    if file_number and is_youtube:
+        dossier_block += f"\n- NUMBERED DOSSIER IDENTITY: This YouTube episode is numbered `ملف #{file_number:02d}` (NEVER stamp ungrounded numbers like `ملف 64` onto Shorts!)."
     if cliffhanger_ref_file:
         dossier_block += f"\n- PROFILE-BINGE CLIFFHANGER: Naturally weave ONE sharp reference to earlier Dossier `ملف رقم {cliffhanger_ref_file}` (e.g., inside the final twist, `secondaryText`, or `caption` inviting viewers to open `ملف #{cliffhanger_ref_file}` on the profile to uncover the other half of the law!). Include top-level `\"cliffhanger_ref_file\": {cliffhanger_ref_file}`."
 
@@ -2472,20 +2509,19 @@ NON-NEGOTIABLE DUAL-TRACK ARABIC & FULL TASHKEEL RULES:
    - Every scene MUST output BOTH `"narration"` AND `"narration_tashkeel"` containing the EXACT SAME Arabic words in the EXACT SAME order! NEVER insert `<break/>` tags, never omit words, never summarize, never reorder words between `"narration"` and `"narration_tashkeel"`.
 2. CLEAN ON-SCREEN CAPTIONS (`narration` & Visual Copy):
    - `"narration"`, `"title"`, `"cover_headline"`, `"cover_a_headline"`, `"cover_b_headline"`, `"publish_kit.*"`, `"caption"`, `"pinned_comment"`, and all card labels (`bookTitle`, `authorName`, `hookHeadline`, `quoteText`, `stampText`, `secondaryText`, `steps`, `chapterTitle`) MUST have ZERO diacritics/Tashkeel so on-screen Word-Pop captions and Arabic typography render razor-sharp.
-3. MODERN DOCUMENTARY ARABIC DIACRITIZATION — MANDATORY PAUSAL SUKOON (`الوقوف على سكون`):
-   - Internal syllables inside `"narration_tashkeel"` MUST carry accurate Arabic diacritics (فتحة، ضمة، كسرة، شدّة) for crisp TTS pronunciation (passive/active verbs like `يَسْهُلُ`, `يُبْنَى`, and proper nouns like `نِيكُولُو مِكْيَافِيلِّي`), plus brief punchy phrasing (`،` `—` `…`) — NO slow long pauses.
-   - **MANDATORY PAUSAL SUKOON RULE**: The final letter of EVERY word immediately before any pause (`،`, `—`, `.`, `؟`, `…`) OR at the end of a scene MUST use Sukoon (`ْ`) or omit final grammatical case vowels (`tanween/damma/fatha/kasra`)!
-     * Generate `مِنَ المَكْسَبْ` NOT `مِنَ المَكْسَبِ`
-     * Generate `بِالأَرْقَامِ البَارِدَةْ` NOT `بِالأَرْقَامِ البَارِدَةِ`
-     * NEVER recite classical case endings at pauses like an old textbook or newsreader!
+3. NATURAL SPOKEN ARABIC — ZERO TANWEEN & ZERO FINAL-LETTER HARAKAT:
+   - Write short, punchy, direct Arabic sentences without stiff literary phrasing (`يعلمنا الملف الصارم هنا`, `القاعدة الميدانية`, `سجل التحقيق`, `ملف 64` are STRICTLY FORBIDDEN).
+   - Inside `"narration_tashkeel"`, strip ALL Arabic tanween (`ً`, `ٌ`, `ٍ`) and ALL final-letter harakat (`َ`, `ُ`, `ِ`) on EVERY word! Keep ONLY shadda (`ّ`) and internal vowel marks on non-final letters where needed (e.g. `يُشطَب`, `تُقارن`).
+     * Generate `تقدم ثغرة مجانية وخسارة فادحة` NOT `تقدم ثغرةً مجانيةً وخسارةً فادحةً`
+     * Generate `مستعدّ لقطع العلاقات بحجة الظروف` NOT `مستعدٌّ لقطعِ العلاقاتِ بحجةِ الظروفِ`
 4. SCENE ARCHITECTURE & REQUIRED FIELDS:
    - {archetype_guide}
    - Top-level book & visual-world metadata (required when discussing any book or thinker):
      * `book_title_ar`, `book_title_en`, `author_ar`, `author_en`, `cover_search_query_en`, `episode_visual_world` (`{{"setting": str, "concrete_motifs": [str], "forbidden_motifs": [str]}}`).
    - Every scene (Scene01..Final) MUST include Step 2 Dark Paper-Collage literal visual direction fields (targeting **2.5s–4.0s** sentence-level visual beat pacing — NEVER 9-second stagnant clips!) PLUS backward-compatible fields:
-     * `"visual_mode"`: `"cutout_prop"` (fresh, strictly literal realistic physical object matching ONLY the exact spoken Arabic words of THIS sentence in editorial vintage realism style — zero recycled example props, STRICTLY NO `cartoon`, `anime`, `pirate`, `treasure chest`, `chibi`, or `2d comic characters`; 70%–85% Flux in Shorts/`fast_test_45s`, capped <=32 Flux in long-form YouTube) | `"broll_video"` (real concrete moving footage capped <=4s — e.g., driving car night, ticking wall clock, hands typing laptop; NO corridors/hallways, NO close-up faces/portraits/eyes, NO foreign signs/text/logos/billboards) | `"editorial_scene"` (editorial vintage realism illustration harmonized for `#0E1014` dark paper canvas).
-     * `"literal_prop_prompt"`: fresh, strictly literal realistic physical object derived ONLY from the exact Arabic words of THIS sentence (editorial vintage realism, realistic textures, clear studio lighting, ZERO text/letters, STRICTLY BAN `cartoon`, `anime`, `pirate`, `treasure chest`, `chibi`, `2d comic characters`, `silhouette`, `shadow head`, `dark figure from behind`, `abstract glowing orb`, `minimalist dot`).
-     * `"broll_query"`: concise 2–4 word concrete English query for Pixabay Video API (STRICTLY BAN abstract words like `"autopilot"`, `"control"`, `"danger"`, `"habit"`, `"psychology"`, AND ban `"face"`, `"portrait"`, `"eyes"`, `"woman"`, `"girl"`, `"red light"`, `"sign"`, `"corridor"`, `"hallway"`, `"text"`, `"logo"`, `"billboard"`).
+     * `"visual_mode"`: `"cutout_prop"` (fresh **concrete human situation, body language, everyday scene, or direct visual metaphor** matching ONLY the exact spoken Arabic sentence — e.g., for boundaries/saying no: a firm raised hand stopping an intruding shadow, a glowing red barrier line between two figures, an exhausted person carrying heavy weights for others, a cracked glass shield, a closed door! STRICTLY BAN generic antique desk filler props — NO `compass`, NO `fountain pen`, NO `inkwell`, NO `magnifying glass`, NO `pocket watch`, NO `wall clock`, NO `typewriter`, NO `euro bills` unless the exact Arabic sentence literally mentions them! Also NO `cartoon`, `anime`, `pirate`, `treasure chest`, `chibi`, or `2d comic characters`) | `"broll_video"` (real concrete everyday moving footage matching the sentence — e.g., closed wooden door, person walking away from crowd, two people at opposite sides of table; NO corridors/empty hallways, NO close-up faces/eyes, NO foreign signs/text/logos/billboards) | `"editorial_scene"` (realistic editorial scene of human body language or everyday situation harmonized for `#0E1014` dark canvas).
+     * `"literal_prop_prompt"`: describe a **concrete human situation, body language, everyday scene, or direct visual metaphor** matching the exact Arabic sentence (clear studio lighting, ZERO text/letters, STRICTLY BAN `compass`, `fountain pen`, `inkwell`, `magnifying glass`, `pocket watch`, `wall clock`, `typewriter`, `euro bills`, `antique desk`, `detective desk`, `vintage office`, `cartoon`, `anime`, `pirate`, `treasure chest`, `chibi`, `2d comic characters`, `silhouette`, `shadow head`, `abstract glowing orb`, `minimalist dot`).
+     * `"broll_query"`: concise 2–4 word concrete everyday English query for Pixabay Video API (STRICTLY BAN antique desk filler like `wall clock`/`pocket watch`/`typewriter`/`compass`/`fountain pen`, abstract words like `autopilot`/`control`/`danger`/`habit`/`psychology`, AND `face`/`portrait`/`eyes`/`woman`/`girl`/`red light`/`sign`/`text`/`logo`/`billboard`).
      * `"collage_accent"`: `"gold"` or `"crimson"`.
      * `"shot_size"`: `"wide"` | `"medium"` | `"close"` (alternate cleanly across consecutive beats — NEVER repeat the same `shot_size` back-to-back).
      * `"transition"`: default `"cut"` (reserve `"whip_pan"` strictly for major chapter shifts, `"zoom_punch"` strictly for surprises/twists; NEVER two heavy transitions within 8s).
@@ -2544,9 +2580,9 @@ OUTPUT STRICTLY VALID JSON MATCHING THIS SCHEMA (NO markdown fences, NO commenta
   "author_en": "...",
   "cover_search_query_en": "...",
   "episode_visual_world": {{
-    "setting": "dimly lit behavioral psychology studio",
-    "concrete_motifs": ["leather notebook", "desk lamp shadow", "vintage stopwatch"],
-    "forbidden_motifs": ["flowers", "wedding", "bright beach", "cartoon", "anime", "pirate", "treasure chest", "chibi", "2d comic characters"]
+    "setting": "modern everyday human relationship environment",
+    "concrete_motifs": ["firm raised hand", "closed wooden door", "glass barrier between two figures"],
+    "forbidden_motifs": ["compass", "fountain pen", "inkwell", "magnifying glass", "pocket watch", "wall clock", "typewriter", "euro bills", "vintage office", "cartoon", "anime", "pirate", "treasure chest", "chibi", "2d comic characters"]
   }},
   "caption": "...",
   "pinned_comment": "...",
@@ -2570,7 +2606,7 @@ OUTPUT STRICTLY VALID JSON MATCHING THIS SCHEMA (NO markdown fences, NO commenta
       "id": "Scene01",
       "archetype": "hook-card",
       "template": "hook",
-      "visual_search_query_en": "antique brass compass wooden desk",
+      "visual_search_query_en": "firm raised hand glowing red barrier",
       "chapterNumber": 1,
       "chapterTitle": "...",
       "isChapterStart": true,
@@ -2587,7 +2623,7 @@ OUTPUT STRICTLY VALID JSON MATCHING THIS SCHEMA (NO markdown fences, NO commenta
         {{
           "id": "hero-object",
           "filename": "hero-object.png",
-          "prompt": "archival 19th-century ink engraving of ...",
+          "prompt": "concrete human-situation visual metaphor matching the exact Arabic sentence",
           "type": "cutout",
           "motif": "chess"
         }}
@@ -2660,8 +2696,8 @@ CAMPAIGN REQUIREMENTS FOR ALL 3 EXTRACTED SHORTS:
    - Scene01 (`template: "hook"`, `visual_mode: "photo"` or `"archival_person"`, `archetype: "hook-card"`, `sfxCue: "bass-boom"`): unique mid-consequence Loss-Aversion / Zeigarnik paradox hook (NO `"في كتاب..."` opening).
    - Scene02 (`template: "book_reveal"`, `visual_mode: "graphic_only"`, `archetype: "book-card"`): inherits authentic `book_title_ar`, `book_title_en`, `author_ar`, `author_en`.
    - Scene03..Penultimate: rapid visual orienting response using varied non-consecutive templates (`cutout_story`, `comparison`, `stat_timeline`, `pause_dossier`, `practical`), concrete 1-line real-world scenario, zero boilerplate filler bullets, explicit `"visual_mode"` (`"photo" | "archival_person" | "graphic_only"`), optional `"entity_name"`, and concrete 3-5 word `"image_query"`/`"visual_search_query_en"` grounded in `episode_visual_world` (never cheerful/smiling stock photos or abstract phrases like `"silent danger"`).
-   - Final Scene (`template: "peak_quote"`, `archetype: "peak_quote"`, ~2.5-3.4s): delivers a **complete, punchy closing maxim (+ short attribution)** that NEVER truncates mid-sentence (NO `signature-outro`, NO black outro screen). Place the debate trigger inside `publish_kit.pinned_comment`!
-5. NATURAL BREATHABLE ARABIC & SELECTIVE DISAMBIGUATING TASHKEEL (`فصحى بيضاء مسموعة` + تسكين الأواخر): Output BOTH `"narration"` (ZERO diacritics, clean Word-Pop captions) and `"narration_tashkeel"` (EXACT same words in same order in warm conversational spoken MSA with selective internal diacritics ONLY to prevent mispronunciation or passive/active confusion like `يُشطَب`, `تُقارن`, `مُغرٍ`, and ZERO classical end-of-word case endings or tanween!). Spell numbers in Arabic words inside narration while keeping crisp digits on card visuals. Avoid regional currencies (`ريال`/`درهم`/`جنيه`) unless topic is country-specific; default to `دولار` or pure numbers.
+   - Final Scene (`template: "cutout_story"`, `archetype: "twist-card"`, `visual_mode: "cutout_prop"`, ~2.0-3.0s): closing question (`؟`) MUST render as an expressive visual scene with active karaoke captions — NEVER `peak_quote`, NEVER `ArchivalDocStage` white paper card, NEVER `signature-outro`! Place extended debate prompt inside `publish_kit.pinned_comment`!
+5. SHORT PUNCHY SPOKEN ARABIC — ZERO TANWEEN, ZERO FINAL HARAKAT & ZERO META-FILLER: Output `"narration"` (ZERO diacritics) and `"narration_tashkeel"` (EXACT same words in short punchy spoken Arabic with ALL tanween `ً ٌ ٍ` and ALL final-letter harakat `َ ُ ِ` stripped — keep ONLY shadda `ّ` and internal vowel marks where needed!). Strictly BAN meta-filler phrases (`يعلمنا الملف الصارم هنا`, `القاعدة الميدانية`, `سجل التحقيق`, `ملف 64`) AND antique desk filler props (`compass`, `fountain pen`, `inkwell`, `magnifying glass`, `pocket watch`, `wall clock`, `typewriter`, `euro bills`) unless literally spoken in that sentence!
 
 OUTPUT STRICTLY VALID JSON `{{"shorts": [...]}}` WITH NO MARKDOWN FENCES OR COMMENTARY."""
 
@@ -2980,14 +3016,14 @@ def postprocess_director_output(
         if not isinstance(sc, dict):
             continue
         scene_id = f"Scene{idx + 1:02d}"
-        display_raw = normalize_regional_currency(
+        display_raw = strip_meta_filler_phrases(normalize_regional_currency(
             str(sc.get("display_text") or sc.get("displayText") or sc.get("narration") or sc.get("spokenText") or sc.get("narration_tashkeel") or "").strip(),
             topic_context=user_prompt,
-        )
-        spoken_raw = normalize_regional_currency(
+        ))
+        spoken_raw = strip_meta_filler_phrases(normalize_regional_currency(
             str(sc.get("tts_text") or sc.get("narration_tashkeel") or sc.get("spokenText") or display_raw).strip(),
             topic_context=user_prompt,
-        )
+        ))
         display_text, spoken_text = enforce_word_parity(display_raw, strip_final_case_endings(spoken_raw))
         if not display_text:
             continue
@@ -3011,10 +3047,12 @@ def postprocess_director_output(
             archetype = "hook-card"
         if is_last:
             if platform != "youtube":
-                # Never emit a blank slow Q&A signature-outro card on 9:16 vertical videos,
-                # and never stamp `peak_quote` onto a checklist / pause_dossier / stat / comparison beat!
                 raw_last_tpl = str(sc.get("template") or "").strip().lower()
-                if raw_last_tpl not in ("pause_dossier", "practical", "checklist", "comparison", "stat_timeline"):
+                is_closing_q = display_text.strip().endswith(("؟", "?"))
+                # NEVER trap the closing question inside `peak_quote` / `ArchivalDocStage`!
+                if is_closing_q:
+                    archetype = "twist-card"
+                elif raw_last_tpl not in ("pause_dossier", "practical", "checklist", "comparison", "stat_timeline"):
                     archetype = "peak_quote"
                 elif archetype in ("signature-outro", "SignatureOutroScene"):
                     archetype = "RealWorldCardScene"
@@ -3057,7 +3095,7 @@ def postprocess_director_output(
                     {
                         "id": aid,
                         "filename": fname,
-                        "prompt": str(a.get("prompt") or f"archival 19th-century ink engraving of {motif}").strip(),
+                        "prompt": str(a.get("prompt") or f"concrete human-situation visual metaphor matching the exact Arabic sentence ({motif})").strip(),
                         "type": atype,
                         "motif": motif,
                         **({"tint": a["tint"]} if a.get("tint") in ("obsidian", "gold", "crimson", "parchment", "monochrome") else {}),
@@ -3073,7 +3111,7 @@ def postprocess_director_output(
                     {
                         "id": f"{scene_id.lower()}-{primary_motif}",
                         "filename": fname,
-                        "prompt": f"archival 19th-century ink engraving of {primary_motif}",
+                        "prompt": f"concrete human-situation visual metaphor matching the exact Arabic sentence ({primary_motif})",
                         "type": "cutout",
                         "motif": primary_motif,
                     }
@@ -3401,13 +3439,15 @@ def postprocess_director_output(
                     scene_obj.pop("stampText", None)
 
         if is_last and platform != "youtube":
-            # End 9:16 vertical videos cleanly on a rapid peak_quote visual without black outro screens
-            cand_tpl = "peak_quote"
-            if prelim_scenes and prelim_scenes[-1].get("template") == "peak_quote":
-                prev_prev = prelim_scenes[-2].get("template") if len(prelim_scenes) >= 2 else ""
-                prelim_scenes[-1]["template"] = "cutout_story" if prev_prev != "cutout_story" else "practical"
-            if not scene_obj.get("quoteText"):
-                scene_obj["quoteText"] = display_text
+            # Closing question MUST render as an expressive visual scene, NEVER ArchivalDocStage (`peak_quote`)!
+            if display_text.strip().endswith(("؟", "?")):
+                cand_tpl = "cutout_story"
+                scene_obj.pop("quoteText", None)
+                scene_obj["is_closing_question"] = True
+            else:
+                cand_tpl = "cutout_story" if any(s.get("template") in ("peak_quote", "pause_dossier") for s in prelim_scenes) else "peak_quote"
+                if cand_tpl == "peak_quote" and not scene_obj.get("quoteText"):
+                    scene_obj["quoteText"] = display_text
 
         if cand_tpl == prev_template:
             rotation = [
@@ -3645,8 +3685,23 @@ def postprocess_director_output(
     # into its own snappy final kinetic beat (`1.5s–2.5s`) with active karaoke captions & decisive `فخ` stamp!
     prelim_scenes = split_closing_question_from_doc_scene(prelim_scenes)
 
-    # Guarantee at least one `peak_quote` scene for the Peak-End Rule on multi-scene scripts
-    if len(prelim_scenes) >= 4 and not any(s.get("template") == "peak_quote" for s in prelim_scenes):
+    # Cap ArchivalDocStage-triggering templates (`peak_quote`, `pause_dossier`, `document_highlighter`, `book_reveal`)
+    # at MAX 1 per Short, NEVER back-to-back, and NEVER on the closing question!
+    if platform != "youtube":
+        doc_card_count = 0
+        for i_doc, sc_doc in enumerate(prelim_scenes):
+            tpl_d = str(sc_doc.get("template") or "").strip().lower()
+            is_doc_tpl = tpl_d in ("peak_quote", "pause_dossier", "document_highlighter", "archival_doc", "book_reveal")
+            is_last_q = i_doc == len(prelim_scenes) - 1 and str(sc_doc.get("displayText") or "").strip().endswith(("؟", "?"))
+            if is_doc_tpl and (is_last_q or doc_card_count >= 1 or (i_doc > 0 and str(prelim_scenes[i_doc - 1].get("template") or "").lower() in ("peak_quote", "pause_dossier", "document_highlighter", "archival_doc", "book_reveal"))):
+                sc_doc["template"] = "cutout_story"
+                sc_doc.pop("quoteText", None)
+                if is_last_q:
+                    sc_doc["archetype"] = "twist-card"
+                    sc_doc["is_closing_question"] = True
+            elif is_doc_tpl:
+                doc_card_count += 1
+    elif len(prelim_scenes) >= 4 and not any(s.get("template") == "peak_quote" for s in prelim_scenes):
         for i in range(len(prelim_scenes) - 1, 0, -1):
             prev_t = prelim_scenes[i - 1].get("template")
             next_t = prelim_scenes[i + 1].get("template") if i + 1 < len(prelim_scenes) else ""
@@ -3802,7 +3857,7 @@ def postprocess_director_output(
 
     cover_asset = "cover-hero.png" if raw.get("coverPrompt") else (first_cutout_filename or "cover-hero.png")
     cover_prompt = str(raw.get("coverPrompt") or "").strip() or (
-        scenes[0]["assets"][0]["prompt"] if scenes[0].get("assets") else "archival 19th-century ink engraving bust of classical philosopher"
+        scenes[0]["assets"][0]["prompt"] if scenes[0].get("assets") else "firm open human hand raised calmly forming a clear boundary line, warm editorial realism"
     )
 
     raw_fps = raw.get("fps")
@@ -3831,18 +3886,19 @@ def postprocess_director_output(
     resolved_handle = normalize_channel_handle(channel_handle or raw.get("channel_handle"))
     raw_world = raw.get("episode_visual_world") if isinstance(raw.get("episode_visual_world"), dict) else {}
     episode_visual_world = {
-        "setting": str(raw_world.get("setting") or "dark investigative dossier room").strip(),
+        "setting": str(raw_world.get("setting") or "modern everyday human relationship environment").strip(),
         "concrete_motifs": [
             str(m).strip()
             for m in (raw_world.get("concrete_motifs") or [])
             if str(m or "").strip()
         ][:5]
-        or ["dark wooden desk", "manila dossier folder", "dramatic studio spotlight"],
+        or ["firm raised hand", "closed wooden door", "glass barrier between two figures"],
         "forbidden_motifs": [
             str(m).strip()
             for m in (raw_world.get("forbidden_motifs") or [])
             if str(m or "").strip()
-        ][:8],
+        ][:12]
+        or ["compass", "fountain pen", "inkwell", "magnifying glass", "pocket watch", "wall clock", "typewriter", "euro bills"],
     }
 
     raw_dna = raw.get("episode_dna") if isinstance(raw.get("episode_dna"), dict) else {}
@@ -4654,15 +4710,19 @@ def sync_existing_episode(ep: Dict[str, Any], out_script_path: Path, out_meta_pa
     if platform != "youtube" and script_json.get("scenes"):
         is_seamless = True
         last_sc = script_json["scenes"][-1]
-        if isinstance(last_sc, dict) and str(last_sc.get("archetype") or "").lower() in ("signature-outro", "signatureoutroscene"):
-            last_sc["archetype"] = "peak_quote"
-            last_sc["template"] = "peak_quote"
-            last_sc.setdefault("quoteText", clean_label(last_sc.get("displayText") or last_sc.get("narration") or title))
-    # Apply pausal sukoon + 1:1 parity safely across synced scenes
+        if isinstance(last_sc, dict):
+            last_disp = str(last_sc.get("displayText") or last_sc.get("narration") or "").strip()
+            if str(last_sc.get("archetype") or "").lower() in ("signature-outro", "signatureoutroscene") or last_disp.endswith(("؟", "?")):
+                last_sc["archetype"] = "twist-card"
+                last_sc["template"] = "cutout_story"
+                last_sc.pop("quoteText", None)
+                if last_disp.endswith(("؟", "?")):
+                    last_sc["is_closing_question"] = True
+    # Apply meta-filler scrubbing + tanween/final-harakat stripping + 1:1 parity safely across synced scenes
     for sc in script_json.get("scenes") or []:
         if isinstance(sc, dict):
-            d_txt = str(sc.get("narration") or sc.get("displayText") or "").strip()
-            s_txt = str(sc.get("narration_tashkeel") or sc.get("spokenText") or d_txt).strip()
+            d_txt = strip_meta_filler_phrases(str(sc.get("narration") or sc.get("displayText") or "").strip())
+            s_txt = strip_meta_filler_phrases(str(sc.get("narration_tashkeel") or sc.get("spokenText") or d_txt).strip())
             if d_txt or s_txt:
                 d_out, s_out = enforce_word_parity(d_txt, s_txt)
                 sc["narration"] = d_out

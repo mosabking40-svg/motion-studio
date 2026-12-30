@@ -352,6 +352,12 @@ export interface KineticBeat {
   heroWordIndex: number;
 }
 
+const LIVE_STOP_WORDS = new Set([
+  "في", "من", "الي", "على", "عن", "ان", "او", "ام", "ثم", "بل", "لا", "ما",
+  "هو", "هي", "هم", "هن", "انا", "نحن", "انت", "مع", "قد", "كان", "لم", "لن",
+  "هذا", "هذه", "ذلك", "تلك", "التي", "الذي", "الذين", "كل", "بين", "بعد", "قبل",
+]);
+
 const CLAUSE_END_RE = /[،,.:؛!؟]$/;
 
 /**
@@ -495,10 +501,11 @@ export const buildKineticBeats = (
     const switchEndFrame =
       bIdx === chunks.length - 1 ? sceneEndFrame + 60 : switchStarts[bIdx + 1];
 
-    // At most ONE hero keyword per beat
+    // At most ONE hero keyword per beat (never an Arabic stop-word)
     let heroWordIndex = -1;
     for (let wIdx = 0; wIdx < beatWords.length; wIdx++) {
       const norm = normalizeArabicToken(beatWords[wIdx].word);
+      if (!norm || LIVE_STOP_WORDS.has(norm)) continue;
       if (normalizedKeywords.some((kw) => kw === norm || (norm.length >= 3 && norm.includes(kw)))) {
         heroWordIndex = wIdx;
         break;
@@ -784,6 +791,7 @@ export const LiveWordHighlighter: React.FC<LiveWordHighlighterProps> = ({
         const normWord = normalizeArabicToken(item.word);
         const isPowerBoost =
           Boolean(normWord) &&
+          !LIVE_STOP_WORDS.has(normWord) &&
           (boostTokenSet.has(normWord) ||
             phraseTokens.some((pt) => normWord === pt || (pt.length >= 3 && normWord.includes(pt))));
         const isBoosted = isHeroKeyword || isPowerBoost;

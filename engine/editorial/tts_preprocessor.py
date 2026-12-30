@@ -97,15 +97,33 @@ _FLAG_CONTEXT_RE = re.compile(
     r"(?:سارية|راية|يرفرف|علم\s+الدولة|علم\s+البلاد|ألوان)"
 )
 
-# Common documentary lexical vocalizations (sent ONLY to TTS)
+# Common documentary lexical vocalizations (sent ONLY to TTS — NEVER inject tanween or final case vowels!)
 LEXICAL_VOCALIZATION_MAP: List[Tuple[re.Pattern[str], str]] = [
-    (re.compile(r"\bبانهيار\s+كامل\b"), "بانهيارٍ كامل"),
-    (re.compile(r"\bقاعدة\s+المراقب\b"), "قاعدةَ المراقب"),
-    (re.compile(r"\bضاعف\s+الرهان\b"), "ضاعفَ الرهان"),
-    (re.compile(r"\bخلال\s+ساعات\b"), "خلالَ ساعات"),
-    (re.compile(r"\bدون\s+علم\b"), "دونَ علم"),
     (re.compile(r"\bفي\s+السر\b"), "في السِّرّ"),
 ]
+
+
+def strip_all_tanween_and_final_harakat(text: str) -> str:
+    """Strip ALL Arabic tanween (ً ٌ ٍ) and ALL final-letter harakat (َ ُ ِ ْ) on EVERY word,
+    preserving ONLY shadda (ّ) and internal vowel marks on non-final letters where needed.
+    """
+    if not text:
+        return ""
+    tokens = str(text).split()
+    out: List[str] = []
+    for tok in tokens:
+        m = re.match(r"^(.*?)([،,.:؛!؟?…—–\"'«»()]*)$", tok)
+        if not m:
+            out.append(tok)
+            continue
+        core, trail = m.group(1), m.group(2)
+        if core and re.search(r"[\u0621-\u064A]", core):
+            core = re.sub(r"[\u064B\u064C\u064D]+", "", core)
+            core = re.sub(r"[\u064E\u064F\u0650\u0652]*(\u0651)[\u064E\u064F\u0650\u0652]*$", r"\1", core)
+            core = re.sub(r"[\u064E\u064F\u0650\u0652]+$", "", core)
+            core = re.sub(r"([\u0621-\u064A])[\u064E\u064F\u0650](\u0647)$", r"\1\2", core)
+        out.append(f"{core}{trail}")
+    return " ".join(out)
 
 # Detects spelled-out multi-word years or large Arabic numerals leaked into `display_text`
 _SPELLED_OUT_BIG_NUMBER_RE = re.compile(
@@ -652,6 +670,9 @@ def build_tts_text(raw_tts: str, *, tone_hint: str = "narrative_steady") -> str:
 
     # Protect Taa Marbuta at pauses so it sounds breathy '-ah', never harsh '-t'
     s = protect_taa_marbuta_before_pauses(s)
+
+    # Strip ALL Arabic tanween (ً ٌ ٍ) and ALL final-letter harakat (َ ُ ِ ْ), keeping shadda & internal marks
+    s = strip_all_tanween_and_final_harakat(s)
 
     # Clean punctuation & add gentle dash pauses around ellipsis/clauses
     s = re.sub(r"\s*[—–]{1,2}\s*", " — ", s)

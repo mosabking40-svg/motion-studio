@@ -6,6 +6,7 @@ import {
   extractAssetDedupKey,
   hasLocationOrHistoricalCue,
   hasNumericStatCue,
+  isBannedHallucinatedChecklistPhrase,
   isCitationOrBookGrounded,
   isGenericPlaceholderCardTitle,
   normalizeArabicDisplayTypos,
@@ -24,6 +25,7 @@ import {
   StampOverlay,
   WordSyncedDataHUD,
   WordSyncedPercentBadge,
+  parseMetricFromArabicText,
   resolveStampSlamFrame,
 } from "./stages/WordSyncedDataHUD";
 
@@ -241,13 +243,19 @@ export const CollageBeatRenderer: React.FC<CollageBeatRendererProps> = ({
       : rawEffectiveMedia;
 
   const validBoardCards = buildEvidenceCardsFromScene(slice, prevAssetKeys);
-  const validChecklistItems = Array.isArray(slice.checklistItems) ? slice.checklistItems : [];
+  const validChecklistItems = (Array.isArray(slice.checklistItems) ? slice.checklistItems : []).filter(
+    (item) => String(item || "").trim().length >= 4 && !isBannedHallucinatedChecklistPhrase(item),
+  );
   const hasVisibleCutoutAsset = Boolean(slice.cutoutUrl || effectiveMedia);
-  const hasGroundedDataHud = hasNumericStatCue({
-    ...scene,
-    display_text: displayText,
-    displayText,
-  });
+  const isComparisonBeat = Boolean(scene.comparisonData?.sideALabel && scene.comparisonData?.sideBLabel);
+  const hasGroundedDataHud =
+    isComparisonBeat ||
+    (hasNumericStatCue({
+      ...scene,
+      display_text: displayText,
+      displayText,
+    }) &&
+      Boolean(parseMetricFromArabicText(displayText, scene.statData, scene.kineticAccent)));
   const effectiveStageKind =
     slice.stageKind === "checklist_beat" && validChecklistItems.length < 2
       ? slice.videoUrl
@@ -262,10 +270,12 @@ export const CollageBeatRenderer: React.FC<CollageBeatRendererProps> = ({
             ? "broll_video"
             : "cutout_prop"
           : slice.stageKind;
-  const microAccent = resolveActiveMicroAccent(
-    { ...slice, stageKind: effectiveStageKind },
-    hasVisibleCutoutAsset,
-  );
+  // Never stack a duplicate "فخ" StampOverlay on top of comparison cards that already carry verdict pills!
+  const effectiveSliceForAccent =
+    isComparisonBeat && effectiveStageKind === "data_hud"
+      ? { ...slice, stageKind: effectiveStageKind, stampText: null }
+      : { ...slice, stageKind: effectiveStageKind };
+  const microAccent = resolveActiveMicroAccent(effectiveSliceForAccent, hasVisibleCutoutAsset);
 
   // Enforce exact verbatim alignment between ArchivalDocStage excerpt and actual spoken narration!
   const docExcerptText = (() => {
@@ -349,11 +359,7 @@ export const CollageBeatRenderer: React.FC<CollageBeatRendererProps> = ({
             sceneStartFrame={slice.startFrame}
             accent={slice.accent}
             bgBlurUrl={slice.bgBlurUrl}
-            sourceStamp={
-              slice.stationLabel && isCitationOrBookGrounded(slice.stationLabel, displayText)
-                ? slice.stationLabel
-                : ""
-            }
+            sourceStamp=""
             durationFrames={slice.durationFrames}
           />
         );
