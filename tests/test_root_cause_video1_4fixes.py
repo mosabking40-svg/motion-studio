@@ -170,6 +170,104 @@ class TestRootCauseVideo1FourFixes(unittest.TestCase):
             for cliché in BANNED_CLICHES:
                 self.assertNotIn(cliché, prop_p, f"Antique cliché {cliché!r} survived in {sc['id']}: {prop_p!r}")
 
+    def test_4_flux_final_prompt_contains_zero_negative_item_lists_and_tts_sukun_sentence(self) -> None:
+        import base64
+        import io
+        import json
+        from PIL import Image, ImageDraw
+
+        buf = io.BytesIO()
+        im = Image.new("RGB", (320, 320), (255, 255, 255))
+        d = ImageDraw.Draw(im)
+        d.ellipse((60, 60, 260, 260), fill=(180, 90, 50))
+        im.save(buf, format="PNG")
+        b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+
+        captured_prompts: list[str] = []
+
+        def fake_post(url: str, headers: dict, body: bytes, timeout: float):
+            payload = json.loads(body.decode("utf-8"))
+            captured_prompts.append(payload["prompt"])
+            return (
+                200,
+                {"content-type": "application/json"},
+                json.dumps({"result": {"image": b64}}).encode("utf-8"),
+            )
+
+        dirty_inputs = [
+            "firm raised hand forming stop gesture, no pocket watch, no fountain pen, no magnifying glass, no euro bills, without clocks, avoid antique items, vintage desk, detective desk, surrounded by floating objects",
+            "strictly no cartoon, no anime, no wall clock, no typewriter, cracked clear glass shield standing upright",
+            "antique pocket watch on walnut desk, no magnifying glass, without inkwell",
+        ]
+        forbidden_substrings = (
+            "no pocket",
+            "no fountain",
+            "no magnifying",
+            "no euro",
+            "no wall clock",
+            "no typewriter",
+            "without ",
+            "avoid ",
+            "strictly no",
+            "zero text",
+            "no letters",
+            "no watermark",
+            "vintage desk",
+            "detective",
+            "surrounded by",
+        )
+        for dirty in dirty_inputs:
+            res = asset_guard.generate_cloudflare_flux_image(
+                dirty,
+                visual_mode="cutout_prop",
+                spoken_text="تعلم أن تضع حدودا واضحة اليوم",
+                account_id="acct",
+                api_token="tok",
+                http_post=fake_post,
+            )
+            self.assertIsNotNone(res)
+            res_ed = asset_guard.generate_cloudflare_flux_image(
+                dirty,
+                visual_mode="editorial_scene",
+                spoken_text="تعلم أن تضع حدودا واضحة اليوم",
+                account_id="acct",
+                api_token="tok",
+                http_post=fake_post,
+            )
+            self.assertIsNotNone(res_ed)
+
+        self.assertEqual(len(captured_prompts), len(dirty_inputs) * 2)
+        for sent in captured_prompts:
+            low = sent.lower()
+            for bad in forbidden_substrings:
+                self.assertNotIn(bad, low, f"Found forbidden negative/clutter phrase {bad!r} in Flux prompt: {sent!r}")
+
+        # Verify split closing question clears stale inherited media & prompts so it sources its own asset
+        split_out = cloud_director.split_closing_question_from_doc_scene([
+            {
+                "id": "Scene05",
+                "template": "peak_quote",
+                "archetype": "peak_quote",
+                "displayText": "الاحترام يبدأ حين تضع حدودا واضحة. فهل تحمي مساحتك اليوم؟",
+                "narration_tashkeel": "الاحترام يبدأ حين تضع حدودا واضحة. فهل تحمي مساحتك اليوم؟",
+                "cutout_url": "assets/demo/s5_cutout.png",
+                "media_url": "assets/demo/s5_raw.png",
+                "literal_prop_prompt": "heavy wooden door",
+            }
+        ])
+        self.assertEqual(len(split_out), 2)
+        self.assertNotIn("cutout_url", split_out[1])
+        self.assertNotIn("media_url", split_out[1])
+        self.assertNotIn("literal_prop_prompt", split_out[1])
+
+        # Verify TTS natural contemporary Arabic i'rab directive in Python engine
+        expected_tts_clause = (
+            "Read in natural contemporary Arabic YouTube narration: soften and drop classical case endings "
+            "(i'rab) and unnecessary tanween at natural pauses using light sukun, never sounding like a "
+            "classical grammar textbook."
+        )
+        self.assertIn(expected_tts_clause, xtts_voice_engine.GEMINI_DOC_PERFORMANCE_PROMPT)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -95,6 +95,7 @@ from engine.media.asset_guard import (  # noqa: E402
     is_banned_vague_dark_prompt,
     sanitize_flux_style_prompt,
     source_episode_visual_assets,
+    strip_negative_phrases_for_flux,
     strip_or_replace_antique_cliche_prompt,
     synthesize_english_visual_query,
 )
@@ -263,19 +264,19 @@ def derive_literal_scene0_prop(spoken_text: str) -> str:
     """Map concrete physical objects in Scene 0 sentence 1 into literal vivid illustration prompts."""
     t = str(spoken_text or "")
     if re.search(r"(?:قميص|تيشيرت|ملابس|سترة|جاكيت|بنطال|فستان|ثوب)", t) and re.search(r"(?:سعر|مشطوب|تخفيض|خصم|بطاقة|ورقة)", t):
-        return "folded crisp cotton shirt with bold red crossed-out price tag hanging by twine, warm vintage editorial illustration"
+        return "folded crisp cotton shirt with bold red crossed-out price tag hanging by twine, warm editorial illustration"
     if re.search(r"(?:قميص|تيشيرت|ملابس|سترة|جاكيت)", t):
-        return "tailored cotton shirt on wooden hanger with hanging paper tag, warm vintage editorial illustration"
+        return "tailored cotton shirt on wooden hanger with hanging paper tag, warm editorial illustration"
     if re.search(r"(?:سعر|مشطوب|تخفيض|خصم|بطاقة\s+سعر)", t):
-        return "bold cream retail price tag with red crossed-out mark hanging from brass string, warm vintage editorial illustration"
+        return "bold cream retail price tag with red crossed-out mark hanging from brass string, warm editorial illustration"
     if re.search(r"(?:فاتورة|إيصال|مطعم|قائمة\s+طعام)", t):
-        return "folded vintage paper restaurant receipt with bold red circled price line, warm editorial illustration"
+        return "folded paper restaurant receipt with bold red circled price line, warm editorial illustration"
     if re.search(r"(?:محفظة|نقود|فلوس|مال|دولار)", t):
-        return "worn chestnut leather wallet opening with bright gold coins and crisp paper bills, warm vintage editorial illustration"
+        return "worn chestnut leather wallet opening with bright gold coins and crisp paper bills, warm editorial illustration"
     if re.search(r"(?:هاتف|جوال|موبايل|إشعار)", t):
-        return "classic handheld smartphone glowing with red badge notification on dark desk, warm vintage editorial illustration"
+        return "classic handheld smartphone glowing with red badge notification on dark walnut table, warm editorial illustration"
     if re.search(r"(?:عربة|سلة|متجر|تسوق|شراء)", t):
-        return "realistic steel wire store basket filled with wrapped kraft paper parcels, editorial vintage realism"
+        return "realistic steel wire store basket filled with wrapped kraft paper parcels, warm editorial realism"
     return ""
 
 VAGUE_BODY_QUERY_RE = re.compile(
@@ -862,9 +863,14 @@ def split_narration_into_sentence_beats(
             sub_sc["narration_tashkeel"] = cl_sp or cl_disp
             sub_sc["estimatedDurationSec"] = cl_dur
             sub_sc["target_beat_sec"] = target_beat_sec
-            # Clear duplicated media on subsequent clauses so each sentence gets its own distinct visual
+            # Clear duplicated media & stale prompts on subsequent split clauses so each sentence gets its own distinct visual
             if ci > 0:
-                for mk in ("video_url", "videoUrl", "brollUrl", "media_url", "mediaPath", "imageUrl", "cutout_url", "bg_blur_url"):
+                for mk in (
+                    "video_url", "videoUrl", "brollUrl", "backgroundVideo",
+                    "media_url", "mediaPath", "imageUrl", "mediaUrl", "photoUrl", "backgroundImage",
+                    "cutout_url", "bg_blur_url", "source_provider", "asset_id",
+                    "literal_prop_prompt", "broll_query",
+                ):
                     sub_sc.pop(mk, None)
                 sub_sc.pop("stamp_text", None)
                 sub_sc.pop("stampText", None)
@@ -1229,6 +1235,14 @@ def split_closing_question_from_doc_scene(scenes: List[Dict[str, Any]]) -> List[
     q_scene["is_closing_question"] = True
     q_scene["estimatedDurationSec"] = 2.0
     q_scene["visual_mode"] = "cutout_prop"
+    # Ensure split closing question beat receives its OWN fresh Flux/Pixabay asset instead of reusing quote media
+    for mk in (
+        "video_url", "videoUrl", "brollUrl", "backgroundVideo",
+        "media_url", "mediaPath", "imageUrl", "mediaUrl", "photoUrl", "backgroundImage",
+        "cutout_url", "bg_blur_url", "source_provider", "asset_id",
+        "literal_prop_prompt", "broll_query", "motion_beats",
+    ):
+        q_scene.pop(mk, None)
     out[-1] = last_copy
     out.append(q_scene)
     return out
@@ -1307,8 +1321,8 @@ def sanitize_literal_prop_prompt(
     is_editorial: bool = False,
     spoken_text: str = "",
 ) -> str:
-    """Ensure a concrete human-situation/metaphor prompt (ZERO text, abstract words, silhouettes, cartoons, or antique desk clichés)."""
-    cleaned = str(raw_prompt or "").strip()
+    """Ensure a clean POSITIVE single-subject prompt (zero negative lists, silhouettes, cartoons, or antique desk clichés)."""
+    cleaned = strip_negative_phrases_for_flux(str(raw_prompt or "").strip())
     if is_banned_vague_dark_prompt(cleaned):
         return VIVID_PROP_FALLBACKS[fallback_idx % len(VIVID_PROP_FALLBACKS)]
     if is_banned_antique_cliche_prompt(cleaned, spoken_text):
@@ -1322,7 +1336,7 @@ def sanitize_literal_prop_prompt(
         for w in re.sub(r"\s+", " ", cleaned).strip().split()
         if w.lower().strip(",-'") not in BANNED_BROLL_ABSTRACT_WORDS or len(w) > 12
     ]
-    cand = " ".join(words).strip(" ,-")
+    cand = strip_negative_phrases_for_flux(" ".join(words).strip(" ,-"))
     if (
         len(cand.split()) < 3
         or is_banned_vague_dark_prompt(cand)
@@ -2520,7 +2534,7 @@ NON-NEGOTIABLE DUAL-TRACK ARABIC & FULL TASHKEEL RULES:
      * `book_title_ar`, `book_title_en`, `author_ar`, `author_en`, `cover_search_query_en`, `episode_visual_world` (`{{"setting": str, "concrete_motifs": [str], "forbidden_motifs": [str]}}`).
    - Every scene (Scene01..Final) MUST include Step 2 Dark Paper-Collage literal visual direction fields (targeting **2.5s–4.0s** sentence-level visual beat pacing — NEVER 9-second stagnant clips!) PLUS backward-compatible fields:
      * `"visual_mode"`: `"cutout_prop"` (fresh **concrete human situation, body language, everyday scene, or direct visual metaphor** matching ONLY the exact spoken Arabic sentence — e.g., for boundaries/saying no: a firm raised hand stopping an intruding shadow, a glowing red barrier line between two figures, an exhausted person carrying heavy weights for others, a cracked glass shield, a closed door! STRICTLY BAN generic antique desk filler props — NO `compass`, NO `fountain pen`, NO `inkwell`, NO `magnifying glass`, NO `pocket watch`, NO `wall clock`, NO `typewriter`, NO `euro bills` unless the exact Arabic sentence literally mentions them! Also NO `cartoon`, `anime`, `pirate`, `treasure chest`, `chibi`, or `2d comic characters`) | `"broll_video"` (real concrete everyday moving footage matching the sentence — e.g., closed wooden door, person walking away from crowd, two people at opposite sides of table; NO corridors/empty hallways, NO close-up faces/eyes, NO foreign signs/text/logos/billboards) | `"editorial_scene"` (realistic editorial scene of human body language or everyday situation harmonized for `#0E1014` dark canvas).
-     * `"literal_prop_prompt"`: describe a **concrete human situation, body language, everyday scene, or direct visual metaphor** matching the exact Arabic sentence (clear studio lighting, ZERO text/letters, STRICTLY BAN `compass`, `fountain pen`, `inkwell`, `magnifying glass`, `pocket watch`, `wall clock`, `typewriter`, `euro bills`, `antique desk`, `detective desk`, `vintage office`, `cartoon`, `anime`, `pirate`, `treasure chest`, `chibi`, `2d comic characters`, `silhouette`, `shadow head`, `abstract glowing orb`, `minimalist dot`).
+     * `"literal_prop_prompt"`: describe a **POSITIVE single concrete human situation, body language, everyday scene, or direct visual metaphor** matching the exact Arabic sentence (clear studio lighting, blank surfaces). Write ONLY positive subjects — NEVER write `"no ..."`, `"avoid ..."`, or `"without ..."` lists inside `literal_prop_prompt` because Flux draws negated words! Choose subjects outside antique office clichés, cartoons, silhouettes, and abstract orbs.
      * `"broll_query"`: concise 2–4 word concrete everyday English query for Pixabay Video API (STRICTLY BAN antique desk filler like `wall clock`/`pocket watch`/`typewriter`/`compass`/`fountain pen`, abstract words like `autopilot`/`control`/`danger`/`habit`/`psychology`, AND `face`/`portrait`/`eyes`/`woman`/`girl`/`red light`/`sign`/`text`/`logo`/`billboard`).
      * `"collage_accent"`: `"gold"` or `"crimson"`.
      * `"shot_size"`: `"wide"` | `"medium"` | `"close"` (alternate cleanly across consecutive beats — NEVER repeat the same `shot_size` back-to-back).

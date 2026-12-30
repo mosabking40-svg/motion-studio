@@ -61,7 +61,10 @@ GEMINI_DOC_PERFORMANCE_PROMPT = (
     "Read the following Arabic narration as a calm, warm, engaging Arab documentary storyteller "
     "talking directly to one listener. Use a natural conversational tempo, subtle micro-breaths "
     "at commas, genuine rising curiosity on questions, subtle emphasis on contrasts, and natural "
-    "unvoiced sukun on pause endings. Avoid any robotic news-anchor cadence or theatrical shouting:"
+    "unvoiced sukun on pause endings. Read in natural contemporary Arabic YouTube narration: "
+    "soften and drop classical case endings (i'rab) and unnecessary tanween at natural pauses "
+    "using light sukun, never sounding like a classical grammar textbook. "
+    "Avoid any robotic news-anchor cadence or theatrical shouting:"
 )
 
 _TTS_DIRECTIVE_LEAK_RE = re.compile(

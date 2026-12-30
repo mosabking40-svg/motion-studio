@@ -12,6 +12,8 @@ export interface CutoutPropStageProps {
   cutoutUrl?: string | null;
   /** Optional fallback image URL if no transparent cutout PNG exists yet */
   fallbackMediaUrl?: string | null;
+  /** Deterministic cinematic crop/zoom framing when reusing an inherited scene asset */
+  fallbackFraming?: "zoom_crop" | "pan_left" | "pan_right";
   /** Pre-rendered darkened Gaussian-blurred JPEG backdrop for 2.5D parallax */
   bgBlurUrl?: string | null;
   /** Accent block tone ("gold" | "crimson") */
@@ -47,6 +49,7 @@ export interface CutoutPropStageProps {
 export const CutoutPropStage: React.FC<CutoutPropStageProps> = ({
   cutoutUrl,
   fallbackMediaUrl,
+  fallbackFraming,
   bgBlurUrl,
   accent = "gold",
   propLabel,
@@ -103,15 +106,19 @@ export const CutoutPropStage: React.FC<CutoutPropStageProps> = ({
   const tiltDeg = seedIndex % 2 === 0 ? -2.2 : 2.1;
 
   // Validate asset paths BEFORE deciding stage layout so we NEVER render an empty dotted box,
-  // blank cream/white square, or HandCircle drawn around missing imagery.
+  // blank cream/white square, red target/`!` fallback icon when real media exists, or HandCircle around missing imagery.
   const resolvedCutoutUrl = cutoutUrl ? resolvePublicStaticFile(cutoutUrl) : undefined;
   const resolvedFallbackUrl = fallbackMediaUrl ? resolvePublicStaticFile(fallbackMediaUrl) : undefined;
+  const resolvedBlurFallbackUrl = bgBlurUrl ? resolvePublicStaticFile(bgBlurUrl) : undefined;
   const validCutoutSrc =
     cutoutUrl && resolvedCutoutUrl && !failedUrls.includes(cutoutUrl) ? cutoutUrl : null;
   const validFallbackSrc =
     fallbackMediaUrl && resolvedFallbackUrl && !failedUrls.includes(fallbackMediaUrl) ? fallbackMediaUrl : null;
-  const activeSrc = validCutoutSrc || validFallbackSrc || null;
+  const validBlurFallbackSrc =
+    bgBlurUrl && resolvedBlurFallbackUrl && !failedUrls.includes(bgBlurUrl) ? bgBlurUrl : null;
+  const activeSrc = validCutoutSrc || validFallbackSrc || validBlurFallbackSrc || null;
   const isCutoutPng = Boolean(validCutoutSrc);
+  const isZoomCroppedFallback = !isCutoutPng && (Boolean(fallbackFraming) || (!validFallbackSrc && Boolean(validBlurFallbackSrc)));
   const hasVisibleAsset = Boolean(activeSrc);
 
   const markFailed = (badSrc: string) => {
@@ -256,12 +263,30 @@ export const CutoutPropStage: React.FC<CutoutPropStageProps> = ({
                   <SafeImg
                     src={activeSrc}
                     alt={propLabel || "archival print"}
+                    data-fallback-framing={isZoomCroppedFallback ? (fallbackFraming || "zoom_crop") : undefined}
                     onImageFail={() => markFailed(activeSrc)}
                     style={{
                       display: "block",
                       width: "100%",
                       height: "100%",
                       objectFit: "cover",
+                      objectPosition:
+                        fallbackFraming === "pan_left"
+                          ? "34% 38%"
+                          : fallbackFraming === "pan_right"
+                            ? "66% 38%"
+                            : isZoomCroppedFallback
+                              ? "50% 34%"
+                              : "50% 50%",
+                      transform: isZoomCroppedFallback
+                        ? `scale(${(1.2 + progress * 0.08).toFixed(4)})`
+                        : undefined,
+                      transformOrigin:
+                        fallbackFraming === "pan_left"
+                          ? "34% 38%"
+                          : fallbackFraming === "pan_right"
+                            ? "66% 38%"
+                            : "50% 38%",
                       opacity: 1,
                       mixBlendMode: "normal",
                       filter: "brightness(1.06) contrast(1.08) saturate(0.95)",

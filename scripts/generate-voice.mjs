@@ -33,7 +33,7 @@ const DEFAULT_VOICE_FALLBACK_ORDER = ["Orus", "Achird", "Fenrir", "Charon"];
 // automatic failover to raw `Charon` (no style directive) if any preferred voice or style cue fails.
 const ALLOWED_LOCKED_GEMINI_VOICES = new Set(["Orus", "Achird", "Fenrir", "Charon", "Gacrux", "Zubenelgenubi"]);
 const GEMINI_LOCKED_STYLE_DIRECTIVE =
-  "Read the following Arabic narration as a calm, warm, engaging Arab documentary storyteller talking directly to one listener. Use a natural conversational tempo, subtle micro-breaths at commas, genuine rising curiosity on questions, subtle emphasis on contrasts, and natural unvoiced sukun on pause endings. Avoid any robotic news-anchor cadence or theatrical shouting:";
+  "Read the following Arabic narration as a calm, warm, engaging Arab documentary storyteller talking directly to one listener. Use a natural conversational tempo, subtle micro-breaths at commas, genuine rising curiosity on questions, subtle emphasis on contrasts, and natural unvoiced sukun on pause endings. Read in natural contemporary Arabic YouTube narration: soften and drop classical case endings (i'rab) and unnecessary tanween at natural pauses using light sukun, never sounding like a classical grammar textbook. Avoid any robotic news-anchor cadence or theatrical shouting:";
 const TTS_INSTRUCTION_LEAK_RE =
   /(?:اقرأ\s+بصوت(?:\s+راوٍ?\s+وثائقي\s+عربي)?[^:\n]{0,260}:?\s*|نفس\s+النبرة\s+والطبقة\s+الصوتية[^:\n]{0,200}:?\s*)/g;
 

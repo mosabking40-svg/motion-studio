@@ -110,7 +110,8 @@ def test_cutout_preserves_vivid_warm_editorial_color_and_paper_rim(tmp_path: Pat
 
 
 def test_banned_vague_dark_prompts_rejected_and_flux_template_is_vivid() -> None:
-    assert "vintage editorial illustration" in FLUX_CUTOUT_PROMPT_TEMPLATE.lower()
+    assert "editorial realism" in FLUX_CUTOUT_PROMPT_TEMPLATE.lower()
+    assert "strictly no" not in FLUX_CUTOUT_PROMPT_TEMPLATE.lower()
     for bad in (
         "silhouette standing in dark room",
         "shadow head glowing quietly",

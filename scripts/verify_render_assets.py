@@ -392,6 +392,49 @@ def verify_script_assets(
                     if key in pl:
                         pl[key] = ""
 
+    def _build_used_registry() -> Any:
+        from engine.media.asset_guard import EpisodeAssetRegistry
+        reg = EpisodeAssetRegistry()
+        for other_sc in scenes:
+            if not isinstance(other_sc, dict):
+                continue
+            for rk in ("asset_id",):
+                if other_sc.get(rk):
+                    reg.register(str(other_sc[rk]))
+            for uk in ("video_url", "videoUrl", "brollUrl", "cutout_url", "media_url", "mediaPath", "imageUrl", "mediaUrl"):
+                u_val = str(other_sc.get(uk) or "").strip()
+                if u_val:
+                    reg.register("", url=u_val)
+        return reg
+
+    def _network_repair_scene(sc: Dict[str, Any], sid: str, sc_results: Dict[str, AssetCheckResult]) -> None:
+        nonlocal modified
+        try:
+            from engine.media.asset_guard import source_episode_visual_assets
+            if not sc.get("visual_mode"):
+                sc["visual_mode"] = "cutout_prop"
+            single_script = {
+                "slug": slug,
+                "title": script.get("title") or slug,
+                "platform": script.get("platform") or "tiktok",
+                "pillar_tag": script.get("pillar_tag") or "",
+                "scenes": [sc],
+            }
+            source_episode_visual_assets(
+                single_script,
+                output_dir=public_dir / "assets" / slug,
+                registry=_build_used_registry(),
+            )
+            modified = True
+            for k in ("cutout_url", "media_url", "video_url"):
+                new_v = str(sc.get(k) or "").strip()
+                if new_v:
+                    re_res = inspect_asset_file(new_v, scene_id=sid, field=k, public_dir=public_dir)
+                    results.append(re_res)
+                    sc_results[k] = re_res
+        except Exception as exc:
+            print(f"[verify-assets] Network auto-repair failed for {sid}: {exc}", flush=True)
+
     def _check_and_repair_scene(sc: Dict[str, Any], sc_idx: int) -> None:
         nonlocal modified
         sid = str(sc.get("id") or f"Scene{sc_idx + 1:02d}")
@@ -478,29 +521,7 @@ def verify_script_assets(
                 for k in ("cutout_url", "media_url", "video_url")
             )
             if not has_any_valid_hero and _scene_expects_visual(sc) and allow_network_repair:
-                try:
-                    from engine.media.asset_guard import source_episode_visual_assets
-                    single_script = {
-                        "slug": slug,
-                        "title": script.get("title") or slug,
-                        "platform": script.get("platform") or "tiktok",
-                        "pillar_tag": script.get("pillar_tag") or "",
-                        "scenes": [sc],
-                    }
-                    source_episode_visual_assets(
-                        single_script,
-                        output_dir=public_dir / "assets" / slug,
-                    )
-                    modified = True
-                    # Re-check repaired hero fields
-                    for k in ("cutout_url", "media_url", "video_url"):
-                        new_v = str(sc.get(k) or "").strip()
-                        if new_v:
-                            re_res = inspect_asset_file(new_v, scene_id=sid, field=k, public_dir=public_dir)
-                            results.append(re_res)
-                            sc_results[k] = re_res
-                except Exception as exc:
-                    print(f"[verify-assets] Network auto-repair failed for {sid}: {exc}", flush=True)
+                _network_repair_scene(sc, sid, sc_results)
 
         # Evaluate failures
         for field_name, res in sc_results.items():
@@ -553,6 +574,15 @@ def verify_script_assets(
                         )
                 else:
                     sc_stems.add(st_key)
+            if auto_repair and allow_network_repair and _scene_expects_visual(cur_sc):
+                if not any(str(cur_sc.get(k) or "").strip() for k in ("cutout_url", "media_url", "video_url")):
+                    _sid = str(cur_sc.get("id") or f"Scene{idx+1:02d}")
+                    _rep_results: Dict[str, AssetCheckResult] = {}
+                    _network_repair_scene(cur_sc, _sid, _rep_results)
+                    for k in ("video_url", "cutout_url", "media_url"):
+                        nst = _stem(str(cur_sc.get(k) or ""))
+                        if nst:
+                            sc_stems.add(nst)
             seen_stems.update(sc_stems)
     else:
         for idx in range(1, len(scenes)):

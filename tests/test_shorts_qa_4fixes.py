@@ -57,12 +57,26 @@ class TestShortsQaFourFixes(unittest.TestCase):
                     f"Hardcoded example prompt {phrase!r} must be purged from {rel}",
                 )
 
-        # Verify Flux prompt templates lock to editorial vintage realism and ban cartoon/pirate/treasure-chest/chibi/comic
+        # Verify Flux prompt templates are strictly POSITIVE (zero negated nouns — flux-1-schnell draws what you negate!)
         for tpl in (asset_guard.FLUX_CUTOUT_PROMPT_TEMPLATE, asset_guard.FLUX_EDITORIAL_SCENE_PROMPT_TEMPLATE):
             low = tpl.lower()
-            self.assertIn("editorial vintage realism", low)
-            for forbidden in ("cartoon", "anime", "pirate", "treasure chest", "chibi", "2d comic characters"):
-                self.assertIn(forbidden, low, f"Expected explicit ban for {forbidden!r} in Flux template")
+            self.assertIn("editorial realism", low)
+            for forbidden in (
+                "cartoon",
+                "anime",
+                "pirate",
+                "treasure chest",
+                "chibi",
+                "2d comic characters",
+                "no pocket",
+                "no fountain",
+                "no magnifying",
+                "no euro",
+                "without ",
+                "avoid ",
+                "strictly no",
+            ):
+                self.assertNotIn(forbidden, low, f"Negated/banned noun {forbidden!r} must NEVER appear in Flux template")
 
         # Verify sanitizers reject/strip cartoon, anime, pirate, treasure chest, chibi, 2d comic characters
         for bad_prompt in (

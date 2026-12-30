@@ -75,6 +75,10 @@ export interface CollageBeatSlice {
   bgBlurUrl: string | null;
   videoUrl: string | null;
   mediaUrl: string | null;
+  /** Inherited real verified image used ONLY when a split/closing slice lacks its own distinct asset (prevents red icon fallback!) */
+  fallbackAssetUrl?: string | null;
+  /** Deterministic cinematic crop/zoom framing when rendering an inherited fallbackAssetUrl */
+  fallbackFraming?: "zoom_crop" | "pan_left" | "pan_right";
   activeMotionBeat?: MotionBeatSpec;
   /** Optional text override when a long closing quote + rhetorical question is split into two distinct beats */
   overrideDisplayText?: string;
@@ -1090,8 +1094,29 @@ export function buildCollageBeatTimeline(
   const usedShortAssetKeys = new Set<string>();
   const isStrictZeroReuse = Boolean(options.isVertical);
 
-  // Collect verified episode-wide visual pool ONLY for long-form non-vertical fallback;
-  // strictly disabled on Shorts so zero duplication is guaranteed episode-wide.
+  // Collect verified episode-wide visual pool for ALL episodes so NO visual split/closing beat
+  // ever collapses to a bare red icon card. Used for primary fields ONLY on non-vertical long-form,
+  // and strictly as cropped/zoomed `fallbackAssetUrl` on Shorts (`isStrictZeroReuse === true`).
+  const verifiedSceneMediaPool: Array<{
+    url: string;
+    bgBlurUrl: string | null;
+    dedupKey: string;
+  }> = [];
+  const seenVerifiedPoolKey = new Set<string>();
+  for (const s of scenes) {
+    const u = resolveSceneMediaUrls(s);
+    const primary = u.mediaUrl || u.cutoutUrl || u.bgBlurUrl;
+    if (!primary) continue;
+    const dk = extractAssetDedupKey(primary);
+    if (!dk || seenVerifiedPoolKey.has(dk)) continue;
+    seenVerifiedPoolKey.add(dk);
+    verifiedSceneMediaPool.push({
+      url: primary,
+      bgBlurUrl: u.bgBlurUrl,
+      dedupKey: dk,
+    });
+  }
+
   const episodeMediaPool: Array<{
     cutoutUrl: string | null;
     mediaUrl: string | null;
@@ -1575,12 +1600,76 @@ export function buildCollageBeatTimeline(
   // Enforce strict contiguous coverage from frame 0 to durationInFrames with ZERO uncovered gaps!
   const contiguous = normalizeContiguousCollageTimeline(slices, durationInFrames);
 
+  // Guarantee ZERO visual slices (including split `-tail`, `bi > 0`, and closing question beats)
+  // ever fall back to a bare red target/`!` icon card when verified scene media exists!
+  const framingCycle: ReadonlyArray<"zoom_crop" | "pan_left" | "pan_right"> = [
+    "zoom_crop",
+    "pan_left",
+    "pan_right",
+  ];
+  const withRealVisualFallback = contiguous.map((sl, idx) => {
+    if (sl.stageKind === "archival_doc" || sl.stageKind === "checklist_beat") {
+      return sl;
+    }
+    if (sl.cutoutUrl || sl.mediaUrl || sl.videoUrl) {
+      return sl;
+    }
+    const ownUrls = resolveSceneMediaUrls(sl.scene);
+    const prevSlice = idx > 0 ? contiguous[idx - 1] : null;
+    const prevActiveKeys = new Set(
+      prevSlice
+        ? [
+            extractAssetDedupKey(prevSlice.cutoutUrl),
+            extractAssetDedupKey(prevSlice.mediaUrl),
+            extractAssetDedupKey(prevSlice.videoUrl),
+            extractAssetDedupKey(prevSlice.fallbackAssetUrl),
+          ].filter(Boolean)
+        : [],
+    );
+    let chosenUrl: string | null = null;
+    let chosenBlur: string | null = sl.bgBlurUrl;
+    const ownCandidate = ownUrls.mediaUrl || ownUrls.cutoutUrl || ownUrls.bgBlurUrl;
+    if (ownCandidate && !prevActiveKeys.has(extractAssetDedupKey(ownCandidate))) {
+      chosenUrl = ownCandidate;
+      chosenBlur = chosenBlur || ownUrls.bgBlurUrl;
+    }
+    if (!chosenUrl && verifiedSceneMediaPool.length > 0) {
+      for (let off = 0; off < verifiedSceneMediaPool.length; off += 1) {
+        const cand = verifiedSceneMediaPool[(idx + off) % verifiedSceneMediaPool.length];
+        if (!prevActiveKeys.has(cand.dedupKey)) {
+          chosenUrl = cand.url;
+          chosenBlur = chosenBlur || cand.bgBlurUrl;
+          break;
+        }
+      }
+      if (!chosenUrl) {
+        const fallback = ownCandidate
+          ? { url: ownCandidate, bgBlurUrl: ownUrls.bgBlurUrl }
+          : verifiedSceneMediaPool[idx % verifiedSceneMediaPool.length];
+        chosenUrl = fallback.url;
+        chosenBlur = chosenBlur || fallback.bgBlurUrl;
+      }
+    } else if (!chosenUrl && ownCandidate) {
+      chosenUrl = ownCandidate;
+      chosenBlur = chosenBlur || ownUrls.bgBlurUrl;
+    }
+    if (!chosenUrl) {
+      return sl;
+    }
+    return {
+      ...sl,
+      fallbackAssetUrl: chosenUrl,
+      fallbackFraming: framingCycle[idx % framingCycle.length],
+      bgBlurUrl: chosenBlur,
+    };
+  });
+
   // Always re-index Short station labels sequentially (1, 2, 3...) and carry forward the last valid label
   if (options.isVertical) {
-    return reindexShortStationLabels(contiguous);
+    return reindexShortStationLabels(withRealVisualFallback);
   }
   let carryStation = "المحطة 1: الفخ";
-  return contiguous.map((sl) => {
+  return withRealVisualFallback.map((sl) => {
     const clean = String(sl.stationLabel || "").trim();
     if (clean) {
       carryStation = clean;

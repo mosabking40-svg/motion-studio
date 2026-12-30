@@ -465,3 +465,97 @@ test("Stop-word في is NEVER highlighted, stripFinalCaseEndings removes ALL tan
     );
   }
 });
+
+test("Multi-scene Short with split beats and closing question: 100% visual beats receive real media (zero red icon fallback) & TTS sukun directive", async () => {
+  const engine = await loadEngine();
+  const voice = await loadVoice();
+
+  const fps = 30;
+  const durationInFrames = 32 * fps; // 960 frames
+  const scenes = [
+    {
+      id: "Scene01",
+      archetype: "hook-card",
+      template: "hook",
+      displayText: "طيبتك الزائدة تفتح باب الاستغلال بصمت",
+      spokenText: "طيبتك الزائدة تفتح باب الاستغلال بصمت",
+      emotion: "hook",
+      visual_mode: "cutout_prop",
+      cutout_url: "assets/test/s1_hand_cutout.png",
+      media_url: "assets/test/s1_hand_raw.png",
+      station_label: "المحطة 1: الفخ",
+    },
+    {
+      id: "Scene02",
+      archetype: "RealityTensionScene",
+      template: "cutout_story",
+      displayText: "في البداية يبدو التنازل لطيفا لكنه يتراكم سريعا كل يوم",
+      spokenText: "في البداية يبدو التنازل لطيفا لكنه يتراكم سريعا كل يوم",
+      emotion: "tension",
+      // Deliberately NO asset on Scene02 (reproduces 00:04-00:06 red target glitch!)
+      station_label: "المحطة 1: الفخ",
+    },
+    {
+      id: "Scene03",
+      archetype: "author-quote",
+      template: "peak_quote",
+      displayText: "الاحترام يبدأ حين يعرف الآخر حدودك بالضبط. فهل تحمي مساحتك اليوم؟",
+      spokenText: "الاحترام يبدأ حين يعرف الآخر حدودك بالضبط. فهل تحمي مساحتك اليوم؟",
+      quoteText: "الاحترام يبدأ حين يعرف الآخر حدودك بالضبط",
+      emotion: "tension",
+      // Long 7s closing quote+question splits into archival_doc + -tail closing question beat (reproduces 00:31-00:32 red `!` glitch!)
+      cutout_url: "assets/test/s3_door_cutout.png",
+      media_url: "assets/test/s3_door_raw.png",
+      bg_blur_url: "assets/test/s3_door_blur.jpg",
+      station_label: "المحطة 2: الحسم",
+    },
+  ];
+  const timings = {
+    scenes: [
+      { sceneId: "Scene01", startFrame: 0, endFrame: 120, durationFrames: 120, startMs: 0, endMs: 4000, wordCount: 6 },
+      { sceneId: "Scene02", startFrame: 120, endFrame: 300, durationFrames: 180, startMs: 4000, endMs: 10000, wordCount: 10 },
+      { sceneId: "Scene03", startFrame: 300, endFrame: 960, durationFrames: 660, startMs: 10000, endMs: 32000, wordCount: 12 },
+    ],
+  };
+
+  const timeline = engine.buildCollageBeatTimeline(scenes, timings, fps, durationInFrames, { isVertical: true });
+  const visualSlices = timeline.filter((sl) => sl.stageKind !== "archival_doc" && sl.stageKind !== "checklist_beat");
+  assert.ok(visualSlices.length >= 3, `Expected >= 3 visual slices, got ${visualSlices.length}`);
+
+  for (let i = 0; i < visualSlices.length; i += 1) {
+    const sl = visualSlices[i];
+    const hasAnyRealAsset = Boolean(sl.cutoutUrl || sl.mediaUrl || sl.videoUrl || sl.fallbackAssetUrl);
+    assert.equal(hasAnyRealAsset, true, `Visual slice ${sl.id} (${sl.stageKind}) lacked real media!`);
+
+    if (sl.stageKind === "cutout_prop") {
+      const html = renderWithRemotionContext(
+        React.createElement(engine.CollageBeatRenderer, {
+          slice: sl,
+          beatGlobalIndex: i,
+          sceneWords: [],
+          fps,
+        }),
+        { width: 1080, height: 1920, fps, durationInFrames, frame: Math.min(20, sl.durationFrames - 1) },
+      );
+      assert.equal(
+        html.includes('data-layer="cutout-metaphor-backdrop"'),
+        false,
+        `Red icon fallback cutout-metaphor-backdrop triggered on visual slice ${sl.id}!`,
+      );
+      assert.ok(
+        html.includes('data-has-visible-asset="true"'),
+        `Expected real visible asset on ${sl.id}`,
+      );
+    }
+  }
+
+  // Closing question slice specifically has real media and NEVER renders red `!` icon
+  const closingSlice = timeline[timeline.length - 1];
+  assert.equal(closingSlice.isClosingQuestion, true);
+  assert.ok(closingSlice.cutoutUrl || closingSlice.mediaUrl || closingSlice.videoUrl || closingSlice.fallbackAssetUrl);
+
+  // Verify TTS natural contemporary Arabic i'rab sentence in generate-voice.mjs
+  const expectedTtsClause =
+    "Read in natural contemporary Arabic YouTube narration: soften and drop classical case endings (i'rab) and unnecessary tanween at natural pauses using light sukun, never sounding like a classical grammar textbook.";
+  assert.ok(voice.GEMINI_LOCKED_STYLE_DIRECTIVE.includes(expectedTtsClause));
+});

@@ -237,10 +237,19 @@ export const CollageBeatRenderer: React.FC<CollageBeatRendererProps> = ({
     : null;
   const prevSet = new Set(prevAssetKeys.filter(Boolean));
   const rawEffectiveMedia = slice.mediaUrl || fallbackMediaUrl || null;
-  const effectiveMedia =
+  const dedupedEffectiveMedia =
     rawEffectiveMedia && prevSet.has(extractAssetDedupKey(rawEffectiveMedia))
       ? slice.mediaUrl || null
       : rawEffectiveMedia;
+  const inheritedFallbackUrl =
+    !slice.cutoutUrl && !dedupedEffectiveMedia && !slice.videoUrl
+      ? slice.fallbackAssetUrl || rawEffectiveMedia || null
+      : null;
+  const effectiveMedia = dedupedEffectiveMedia || inheritedFallbackUrl;
+  const effectiveFallbackFraming =
+    !slice.cutoutUrl && !dedupedEffectiveMedia && Boolean(inheritedFallbackUrl)
+      ? slice.fallbackFraming || "zoom_crop"
+      : undefined;
 
   const validBoardCards = buildEvidenceCardsFromScene(slice, prevAssetKeys);
   const validChecklistItems = (Array.isArray(slice.checklistItems) ? slice.checklistItems : []).filter(
@@ -319,6 +328,7 @@ export const CollageBeatRenderer: React.FC<CollageBeatRendererProps> = ({
           <CutoutPropStage
             cutoutUrl={slice.cutoutUrl}
             fallbackMediaUrl={effectiveMedia}
+            fallbackFraming={effectiveFallbackFraming}
             bgBlurUrl={slice.bgBlurUrl}
             accent={slice.accent}
             propLabel={shortPropLabel}
@@ -394,6 +404,7 @@ export const CollageBeatRenderer: React.FC<CollageBeatRendererProps> = ({
           <CutoutPropStage
             cutoutUrl={slice.cutoutUrl}
             fallbackMediaUrl={effectiveMedia}
+            fallbackFraming={effectiveFallbackFraming}
             bgBlurUrl={slice.bgBlurUrl}
             accent={slice.accent}
             propLabel={shortPropLabel}

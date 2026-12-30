@@ -347,15 +347,12 @@ PIXABAY_MAX_VIDEO_BYTES = 25 * 1024 * 1024
 PIXABAY_MIN_HD_WIDTH_PX = 1280
 
 FLUX_CUTOUT_PROMPT_TEMPLATE = (
-    "Single isolated concrete visual metaphor or human-situation subject: {prompt}, centered on pure flat solid white background #FFFFFF, "
-    "editorial realism style showing clear body language, everyday objects, or direct human metaphors matching the spoken situation, "
-    "rich muted warm editorial color palette (ochre gold, terracotta crimson, muted teal, warm cream), "
-    "clear soft studio lighting, high legibility, tactile realistic textures and authentic storytelling details, "
-    "bold clean outer edges, fills frame cleanly, "
-    "zero text, no letters, no watermark, no frame, no extra background clutter, "
-    "STRICTLY NO generic antique desk props (NO compass, NO fountain pen, NO inkwell, NO magnifying glass, NO pocket watch, NO wall clock, NO typewriter, NO euro bills, NO vintage office clutter), "
-    "STRICTLY NO cartoon, NO anime, NO pirate, NO treasure chest, NO chibi, NO 2d comic characters, NO game characters, NO cartoonish proportions, "
-    "NO black silhouette, NO shadow head, NO dark figure from behind, NO abstract glowing orb, NO minimalist dot, NO gloomy monochrome shadows"
+    "Single isolated concrete editorial illustration subject: {prompt}, "
+    "centered on pure flat solid white background #FFFFFF, "
+    "clean contemporary editorial realism showing clear body language, an everyday object, or a direct human metaphor matching the exact spoken situation, "
+    "rich muted warm color palette (ochre gold, terracotta crimson, muted teal, warm cream), "
+    "soft crisp studio lighting, high legibility, tactile realistic textures, "
+    "bold clean outer edges, single centered subject filling frame cleanly, blank clean surface"
 )
 
 BANNED_VAGUE_DARK_PROMPT_RE = re.compile(
@@ -498,9 +495,72 @@ def strip_or_replace_antique_cliche_prompt(raw_prompt: str, spoken_text: str = "
     return VIVID_PROP_FALLBACKS[fallback_idx % len(VIVID_PROP_FALLBACKS)]
 
 
+_FLUX_NEGATIVE_PAREN_RE = re.compile(
+    r"\(\s*(?:strictly\s+)?(?:no|without|avoid(?:ing)?|never|exclude|excluding|zero)\b[^)]*\)",
+    re.IGNORECASE,
+)
+_FLUX_NEGATIVE_CLAUSE_RE = re.compile(
+    r"(?:,\s*|;\s*|\s+)?\b(?:"
+    r"strictly\s+no|"
+    r"avoid(?:ing)?|"
+    r"without|"
+    r"excluding|"
+    r"zero\s+(?:text|letters|words|numbers|watermarks?|logos?|frames?|clutter|icons?|silhouettes?|shadows?)|"
+    r"never\s+(?:draw|include|show|add|use)|"
+    r"do\s+not\s+(?:draw|include|show|add|use)"
+    r")\b[^,.;()]*",
+    re.IGNORECASE,
+)
+_FLUX_NO_ITEM_RE = re.compile(
+    r"(?:,\s*|;\s*|\s+)(?<!saying\s)(?<!say\s)\bno\s+[^,.;()]+",
+    re.IGNORECASE,
+)
+_FLUX_LEADING_NO_ITEM_RE = re.compile(
+    r"^\s*no\s+[^,.;()]+(?:,\s*|;\s*|$)",
+    re.IGNORECASE,
+)
+_FLUX_CLUTTER_WRAPPER_RE = re.compile(
+    r"\b(?:vintage\s+desk|detective\s+desk|antique\s+desk|archival\s+desk|vintage\s+office|detective|surrounded\s+(?:by|with)\s+[^,.;()]*)\b",
+    re.IGNORECASE,
+)
+
+SHORT_RECOVERY_BROLL_QUERIES: tuple[str, ...] = (
+    "closed wooden door",
+    "hands untangling rope",
+    "person walking away",
+    "two people talking table",
+    "hands typing laptop",
+    "turning book pages",
+    "shopping aisle store",
+    "city traffic night",
+)
+
+
+def strip_negative_phrases_for_flux(prompt: str) -> str:
+    """Strip ALL negative clauses ('no ...', 'avoid ...', 'without ...', 'strictly no ...',
+    'zero text') and clutter wrappers ('vintage desk', 'detective', 'surrounded by ...')
+    because `@cf/black-forest-labs/flux-1-schnell` has NO negative-prompt understanding and
+    LITERALLY DRAWS negated nouns.
+    """
+    text = str(prompt or "")
+    if not text:
+        return ""
+    text = _FLUX_NEGATIVE_PAREN_RE.sub(" ", text)
+    text = _FLUX_NEGATIVE_CLAUSE_RE.sub(" ", text)
+    text = _FLUX_LEADING_NO_ITEM_RE.sub(" ", text)
+    text = _FLUX_NO_ITEM_RE.sub(" ", text)
+    text = _FLUX_CLUTTER_WRAPPER_RE.sub(" ", text)
+    text = re.sub(r"\bwith\s*(?=[,.;]|$)", " ", text, flags=re.IGNORECASE)
+    text = re.sub(r"\s*,\s*(?:,\s*)+", ", ", text)
+    text = re.sub(r"\s+([,.;])", r"\1", text)
+    text = re.sub(r"^[,\s;:\-]+|[,\s;:\-]+$", "", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
 def sanitize_flux_style_prompt(raw_prompt: str, fallback_idx: int = 0, *, spoken_text: str = "") -> str:
-    """Strip banned cartoon/anime/pirate/treasure-chest/chibi/2d-comic AND antique desk cliché props."""
-    cleaned = BANNED_CARTOON_STYLE_RE.sub(" ", str(raw_prompt or ""))
+    """Run Python-side banlists & strip negative clauses BEFORE sending a positive prompt to Flux."""
+    positive_only = strip_negative_phrases_for_flux(raw_prompt)
+    cleaned = BANNED_CARTOON_STYLE_RE.sub(" ", positive_only)
     cleaned = re.sub(r"\s+", " ", cleaned).strip(" ,;-")
     if len(cleaned.split()) < 3 or is_banned_vague_dark_prompt(cleaned):
         return VIVID_PROP_FALLBACKS[fallback_idx % len(VIVID_PROP_FALLBACKS)]
@@ -626,14 +686,10 @@ def enforce_episode_wide_asset_uniqueness(scenes: Sequence[dict[str, Any]]) -> i
 
 
 FLUX_EDITORIAL_SCENE_PROMPT_TEMPLATE = (
-    "Editorial realism documentary scene of {prompt}, "
-    "concrete human situations, expressive body language, everyday environments, and direct visual metaphors, "
-    "rich warm gold, ochre, terracotta crimson, and muted slate tones, clear legible subject lighting, "
-    "harmonized for dark charcoal framing, "
-    "zero text, no letters, no watermark, "
-    "STRICTLY NO generic antique desk props (NO compass, NO fountain pen, NO inkwell, NO magnifying glass, NO pocket watch, NO wall clock, NO typewriter, NO euro bills, NO vintage office clutter), "
-    "STRICTLY NO cartoon, NO anime, NO pirate, NO treasure chest, NO chibi, NO 2d comic characters, NO game characters, "
-    "NO dark silhouettes, NO shadow heads, NO abstract glowing orbs, NO minimalist dots"
+    "Clean single-subject editorial realism documentary illustration of {prompt}, "
+    "contemporary everyday setting with expressive natural body language and clear focal composition, "
+    "rich warm gold, ochre, terracotta crimson, and muted slate tones, clear legible studio lighting, "
+    "harmonized for dark charcoal framing, blank clean surfaces"
 )
 
 
@@ -2020,6 +2076,7 @@ def generate_cloudflare_flux_image(
     prompt: str,
     *,
     visual_mode: str = "cutout_prop",
+    spoken_text: str = "",
     account_id: str = "",
     api_token: str = "",
     max_retries: int = 2,
@@ -2033,7 +2090,7 @@ def generate_cloudflare_flux_image(
     """
     acct = (account_id or os.environ.get("CLOUDFLARE_ACCOUNT_ID", "")).strip()
     token = (api_token or os.environ.get("CLOUDFLARE_API_TOKEN", "")).strip()
-    clean_prompt = sanitize_flux_style_prompt(prompt)
+    clean_prompt = sanitize_flux_style_prompt(prompt, spoken_text=spoken_text)
     if not acct or not token or not clean_prompt:
         msg = (
             f"[asset-guard][cf-flux] skipped: acct_set={bool(acct)} "
@@ -2048,7 +2105,7 @@ def generate_cloudflare_flux_image(
         if visual_mode == "cutout_prop"
         else FLUX_EDITORIAL_SCENE_PROMPT_TEMPLATE
     )
-    full_prompt = template.format(prompt=clean_prompt)
+    full_prompt = strip_negative_phrases_for_flux(template.format(prompt=clean_prompt))
     endpoint = f"https://api.cloudflare.com/client/v4/accounts/{urllib.parse.quote(acct, safe='')}/ai/run/{CLOUDFLARE_FLUX_MODEL}"
     headers = {
         "Authorization": f"Bearer {token}",
@@ -2409,19 +2466,28 @@ def source_episode_visual_assets(
     topic_anchors = derive_topic_anchor_queries(topic_context, pillar_tag=pillar_tag)
     running_sec = 0.0
 
-    def _run_cf_cutout(sid: str, label: str, prop_prompt: str) -> tuple[str, str] | None:
+    def _run_cf_cutout(sid: str, label: str, prop_prompt: str, spoken_text: str = "") -> tuple[str, str] | None:
         nonlocal flux_cutouts, flux_api_calls, rejected_count
         if not _flux_budget_remaining():
             return None
         eff_prompt = prop_prompt
-        if is_banned_vague_dark_prompt(eff_prompt) or is_banned_cartoon_style_prompt(eff_prompt):
-            eff_prompt = enforce_hook_cutout_prompt(eff_prompt, "")
-            if is_banned_vague_dark_prompt(eff_prompt) or is_banned_cartoon_style_prompt(eff_prompt):
-                eff_prompt = sanitize_flux_style_prompt(eff_prompt, flux_api_calls)
+        if (
+            is_banned_vague_dark_prompt(eff_prompt)
+            or is_banned_cartoon_style_prompt(eff_prompt)
+            or is_banned_antique_cliche_prompt(eff_prompt, spoken_text)
+        ):
+            eff_prompt = enforce_hook_cutout_prompt(eff_prompt, spoken_text)
+            if (
+                is_banned_vague_dark_prompt(eff_prompt)
+                or is_banned_cartoon_style_prompt(eff_prompt)
+                or is_banned_antique_cliche_prompt(eff_prompt, spoken_text)
+            ):
+                eff_prompt = sanitize_flux_style_prompt(eff_prompt, flux_api_calls, spoken_text=spoken_text)
         flux_api_calls += 1
         img_bytes = generate_cloudflare_flux_image(
             eff_prompt,
             visual_mode="cutout_prop",
+            spoken_text=spoken_text,
             account_id=eff_cf_acct,
             api_token=eff_cf_token,
             http_post=http_post,
@@ -2512,17 +2578,22 @@ def source_episode_visual_assets(
         raw_ref = _to_asset_rel_or_str(raw_path)
         return raw_ref, cutout_ref
 
-    def _run_cf_editorial(sid: str, label: str, scene_prompt: str) -> tuple[str, str] | None:
+    def _run_cf_editorial(sid: str, label: str, scene_prompt: str, spoken_text: str = "") -> tuple[str, str] | None:
         nonlocal flux_scenes, flux_api_calls, rejected_count
         if not _flux_budget_remaining():
             return None
         eff_prompt = scene_prompt
-        if is_banned_vague_dark_prompt(eff_prompt) or is_banned_cartoon_style_prompt(eff_prompt):
-            eff_prompt = sanitize_flux_style_prompt(eff_prompt, flux_api_calls)
+        if (
+            is_banned_vague_dark_prompt(eff_prompt)
+            or is_banned_cartoon_style_prompt(eff_prompt)
+            or is_banned_antique_cliche_prompt(eff_prompt, spoken_text)
+        ):
+            eff_prompt = sanitize_flux_style_prompt(eff_prompt, flux_api_calls, spoken_text=spoken_text)
         flux_api_calls += 1
         img_bytes = generate_cloudflare_flux_image(
             eff_prompt,
             visual_mode="editorial_scene",
+            spoken_text=spoken_text,
             account_id=eff_cf_acct,
             api_token=eff_cf_token,
             http_post=http_post,
@@ -2698,7 +2769,7 @@ def source_episode_visual_assets(
             ).strip()
             if is_hook and is_scene0_statue_mismatch(prop_prompt, sc_text, topic_context):
                 if re.search(r"(?:قميص|ملابس|ثوب|تيشيرت|جاكيت|سعر|مشطوب|تخفيض|خصم|بطاقة\s+سعر)", sc_text):
-                    prop_prompt = "folded crisp cotton shirt with bold red crossed-out price tag hanging by twine, warm vintage editorial illustration"
+                    prop_prompt = "folded crisp cotton shirt with bold red crossed-out price tag hanging by twine, warm editorial illustration"
                 else:
                     prop_prompt = enforce_hook_cutout_prompt("", sc_text)
                 sc["literal_prop_prompt"] = prop_prompt
@@ -2743,7 +2814,7 @@ def source_episode_visual_assets(
                     tier1_count += 1
                 else:
                     # Automatic fallback from empty Pixabay query -> Flux editorial_scene / cutout_prop -> Unsplash
-                    cf_ed = _run_cf_editorial(sid, "fb_scene", prop_prompt)
+                    cf_ed = _run_cf_editorial(sid, "fb_scene", prop_prompt, sc_text)
                     if cf_ed is not None:
                         m_ref, b_ref = cf_ed
                         sc["media_url"] = m_ref
@@ -2754,7 +2825,7 @@ def source_episode_visual_assets(
                         source_provider = "cloudflare_flux_scene"
                         tier1_count += 1
                     else:
-                        cf_cut = _run_cf_cutout(sid, "fb_cutout", prop_prompt)
+                        cf_cut = _run_cf_cutout(sid, "fb_cutout", prop_prompt, sc_text)
                         if cf_cut is not None:
                             m_ref, c_ref = cf_cut
                             sc["media_url"] = m_ref
@@ -2783,7 +2854,7 @@ def source_episode_visual_assets(
                                 source_provider = "unsplash"
                                 tier2_count += 1
             elif sc_visual_mode == "cutout_prop":
-                cf_cut = _run_cf_cutout(sid, "prop", prop_prompt)
+                cf_cut = _run_cf_cutout(sid, "prop", prop_prompt, sc_text)
                 if cf_cut is not None:
                     m_ref, c_ref = cf_cut
                     sc["media_url"] = m_ref
@@ -2802,7 +2873,7 @@ def source_episode_visual_assets(
                     tier1_count += 1
                 else:
                     # Full guaranteed fallback chain: Flux cutout -> Flux editorial -> clean Pixabay -> Unsplash
-                    cf_ed = _run_cf_editorial(sid, "fb_scene", prop_prompt)
+                    cf_ed = _run_cf_editorial(sid, "fb_scene", prop_prompt, sc_text)
                     if cf_ed is not None:
                         m_ref, b_ref = cf_ed
                         sc["media_url"] = m_ref
@@ -2838,7 +2909,7 @@ def source_episode_visual_assets(
                                 source_provider = "unsplash"
                                 tier2_count += 1
             else:  # editorial_scene
-                cf_ed = _run_cf_editorial(sid, "scene", prop_prompt)
+                cf_ed = _run_cf_editorial(sid, "scene", prop_prompt, sc_text)
                 if cf_ed is not None:
                     m_ref, b_ref = cf_ed
                     sc["media_url"] = m_ref
@@ -2874,6 +2945,41 @@ def source_episode_visual_assets(
                                 sc["bg_blur_url"] = b_ref
                             source_provider = "unsplash"
                             tier2_count += 1
+
+            # Recovery guarantee for Shorts & split/closing beats: retry with distinct clean Pixabay query
+            # or alternate positive Flux subject so NO beat enters Remotion empty!
+            if not source_provider and is_short_episode:
+                alt_prompt = VIVID_PROP_FALLBACKS[(sc_idx + 2) % len(VIVID_PROP_FALLBACKS)]
+                if eff_cf_acct and eff_cf_token and _flux_budget_remaining() and alt_prompt.lower() != prop_prompt.lower():
+                    cf_rec = _run_cf_editorial(sid, "rec_scene", alt_prompt, sc_text)
+                    if cf_rec is not None:
+                        m_ref, b_ref = cf_rec
+                        sc["media_url"] = m_ref
+                        sc["mediaPath"] = m_ref
+                        sc["imageUrl"] = m_ref
+                        if b_ref:
+                            sc["bg_blur_url"] = b_ref
+                        source_provider = "cloudflare_flux_scene"
+                        tier1_count += 1
+                if not source_provider and eff_pixabay:
+                    for q_off in range(len(SHORT_RECOVERY_BROLL_QUERIES)):
+                        rec_q = SHORT_RECOVERY_BROLL_QUERIES[(sc_idx + q_off) % len(SHORT_RECOVERY_BROLL_QUERIES)]
+                        if rec_q.lower() == broll_q.lower():
+                            continue
+                        pix_rec = _run_pixabay_broll(sid, f"rec_pix_{q_off}", rec_q)
+                        if pix_rec is not None:
+                            v_ref, thumb_ref = pix_rec
+                            sc["video_url"] = v_ref
+                            sc["brollUrl"] = v_ref
+                            sc["clip_max_sec"] = TIER1_MAX_CLIP_PLAY_SEC
+                            sc["trim_end_sec"] = TIER1_MAX_CLIP_PLAY_SEC
+                            if thumb_ref:
+                                sc["media_url"] = thumb_ref
+                                sc["mediaPath"] = thumb_ref
+                                sc["imageUrl"] = thumb_ref
+                            source_provider = "pixabay_video"
+                            tier1_count += 1
+                            break
 
             # Mirror sourced asset onto any nested motion_beats for backward compatibility
             for beat in sc.get("motion_beats") or []:
@@ -3292,6 +3398,7 @@ __all__ = [
     "EpisodeAssetRegistry",
     "FLUX_CUTOUT_PROMPT_TEMPLATE",
     "FLUX_EDITORIAL_SCENE_PROMPT_TEMPLATE",
+    "SHORT_RECOVERY_BROLL_QUERIES",
     "ImageCandidate",
     "PIXABAY_MAX_VIDEO_BYTES",
     "PIXABAY_MIN_HD_WIDTH_PX",
@@ -3312,6 +3419,7 @@ __all__ = [
     "is_banned_cartoon_style_prompt",
     "is_banned_vague_dark_prompt",
     "sanitize_flux_style_prompt",
+    "strip_negative_phrases_for_flux",
     "strip_or_replace_antique_cliche_prompt",
     "fetch_tier1_broll_candidates",
     "fetch_tier2_wikimedia_archival",
