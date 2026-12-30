@@ -504,6 +504,194 @@ class TestSotaDirectorPipeline(unittest.TestCase):
             self.assertTrue(res_to.passed)
             self.assertTrue(res_to.fallback_used)
 
+    def test_fix1_resolve_scene_flux_prompt_from_5d_tags_only(self) -> None:
+        scene_5d_only = {
+            "id": "Scene02",
+            "visual_mode": "editorial_scene_full",
+            "literal_prop_prompt": "",
+            "tags_5d": {
+                "literal_subject": "folded linen contract with wax seal",
+                "scene_setting": "dimly lit oak boardroom table",
+                "core_action": "two executives pausing before signing",
+                "shot_evidence": "overhead tungsten beam across folded paper",
+            },
+        }
+        resolved = asset_guard.resolve_scene_flux_prompt(scene_5d_only)
+        self.assertGreater(len(resolved), 20)
+        self.assertIn("contract", resolved.lower())
+        self.assertIn("boardroom", resolved.lower())
+        self.assertIn("signing", resolved.lower())
+
+        # Also verify trace_to_script_scenes populates BOTH literal_prop_prompt & flux_prompt + broll_query
+        pass1 = {
+            "title": "فخ التفاوض الصامت",
+            "thesis": "لا تكشف أوراقك مبكراً",
+            "beats": [
+                {"beat_id": "Scene01", "display_text": "الصمت يربك خصمك قبل توقيع العقد", "tts_text": "الصمت يربك خصمك قبل توقيع العقد", "estimated_duration_sec": 3.0, "narrative_role": "hook"}
+            ],
+        }
+        pass2 = {
+            "visual_bible": {
+                "world_title": "غرفة التفاوض",
+                "world_setting": "quiet executive negotiation table",
+                "illustration_texture": "dark editorial ink realism",
+                "lighting_mood": "warm tungsten key light",
+                "motif_family": ["contract"],
+            },
+            "directed_beats": [
+                {
+                    "beat_id": "Scene01",
+                    "visual_mode": "editorial_scene_full",
+                    "scene_setting": "quiet negotiation table",
+                    "core_action": "executive holding unsigned paper",
+                    "shot_evidence": "close hands resting beside contract",
+                    "positive_prompt": "",
+                    "broll_query": "",
+                }
+            ],
+        }
+        from engine.editorial.visual_director import trace_to_script_scenes
+
+        trace = run_two_pass_visual_director(
+            "فخ التفاوض",
+            slug="tx-test",
+            platform="tiktok",
+            pass1_override=pass1,
+            pass2_override=pass2,
+        )
+        emitted_scenes = trace_to_script_scenes(trace)
+        self.assertGreater(len(emitted_scenes[0]["literal_prop_prompt"]), 20)
+        self.assertEqual(emitted_scenes[0]["flux_prompt"], emitted_scenes[0]["literal_prop_prompt"])
+        self.assertTrue(len(emitted_scenes[0]["broll_query"].split()) >= 2)
+
+    def test_fix2_arabic_only_split_short_beat_synthesizes_prompt_via_gemini(self) -> None:
+        png = _make_png_bytes(width=320, height=320, rgb=(45, 52, 64))
+        captured_flux_prompts: list[str] = []
+        synth_calls: list[dict] = []
+
+        def fake_gemini(**kwargs):
+            synth_calls.append(kwargs)
+            self.assertEqual(kwargs.get("models"), asset_guard.SYNTH_PROMPT_MODELS)
+            self.assertEqual(kwargs.get("timeout_sec"), 15.0)
+            return {
+                "editorial_scene_prompt": "tense executive sliding unsigned folded contract across dimly lit walnut conference table"
+            }
+
+        def fake_flux_post(_url, _hdrs, body, _timeout):
+            payload = json.loads(body.decode("utf-8"))
+            captured_flux_prompts.append(payload["prompt"])
+            b64 = base64.b64encode(png).decode("ascii")
+            return 200, {"content-type": "application/json"}, json.dumps({"result": {"image": b64}}).encode("utf-8")
+
+        arabic_only_scene = {
+            "id": "Scene03",
+            "visual_mode": "cutout_prop",
+            "display_text": "في اللحظة التي تبتسم فيها وتوافق، تخسر قوة التفاوض فوراً.",
+            "literal_prop_prompt": "",
+            "flux_prompt": "",
+            "broll_query": "",
+        }
+        script = {
+            "slug": "athar-tt-synth",
+            "platform": "tiktok",
+            "visual_bible": {
+                "world_setting": "modern executive boardroom",
+                "illustration_texture": "dark archival editorial realism",
+                "lighting_mood": "warm tungsten side light",
+            },
+            "scenes": [arabic_only_scene],
+        }
+        with tempfile.TemporaryDirectory() as td:
+            audit = asset_guard.source_episode_visual_assets(
+                script,
+                output_dir=Path(td) / "assets",
+                cloudflare_account_id="acct",
+                cloudflare_api_token="tok",
+                gemini_api_key="gem-key",
+                http_post=fake_flux_post,
+                prompt_synthesizer=fake_gemini,
+                sleep_fn=lambda _s: None,
+            )
+            self.assertEqual(len(synth_calls), 1)
+            self.assertEqual(len(captured_flux_prompts), 1)
+            self.assertIn("contract", captured_flux_prompts[0].lower())
+            self.assertEqual(audit["flux_scenes"], 1)
+            self.assertEqual(audit["empty_scenes"], 0)
+            self.assertEqual(arabic_only_scene["visual_mode"], "editorial_scene_full")
+            self.assertTrue(arabic_only_scene.get("visual_prompt_synthesized"))
+            self.assertTrue(arabic_only_scene.get("media_url"))
+
+    def test_fix3_broll_zero_pixabay_hits_converts_to_editorial_scene_full_with_prompt(self) -> None:
+        png = _make_png_bytes(width=320, height=320, rgb=(50, 42, 36))
+        captured_flux_prompts: list[str] = []
+
+        def fake_pixabay_empty(_url, _hdrs, _timeout):
+            return {"hits": []}
+
+        def fake_flux_post(_url, _hdrs, body, _timeout):
+            payload = json.loads(body.decode("utf-8"))
+            captured_flux_prompts.append(payload["prompt"])
+            b64 = base64.b64encode(png).decode("ascii")
+            return 200, {"content-type": "application/json"}, json.dumps({"result": {"image": b64}}).encode("utf-8")
+
+        broll_scene = {
+            "id": "Scene07",
+            "visual_mode": "broll_video",
+            "display_text": "المشاهدون ينسحبون بصمت عندما يتأخر القرار.",
+            "literal_prop_prompt": "",
+            "broll_query": "empty wooden negotiation room dusk",
+        }
+        script = {
+            "slug": "athar-tt-broll-fb",
+            "platform": "tiktok",
+            "scenes": [broll_scene],
+        }
+        with tempfile.TemporaryDirectory() as td:
+            audit = asset_guard.source_episode_visual_assets(
+                script,
+                output_dir=Path(td) / "assets",
+                pixabay_api_key="px-key",
+                cloudflare_account_id="acct",
+                cloudflare_api_token="tok",
+                http_get_json=fake_pixabay_empty,
+                http_post=fake_flux_post,
+                sleep_fn=lambda _s: None,
+            )
+            self.assertEqual(audit["pixabay_videos"], 0)
+            self.assertEqual(audit["flux_scenes"], 1)
+            self.assertEqual(audit["empty_scenes"], 0)
+            self.assertEqual(broll_scene["visual_mode"], "editorial_scene_full")
+            self.assertEqual(len(captured_flux_prompts), 1)
+            self.assertIn("negotiation room", captured_flux_prompts[0].lower())
+            self.assertTrue(broll_scene.get("media_url"))
+
+        # Also verify archival_doc scene is handled in STEP2_COLLAGE_MODES without overwriting archival_doc mode
+        self.assertIn("archival_doc", asset_guard.STEP2_COLLAGE_MODES)
+        doc_scene = {
+            "id": "Scene04",
+            "visual_mode": "archival_doc",
+            "display_text": "هذه القاعدة تحكم كل قرار يومي.",
+            "literal_prop_prompt": "",
+            "tags_5d": {
+                "scene_setting": "archive reading room oak table",
+                "core_action": "open ledger document under warm lamp",
+                "shot_evidence": "creased cream paper page detail",
+            },
+        }
+        with tempfile.TemporaryDirectory() as td:
+            audit_doc = asset_guard.source_episode_visual_assets(
+                {"slug": "athar-tt-doc", "platform": "tiktok", "scenes": [doc_scene]},
+                output_dir=Path(td) / "assets",
+                cloudflare_account_id="acct",
+                cloudflare_api_token="tok",
+                http_post=fake_flux_post,
+                sleep_fn=lambda _s: None,
+            )
+            self.assertEqual(audit_doc["empty_scenes"], 0)
+            self.assertEqual(doc_scene["visual_mode"], "archival_doc")
+            self.assertTrue(doc_scene.get("media_url"))
+            self.assertTrue(doc_scene.get("bg_blur_url"))
+
 
 if __name__ == "__main__":
     unittest.main()

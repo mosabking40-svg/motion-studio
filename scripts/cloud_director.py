@@ -99,6 +99,7 @@ from engine.media.asset_guard import (  # noqa: E402
     is_banned_antique_cliche_prompt,
     is_banned_cartoon_style_prompt,
     is_banned_vague_dark_prompt,
+    resolve_scene_flux_prompt,
     sanitize_flux_style_prompt,
     source_episode_visual_assets,
     strip_negative_phrases_for_flux,
@@ -812,13 +813,15 @@ def split_narration_into_sentence_beats(
             sub_sc["narration_tashkeel"] = cl_sp or cl_disp
             sub_sc["estimatedDurationSec"] = cl_dur
             sub_sc["target_beat_sec"] = target_beat_sec
-            # Clear duplicated media & stale prompts on subsequent split clauses so each sentence gets its own distinct visual
+            # Clear duplicated media & stale literal prompts on subsequent split clauses so each sentence gets its own distinct visual
+            # (5D tags remain preserved; empty Arabic-only split beats are synthesized on-the-fly by Gemini in asset_guard.)
             if ci > 0:
                 for mk in (
                     "video_url", "videoUrl", "brollUrl", "backgroundVideo",
                     "media_url", "mediaPath", "imageUrl", "mediaUrl", "photoUrl", "backgroundImage",
                     "cutout_url", "bg_blur_url", "source_provider", "asset_id",
-                    "literal_prop_prompt", "broll_query",
+                    "literal_prop_prompt", "flux_prompt", "editorial_scene_prompt", "visual_prompt", "positive_prompt",
+                    "broll_query",
                 ):
                     sub_sc.pop(mk, None)
                 sub_sc.pop("stamp_text", None)
@@ -1185,11 +1188,13 @@ def split_closing_question_from_doc_scene(scenes: List[Dict[str, Any]]) -> List[
     q_scene["estimatedDurationSec"] = 2.0
     q_scene["visual_mode"] = "cutout_prop"
     # Ensure split closing question beat receives its OWN fresh Flux/Pixabay asset instead of reusing quote media
+    # (5D tags remain preserved; empty Arabic-only split beats are synthesized on-the-fly by Gemini in asset_guard.)
     for mk in (
         "video_url", "videoUrl", "brollUrl", "backgroundVideo",
         "media_url", "mediaPath", "imageUrl", "mediaUrl", "photoUrl", "backgroundImage",
         "cutout_url", "bg_blur_url", "source_provider", "asset_id",
-        "literal_prop_prompt", "broll_query", "motion_beats",
+        "literal_prop_prompt", "flux_prompt", "editorial_scene_prompt", "visual_prompt", "positive_prompt",
+        "broll_query", "motion_beats",
     ):
         q_scene.pop(mk, None)
     out[-1] = last_copy
@@ -1390,6 +1395,7 @@ def enrich_scene_collage_direction(
     used_prop_prompts: Optional[Set[str]] = None,
     is_short_or_fast_test: bool = False,
     book_title_ar: str = "",
+    visual_bible: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Populate Step 2 Dark Paper-Collage literal visual direction fields on a scene & its beats.
 
@@ -1436,25 +1442,34 @@ def enrich_scene_collage_direction(
             sc.setdefault("legacy_visual_mode", raw_mode)
     sc["visual_mode"] = step2_mode
 
-    raw_prop = sc.get("literal_prop_prompt") or sc.get("visual_search_query_en") or sc.get("image_query") or ""
+    raw_prop = resolve_scene_flux_prompt(sc, visual_bible=visual_bible, spoken_text=display_text)
     prop_prompt = sanitize_literal_prop_prompt(
         raw_prop,
         idx,
-        is_editorial=(step2_mode == "editorial_scene"),
+        is_editorial=(step2_mode in ("editorial_scene", "editorial_scene_full", "archival_doc")),
         spoken_text=display_text,
     )
     if idx == 0:
         if is_classical_statue_mismatch(prop_prompt, display_text):
             literal_s0 = derive_literal_scene0_prop(display_text)
             prop_prompt = literal_s0 or enforce_hook_cutout_prompt("", display_text)
-        elif step2_mode == "cutout_prop":
+        elif step2_mode in ("cutout_prop", "integrated_cutout"):
             literal_s0 = derive_literal_scene0_prop(display_text)
             prop_prompt = literal_s0 if literal_s0 and len(str(raw_prop or "").split()) < 4 else enforce_hook_cutout_prompt(prop_prompt, display_text)
     if used_prop_prompts is not None and prop_prompt:
         used_prop_prompts.add(prop_prompt.lower())
     sc["literal_prop_prompt"] = prop_prompt
+    sc["flux_prompt"] = prop_prompt
 
-    raw_bq = sc.get("broll_query") or sc.get("visual_search_query_en") or sc.get("image_query") or ""
+    raw_bq = (
+        sc.get("broll_query")
+        or sc.get("search_query")
+        or sc.get("english_prompt")
+        or sc.get("visual_search_query_en")
+        or sc.get("image_query")
+        or prop_prompt
+        or ""
+    )
     sc["broll_query"] = sanitize_broll_query(raw_bq, idx, used_broll_queries)
     if is_banned_antique_cliche_prompt(sc["broll_query"], display_text):
         sc["broll_query"] = strip_or_replace_antique_cliche_prompt(sc["broll_query"], display_text)
@@ -1568,8 +1583,10 @@ def enrich_scene_collage_direction(
                 b_raw_mode = STEP2_VISUAL_MODES[(idx + bi) % len(STEP2_VISUAL_MODES)]
             beat.setdefault("collage_visual_mode", b_raw_mode)
             if not beat.get("literal_prop_prompt"):
-                b_src_p = beat.get("visual_search_query") or sc["literal_prop_prompt"]
-                beat["literal_prop_prompt"] = sanitize_literal_prop_prompt(b_src_p, idx + bi, is_editorial=(b_raw_mode == "editorial_scene"))
+                b_src_p = beat.get("flux_prompt") or beat.get("visual_search_query") or sc["literal_prop_prompt"]
+                beat["literal_prop_prompt"] = sanitize_literal_prop_prompt(b_src_p, idx + bi, is_editorial=(b_raw_mode in ("editorial_scene", "editorial_scene_full", "archival_doc")))
+            if not beat.get("flux_prompt") and beat.get("literal_prop_prompt"):
+                beat["flux_prompt"] = beat["literal_prop_prompt"]
             if not beat.get("broll_query"):
                 b_src_q = beat.get("visual_search_query") or sc["broll_query"]
                 beat["broll_query"] = sanitize_broll_query(b_src_q, idx + bi, used_broll_queries)
@@ -2610,8 +2627,8 @@ CAMPAIGN REQUIREMENTS FOR ALL 3 EXTRACTED SHORTS:
 3. Every Short targets `28-35 seconds` at urgent `150 WPM` documentary pace: **8-12 sentence-level visual beats (2.5s–4.0s each — EVERY spoken sentence gets its own vivid visual!)** and **68-90 Arabic narration words total** (~6-10 words/beat — strictly NO 9-second stagnant clips!). Keep the Short `title` crisp, complete, and **<= 6 words** (NEVER truncate with `...`, NEVER claim any statistic like `تسعين بالمائة` unless actually spoken in that Short!). Prefer vivid warm vintage editorial Flux `cutout_prop` / `editorial_scene` visuals (70%-85% of beats, ZERO dark silhouettes or shadow heads) plus short-cut Pixabay accents (`<= 4s`, zero corridors/foreign signage). NEVER invent fake checklist items or generic filler advice!
 4. Each Short MUST stand completely on its own with a tight complete closing arc:
    - Scene01 (`template: "hook"`, `visual_mode: "photo"` or `"archival_person"`, `archetype: "hook-card"`, `sfxCue: "bass-boom"`): unique mid-consequence Loss-Aversion / Zeigarnik paradox hook (NO `"في كتاب..."` opening).
-   - Scene02 (`template: "book_reveal"`, `visual_mode: "graphic_only"`, `archetype: "book-card"`): inherits authentic `book_title_ar`, `book_title_en`, `author_ar`, `author_en`.
-   - Scene03..Penultimate: rapid visual orienting response using varied non-consecutive templates (`cutout_story`, `comparison`, `stat_timeline`, `pause_dossier`, `practical`), concrete 1-line real-world scenario, zero boilerplate filler bullets, explicit `"visual_mode"` (`"photo" | "archival_person" | "graphic_only"`), optional `"entity_name"`, and concrete 3-5 word `"image_query"`/`"visual_search_query_en"` grounded in `episode_visual_world` (never cheerful/smiling stock photos or abstract phrases like `"silent danger"`).
+   - Scene02 (`template: "book_reveal"`, `visual_mode: "editorial_scene_full"`, `archetype: "book-card"`): inherits authentic `book_title_ar`, `book_title_en`, `author_ar`, `author_en`, AND MUST still provide concrete positive English `literal_prop_prompt`, `flux_prompt`, and `broll_query`!
+   - Scene03..Penultimate: rapid visual orienting response using varied non-consecutive templates (`cutout_story`, `comparison`, `stat_timeline`, `pause_dossier`, `practical`), concrete 1-line real-world scenario, zero boilerplate filler bullets, explicit `"visual_mode"` (`"integrated_cutout" | "editorial_scene_full" | "broll_video" | "archival_doc"`), optional `"entity_name"`, and concrete positive English `"literal_prop_prompt"`, `"flux_prompt"`, `"broll_query"`, `"tags_5d"` (`scene_setting`, `core_action`, `visual_style`, `narrative_role`, `shot_evidence`), plus `"image_query"`/`"visual_search_query_en"` grounded in `episode_visual_world` (never cheerful/smiling stock photos, never empty prompt fields, never abstract phrases like `"silent danger"`).
    - Final Scene (`template: "cutout_story"`, `archetype: "twist-card"`, `visual_mode: "cutout_prop"`, ~2.0-3.0s): closing question (`؟`) MUST render as an expressive visual scene with active karaoke captions — NEVER `peak_quote`, NEVER `ArchivalDocStage` white paper card, NEVER `signature-outro`! Place extended debate prompt inside `publish_kit.pinned_comment`!
 5. SHORT PUNCHY SPOKEN ARABIC — ZERO TANWEEN, ZERO FINAL HARAKAT & ZERO META-FILLER: Output `"narration"` (ZERO diacritics) and `"narration_tashkeel"` (EXACT same words in short punchy spoken Arabic with ALL tanween `ً ٌ ٍ` and ALL final-letter harakat `َ ُ ِ` stripped — keep ONLY shadda `ّ` and internal vowel marks where needed!). Strictly BAN meta-filler phrases (`يعلمنا الملف الصارم هنا`, `القاعدة الميدانية`, `سجل التحقيق`, `ملف 64`) AND antique desk filler props (`compass`, `fountain pen`, `inkwell`, `magnifying glass`, `pocket watch`, `wall clock`, `typewriter`, `euro bills`) unless literally spoken in that sentence!
 
@@ -3071,6 +3088,27 @@ def postprocess_director_output(
             "annotations": annotations_out,
             "_wordCount": word_count,
         }
+
+        # Preserve ALL Visual Director 5D & explicit English Flux prompt fields (never silently drop them!)
+        for prompt_key in (
+            "flux_prompt",
+            "editorial_scene_prompt",
+            "literal_prop_prompt",
+            "visual_prompt",
+            "positive_prompt",
+            "broll_query",
+            "search_query",
+            "english_prompt",
+            "literal_subject",
+            "scene_setting",
+            "core_action",
+            "shot_evidence",
+        ):
+            pv = sc.get(prompt_key)
+            if isinstance(pv, str) and pv.strip():
+                scene_obj[prompt_key] = pv.strip()
+        if isinstance(sc.get("tags_5d"), dict) and sc["tags_5d"]:
+            scene_obj["tags_5d"] = dict(sc["tags_5d"])
 
         # Clean optional card/editorial fields (strictly Arabic for editorial labels; never English/prompt leakage)
         arabic_strict_keys = {
@@ -3753,6 +3791,7 @@ def postprocess_director_output(
     _is_short_or_fast = (platform != "youtube") or bool(raw.get("fast_test_45s"))
     _used_broll_qs: Set[str] = set()
     _used_prop_ps: Set[str] = set()
+    _raw_vb = raw.get("visual_bible") if isinstance(raw.get("visual_bible"), dict) else (raw.get("episode_visual_world") if isinstance(raw.get("episode_visual_world"), dict) else None)
     for _si, _sc in enumerate(scenes):
         enrich_scene_collage_direction(
             _sc,
@@ -3762,6 +3801,7 @@ def postprocess_director_output(
             used_prop_prompts=_used_prop_ps,
             is_short_or_fast_test=_is_short_or_fast,
             book_title_ar=book_title_ar,
+            visual_bible=_raw_vb,
         )
     choreograph_transitions_and_shot_sizes(scenes)
     # Sequential station re-indexing, crisp <= 6 word Short title (zero `...` / unspoken stats) & zero duplication
@@ -4468,8 +4508,16 @@ def extract_shorts_from_episode(parent_ep: Dict[str, Any], api_key: str) -> Dict
     for idx, short_raw in enumerate(raw_shorts[:3]):
         if not isinstance(short_raw, dict):
             continue
-        # Ensure book metadata cascades cleanly even if model omitted a field on one Short
-        for bk in ("book_title_ar", "book_title_en", "author_ar", "author_en", "cover_search_query_en"):
+        # Ensure book metadata & visual bible cascade cleanly even if model omitted a field on one Short
+        for bk in (
+            "book_title_ar",
+            "book_title_en",
+            "author_ar",
+            "author_en",
+            "cover_search_query_en",
+            "episode_visual_world",
+            "visual_bible",
+        ):
             if not short_raw.get(bk) and sj.get(bk):
                 short_raw[bk] = sj[bk]
 
@@ -5022,6 +5070,11 @@ def source_and_wire_episode_assets(
     used_bq_set: Set[str] = set()
     used_pp_set: Set[str] = set()
     _book_title_ar = str(script.get("book_title_ar") or "").strip()
+    _script_vb = (
+        script.get("visual_bible")
+        if isinstance(script.get("visual_bible"), dict)
+        else (script.get("episode_visual_world") if isinstance(script.get("episode_visual_world"), dict) else None)
+    )
     for s_idx, s_obj in enumerate(scenes):
         if isinstance(s_obj, dict):
             enrich_scene_collage_direction(
@@ -5032,6 +5085,7 @@ def source_and_wire_episode_assets(
                 used_prop_prompts=used_pp_set,
                 is_short_or_fast_test=is_short_or_fast,
                 book_title_ar=_book_title_ar,
+                visual_bible=_script_vb,
             )
     choreograph_transitions_and_shot_sizes(scenes)
 

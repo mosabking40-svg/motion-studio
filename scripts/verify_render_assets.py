@@ -410,23 +410,33 @@ def verify_script_assets(
     def _network_repair_scene(sc: Dict[str, Any], sid: str, sc_results: Dict[str, AssetCheckResult]) -> None:
         nonlocal modified
         try:
-            from engine.media.asset_guard import source_episode_visual_assets
-            if not sc.get("visual_mode"):
-                sc["visual_mode"] = "cutout_prop"
-            single_script = {
+            from engine.media.asset_guard import STEP2_COLLAGE_MODES, source_episode_visual_assets
+            cur_mode = str(sc.get("visual_mode") or "").strip().lower()
+            if cur_mode not in STEP2_COLLAGE_MODES:
+                # Default repaired legacy/empty/graphic_only beats to editorial_scene_full so
+                # Flux produces a full-bleed harmonized image matching _scene_expects_visual cleanly.
+                sc["visual_mode"] = "editorial_scene_full"
+                sc["collage_visual_mode"] = "editorial_scene_full"
+            single_script: Dict[str, Any] = {
                 "slug": slug,
                 "title": script.get("title") or slug,
+                "topic": script.get("topic") or script.get("title") or slug,
                 "platform": script.get("platform") or "tiktok",
                 "pillar_tag": script.get("pillar_tag") or "",
                 "scenes": [sc],
             }
+            if isinstance(script.get("visual_bible"), dict):
+                single_script["visual_bible"] = script["visual_bible"]
+            if isinstance(script.get("episode_visual_world"), dict):
+                single_script["episode_visual_world"] = script["episode_visual_world"]
             source_episode_visual_assets(
                 single_script,
                 output_dir=public_dir / "assets" / slug,
+                gemini_api_key=os.environ.get("GEMINI_API_KEY", "").strip(),
                 registry=_build_used_registry(),
             )
             modified = True
-            for k in ("cutout_url", "media_url", "video_url"):
+            for k in ("cutout_url", "media_url", "video_url", "bg_blur_url"):
                 new_v = str(sc.get(k) or "").strip()
                 if new_v:
                     re_res = inspect_asset_file(new_v, scene_id=sid, field=k, public_dir=public_dir)

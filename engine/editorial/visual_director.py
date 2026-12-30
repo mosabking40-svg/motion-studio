@@ -719,8 +719,30 @@ def run_two_pass_visual_director(
         )
 
         pos_prompt = sanitize_positive_prompt(
-            str(b2.get("positive_prompt") or f"{tags.scene_setting} {tags.core_action}".strip())
+            str(
+                b2.get("positive_prompt")
+                or b2.get("flux_prompt")
+                or b2.get("literal_prop_prompt")
+                or ", ".join(
+                    part
+                    for part in (
+                        str(b2.get("literal_subject") or "").strip(),
+                        tags.scene_setting,
+                        tags.core_action,
+                        tags.shot_evidence,
+                    )
+                    if part
+                )
+            ).strip()
         )
+        raw_broll_q = sanitize_positive_prompt(str(b2.get("broll_query") or ""))
+        if not raw_broll_q:
+            q_tokens = [
+                w
+                for w in re.findall(r"[A-Za-z0-9\-]+", f"{tags.scene_setting} {tags.core_action} {pos_prompt}")
+                if len(w) >= 3
+            ]
+            raw_broll_q = " ".join(q_tokens[:4]) if len(q_tokens) >= 2 else ""
         accent_raw = str(b2.get("collage_accent") or "").strip().lower()
         accent = accent_raw if accent_raw in ("gold", "crimson") else ("crimson" if role in ("hook", "twist") else "gold")
 
@@ -735,7 +757,7 @@ def run_two_pass_visual_director(
                 transition=str(b2.get("transition") or "cut"),
                 tags_5d=tags,
                 positive_prompt=pos_prompt,
-                broll_query=sanitize_positive_prompt(str(b2.get("broll_query") or "")),
+                broll_query=raw_broll_q,
                 collage_accent=accent,
                 highlight_words=[str(w).strip() for w in (b1.get("highlight_words") or []) if str(w).strip()],
                 stamp_text=str(b1["stamp_text"]).strip() if b1.get("stamp_text") else None,
@@ -778,7 +800,33 @@ def write_director_trace(trace: DirectorTrace | dict[str, Any], out_path: str | 
 def trace_to_script_scenes(trace: DirectorTrace) -> list[dict[str, Any]]:
     """Convert a `DirectorTrace` into authoritative Remotion/pipeline scene dicts (single source of truth)."""
     scenes: list[dict[str, Any]] = []
+    bible_hint = ", ".join(
+        part
+        for part in (
+            sanitize_positive_prompt(trace.visual_bible.world_setting),
+            sanitize_positive_prompt(trace.visual_bible.illustration_texture),
+        )
+        if part
+    )
     for b in trace.beats:
+        composed_prompt = sanitize_positive_prompt(b.positive_prompt)
+        if not composed_prompt:
+            composed_prompt = sanitize_positive_prompt(
+                ", ".join(
+                    part
+                    for part in (
+                        b.tags_5d.scene_setting,
+                        b.tags_5d.core_action,
+                        b.tags_5d.shot_evidence,
+                        bible_hint,
+                    )
+                    if part
+                )
+            )
+        broll_q = sanitize_positive_prompt(b.broll_query)
+        if not broll_q and composed_prompt:
+            q_toks = [w for w in re.findall(r"[A-Za-z0-9\-]+", composed_prompt) if len(w) >= 3]
+            broll_q = " ".join(q_toks[:4]) if len(q_toks) >= 2 else ""
         scenes.append(
             {
                 "id": b.beat_id,
@@ -798,8 +846,9 @@ def trace_to_script_scenes(trace: DirectorTrace) -> list[dict[str, Any]]:
                 "highlightWords": list(b.highlight_words),
                 "stamp_text": b.stamp_text,
                 "allow_hand_circle": b.allow_hand_circle,
-                "literal_prop_prompt": b.positive_prompt,
-                "broll_query": b.broll_query,
+                "literal_prop_prompt": composed_prompt,
+                "flux_prompt": composed_prompt,
+                "broll_query": broll_q,
                 "tags_5d": b.tags_5d.to_dict(),
                 "subject_key": b.subject_key,
                 "estimatedDurationSec": b.estimated_duration_sec,

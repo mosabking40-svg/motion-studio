@@ -279,7 +279,34 @@ STEP2_COLLAGE_MODES: frozenset[str] = frozenset(
         "cutout_prop",
         "broll_video",
         "editorial_scene",
+        "archival_doc",
     }
+)
+SYNTH_PROMPT_MODELS: tuple[str, ...] = (
+    "gemini-helium",
+    "gemini-3.8-flash",
+    "gemini-2.5-flash",
+)
+SYNTH_PROMPT_TIMEOUT_SEC: float = 15.0
+_EXPLICIT_FLUX_PROMPT_KEYS: tuple[str, ...] = (
+    "flux_prompt",
+    "editorial_scene_prompt",
+    "literal_prop_prompt",
+    "visual_prompt",
+    "positive_prompt",
+)
+_QUERY_FLUX_PROMPT_KEYS: tuple[str, ...] = (
+    "broll_query",
+    "search_query",
+    "english_prompt",
+    "visual_search_query_en",
+    "image_query",
+)
+_FIELDS_5D_PROMPT_KEYS: tuple[str, ...] = (
+    "literal_subject",
+    "scene_setting",
+    "core_action",
+    "shot_evidence",
 )
 # Quota-aware Cloudflare Workers AI FLUX.2 -> FLUX.1 Schnell tiered generation ladder
 CLOUDFLARE_FLUX_PRIMARY_MODEL = "@cf/black-forest-labs/flux-2-klein-4b"
@@ -453,6 +480,225 @@ def enforce_hook_cutout_prompt(raw_prompt: str, spoken_text: str = "") -> str:
     if len(p.split()) < 3 or _VAGUE_HOOK_PROMPT_RE.search(p) or is_banned_vague_dark_prompt(p):
         return ""
     return p
+
+
+def _extract_visual_bible_hint(visual_bible: Mapping[str, Any] | None) -> str:
+    if not isinstance(visual_bible, Mapping):
+        return ""
+    parts: list[str] = []
+    for key in ("world_setting", "illustration_texture", "lighting_mood"):
+        val = strip_negative_phrases_for_flux(str(visual_bible.get(key) or "").strip())
+        if val and re.search(r"[A-Za-z]", val):
+            parts.append(val)
+    if not parts:
+        raw_setting = strip_negative_phrases_for_flux(str(visual_bible.get("setting") or "").strip())
+        if raw_setting and re.search(r"[A-Za-z]", raw_setting):
+            parts.append(raw_setting)
+    return ", ".join(parts[:2]).strip(" ,;")
+
+
+def _clean_english_prompt_fragment(raw: Any, *, spoken_text: str = "") -> str:
+    text = str(raw or "").strip()
+    if not text or not re.search(r"[A-Za-z]", text):
+        return ""
+    text = strip_negative_phrases_for_flux(text)
+    text = BANNED_CARTOON_STYLE_RE.sub(" ", text)
+    text = re.sub(r"[\u0600-\u06FF]+", " ", text)
+    text = re.sub(r"\s+", " ", text).strip(" ,;-.")
+    if not text or is_banned_vague_dark_prompt(text):
+        return ""
+    if is_banned_antique_cliche_prompt(text, spoken_text):
+        text = strip_or_replace_antique_cliche_prompt(text, spoken_text, 0)
+    return re.sub(r"\s+", " ", text).strip(" ,;-.")
+
+
+def resolve_scene_flux_prompt(
+    scene: Mapping[str, Any] | None,
+    visual_bible: Mapping[str, Any] | None = None,
+    *,
+    spoken_text: str = "",
+) -> str:
+    """Single canonical positive English prompt resolver across ALL Athar pipeline entrypoints.
+
+    Priority order (ZERO canned fallback prop lists):
+      1) `flux_prompt` / `editorial_scene_prompt` / `literal_prop_prompt` / `visual_prompt` / `positive_prompt`
+      2) Visual Director 5D fields (`literal_subject` + `scene_setting` + `core_action` + `shot_evidence`),
+         checked in both nested `scene["tags_5d"]` and top-level scene keys
+      3) `broll_query` / `search_query` / `english_prompt` / `visual_search_query_en` / `image_query`
+
+    Enriches short 2-word concrete queries with `visual_bible` style/world metadata (never canned props)
+    so valid English cues clear Flux's >=3-token hygiene check.
+    """
+    if not isinstance(scene, Mapping):
+        return ""
+    eff_spoken = str(
+        spoken_text
+        or scene.get("display_text")
+        or scene.get("displayText")
+        or scene.get("narration")
+        or scene.get("text")
+        or scene.get("spokenText")
+        or scene.get("tts_text")
+        or ""
+    ).strip()
+    eff_bible = visual_bible if isinstance(visual_bible, Mapping) else (
+        scene.get("visual_bible") if isinstance(scene.get("visual_bible"), Mapping) else None
+    )
+    bible_hint = _extract_visual_bible_hint(eff_bible)
+
+    def _finalize_candidate(candidate: str) -> str:
+        cleaned = _clean_english_prompt_fragment(candidate, spoken_text=eff_spoken)
+        if not cleaned:
+            return ""
+        # Ensure short concrete 2-word English queries gain world/style framing without canned props
+        if len(cleaned.split()) == 2:
+            if bible_hint:
+                cleaned = f"{cleaned}, {bible_hint}"
+            else:
+                cleaned = f"{cleaned}, editorial documentary framing"
+        return sanitize_flux_style_prompt(cleaned, spoken_text=eff_spoken)
+
+    # 1) Explicit prompt fields
+    for key in _EXPLICIT_FLUX_PROMPT_KEYS:
+        cand = _finalize_candidate(scene.get(key))
+        if cand:
+            return cand
+
+    # 2) Visual Director 5D fields (nested tags_5d and/or top-level scene fields)
+    tags_5d = scene.get("tags_5d") if isinstance(scene.get("tags_5d"), Mapping) else {}
+    parts_5d: list[str] = []
+    seen_low: set[str] = set()
+    for field_name in _FIELDS_5D_PROMPT_KEYS:
+        raw_val = tags_5d.get(field_name) if tags_5d.get(field_name) else scene.get(field_name)
+        frag = _clean_english_prompt_fragment(raw_val, spoken_text=eff_spoken)
+        if not frag:
+            continue
+        low = frag.lower()
+        if low not in seen_low and not any(low in prev for prev in seen_low):
+            parts_5d.append(frag)
+            seen_low.add(low)
+    if parts_5d:
+        composed_5d = ", ".join(parts_5d)
+        if bible_hint and len(composed_5d) < 32:
+            composed_5d = f"{composed_5d}, {bible_hint}"
+        cand_5d = _finalize_candidate(composed_5d)
+        if cand_5d:
+            return cand_5d
+
+    # 3) English search/broll query fields
+    for key in _QUERY_FLUX_PROMPT_KEYS:
+        cand = _finalize_candidate(scene.get(key))
+        if cand:
+            return cand
+
+    return ""
+
+
+def _derive_broll_query_from_prompt(prompt: str, spoken_text: str = "") -> str:
+    cleaned = _clean_english_prompt_fragment(prompt, spoken_text=spoken_text)
+    if not cleaned:
+        return ""
+    tokens = [
+        tok
+        for tok in re.findall(r"[A-Za-z0-9\-]+", cleaned)
+        if len(tok) >= 3 and tok.lower() not in _VAGUE_SINGLE_WORDS
+    ]
+    return " ".join(tokens[:4]) if len(tokens) >= 2 else ""
+
+
+def synthesize_flux_prompt_from_arabic_beat(
+    scene: Mapping[str, Any] | None,
+    *,
+    visual_bible: Mapping[str, Any] | None = None,
+    topic_context: str = "",
+    gemini_api_key: str = "",
+    timeout_sec: float = SYNTH_PROMPT_TIMEOUT_SEC,
+    gemini_caller: Callable[..., Any] | None = None,
+) -> str:
+    """On-the-fly Gemini prompt synthesizer for empty Arabic-only beats (ZERO canned props).
+
+    Uses `gemini-helium -> gemini-3.8-flash -> gemini-2.5-flash` (omitting `top_k`, lightweight
+    15s timeout) to convert the beat's exact Arabic narration + Episode Visual Bible into one
+    concrete, literal, positive-only English `editorial_scene_full` prompt before Flux runs.
+    """
+    if not isinstance(scene, Mapping):
+        return ""
+    arabic_text = str(
+        scene.get("display_text")
+        or scene.get("displayText")
+        or scene.get("narration")
+        or scene.get("text")
+        or scene.get("spokenText")
+        or scene.get("tts_text")
+        or ""
+    ).strip()
+    if not arabic_text:
+        return ""
+    eff_key = (gemini_api_key or os.environ.get("GEMINI_API_KEY", "")).strip()
+    if gemini_caller is None and not eff_key:
+        _LOGGER.warning(
+            "[asset-guard][prompt-synth] skipped: no GEMINI_API_KEY for Arabic beat %r",
+            arabic_text[:60],
+        )
+        return ""
+
+    eff_bible = visual_bible if isinstance(visual_bible, Mapping) else {}
+    bible_summary = {
+        k: str(eff_bible.get(k) or "").strip()
+        for k in ("world_title", "world_setting", "setting", "illustration_texture", "lighting_mood")
+        if str(eff_bible.get(k) or "").strip()
+    }
+    synth_prompt = (
+        "You are an editorial documentary visual director for Athar Studio.\n"
+        "Convert the single Arabic narration beat below into ONE concrete, literal, positive-only "
+        "English `editorial_scene_full` image prompt (10-24 words) for Cloudflare Flux.\n"
+        f"Episode topic context: {str(topic_context or '')[:240]}\n"
+        f"Episode visual bible: {json.dumps(bible_summary, ensure_ascii=False)}\n"
+        f"Arabic beat: {arabic_text}\n\n"
+        "RULES:\n"
+        "1. Describe concrete visible objects, human body language, or real environments matching THIS exact Arabic beat.\n"
+        "2. Positive visible elements ONLY (zero negative lists like 'no X' or 'without Y').\n"
+        "3. Do NOT include text, words, logos, watermarks, silhouettes, glowing orbs, cartoons, or unrelated antique desk clichés.\n"
+        '4. Output strictly JSON: {"editorial_scene_prompt": "..."}'
+    )
+    caller = gemini_caller or call_gemini_generate_content
+    try:
+        raw_res = caller(
+            api_key=eff_key,
+            parts=[{"text": synth_prompt}],
+            models=SYNTH_PROMPT_MODELS,
+            thinking_level="low",
+            timeout_sec=float(timeout_sec),
+            max_output_tokens=512,
+            response_mime_type="application/json",
+            log_prefix="[asset-guard][prompt-synth]",
+        )
+    except Exception as exc:
+        _LOGGER.warning(
+            "[asset-guard][prompt-synth] failed for beat %r: %s: %s",
+            arabic_text[:60],
+            type(exc).__name__,
+            exc,
+        )
+        return ""
+
+    raw_prompt = ""
+    if isinstance(raw_res, Mapping):
+        for k in ("editorial_scene_prompt", "flux_prompt", "positive_prompt", "literal_prop_prompt", "prompt"):
+            if isinstance(raw_res.get(k), str) and raw_res[k].strip():
+                raw_prompt = raw_res[k].strip()
+                break
+    elif isinstance(raw_res, str):
+        raw_prompt = raw_res.strip()
+
+    cleaned = sanitize_flux_style_prompt(raw_prompt, spoken_text=arabic_text)
+    if cleaned:
+        _LOGGER.info(
+            "[asset-guard][prompt-synth] synthesized editorial prompt (len=%d) from Arabic beat %r",
+            len(cleaned),
+            arabic_text[:48],
+        )
+    return cleaned
 
 
 def _asset_dedup_key(url: Any) -> str:
@@ -1978,6 +2224,10 @@ def generate_cloudflare_flux_with_ladder(
     *,
     visual_mode: str = "editorial_scene_full",
     spoken_text: str = "",
+    scene: Mapping[str, Any] | None = None,
+    visual_bible: Mapping[str, Any] | None = None,
+    gemini_api_key: str = "",
+    prompt_synthesizer: Callable[..., Any] | None = None,
     account_id: str = "",
     api_token: str = "",
     remaining_neurons_budget: int | None = None,
@@ -1999,6 +2249,18 @@ def generate_cloudflare_flux_with_ladder(
     acct = (account_id or os.environ.get("CLOUDFLARE_ACCOUNT_ID", "")).strip()
     token = (api_token or os.environ.get("CLOUDFLARE_API_TOKEN", "")).strip()
     clean_prompt = sanitize_flux_style_prompt(prompt, spoken_text=spoken_text)
+    if not clean_prompt and isinstance(scene, Mapping):
+        clean_prompt = resolve_scene_flux_prompt(scene, visual_bible=visual_bible, spoken_text=spoken_text)
+    if not clean_prompt and isinstance(scene, Mapping):
+        synth_p = synthesize_flux_prompt_from_arabic_beat(
+            scene,
+            visual_bible=visual_bible,
+            gemini_api_key=gemini_api_key,
+            gemini_caller=prompt_synthesizer,
+        )
+        if synth_p:
+            clean_prompt = synth_p
+            visual_mode = "editorial_scene_full"
     if not acct or not token or not clean_prompt:
         msg = (
             f"[asset-guard][cf-flux] skipped: acct_set={bool(acct)} "
@@ -2458,6 +2720,7 @@ def source_episode_visual_assets(
     http_post: HttpPostFn | None = None,
     vision_caller: VisionCallerFn | None = None,
     style_image_generator: StyleImageGenFn | None = None,
+    prompt_synthesizer: Callable[..., Any] | None = None,
     registry: EpisodeAssetRegistry | None = None,
     sleep_fn: Callable[[float], None] = time.sleep,
 ) -> dict[str, Any]:
@@ -2483,7 +2746,17 @@ def source_episode_visual_assets(
     eff_cf_token = (cloudflare_api_token or os.environ.get("CLOUDFLARE_API_TOKEN", "")).strip()
     eff_pixabay = (pixabay_api_key or os.environ.get("PIXABAY_API_KEY", "")).strip()
     eff_unsplash = (unsplash_access_key or os.environ.get("UNSPLASH_ACCESS_KEY", "")).strip()
+    eff_gemini_key = (gemini_api_key or os.environ.get("GEMINI_API_KEY", "")).strip()
     has_step2_keys = bool((eff_cf_acct and eff_cf_token) or eff_pixabay or eff_unsplash)
+    visual_bible: Mapping[str, Any] | None = (
+        script.get("visual_bible")
+        if isinstance(script.get("visual_bible"), Mapping)
+        else (
+            script.get("episode_visual_world")
+            if isinstance(script.get("episode_visual_world"), Mapping)
+            else None
+        )
+    )
 
     music_drop_sec = (
         float(word_timings_manifest["music_drop_sec"])
@@ -2558,28 +2831,60 @@ def source_episode_visual_assets(
     topic_anchors = derive_topic_anchor_queries(topic_context, pillar_tag=pillar_tag)
     running_sec = 0.0
 
-    def _run_cf_cutout(sid: str, label: str, prop_prompt: str, spoken_text: str = "") -> tuple[str, str] | None:
+    def _run_cf_cutout(
+        sid: str,
+        label: str,
+        prop_prompt: str,
+        spoken_text: str = "",
+        *,
+        scene_ref: dict[str, Any] | None = None,
+    ) -> tuple[str, str] | None:
         nonlocal flux_cutouts, flux_api_calls, rejected_count
         if not _flux_budget_remaining():
             return None
         eff_prompt = prop_prompt
         if (
-            is_banned_vague_dark_prompt(eff_prompt)
+            not eff_prompt
+            or is_banned_vague_dark_prompt(eff_prompt)
             or is_banned_cartoon_style_prompt(eff_prompt)
             or is_banned_antique_cliche_prompt(eff_prompt, spoken_text)
         ):
             eff_prompt = enforce_hook_cutout_prompt(eff_prompt, spoken_text)
             if (
-                is_banned_vague_dark_prompt(eff_prompt)
+                not eff_prompt
+                or is_banned_vague_dark_prompt(eff_prompt)
                 or is_banned_cartoon_style_prompt(eff_prompt)
                 or is_banned_antique_cliche_prompt(eff_prompt, spoken_text)
             ):
                 eff_prompt = sanitize_flux_style_prompt(eff_prompt, flux_api_calls, spoken_text=spoken_text)
+        if not eff_prompt and scene_ref is not None:
+            eff_prompt = resolve_scene_flux_prompt(scene_ref, visual_bible=visual_bible, spoken_text=spoken_text)
+        if not eff_prompt and scene_ref is not None and (eff_gemini_key or prompt_synthesizer is not None):
+            eff_prompt = synthesize_flux_prompt_from_arabic_beat(
+                scene_ref,
+                visual_bible=visual_bible,
+                topic_context=topic_context,
+                gemini_api_key=eff_gemini_key,
+                gemini_caller=prompt_synthesizer,
+            )
+            if eff_prompt:
+                scene_ref["literal_prop_prompt"] = eff_prompt
+                scene_ref["flux_prompt"] = eff_prompt
+                scene_ref["visual_prompt_synthesized"] = True
+                # Synthesized Arabic-only beats go straight to editorial_scene_full (richer framing, never empty!)
+                ed_direct = _run_cf_editorial(sid, f"{label}_synth", eff_prompt, spoken_text, scene_ref=scene_ref)
+                if ed_direct is not None:
+                    return ed_direct[0], (f"__BLUR__:{ed_direct[1]}" if ed_direct[1] else "__EDFULL__:")
+                return None
         flux_api_calls += 1
         img_bytes, _used_flux_model = generate_cloudflare_flux_with_ladder(
             eff_prompt,
             visual_mode="integrated_cutout",
             spoken_text=spoken_text,
+            scene=scene_ref,
+            visual_bible=visual_bible,
+            gemini_api_key=eff_gemini_key,
+            prompt_synthesizer=prompt_synthesizer,
             account_id=eff_cf_acct,
             api_token=eff_cf_token,
             http_post=http_post,
@@ -2641,7 +2946,7 @@ def source_episode_visual_assets(
         # Immediately auto-switch to `editorial_scene_full` via Flux inside #0E1014/#D4AF37 world.
         if not cutout_ref:
             raw_path.unlink(missing_ok=True)
-            ed_fb = _run_cf_editorial(sid, f"{label}_edfb", prop_prompt, spoken_text)
+            ed_fb = _run_cf_editorial(sid, f"{label}_edfb", eff_prompt or prop_prompt, spoken_text, scene_ref=scene_ref)
             if ed_fb is not None:
                 return ed_fb[0], (f"__BLUR__:{ed_fb[1]}" if ed_fb[1] else "__EDFULL__:")
             return None
@@ -2650,22 +2955,48 @@ def source_episode_visual_assets(
         raw_ref = _to_asset_rel_or_str(raw_path)
         return raw_ref, cutout_ref
 
-    def _run_cf_editorial(sid: str, label: str, scene_prompt: str, spoken_text: str = "") -> tuple[str, str] | None:
+    def _run_cf_editorial(
+        sid: str,
+        label: str,
+        scene_prompt: str,
+        spoken_text: str = "",
+        *,
+        scene_ref: dict[str, Any] | None = None,
+    ) -> tuple[str, str] | None:
         nonlocal flux_scenes, flux_api_calls, rejected_count
         if not _flux_budget_remaining():
             return None
         eff_prompt = scene_prompt
         if (
-            is_banned_vague_dark_prompt(eff_prompt)
+            not eff_prompt
+            or is_banned_vague_dark_prompt(eff_prompt)
             or is_banned_cartoon_style_prompt(eff_prompt)
             or is_banned_antique_cliche_prompt(eff_prompt, spoken_text)
         ):
             eff_prompt = sanitize_flux_style_prompt(eff_prompt, flux_api_calls, spoken_text=spoken_text)
+        if not eff_prompt and scene_ref is not None:
+            eff_prompt = resolve_scene_flux_prompt(scene_ref, visual_bible=visual_bible, spoken_text=spoken_text)
+        if not eff_prompt and scene_ref is not None and (eff_gemini_key or prompt_synthesizer is not None):
+            eff_prompt = synthesize_flux_prompt_from_arabic_beat(
+                scene_ref,
+                visual_bible=visual_bible,
+                topic_context=topic_context,
+                gemini_api_key=eff_gemini_key,
+                gemini_caller=prompt_synthesizer,
+            )
+            if eff_prompt:
+                scene_ref["literal_prop_prompt"] = eff_prompt
+                scene_ref["flux_prompt"] = eff_prompt
+                scene_ref["visual_prompt_synthesized"] = True
         flux_api_calls += 1
         img_bytes, _used_flux_model = generate_cloudflare_flux_with_ladder(
             eff_prompt,
             visual_mode="editorial_scene_full",
             spoken_text=spoken_text,
+            scene=scene_ref,
+            visual_bible=visual_bible,
+            gemini_api_key=eff_gemini_key,
+            prompt_synthesizer=prompt_synthesizer,
             account_id=eff_cf_acct,
             api_token=eff_cf_token,
             http_post=http_post,
@@ -2822,39 +3153,65 @@ def source_episode_visual_assets(
 
         # --- Step 2 Dark Paper-Collage Literal Sourcing Path ---
         if is_step2_scene:
-            prop_prompt = str(
-                sc.get("literal_prop_prompt")
-                or sc.get("visual_search_query_en")
-                or sc.get("image_query")
-                or (topic_anchors[sc_idx % len(topic_anchors)] if topic_anchors else "")
-            ).strip()
             tags_5d_sc = sc.get("tags_5d") if isinstance(sc.get("tags_5d"), Mapping) else None
-            if is_hook and is_scene0_statue_mismatch(prop_prompt, sc_text, topic_context):
-                prop_prompt = enforce_hook_cutout_prompt("", sc_text)
+            prop_prompt = resolve_scene_flux_prompt(sc, visual_bible=visual_bible, spoken_text=sc_text)
+            if not prop_prompt and topic_anchors:
+                prop_prompt = sanitize_flux_style_prompt(
+                    topic_anchors[sc_idx % len(topic_anchors)],
+                    sc_idx,
+                    spoken_text=sc_text,
+                )
+            if is_hook and prop_prompt and is_scene0_statue_mismatch(prop_prompt, sc_text, topic_context):
+                prop_prompt = ""
+            if is_hook and prop_prompt and sc_visual_mode in ("cutout_prop", "integrated_cutout"):
+                prop_prompt = enforce_hook_cutout_prompt(prop_prompt, sc_text)
+            elif prop_prompt and (
+                is_banned_vague_dark_prompt(prop_prompt)
+                or is_banned_cartoon_style_prompt(prop_prompt)
+                or is_banned_antique_cliche_prompt(prop_prompt, sc_text)
+            ):
+                prop_prompt = sanitize_flux_style_prompt(prop_prompt, sc_idx, spoken_text=sc_text)
+
+            # Fix 2: On-the-fly Gemini synthesis for empty Arabic-only beats (ZERO canned props!)
+            synthesized_for_beat = False
+            if not prop_prompt and (eff_gemini_key or prompt_synthesizer is not None):
+                synth_p = synthesize_flux_prompt_from_arabic_beat(
+                    sc,
+                    visual_bible=visual_bible,
+                    topic_context=topic_context,
+                    gemini_api_key=eff_gemini_key,
+                    gemini_caller=prompt_synthesizer,
+                )
+                if synth_p:
+                    prop_prompt = synth_p
+                    synthesized_for_beat = True
+                    sc["visual_prompt_synthesized"] = True
+            if prop_prompt:
                 sc["literal_prop_prompt"] = prop_prompt
-            if is_hook and sc_visual_mode in ("cutout_prop", "integrated_cutout"):
-                cleaned_h = enforce_hook_cutout_prompt(prop_prompt, sc_text)
-                if cleaned_h:
-                    prop_prompt = cleaned_h
-                    sc["literal_prop_prompt"] = prop_prompt
-            elif is_banned_vague_dark_prompt(prop_prompt) or is_banned_cartoon_style_prompt(prop_prompt) or is_banned_antique_cliche_prompt(prop_prompt, sc_text):
-                cleaned_p = sanitize_flux_style_prompt(prop_prompt, sc_idx, spoken_text=sc_text)
-                if cleaned_p:
-                    prop_prompt = cleaned_p
-                    sc["literal_prop_prompt"] = prop_prompt
+                sc["flux_prompt"] = prop_prompt
+
             broll_q = str(
                 sc.get("broll_query")
+                or sc.get("search_query")
+                or sc.get("english_prompt")
                 or sc.get("visual_search_query_en")
                 or sc.get("image_query")
                 or ""
             ).strip()
             if is_banned_antique_cliche_prompt(broll_q, sc_text):
                 broll_q = strip_or_replace_antique_cliche_prompt(broll_q, sc_text)
+            if not broll_q and prop_prompt:
+                broll_q = _derive_broll_query_from_prompt(prop_prompt, sc_text)
+            if broll_q:
                 sc["broll_query"] = broll_q
 
             source_provider = ""
             # Respect quota cap on youtube_master: route over-cap Flux scenes cleanly to short-cut Pixabay HD clips!
             effective_mode = sc_visual_mode
+            if synthesized_for_beat and sc_visual_mode in ("cutout_prop", "integrated_cutout"):
+                effective_mode = "editorial_scene_full"
+                sc["visual_mode"] = "editorial_scene_full"
+                sc["collage_visual_mode"] = "editorial_scene_full"
             if sc_visual_mode in ("cutout_prop", "integrated_cutout", "editorial_scene", "editorial_scene_full") and not _flux_budget_remaining() and eff_pixabay:
                 effective_mode = "broll_video"
                 sc["flux_budget_rerouted"] = True
@@ -2874,8 +3231,8 @@ def source_episode_visual_assets(
                     source_provider = "pixabay_video"
                     tier1_count += 1
                 else:
-                    # Automatic fallback from empty Pixabay query -> Flux editorial_scene / cutout_prop -> Unsplash
-                    cf_ed = _run_cf_editorial(sid, "fb_scene", prop_prompt, sc_text)
+                    # Automatic fallback from empty Pixabay query -> Flux editorial_scene_full -> cutout -> Unsplash
+                    cf_ed = _run_cf_editorial(sid, "fb_scene", prop_prompt, sc_text, scene_ref=sc)
                     if cf_ed is not None:
                         m_ref, b_ref = cf_ed
                         sc["media_url"] = m_ref
@@ -2886,7 +3243,7 @@ def source_episode_visual_assets(
                         source_provider = "cloudflare_flux_scene"
                         tier1_count += 1
                     else:
-                        cf_cut = _run_cf_cutout(sid, "fb_cutout", prop_prompt, sc_text)
+                        cf_cut = _run_cf_cutout(sid, "fb_cutout", prop_prompt, sc_text, scene_ref=sc)
                         if cf_cut is not None:
                             m_ref, c_ref = cf_cut
                             sc["media_url"] = m_ref
@@ -2908,7 +3265,7 @@ def source_episode_visual_assets(
                                 source_provider = "cloudflare_flux_scene"
                             tier1_count += 1
                         else:
-                            un_res = _run_unsplash_fallback(sid, "fb_unsplash", broll_q)
+                            un_res = _run_unsplash_fallback(sid, "fb_unsplash", broll_q or prop_prompt)
                             if un_res is not None:
                                 m_ref, b_ref = un_res
                                 sc["media_url"] = m_ref
@@ -2921,8 +3278,8 @@ def source_episode_visual_assets(
                 if source_provider == "cloudflare_flux_scene":
                     sc["visual_mode"] = "editorial_scene_full"
                     sc["collage_visual_mode"] = "editorial_scene_full"
-            elif sc_visual_mode in ("cutout_prop", "integrated_cutout"):
-                cf_cut = _run_cf_cutout(sid, "prop", prop_prompt, sc_text)
+            elif effective_mode in ("cutout_prop", "integrated_cutout"):
+                cf_cut = _run_cf_cutout(sid, "prop", prop_prompt, sc_text, scene_ref=sc)
                 if cf_cut is not None:
                     m_ref, c_ref = cf_cut
                     sc["media_url"] = m_ref
@@ -2949,7 +3306,7 @@ def source_episode_visual_assets(
                     tier1_count += 1
                 else:
                     # Cutout failed -> auto-switch immediately to `editorial_scene_full` via Flux
-                    cf_ed = _run_cf_editorial(sid, "fb_scene", prop_prompt, sc_text)
+                    cf_ed = _run_cf_editorial(sid, "fb_scene", prop_prompt, sc_text, scene_ref=sc)
                     if cf_ed is not None:
                         m_ref, b_ref = cf_ed
                         sc["media_url"] = m_ref
@@ -2976,7 +3333,7 @@ def source_episode_visual_assets(
                             source_provider = "pixabay_video"
                             tier1_count += 1
                         else:
-                            un_res = _run_unsplash_fallback(sid, "fb_unsplash", prop_prompt)
+                            un_res = _run_unsplash_fallback(sid, "fb_unsplash", prop_prompt or broll_q)
                             if un_res is not None:
                                 m_ref, b_ref = un_res
                                 sc["media_url"] = m_ref
@@ -2986,8 +3343,14 @@ def source_episode_visual_assets(
                                     sc["bg_blur_url"] = b_ref
                                 source_provider = "unsplash"
                                 tier2_count += 1
-            else:  # editorial_scene
-                cf_ed = _run_cf_editorial(sid, "scene", prop_prompt, sc_text)
+            else:  # editorial_scene / editorial_scene_full / archival_doc (keeps archival_doc visual_mode intact)
+                cf_ed = _run_cf_editorial(
+                    sid,
+                    "doc_bg" if sc_visual_mode == "archival_doc" else "scene",
+                    prop_prompt,
+                    sc_text,
+                    scene_ref=sc,
+                )
                 if cf_ed is not None:
                     m_ref, b_ref = cf_ed
                     sc["media_url"] = m_ref
@@ -2999,7 +3362,7 @@ def source_episode_visual_assets(
                     tier1_count += 1
                 else:
                     # Full guaranteed fallback chain: Flux editorial -> clean Pixabay -> Unsplash
-                    pix_res = _run_pixabay_broll(sid, "fb_pix", broll_q)
+                    pix_res = _run_pixabay_broll(sid, "fb_pix", broll_q, tags_5d=tags_5d_sc)
                     if pix_res is not None:
                         v_ref, thumb_ref = pix_res
                         sc["video_url"] = v_ref
@@ -3013,7 +3376,7 @@ def source_episode_visual_assets(
                         source_provider = "pixabay_video"
                         tier1_count += 1
                     else:
-                        un_res = _run_unsplash_fallback(sid, "fb_unsplash", prop_prompt)
+                        un_res = _run_unsplash_fallback(sid, "fb_unsplash", prop_prompt or broll_q)
                         if un_res is not None:
                             m_ref, b_ref = un_res
                             sc["media_url"] = m_ref
@@ -3080,10 +3443,11 @@ def source_episode_visual_assets(
                     "start_sec": round(sc_start, 3),
                     "end_sec": round(sc_end, 3),
                     "spoken_text": sc_text,
-                    "visual_mode": sc_visual_mode,
+                    "visual_mode": sc.get("visual_mode") or sc_visual_mode,
                     "source_provider": sc.get("source_provider") or "",
-                    "literal_prop_prompt": prop_prompt,
-                    "broll_query": broll_q,
+                    "literal_prop_prompt": sc.get("literal_prop_prompt") or prop_prompt,
+                    "flux_prompt": sc.get("flux_prompt") or prop_prompt,
+                    "broll_query": sc.get("broll_query") or broll_q,
                     "media_url": sc.get("media_url") or sc.get("mediaPath") or "",
                     "cutout_url": sc.get("cutout_url") or "",
                     "bg_blur_url": sc.get("bg_blur_url") or "",
@@ -3471,6 +3835,8 @@ __all__ = [
     "PIXABAY_MAX_VIDEO_BYTES",
     "PIXABAY_MIN_HD_WIDTH_PX",
     "STEP2_COLLAGE_MODES",
+    "SYNTH_PROMPT_MODELS",
+    "SYNTH_PROMPT_TIMEOUT_SEC",
     "VisionGateDecision",
     "build_athar_chiaroscuro_prompt",
     "check_metadata_rejection",
@@ -3487,10 +3853,12 @@ __all__ = [
     "is_banned_antique_cliche_prompt",
     "is_banned_cartoon_style_prompt",
     "is_banned_vague_dark_prompt",
+    "resolve_scene_flux_prompt",
     "sanitize_flux_style_prompt",
     "score_broll_candidate_against_5d",
     "strip_negative_phrases_for_flux",
     "strip_or_replace_antique_cliche_prompt",
+    "synthesize_flux_prompt_from_arabic_beat",
     "fetch_tier1_broll_candidates",
     "fetch_tier2_wikimedia_archival",
     "gemini_vision_quality_gate",
