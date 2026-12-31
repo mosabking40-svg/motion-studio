@@ -79,12 +79,12 @@ export const VectorPrismStage: React.FC<VectorPrismStageProps> = ({
       data-node-count={String(safeNodes.length)}
       data-edge-count={String(normEdges.length)}
       style={{
-        backgroundColor: COLLAGE_PALETTE.canvasBase,
+        backgroundColor: "#141820",
         overflow: "hidden",
       }}
     >
       {bgBlurUrl ? (
-        <AbsoluteFill style={{ opacity: 0.24 }}>
+        <AbsoluteFill style={{ opacity: 0.46 }}>
           <SafeImg src={bgBlurUrl} alt="" fallback={null} style={{ width: "100%", height: "100%", objectFit: "cover" }} />
         </AbsoluteFill>
       ) : null}
@@ -182,7 +182,7 @@ export const VectorPrismStage: React.FC<VectorPrismStageProps> = ({
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "center",
-                backgroundColor: "rgba(20, 23, 29, 0.92)",
+                backgroundColor: "rgba(21, 25, 34, 0.92)",
                 border: `2.5px solid ${nodeColor}`,
                 borderRadius: "50%",
                 transform: `translate3d(0px, ${slideY.toFixed(1)}px, 0px) scale(${scale.toFixed(4)})`,
@@ -230,7 +230,7 @@ export const VectorPrismStage: React.FC<VectorPrismStageProps> = ({
                 fontWeight: 800,
                 color: COLLAGE_PALETTE.textPrimary,
                 lineHeight: 1.25,
-                backgroundColor: "rgba(14, 16, 20, 0.84)",
+                backgroundColor: "rgba(20, 24, 32, 0.86)",
                 borderBottom: `3px solid ${nodeColor}`,
                 paddingInline: 10,
                 transform: `translate3d(0px, ${(slideY * 0.8).toFixed(1)}px, 0px)`,

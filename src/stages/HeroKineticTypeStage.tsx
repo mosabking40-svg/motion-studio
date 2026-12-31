@@ -128,15 +128,15 @@ export const HeroKineticTypeStage: React.FC<HeroKineticTypeStageProps> = ({
       data-accent={accent}
       data-word-count={String(alignedWords.length)}
       style={{
-        backgroundColor: COLLAGE_PALETTE.canvasBase,
+        backgroundColor: "#141820",
         overflow: "hidden",
       }}
     >
-      {/* Pre-baked darkened atmosphere backdrop (ZERO live CSS blur!) */}
+      {/* Pre-baked darkened atmosphere backdrop (ZERO live CSS blur or double-darkening scrim!) */}
       {bgBlurUrl ? (
         <AbsoluteFill
           style={{
-            opacity: 0.42,
+            opacity: 0.56,
             transform: `scale(${bgScale.toFixed(4)})`,
             transformOrigin: "50% 45%",
           }}
@@ -150,10 +150,10 @@ export const HeroKineticTypeStage: React.FC<HeroKineticTypeStageProps> = ({
         </AbsoluteFill>
       ) : null}
 
-      {/* Minimal charcoal tint veil */}
+      {/* Light controlled charcoal veil so already-dark bg_blur_url never crushes to pitch black */}
       <AbsoluteFill
         aria-hidden
-        style={{ backgroundColor: "rgba(14, 16, 20, 0.56)", pointerEvents: "none" }}
+        style={{ backgroundColor: "rgba(20, 24, 32, 0.24)", pointerEvents: "none" }}
       />
 
       {/* Crisp geometric gold framing hairlines inside ACT safe zone */}

@@ -55,7 +55,11 @@ _LOGGER = logging.getLogger(__name__)
 
 DIACRITICS_RE = re.compile(r"[\u064B-\u0652\u0670]")
 DURATION_TOLERANCE_SEC = 0.5
-MIN_KEYFRAME_MEAN_LUMA = 8.0  # Rejects pure pitch-black collapsed frames
+MIN_KEYFRAME_MEAN_LUMA = 5.0  # Below this, require variance & bright pixels to avoid false positives
+FLAT_BLACK_MEAN_LUMA = 2.5  # Completely flat near-black frame is always collapsed
+MIN_KEYFRAME_STD_LUMA = 6.0
+MIN_KEYFRAME_BRIGHT_RATIO = 0.004
+BRIGHT_PIXEL_LUMA_THRESHOLD = 55.0
 
 VisionAuditFn = Callable[[Path, str], dict[str, Any]]
 FfprobeFn = Callable[[Path], dict[str, Any]]
@@ -402,18 +406,49 @@ def pick_art_director_timestamps(
     ]
 
 
-def build_3x2_contact_sheet(
+def compute_tile_luma_stats(rgb_array: np.ndarray) -> dict[str, float]:
+    """Compute per-tile BT.709 luminance mean, std, and bright-pixel coverage (> 55)."""
+    arr = np.asarray(rgb_array, dtype=np.float32)
+    if arr.ndim == 3 and arr.shape[-1] >= 3:
+        luma = 0.2126 * arr[..., 0] + 0.7152 * arr[..., 1] + 0.0722 * arr[..., 2]
+    else:
+        luma = arr
+    mean_luma = float(luma.mean())
+    std_luma = float(luma.std())
+    bright_ratio = float(np.mean(luma > BRIGHT_PIXEL_LUMA_THRESHOLD))
+    return {
+        "mean": mean_luma,
+        "std": std_luma,
+        "bright_pixel_ratio": bright_ratio,
+        "bright_pct": round(bright_ratio * 100.0, 3),
+    }
+
+
+def is_tile_black_frame_collapsed(stats: dict[str, float]) -> bool:
+    """Return True only when a frame tile is genuinely collapsed/dead (not dark-luxury motion art)."""
+    mean_luma = float(stats.get("mean", 0.0))
+    std_luma = float(stats.get("std", 0.0))
+    if "bright_pixel_ratio" in stats:
+        bright_ratio = float(stats["bright_pixel_ratio"])
+    else:
+        bright_ratio = float(stats.get("bright_pct", 0.0)) / 100.0
+    if mean_luma < FLAT_BLACK_MEAN_LUMA:
+        return True
+    return (
+        mean_luma < MIN_KEYFRAME_MEAN_LUMA
+        and std_luma < MIN_KEYFRAME_STD_LUMA
+        and bright_ratio < MIN_KEYFRAME_BRIGHT_RATIO
+    )
+
+
+def _build_3x2_contact_sheet_with_stats(
     tile_entries: Sequence[Tuple[str, Path]],
     out_jpeg_path: Path,
     *,
     tile_width: int = 640,
     tile_height: int = 360,
-) -> tuple[Path, List[float]]:
-    """
-    Stitch exactly 6 tiles (5 extracted frames + Thumbnail A) into a clean `3x2` JPEG
-    contact sheet with dark obsidian headers and antique gold accent borders.
-    Returns `(out_jpeg_path, mean_luminances)`.
-    """
+) -> tuple[Path, List[float], List[dict[str, float]]]:
+    """Build 3x2 contact sheet and return `(out_jpeg_path, mean_luminances, raw_tile_stats)`."""
     cols, rows = 3, 2
     header_h = 34
     pad = 12
@@ -423,6 +458,7 @@ def build_3x2_contact_sheet(
     sheet = Image.new("RGB", (sheet_w, sheet_h), (10, 11, 13))
     draw = ImageDraw.Draw(sheet)
     luminances: List[float] = []
+    tile_stats: List[dict[str, float]] = []
 
     padded_entries = list(tile_entries[:6])
     while len(padded_entries) < 6:
@@ -443,18 +479,41 @@ def build_3x2_contact_sheet(
             with Image.open(img_path) as im:
                 rgb = im.convert("RGB")
                 arr = np.asarray(rgb, dtype=np.float32)
-                mean_luma = float(arr.mean())
-                luminances.append(round(mean_luma, 2))
+                stats = compute_tile_luma_stats(arr)
+                luminances.append(round(stats["mean"], 2))
+                tile_stats.append(stats)
                 fitted = ImageOps.pad(rgb, (tile_width, tile_height), color=(10, 11, 13), method=Image.Resampling.LANCZOS)
                 sheet.paste(fitted, (x, y + header_h))
         else:
             draw.rectangle([x, y + header_h, x + tile_width, y + header_h + tile_height], fill=(16, 17, 20))
             draw.text((x + 16, y + header_h + tile_height // 2), "TILE MISSING", fill=(224, 79, 51))
             luminances.append(0.0)
+            tile_stats.append({"mean": 0.0, "std": 0.0, "bright_pixel_ratio": 0.0, "bright_pct": 0.0})
 
     out_jpeg_path.parent.mkdir(parents=True, exist_ok=True)
     sheet.save(out_jpeg_path, format="JPEG", quality=86, optimize=True)
-    return out_jpeg_path, luminances
+    return out_jpeg_path, luminances, tile_stats
+
+
+def build_3x2_contact_sheet(
+    tile_entries: Sequence[Tuple[str, Path]],
+    out_jpeg_path: Path,
+    *,
+    tile_width: int = 640,
+    tile_height: int = 360,
+) -> tuple[Path, List[float]]:
+    """
+    Stitch exactly 6 tiles (5 extracted frames + Thumbnail A) into a clean `3x2` JPEG
+    contact sheet with dark obsidian headers and antique gold accent borders.
+    Returns `(out_jpeg_path, mean_luminances)`.
+    """
+    sheet_path, luminances, _stats = _build_3x2_contact_sheet_with_stats(
+        tile_entries,
+        out_jpeg_path,
+        tile_width=tile_width,
+        tile_height=tile_height,
+    )
+    return sheet_path, luminances
 
 
 def call_gemini_art_director(
@@ -666,7 +725,7 @@ def run_qa_gate(
         thumb_src = thumbnail_path if (thumbnail_path and thumbnail_path.is_file()) else Path("__missing__")
         tiles.append(("6. THUMBNAIL A", thumb_src))
 
-        sheet_file, lumas = build_3x2_contact_sheet(
+        sheet_file, lumas, tile_stats = _build_3x2_contact_sheet_with_stats(
             tiles,
             sheet_dest,
             tile_width=640 if mode == "youtube_master" else 360,
@@ -674,16 +733,30 @@ def run_qa_gate(
         )
         saved_sheet = str(sheet_file)
         checks["tile_luminances"] = lumas
+        checks["tile_stats"] = [
+            {
+                "mean": round(s["mean"], 2),
+                "std": round(s["std"], 2),
+                "bright_pct": s["bright_pct"],
+            }
+            for s in tile_stats
+        ]
         black_tiles = [
-            i + 1 for i, (lbl, p) in enumerate(tiles[:5]) if p.is_file() and lumas[i] < MIN_KEYFRAME_MEAN_LUMA
+            i + 1
+            for i, (_lbl, p) in enumerate(tiles[:5])
+            if p.is_file() and is_tile_black_frame_collapsed(tile_stats[i])
         ]
         if black_tiles:
+            details = ", ".join(
+                f"#{t}(mean={tile_stats[t - 1]['mean']:.2f},std={tile_stats[t - 1]['std']:.2f},bright={tile_stats[t - 1]['bright_pct']:.2f}%)"
+                for t in black_tiles
+            )
             defects.append(
                 QADefect(
                     "deterministic",
                     "black_frame_collapse",
                     "critical",
-                    f"Pitch-black collapsed frame(s) detected on tile(s): {black_tiles}",
+                    f"Pitch-black collapsed frame(s) detected on tile(s): {black_tiles} [{details}]",
                 )
             )
         checks["black_frame_collapse"] = bool(black_tiles)

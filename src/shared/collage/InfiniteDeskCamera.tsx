@@ -187,13 +187,24 @@ export const InfiniteDeskCamera: React.FC<InfiniteDeskCameraProps> = ({
       !activeCollageSlice.cutoutUrl &&
       !activeCollageSlice.videoUrl;
 
+    const isProgrammaticMotionStage =
+      !hasCustomChartBeat &&
+      (activeCollageSlice.stageKind === "hero_kinetic" ||
+        activeCollageSlice.stageKind === "gauge_barrier" ||
+        activeCollageSlice.stageKind === "vector_prism" ||
+        activeCollageSlice.stageKind === "split_wipe");
+
     return (
       <AbsoluteFill
         data-component="InfiniteDeskCamera"
         data-engine="dark-paper-collage"
         style={{ backgroundColor: "#0E1014", overflow: "hidden" }}
       >
-        <DarkPaperCanvas accent={activeCollageSlice.accent} bgBlurUrl={activeCollageSlice.bgBlurUrl}>
+        <DarkPaperCanvas
+          accent={activeCollageSlice.accent}
+          bgBlurUrl={activeCollageSlice.bgBlurUrl}
+          suppressVignette={isProgrammaticMotionStage}
+        >
           {(() => {
             const slice = activeCollageSlice;
             const bIdx = activeCollageIdx;

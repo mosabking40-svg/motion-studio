@@ -43,6 +43,8 @@ from engine.guards.qa_gate import (  # noqa: E402
     build_3x2_contact_sheet,
     call_gemini_art_director,
     check_dual_track_and_polarity,
+    compute_tile_luma_stats,
+    is_tile_black_frame_collapsed,
     pick_art_director_timestamps,
     run_qa_gate,
 )
@@ -457,6 +459,108 @@ class TestPrompt4ProductionFactory(unittest.TestCase):
             )
             self.assertFalse(blk_rep.passed)
             self.assertIn("black_frame_collapse", {d.code for d in blk_rep.defects})
+
+    def test_black_frame_collapse_variance_and_content_aware(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            video_p = tmp / "master.mp4"
+            video_p.write_bytes(b"mp4bytes" * 100)
+            thumb_p = tmp / "thumb.png"
+            Image.fromarray(np.full((360, 640, 3), 24, dtype=np.uint8)).save(thumb_p)
+
+            def good_probe(_p: Path) -> dict:
+                return {
+                    "streams": [
+                        {"codec_type": "video", "width": 1080, "height": 1920, "r_frame_rate": "60/1", "duration": "30.0"},
+                        {"codec_type": "audio", "codec_name": "aac", "duration": "30.0"},
+                    ],
+                    "format": {"duration": "30.0", "size": str(video_p.stat().st_size)},
+                }
+
+            clean_script = {
+                "scenes": [
+                    {"id": "Scene01", "display_text": "لا تتوقف عند أول ألم", "motion_beats": []},
+                ],
+            }
+
+            # Build synthetic dark-luxury motion tile: dark charcoal (~6-7 mean luma) WITH crisp #D4AF37 gold & #EAE4D7 white strokes
+            dark_motion_arr = np.zeros((640, 360, 3), dtype=np.uint8)
+            dark_motion_arr[:, :] = (4, 5, 7)  # crushed dark floor (~4.9 luma)
+            dark_motion_arr[240:252, 80:280] = (234, 228, 215)  # #EAE4D7 white headline stroke
+            dark_motion_arr[274:282, 110:250] = (212, 175, 55)  # #D4AF37 gold accent bar
+
+            dark_stats = compute_tile_luma_stats(dark_motion_arr)
+            self.assertGreaterEqual(dark_stats["mean"], 5.0)
+            self.assertLessEqual(dark_stats["mean"], 9.0)
+            self.assertGreaterEqual(dark_stats["std"], 12.0)
+            self.assertGreaterEqual(dark_stats["bright_pixel_ratio"], 0.01)
+            self.assertFalse(is_tile_black_frame_collapsed(dark_stats))
+
+            def dark_luxury_extract(_vid: Path, _sec: float, out_jpg: Path) -> bool:
+                Image.fromarray(dark_motion_arr).save(out_jpg, format="JPEG", quality=92)
+                return True
+
+            lux_rep = run_qa_gate(
+                video_path=video_p,
+                script=clean_script,
+                mode="tiktok_viral",
+                audio_duration_sec=30.0,
+                outro_sec=0.0,
+                thumbnail_path=thumb_p,
+                ffprobe_fn=good_probe,
+                frame_extract_fn=dark_luxury_extract,
+                skip_vision=True,
+            )
+            self.assertTrue(lux_rep.passed, f"Dark-luxury motion tile falsely blocked: {lux_rep.defects}")
+            self.assertFalse(lux_rep.checks.get("black_frame_collapse"))
+            self.assertNotIn("black_frame_collapse", {d.code for d in lux_rep.defects})
+            tile_stats_log = lux_rep.checks.get("tile_stats")
+            self.assertIsInstance(tile_stats_log, list)
+            self.assertEqual(len(tile_stats_log), 6)
+            for entry in tile_stats_log[:5]:
+                self.assertIn("mean", entry)
+                self.assertIn("std", entry)
+                self.assertIn("bright_pct", entry)
+                self.assertGreaterEqual(entry["std"], 12.0)
+                self.assertGreaterEqual(entry["bright_pct"], 1.0)
+
+            # Genuinely collapsed pitch-black tile (mean <= 2.0, std <= 2.0, bright_pixel_ratio == 0) MUST still fail
+            collapsed_arr = np.full((640, 360, 3), 2, dtype=np.uint8)
+            collapsed_stats = compute_tile_luma_stats(collapsed_arr)
+            self.assertLessEqual(collapsed_stats["mean"], 2.0)
+            self.assertLessEqual(collapsed_stats["std"], 2.0)
+            self.assertEqual(collapsed_stats["bright_pixel_ratio"], 0.0)
+            self.assertTrue(is_tile_black_frame_collapsed(collapsed_stats))
+
+            def collapsed_extract(_vid: Path, _sec: float, out_jpg: Path) -> bool:
+                Image.fromarray(collapsed_arr).save(out_jpg, format="JPEG", quality=92)
+                return True
+
+            blk_rep = run_qa_gate(
+                video_path=video_p,
+                script=clean_script,
+                mode="tiktok_viral",
+                audio_duration_sec=30.0,
+                outro_sec=0.0,
+                thumbnail_path=thumb_p,
+                ffprobe_fn=good_probe,
+                frame_extract_fn=collapsed_extract,
+                skip_vision=True,
+            )
+            self.assertFalse(blk_rep.passed)
+            self.assertTrue(blk_rep.checks.get("black_frame_collapse"))
+            blk_defects = [d for d in blk_rep.defects if d.code == "black_frame_collapse"]
+            self.assertEqual(len(blk_defects), 1)
+            self.assertEqual(blk_defects[0].severity, "critical")
+
+            # Flat unlit near-black frame between 2.5 and 5.0 (std == 0, bright == 0) MUST also fail
+            self.assertTrue(
+                is_tile_black_frame_collapsed({"mean": 4.2, "std": 1.2, "bright_pixel_ratio": 0.0})
+            )
+            # Ultra-flat mean < 2.5 MUST fail even with sparse bright specks
+            self.assertTrue(
+                is_tile_black_frame_collapsed({"mean": 2.1, "std": 10.0, "bright_pixel_ratio": 0.005})
+            )
 
     def test_qa_gate_post_fade_sampling_and_dark_luxury_rubric(self) -> None:
         music_drop = 3.2

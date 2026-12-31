@@ -58,12 +58,12 @@ export const SplitWipeCompareStage: React.FC<SplitWipeCompareStageProps> = ({
     <AbsoluteFill
       data-component="SplitWipeCompareStage"
       style={{
-        backgroundColor: COLLAGE_PALETTE.canvasBase,
+        backgroundColor: "#141820",
         overflow: "hidden",
       }}
     >
       {bgBlurUrl ? (
-        <AbsoluteFill style={{ opacity: 0.25 }}>
+        <AbsoluteFill style={{ opacity: 0.46 }}>
           <SafeImg src={bgBlurUrl} alt="" fallback={null} style={{ width: "100%", height: "100%", objectFit: "cover" }} />
         </AbsoluteFill>
       ) : null}
@@ -87,7 +87,7 @@ export const SplitWipeCompareStage: React.FC<SplitWipeCompareStageProps> = ({
           style={{
             position: "absolute",
             inset: 0,
-            backgroundColor: "rgba(38, 14, 16, 0.94)",
+            backgroundColor: "rgba(48, 20, 24, 0.90)",
             display: "flex",
             flexDirection: "column",
             justifyContent: "center",
@@ -141,7 +141,7 @@ export const SplitWipeCompareStage: React.FC<SplitWipeCompareStageProps> = ({
           style={{
             position: "absolute",
             inset: 0,
-            backgroundColor: "rgba(22, 24, 28, 0.96)",
+            backgroundColor: "rgba(21, 25, 34, 0.92)",
             clipPath: isLandscape
               ? revealClipRight
               : `polygon(0% ${(46 + (1 - wipeT) * 56).toFixed(2)}%, 100% ${(39 + (1 - wipeT) * 56).toFixed(2)}%, 100% 100%, 0% 100%)`,

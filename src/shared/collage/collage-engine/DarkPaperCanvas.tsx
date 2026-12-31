@@ -16,6 +16,8 @@ export interface DarkPaperCanvasProps {
   parallaxY?: number;
   /** Continuous Ken Burns scale for backdrop depth */
   backdropScale?: number;
+  /** Skip pre-baked edge vignette & duplicate backdrop for opaque programmatic motion stages */
+  suppressVignette?: boolean;
   children?: React.ReactNode;
 }
 
@@ -30,6 +32,7 @@ export const DarkPaperCanvas: React.FC<DarkPaperCanvasProps> = ({
   parallaxX = 0,
   parallaxY = 0,
   backdropScale = 1.04,
+  suppressVignette = false,
   children,
 }) => {
   const frame = useCurrentFrame();
@@ -60,7 +63,7 @@ export const DarkPaperCanvas: React.FC<DarkPaperCanvasProps> = ({
       />
 
       {/* 2. Pre-rendered 2.5D blurred backdrop JPEG (ZERO live CSS blur filter!) */}
-      {bgBlurUrl ? (
+      {bgBlurUrl && !suppressVignette ? (
         <AbsoluteFill
           data-layer="bg-blur-25d"
           style={{
@@ -121,21 +124,23 @@ export const DarkPaperCanvas: React.FC<DarkPaperCanvasProps> = ({
       {children ? <AbsoluteFill style={{ zIndex: 2 }}>{children}</AbsoluteFill> : null}
 
       {/* 6. Pre-baked static transparent PNG perimeter vignette (CPU-zero vs CSS radial-gradient!) */}
-      <SafeImg
-        src={vignetteAsset}
-        alt=""
-        fallback={null}
-        aria-hidden
-        style={{
-          position: "absolute",
-          inset: 0,
-          width: "100%",
-          height: "100%",
-          objectFit: "cover",
-          pointerEvents: "none",
-          zIndex: 3,
-        }}
-      />
+      {!suppressVignette ? (
+        <SafeImg
+          src={vignetteAsset}
+          alt=""
+          fallback={null}
+          aria-hidden
+          style={{
+            position: "absolute",
+            inset: 0,
+            width: "100%",
+            height: "100%",
+            objectFit: "cover",
+            pointerEvents: "none",
+            zIndex: 3,
+          }}
+        />
+      ) : null}
     </AbsoluteFill>
   );
 };

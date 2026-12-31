@@ -122,12 +122,12 @@ export const AnimatedGaugeStage: React.FC<AnimatedGaugeStageProps> = ({
       data-final-pct={String(Math.round(targetFinal))}
       data-barrier-broken={breakActive ? "true" : "false"}
       style={{
-        backgroundColor: COLLAGE_PALETTE.canvasBase,
+        backgroundColor: "#141820",
         overflow: "hidden",
       }}
     >
       {bgBlurUrl ? (
-        <AbsoluteFill style={{ opacity: 0.30 }}>
+        <AbsoluteFill style={{ opacity: 0.48 }}>
           <SafeImg src={bgBlurUrl} alt="" fallback={null} style={{ width: "100%", height: "100%", objectFit: "cover" }} />
         </AbsoluteFill>
       ) : null}
