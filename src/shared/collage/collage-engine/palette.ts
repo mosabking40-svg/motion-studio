@@ -32,7 +32,11 @@ export type CollageStageKind =
   | "archival_doc"
   | "investigation_board"
   | "data_hud"
-  | "checklist_beat";
+  | "checklist_beat"
+  | "hero_kinetic"
+  | "gauge_barrier"
+  | "vector_prism"
+  | "split_wipe";
 
 export interface DetectedSpokenPercent {
   value: number;
@@ -103,6 +107,10 @@ export interface CollageBeatSlice {
   allowHandCircle?: boolean;
   /** True when Python Visual Director locked `editorial_scene_full` (zero white-background keying) */
   isEditorialSceneFull?: boolean;
+  /** Optional semantic MotionSpec emitted by Pass 2 Visual Director */
+  motionSpec?: VideoSceneSpec["motion_spec"];
+  /** Continuous 3D world carry transition handoff for this beat */
+  carryTransition?: NonNullable<VideoSceneSpec["motion_spec"]>["carry_transition"];
 }
 
 /**
@@ -652,7 +660,7 @@ export function extractArabicSpokenPercentage(rawText: string | null | undefined
   if (digitMatch) {
     const val = Number(digitMatch[1].replace(",", "."));
     if (Number.isFinite(val) && val > 0 && val <= 100) {
-      return { value: val, triggerPhrase: digitMatch[1], unitLabel: "من القرارات" };
+      return { value: val, triggerPhrase: digitMatch[1], unitLabel: "" };
     }
   }
 
@@ -964,9 +972,38 @@ export function selectCollageStageKind(
   beatIndex = 0,
 ): CollageStageKind {
   const { cutoutUrl, videoUrl, mediaUrl } = resolveSceneMediaUrls(scene);
+  const rawMotionStage = String(scene.motion_spec?.stage_type || "").trim().toLowerCase();
   const rawMode = String(scene.collage_visual_mode || scene.visual_mode || "").trim().toLowerCase();
   const tpl = String(scene.template || "").trim().toLowerCase();
   const boardValid = hasValidInvestigationBoardCards(scene);
+
+  // 0) Honor explicit semantic `motion_spec.stage_type` from Pass 2 Visual Director first
+  if (beatIndex === 0 && rawMotionStage) {
+    if (rawMotionStage === "hero_kinetic") {
+      const disp = String(scene.display_text || scene.displayText || scene.narration || "").trim();
+      if (disp.split(/\s+/).filter(Boolean).length <= 7) return "hero_kinetic";
+    }
+    if (rawMotionStage === "gauge_barrier" && Number(scene.motion_spec?.initial_pct) > 0) {
+      return "gauge_barrier";
+    }
+    if (
+      rawMotionStage === "vector_prism" &&
+      Array.isArray(scene.motion_spec?.nodes) &&
+      scene.motion_spec.nodes.length >= 2
+    ) {
+      return "vector_prism";
+    }
+    if (rawMotionStage === "split_wipe" && scene.comparisonData?.sideALabel && scene.comparisonData?.sideBLabel) {
+      return "split_wipe";
+    }
+    if (rawMotionStage === "archival_doc") return "archival_doc";
+    if (rawMotionStage === "broll_video" && videoUrl) return "broll_video";
+  }
+
+  // Route explicit `split_contrast` template directly to dynamic `SplitWipeCompareStage`
+  if (beatIndex === 0 && tpl === "split_contrast" && scene.comparisonData?.sideALabel && scene.comparisonData?.sideBLabel) {
+    return "split_wipe";
+  }
 
   // 1) Honor explicit Visual Director mode directly (ZERO modulo heuristic overrides!)
   if (rawMode === "archival_doc" && beatIndex === 0) return "archival_doc";
@@ -1675,6 +1712,7 @@ export function buildCollageBeatTimeline(
   // editorial_scene_full flag, and enforce MAX_HAND_CIRCLES_PER_SHORT = 2 (min 10s apart).
   let handCirclesUsed = 0;
   let lastHandCircleFrame = -999999;
+  const usedBadgePercents = new Set<number>();
   const minCircleGapFrames = Math.round(MIN_HAND_CIRCLE_GAP_SEC * safeFps);
   const clampFocal = (val: unknown, fallback: number): number => {
     const n = Number(val);
@@ -1703,12 +1741,39 @@ export function buildCollageBeatTimeline(
       handCirclesUsed += 1;
       lastHandCircleFrame = sl.startFrame;
     }
+
+    // Deduplicate numeric percentage badges across scenes so the SAME stat NEVER repeats!
+    let dedupedPct = sl.detectedPercent ?? null;
+    if (dedupedPct && isStrictZeroReuse) {
+      const roundedPct = Math.round(dedupedPct.value);
+      if (usedBadgePercents.has(roundedPct) || sl.stageKind === "gauge_barrier") {
+        dedupedPct = null;
+      } else {
+        usedBadgePercents.add(roundedPct);
+      }
+    }
+
+    const carryTransition =
+      sc.motion_spec?.carry_transition ??
+      (sl.transitionKind === "whip_pan"
+        ? "whip_rtl"
+        : sl.transitionKind === "zoom_punch"
+          ? "dive_push"
+          : sl.stageKind === "split_wipe"
+            ? "tear_apart"
+            : sl.stageKind === "archival_doc"
+              ? "paper_peel"
+              : "cut_on_motion");
+
     return {
       ...sl,
+      detectedPercent: dedupedPct,
       focalX: fx,
       focalY: fy,
       allowHandCircle,
       isEditorialSceneFull: isEdFull,
+      motionSpec: sc.motion_spec,
+      carryTransition,
     };
   });
 

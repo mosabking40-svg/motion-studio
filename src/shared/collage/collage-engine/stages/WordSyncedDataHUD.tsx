@@ -838,30 +838,21 @@ export const WordSyncedPercentBadge: React.FC<WordSyncedPercentBadgeProps> = ({
           {`${displayedVal}%`}
         </span>
       </div>
-      <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-        <span
-          style={{
-            fontFamily: ARABIC_FONT_FAMILIES.display,
-            fontSize: isLandscape ? 22 : 24,
-            fontWeight: 800,
-            color: COLLAGE_PALETTE.textPrimary,
-            lineHeight: 1.2,
-          }}
-        >
-          {label || "نسبة تلقائية"}
-        </span>
-        <span
-          style={{
-            fontFamily: ARABIC_FONT_FAMILIES.body,
-            fontSize: isLandscape ? 15 : 17,
-            fontWeight: 700,
-            color: badgeColor,
-            lineHeight: 1.2,
-          }}
-        >
-          مؤشر موثق
-        </span>
-      </div>
+      {label ? (
+        <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+          <span
+            style={{
+              fontFamily: ARABIC_FONT_FAMILIES.display,
+              fontSize: isLandscape ? 22 : 24,
+              fontWeight: 800,
+              color: COLLAGE_PALETTE.textPrimary,
+              lineHeight: 1.2,
+            }}
+          >
+            {label}
+          </span>
+        </div>
+      ) : null}
     </div>
   );
 };

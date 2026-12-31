@@ -83,6 +83,82 @@ VALID_DIRECTOR_VISUAL_MODES: tuple[str, ...] = (
 VALID_CAMERA_FRAMINGS: tuple[str, ...] = ("wide", "medium", "close")
 VALID_TRANSITIONS: tuple[str, ...] = ("cut", "whip_pan", "zoom_punch")
 
+VALID_MOTION_STAGE_TYPES: tuple[str, ...] = (
+    "hero_kinetic",
+    "gauge_barrier",
+    "vector_prism",
+    "split_wipe",
+    "parallax_25d",
+    "editorial_scene_full",
+    "broll_video",
+    "archival_doc",
+)
+VALID_CARRY_TRANSITIONS: tuple[str, ...] = (
+    "whip_rtl",
+    "dive_push",
+    "paper_peel",
+    "tear_apart",
+    "match_expand",
+    "cut_on_motion",
+)
+VALID_PACING_CLASSES: tuple[str, ...] = ("punch", "standard", "breathe")
+PACING_DURATION_BOUNDS_SEC: dict[str, tuple[float, float]] = {
+    "punch": (0.8, 1.5),
+    "standard": (1.8, 3.2),
+    "breathe": (3.5, 4.8),
+}
+VALID_VECTOR_ICON_SHAPES: tuple[str, ...] = (
+    "circle",
+    "shield",
+    "barrier",
+    "arrow",
+    "clock",
+    "brain",
+    "chain",
+    "target",
+    "bars",
+)
+MAX_CONSECUTIVE_STATIC_SCENES = 2
+PROGRAMMATIC_MOTION_STAGES: tuple[str, ...] = (
+    "hero_kinetic",
+    "gauge_barrier",
+    "vector_prism",
+    "split_wipe",
+    "parallax_25d",
+)
+
+# Arabic accusative/genitive decade hygiene (`tts_text` ONLY, never `display_text`)
+_NOM_TO_OBL_DECADE: dict[str, str] = {
+    "عشرون": "عشرين",
+    "ثلاثون": "ثلاثين",
+    "أربعون": "أربعين",
+    "اربعون": "اربعين",
+    "خمسون": "خمسين",
+    "ستون": "ستين",
+    "سبعون": "سبعين",
+    "ثمانون": "ثمانين",
+    "تسعون": "تسعين",
+}
+_DECADE_OBL_TRIGGER_RE = re.compile(
+    r"(^|[\s،,.؛:!؟«»\"'(])("
+    r"من|إلى|الى|على|عن|في|سوى|إلا|الا|بعد|قبل|نحو|حوالي|قرابة|فوق|تحت|دون|بين|حتى|"
+    r"مقابل|بنسبة|بمقدار|بقيمة|نسبة|أكثر\s+من|أقل\s+من|"
+    r"تكتشف|يكتشف|تكشف|يكشف|تجد|يجد|ترى|يرى|تصل|يصل|تخسر|يخسر|تكسب|يكسب|تربح|يربح|"
+    r"تدفع|يدفع|تعرف|يعرف|تملك|يملك|تستهلك|يستهلك|تحتاج|يحتاج|تحقق|يحقق|"
+    r"تتجاوز|يتجاوز|تتخطى|يتخطى|تفوق|يفوق|تتوقف|يتوقف|تبلغ|يبلغ|تقطع|يقطع|"
+    r"تختصر|يختصر|تتذكر|يتذكر|تصنع|يصنع|تضاعف|يضاعف"
+    r")(\s+)(عشرون|ثلاثون|أربعون|اربعون|خمسون|ستون|سبعون|ثمانون|تسعون)(?=$|[\s،,.؛:!؟«»\"')])"
+)
+_DECADE_WORD_MAP: dict[str, int] = {
+    "عشرون": 20, "عشرين": 20, "ثلاثون": 30, "ثلاثين": 30,
+    "اربعون": 40, "اربعين": 40, "خمسون": 50, "خمسين": 50,
+    "ستون": 60, "ستين": 60, "سبعون": 70, "سبعين": 70,
+    "ثمانون": 80, "ثمانين": 80, "تسعون": 90, "تسعين": 90,
+}
+_CONTRAST_CUE_RE = re.compile(
+    r"(?:بينما|لكن|مقابل|بدلاً\s+من|بدلا\s+من|وليس|وليست|الوهم|الحقيقة|القلة|الأغلب|الفخ|المسار|عكس)"
+)
+
 MAX_HAND_CIRCLES_PER_SHORT = 2
 MIN_HAND_CIRCLE_GAP_SEC = 10.0
 MAX_STAMPS_PER_SHORT = 2
@@ -192,10 +268,49 @@ def restore_arabic_hamzas(text: str) -> str:
     return re.sub(r"\s+", " ", out).strip()
 
 
+def fix_arabic_spoken_decade_cases(text: str) -> str:
+    """Fix obvious accusative/genitive Arabic decade case errors in `tts_text` ONLY.
+
+    Example:
+      - `سوى أربعون` -> `سوى أربعين`
+      - `تكتشف ستون` -> `تكتشف ستين`
+      - `من أربعون/خمسون/ستون` -> `من أربعين/خمسين/ستين`
+    Never alters `display_text`.
+    """
+    out = str(text or "")
+    if not out:
+        return ""
+    out = _DECADE_OBL_TRIGGER_RE.sub(
+        lambda m: f"{m.group(1)}{m.group(2)}{m.group(3)}{_NOM_TO_OBL_DECADE.get(m.group(4), m.group(4))}",
+        out,
+    )
+    # Also fix attached preposition prefixes like `بأربعون`, `لستون`, `كخمسون`
+    out = re.sub(
+        r"(^|[\s،,.؛:!؟«»\"'(])([بلك])(عشرون|ثلاثون|أربعون|اربعون|خمسون|ستون|سبعون|ثمانون|تسعون)(?=$|[\s،,.؛:!؟«»\"')])",
+        lambda m: f"{m.group(1)}{m.group(2)}{_NOM_TO_OBL_DECADE.get(m.group(3), m.group(3))}",
+        out,
+    )
+    # Propagate oblique case across coordinated decades (e.g. `من أربعين وخمسون وستون` -> `من أربعين وخمسين وستين`)
+    conj_re = re.compile(
+        r"((?:^|[\s،,.؛:!؟«»\"'(]|[وف])(?:عشرين|ثلاثين|أربعين|اربعين|خمسين|ستين|سبعين|ثمانين|تسعين)\s+(?:[وف]|أو\s+|او\s+)?)"
+        r"(عشرون|ثلاثون|أربعون|اربعون|خمسون|ستون|سبعون|ثمانون|تسعون)(?=$|[\s،,.؛:!؟«»\"')])"
+    )
+    for _ in range(4):
+        updated = conj_re.sub(
+            lambda m: f"{m.group(1)}{_NOM_TO_OBL_DECADE.get(m.group(2), m.group(2))}",
+            out,
+        )
+        if updated == out:
+            break
+        out = updated
+    return out
+
+
 def build_clean_tts_text(display_text: str, raw_tts_text: str = "") -> str:
     """Produce natural spoken Arabic TTS text stripped of classical case endings & tanween.
 
-    Keeps `display_text` strictly separate so Arabic hamzas remain intact on screen.
+    Applies accusative/genitive decade case hygiene strictly to `tts_text` while
+    keeping `display_text` strictly separate so Arabic hamzas remain intact on screen.
     """
     src = str(raw_tts_text or display_text or "").strip()
     if not src:
@@ -217,7 +332,8 @@ def build_clean_tts_text(display_text: str, raw_tts_text: str = "") -> str:
             core = re.sub(r"[\u064E\u064F\u0650\u0652]+$", "", core)
             core = re.sub(r"([\u0621-\u064A])[\u064E\u064F\u0650](\u0647)$", r"\1\2", core)
         cleaned_tokens.append(f"{core}{trail}")
-    return re.sub(r"\s+", " ", " ".join(cleaned_tokens)).strip()
+    cleaned = re.sub(r"\s+", " ", " ".join(cleaned_tokens)).strip()
+    return fix_arabic_spoken_decade_cases(cleaned)
 
 
 def semantic_title_audit(
@@ -387,6 +503,7 @@ class DirectedBeat:
     asset_path: str = ""
     source_provider: str = ""
     mode_resolution_reason: str = ""
+    motion_spec: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
@@ -428,6 +545,272 @@ class DirectorTrace:
             "model_used": self.model_used,
             "beats": [b.to_dict() for b in self.beats],
         }
+
+
+def derive_layout_contract(
+    focal_x: float = 0.5,
+    focal_y: float = 0.45,
+    stage_type: str = "editorial_scene_full",
+) -> dict[str, str]:
+    """ACT Layout Contract: derive non-overlapping `(subject_zone, text_zone)` from Sobel `(focal_x, focal_y)`."""
+    fx = max(0.0, min(1.0, float(focal_x)))
+    fy = max(0.0, min(1.0, float(focal_y)))
+
+    if fy < 0.36:
+        subject_zone = "top"
+        text_zone = "bottom_safe"
+    elif fx < 0.38:
+        subject_zone = "left"
+        text_zone = "top" if stage_type in ("vector_prism", "gauge_barrier") else "bottom_safe"
+    elif fx > 0.62:
+        subject_zone = "right"
+        text_zone = "top" if stage_type in ("vector_prism", "gauge_barrier") else "bottom_safe"
+    else:
+        subject_zone = "center"
+        text_zone = "center" if stage_type == "hero_kinetic" else "bottom_safe"
+
+    return {
+        "subject_zone": subject_zone,
+        "text_zone": text_zone,
+    }
+
+
+def _extract_grounded_percentages(text: str) -> list[float]:
+    """Return ordered grounded percentages (`0 < v <= 100`) explicitly present in Arabic/numeric text."""
+    ascii_txt = (
+        str(text or "")
+        .translate(str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789"))
+        .replace("٪", "%")
+    )
+    found: list[float] = []
+    for m in re.finditer(r"(\d+(?:[.,]\d+)?)\s*(?:%|بالم[ئا]ة|في\s+الم[ئا]ة)", ascii_txt):
+        val = float(m.group(1).replace(",", "."))
+        if 0.0 < val <= 100.0 and val not in found:
+            found.append(val)
+    norm = _DIACRITICS_ALL_RE.sub("", ascii_txt)
+    norm = re.sub(r"[أإآ]", "ا", norm).replace("ة", "ه")
+    for m in re.finditer(
+        r"(عشرون|عشرين|ثلاثون|ثلاثين|اربعون|اربعين|خمسون|خمسين|ستون|ستين|سبعون|سبعين|ثمانون|ثمانين|تسعون|تسعين)"
+        r"(?:\s+(?:بالم[ئا]ه|بالمائه|بالميه|في\s+الم[ئا]ه|في\s+المائه))?",
+        norm,
+    ):
+        val = float(_DECADE_WORD_MAP[m.group(1)])
+        if val not in found:
+            found.append(val)
+    return found
+
+
+def validate_and_normalize_motion_spec(
+    raw_spec: dict[str, Any] | None,
+    *,
+    display_text: str,
+    visual_mode: str,
+    narrative_role: str = "setup",
+    visual_bridge: str = "cause_effect",
+    focal_x: float = 0.5,
+    focal_y: float = 0.45,
+    estimated_duration_sec: float = 3.0,
+) -> dict[str, Any]:
+    """Validate optional Pass 2 `motion_spec` strictly (zero hallucinated stats or invalid shapes)."""
+    raw = raw_spec if isinstance(raw_spec, dict) else {}
+    req_stage = str(raw.get("stage_type") or "").strip().lower()
+    if req_stage not in VALID_MOTION_STAGE_TYPES:
+        if visual_mode == "archival_doc":
+            req_stage = "archival_doc"
+        elif visual_mode == "broll_video":
+            req_stage = "broll_video"
+        elif visual_mode == "integrated_cutout":
+            req_stage = "parallax_25d"
+        else:
+            req_stage = "editorial_scene_full"
+
+    grounded_pcts = _extract_grounded_percentages(display_text)
+    spec: dict[str, Any] = {}
+
+    # Validate grounded numeric gauge_barrier
+    if req_stage == "gauge_barrier":
+        raw_init = raw.get("initial_pct")
+        raw_final = raw.get("final_pct")
+        init_ok = isinstance(raw_init, (int, float)) and 0 < float(raw_init) <= 100 and any(abs(float(raw_init) - g) < 0.01 for g in grounded_pcts)
+        final_ok = isinstance(raw_final, (int, float)) and 0 < float(raw_final) <= 100 and any(abs(float(raw_final) - g) < 0.01 for g in grounded_pcts)
+        if init_ok:
+            init_val = float(raw_init)
+            final_val = float(raw_final) if final_ok else (grounded_pcts[1] if len(grounded_pcts) > 1 else min(100.0, init_val))
+            spec["initial_pct"] = round(init_val, 1)
+            spec["final_pct"] = round(final_val, 1)
+            barrier_lbl = restore_arabic_hamzas(str(raw.get("barrier_label_ar") or "").strip())
+            if barrier_lbl:
+                spec["barrier_label_ar"] = barrier_lbl[:28]
+            break_word = str(raw.get("break_on_word") or "").strip()
+            if break_word:
+                spec["break_on_word"] = break_word
+        elif grounded_pcts:
+            init_val = grounded_pcts[0]
+            final_val = grounded_pcts[1] if len(grounded_pcts) > 1 else init_val
+            spec["initial_pct"] = round(init_val, 1)
+            spec["final_pct"] = round(final_val, 1)
+            barrier_lbl = restore_arabic_hamzas(str(raw.get("barrier_label_ar") or "").strip())
+            if barrier_lbl:
+                spec["barrier_label_ar"] = barrier_lbl[:28]
+            break_word = str(raw.get("break_on_word") or "").strip()
+            if break_word:
+                spec["break_on_word"] = break_word
+        else:
+            # No grounded number in spoken narration -> safely downgrade!
+            words_n = len(display_text.split())
+            req_stage = "hero_kinetic" if 0 < words_n <= 7 else "parallax_25d"
+
+    # Validate structured semantic vector_prism nodes & edges (max 3-4 nodes)
+    if req_stage == "vector_prism":
+        raw_nodes = raw.get("nodes") if isinstance(raw.get("nodes"), list) else []
+        clean_nodes: list[dict[str, Any]] = []
+        valid_ids: set[str] = set()
+        for n_idx, rn in enumerate(raw_nodes[:4]):
+            if not isinstance(rn, dict):
+                continue
+            nid = str(rn.get("id") or f"n{n_idx + 1}").strip()
+            lbl = restore_arabic_hamzas(str(rn.get("label_ar") or "").strip())
+            shape = str(rn.get("icon_shape") or "circle").strip().lower()
+            if shape not in VALID_VECTOR_ICON_SHAPES:
+                shape = "circle"
+            nx = float(rn.get("x") if isinstance(rn.get("x"), (int, float)) else (0.24 + n_idx * 0.26))
+            ny = float(rn.get("y") if isinstance(rn.get("y"), (int, float)) else 0.42)
+            # Keep strictly inside ACT safe zone above bottom caption band (y <= 0.66)
+            nx = round(max(0.14, min(0.86, nx)), 3)
+            ny = round(max(0.20, min(0.64, ny)), 3)
+            if lbl:
+                clean_nodes.append({"id": nid, "label_ar": lbl[:28], "icon_shape": shape, "x": nx, "y": ny})
+                valid_ids.add(nid)
+        clean_edges: list[dict[str, Any]] = []
+        for re_item in (raw.get("edges") if isinstance(raw.get("edges"), list) else []):
+            if not isinstance(re_item, dict):
+                continue
+            src_id = str(re_item.get("from") or "").strip()
+            dst_id = str(re_item.get("to") or "").strip()
+            if src_id in valid_ids and dst_id in valid_ids and src_id != dst_id:
+                curve_val = float(re_item.get("curve") if isinstance(re_item.get("curve"), (int, float)) else 0.2)
+                clean_edges.append({"from": src_id, "to": dst_id, "curve": round(max(-1.0, min(1.0, curve_val)), 2)})
+        if len(clean_nodes) >= 2:
+            spec["nodes"] = clean_nodes
+            spec["edges"] = clean_edges
+            m_from = str(raw.get("morph_from") or "").strip().lower()
+            m_to = str(raw.get("morph_to") or "").strip().lower()
+            if m_from in VALID_VECTOR_ICON_SHAPES:
+                spec["morph_from"] = m_from
+            if m_to in VALID_VECTOR_ICON_SHAPES:
+                spec["morph_to"] = m_to
+        else:
+            req_stage = "parallax_25d"
+
+    if req_stage == "hero_kinetic" and len(display_text.split()) > 7:
+        # Enforce crisp punch readability (<= 7 words) on hero_kinetic
+        req_stage = "parallax_25d"
+
+    # Carry transition
+    carry = str(raw.get("carry_transition") or "").strip().lower()
+    if carry not in VALID_CARRY_TRANSITIONS:
+        if visual_bridge == "contrast":
+            carry = "tear_apart"
+        elif narrative_role == "twist":
+            carry = "dive_push"
+        elif visual_bridge == "scale_jump":
+            carry = "whip_rtl"
+        elif req_stage == "archival_doc":
+            carry = "paper_peel"
+        else:
+            carry = "cut_on_motion"
+
+    # Pacing class (motionmaxxing 4x contrast)
+    pacing = str(raw.get("pacing_class") or "").strip().lower()
+    if pacing not in VALID_PACING_CLASSES:
+        if narrative_role in ("hook", "twist") or estimated_duration_sec <= 1.65:
+            pacing = "punch"
+        elif estimated_duration_sec >= 3.45 or narrative_role == "resolution":
+            pacing = "breathe"
+        else:
+            pacing = "standard"
+
+    raw_layout = raw.get("layout_contract") if isinstance(raw.get("layout_contract"), dict) else {}
+    auto_layout = derive_layout_contract(focal_x, focal_y, stage_type=req_stage)
+    subj_zone = str(raw_layout.get("subject_zone") or "").strip().lower()
+    text_zone = str(raw_layout.get("text_zone") or "").strip().lower()
+    layout_contract = {
+        "subject_zone": subj_zone if subj_zone in ("center", "top", "left", "right") else auto_layout["subject_zone"],
+        "text_zone": text_zone if text_zone in ("top", "center", "bottom_safe") else auto_layout["text_zone"],
+    }
+
+    return {
+        "stage_type": req_stage,
+        "layout_contract": layout_contract,
+        "carry_transition": carry,
+        "pacing_class": pacing,
+        **spec,
+    }
+
+
+def enforce_anti_slideshow_cap(beats: list["DirectedBeat"]) -> int:
+    """Enforce HARD cap: NO Short ever schedules > 2 consecutive static `editorial_scene_full` beats
+    without a programmatic motion-graphics stage (`hero_kinetic`, `gauge_barrier`, `vector_prism`,
+    `split_wipe`, `parallax_25d`) or `broll_video`.
+
+    Returns count of beats upgraded to programmatic motion-graphics stages.
+    """
+    static_run = 0
+    upgraded = 0
+    for beat in beats:
+        ms = beat.motion_spec if isinstance(beat.motion_spec, dict) else {}
+        stage = str(ms.get("stage_type") or ("editorial_scene_full" if beat.visual_mode == "editorial_scene_full" else beat.visual_mode))
+        if stage == "editorial_scene_full":
+            static_run += 1
+            if static_run > MAX_CONSECUTIVE_STATIC_SCENES:
+                pcts = _extract_grounded_percentages(beat.display_text)
+                words_n = len(beat.display_text.split())
+                if pcts:
+                    new_stage = "gauge_barrier"
+                elif 0 < words_n <= 7:
+                    new_stage = "hero_kinetic"
+                elif _CONTRAST_CUE_RE.search(beat.display_text):
+                    new_stage = "split_wipe"
+                else:
+                    new_stage = "parallax_25d"
+                beat.motion_spec = validate_and_normalize_motion_spec(
+                    {**ms, "stage_type": new_stage},
+                    display_text=beat.display_text,
+                    visual_mode=beat.visual_mode,
+                    narrative_role=beat.tags_5d.narrative_role,
+                    visual_bridge=beat.tags_5d.visual_bridge,
+                    focal_x=beat.focal_x,
+                    focal_y=beat.focal_y,
+                    estimated_duration_sec=beat.estimated_duration_sec,
+                )
+                static_run = 0
+                upgraded += 1
+        else:
+            static_run = 0
+    return upgraded
+
+
+def enforce_episode_asset_uniqueness(beats: list["DirectedBeat"]) -> int:
+    """Ban reusing the exact same visual asset path or perceptual `dhash_hex` across ANY two beats in a Short."""
+    seen_paths: set[str] = set()
+    seen_dhashes: set[str] = set()
+    cleared = 0
+    for beat in beats:
+        raw_path = str(beat.asset_path or "").strip().lower().replace("\\", "/")
+        norm_stem = re.sub(r"\.(?:mp4|webm|mov|png|jpg|jpeg|webp)$", "", raw_path) if raw_path else ""
+        dh = str(beat.dhash_hex or "").strip().lower()
+        is_dup = (bool(norm_stem) and norm_stem in seen_paths) or (bool(dh) and dh in seen_dhashes)
+        if is_dup:
+            beat.asset_path = ""
+            beat.dhash_hex = ""
+            beat.mode_resolution_reason = f"{beat.mode_resolution_reason}|episode_duplicate_asset_cleared".strip("|")
+            cleared += 1
+            continue
+        if norm_stem:
+            seen_paths.add(norm_stem)
+        if dh:
+            seen_dhashes.add(dh)
+    return cleared
 
 
 def _normalize_subject_key(setting: str, action: str, prompt: str) -> str:
@@ -605,7 +988,9 @@ def _build_pass2_prompt(pass1: dict[str, Any], *, platform: str) -> str:
         "6. `positive_prompt` MUST describe ONLY positive visible elements — NEVER include negative lists ('no X', 'without Y').\n"
         "7. `allow_hand_circle`: true on at most 2 climax/twist beats spaced >=10s apart.\n"
         "8. `transition`: default `cut`; `whip_pan` only on major idea shift; `zoom_punch` only on genuine twist.\n"
-        "Output STRICT JSON: {visual_bible: {...}, directed_beats: [{beat_id, visual_mode, camera_framing, transition, scene_setting, core_action, visual_style, narrative_role, shot_evidence, visual_bridge, positive_prompt, broll_query, collage_accent, allow_hand_circle}]}"
+        "9. Target balanced visual mix: ~40% programmatic motion graphics (`hero_kinetic`, `gauge_barrier`, `vector_prism`, `split_wipe`, `parallax_25d`), ~40% camera-driven Flux visuals, ~20% B-roll/Archival. NEVER schedule >2 consecutive `editorial_scene_full` beats.\n"
+        "10. Emit optional `motion_spec` per beat: {stage_type, layout_contract: {subject_zone, text_zone}, carry_transition (whip_rtl|dive_push|paper_peel|tear_apart|match_expand|cut_on_motion), pacing_class (punch|standard|breathe), plus for vector_prism: nodes (max 3-4, icon_shape in circle|shield|barrier|arrow|clock|brain|chain|target|bars), edges, morph_from, morph_to; for gauge_barrier (ONLY when spoken text has numbers!): initial_pct, barrier_label_ar, final_pct, break_on_word}.\n"
+        "Output STRICT JSON: {visual_bible: {...}, directed_beats: [{beat_id, visual_mode, camera_framing, transition, scene_setting, core_action, visual_style, narrative_role, shot_evidence, visual_bridge, positive_prompt, broll_query, collage_accent, allow_hand_circle, motion_spec}]}"
     )
 
 
@@ -746,6 +1131,17 @@ def run_two_pass_visual_director(
             raw_broll_q = " ".join(q_tokens[:4]) if len(q_tokens) >= 2 else ""
         accent_raw = str(b2.get("collage_accent") or "").strip().lower()
         accent = accent_raw if accent_raw in ("gold", "crimson") else ("crimson" if role in ("hook", "twist") else "gold")
+        est_dur = max(1.2, float(b1.get("estimated_duration_sec") or 3.2))
+        resolved_motion_spec = validate_and_normalize_motion_spec(
+            b2.get("motion_spec") if isinstance(b2.get("motion_spec"), dict) else None,
+            display_text=display_text,
+            visual_mode=str(b2.get("visual_mode") or "editorial_scene_full"),
+            narrative_role=role,
+            visual_bridge=bridge,
+            focal_x=0.5,
+            focal_y=0.45,
+            estimated_duration_sec=est_dur,
+        )
 
         beats.append(
             DirectedBeat(
@@ -763,11 +1159,19 @@ def run_two_pass_visual_director(
                 highlight_words=[str(w).strip() for w in (b1.get("highlight_words") or []) if str(w).strip()],
                 stamp_text=str(b1["stamp_text"]).strip() if b1.get("stamp_text") else None,
                 allow_hand_circle=bool(b2.get("allow_hand_circle", False)),
-                estimated_duration_sec=max(1.2, float(b1.get("estimated_duration_sec") or 3.2)),
+                estimated_duration_sec=est_dur,
+                asset_path=str(b2.get("asset_path") or "").strip(),
+                dhash_hex=str(b2.get("dhash_hex") or "").strip(),
+                motion_spec=resolved_motion_spec,
             )
         )
 
     budget_usage = _enforce_restraint_budgets_and_framing(beats, is_short=is_short)
+    # Anti-slideshow cap + strict episode-wide asset uniqueness
+    anti_slideshow_upgraded = enforce_anti_slideshow_cap(beats) if is_short else 0
+    duplicate_assets_cleared = enforce_episode_asset_uniqueness(beats) if is_short else 0
+    budget_usage["anti_slideshow_upgraded"] = anti_slideshow_upgraded
+    budget_usage["duplicate_assets_cleared"] = duplicate_assets_cleared
     ledger = [b.subject_key for b in beats]
 
     trace = DirectorTrace(
@@ -856,6 +1260,7 @@ def trace_to_script_scenes(trace: DirectorTrace) -> list[dict[str, Any]]:
                 "focal_x": b.focal_x,
                 "focal_y": b.focal_y,
                 "focalPoint": {"x": round(b.focal_x * 100.0, 2), "y": round(b.focal_y * 100.0, 2)},
+                **({"motion_spec": dict(b.motion_spec)} if b.motion_spec else {}),
                 **({"dhash_hex": b.dhash_hex} if b.dhash_hex else {}),
                 **({"source_provider": b.source_provider} if b.source_provider else {}),
                 **({"media_url": b.asset_path, "mediaPath": b.asset_path, "imageUrl": b.asset_path} if b.asset_path and b.visual_mode == "editorial_scene_full" else {}),
@@ -904,17 +1309,28 @@ __all__ = [
     "DirectorTrace",
     "EpisodeVisualBible",
     "MAX_ARCHIVAL_DOCS_PER_SHORT",
+    "MAX_CONSECUTIVE_STATIC_SCENES",
     "MAX_HAND_CIRCLES_PER_SHORT",
     "MAX_STAMPS_PER_SHORT",
     "MIN_HAND_CIRCLE_GAP_SEC",
+    "PACING_DURATION_BOUNDS_SEC",
+    "PROGRAMMATIC_MOTION_STAGES",
     "Scene5DTags",
     "VALID_CAMERA_FRAMINGS",
+    "VALID_CARRY_TRANSITIONS",
     "VALID_DIRECTOR_VISUAL_MODES",
+    "VALID_MOTION_STAGE_TYPES",
     "VALID_NARRATIVE_ROLES",
+    "VALID_PACING_CLASSES",
     "VALID_TRANSITIONS",
+    "VALID_VECTOR_ICON_SHAPES",
     "VALID_VISUAL_BRIDGES",
     "build_clean_tts_text",
+    "derive_layout_contract",
+    "enforce_anti_slideshow_cap",
+    "enforce_episode_asset_uniqueness",
     "enforce_geometry_visual_mode",
+    "fix_arabic_spoken_decade_cases",
     "is_single_isolated_object_prompt",
     "repair_beat_in_trace",
     "restore_arabic_hamzas",
@@ -922,5 +1338,6 @@ __all__ = [
     "sanitize_positive_prompt",
     "semantic_title_audit",
     "trace_to_script_scenes",
+    "validate_and_normalize_motion_spec",
     "write_director_trace",
 ]

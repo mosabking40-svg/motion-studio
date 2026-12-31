@@ -4,6 +4,7 @@ import { CameraRig } from "../../motion/CameraRig";
 import { LivingCanvas } from "../../motion/LivingCanvas";
 import { MotionBeatStage } from "../../motion/MotionBeatStage";
 import { ATHAR_MOTION_PALETTE, type MotionBeatSpec, type ViralSpinoffBound } from "../../motion/palette";
+import { VoiceOscilloscope } from "../../motion/PaperElements";
 import { SilenceToRevealIntro } from "../../motion/SilenceToRevealIntro";
 import {
   CollageBeatRenderer,
@@ -37,6 +38,8 @@ export interface InfiniteDeskCameraProps {
   musicDropSec?: number | null;
   viralSpinoffs?: ViralSpinoffBound[];
   collageMode?: boolean;
+  /** Real 30fps vocal RMS envelope from `prosody_cuts.py` for VoiceOscilloscope */
+  voiceRms30fps?: ReadonlyArray<number> | null;
 }
 
 const isSceneInSpinoff = (
@@ -71,6 +74,7 @@ export const InfiniteDeskCamera: React.FC<InfiniteDeskCameraProps> = ({
   musicDropSec = null,
   viralSpinoffs,
   collageMode,
+  voiceRms30fps = null,
 }) => {
   const frame = useCurrentFrame();
   const { fps, width, height, durationInFrames } = useVideoConfig();
@@ -231,6 +235,8 @@ export const InfiniteDeskCamera: React.FC<InfiniteDeskCameraProps> = ({
                     fps={safeFps}
                     fallbackMediaUrl={resolvedFallback.heroCutout || resolvedFallback.backdrop || null}
                     prevAssetKeys={prevAssetKeys}
+                    prevCarryTransition={prevSlice?.carryTransition ?? "cut_on_motion"}
+                    voiceRms30fps={voiceRms30fps}
                   />
                 )}
               </Sequence>
@@ -245,6 +251,22 @@ export const InfiniteDeskCamera: React.FC<InfiniteDeskCameraProps> = ({
           stationLabel={activeCollageSlice.stationLabel}
           accent={activeCollageSlice.accent}
           stationChangeFrame={stationStartFrame}
+        />
+
+        {/* Minimalist voice-reactive gold oscilloscope ribbon pinned in clean non-colliding top margin */}
+        <VoiceOscilloscope
+          voiceRms30fps={voiceRms30fps}
+          isWordActive={activeSceneWords.some((w) => frame >= w.startFrame && frame <= w.endFrame)}
+          widthPx={isLandscape ? 260 : 280}
+          heightPx={26}
+          style={{
+            position: "absolute",
+            top: isLandscape ? 82 : 220,
+            left: "50%",
+            transform: "translate3d(-50%, 0px, 0px)",
+            zIndex: 43,
+            opacity: 0.84,
+          }}
         />
       </AbsoluteFill>
     );

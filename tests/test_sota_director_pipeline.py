@@ -1396,6 +1396,188 @@ class TestSotaDirectorPipeline(unittest.TestCase):
             for bad_word in ("steal", "theft", "trap", "weapon", "victim", "kill", "blood", "exploit"):
                 self.assertNotRegex(sanitized_p.lower(), rf"\b{bad_word}\b")
 
+    def test_motion_engine_voice_rms_30fps_export(self) -> None:
+        from engine.audio.prosody_cuts import apply_prosody_cuts_to_timings, downsample_rms_envelope_30fps
+
+        sr = 8000
+        dur_sec = 2.0
+        t = np.arange(int(sr * dur_sec), dtype=np.float32) / sr
+        # Quiet first 0.5s, loud speech middle 1.0s, quiet final 0.5s
+        amp = np.where((t >= 0.5) & (t < 1.5), 0.6, 0.01).astype(np.float32)
+        sig = amp * np.sin(2.0 * np.pi * 240.0 * t)
+        pcm16 = (np.clip(sig, -1.0, 1.0) * 32767.0).astype(np.int16)
+
+        with tempfile.TemporaryDirectory() as td:
+            wav_p = Path(td) / "rms_test.wav"
+            with wave.open(str(wav_p), "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(sr)
+                wf.writeframes(pcm16.tobytes())
+
+            env = compute_rms_envelope(sig, sr, hop_ms=10.0)
+            rms30 = downsample_rms_envelope_30fps(env, hop_ms=10.0, target_fps=30, duration_sec=dur_sec)
+            self.assertEqual(len(rms30), 60)
+            self.assertTrue(all(0.0 <= v <= 1.0 for v in rms30))
+            self.assertLess(max(rms30[:10]), 0.1)
+            self.assertGreater(min(rms30[18:42]), 0.85)
+
+            script = {
+                "scenes": [
+                    {"id": "Scene01", "estimatedDurationSec": 1.0},
+                    {"id": "Scene02", "estimatedDurationSec": 1.0},
+                ]
+            }
+            timings = {
+                "fps": 30,
+                "totalFrames": 60,
+                "scenes": [
+                    {"sceneId": "Scene01", "startMs": 0, "endMs": 1000, "startFrame": 0, "endFrame": 30, "durationFrames": 30},
+                    {"sceneId": "Scene02", "startMs": 1000, "endMs": 2000, "startFrame": 30, "endFrame": 60, "durationFrames": 30},
+                ],
+            }
+            report = apply_prosody_cuts_to_timings(script, timings, audio_path=wav_p)
+            self.assertEqual(len(report.voice_rms_30fps), 60)
+            self.assertEqual(timings["voice_rms_30fps"], report.voice_rms_30fps)
+
+    def test_motion_engine_static_caption_scrim_generation(self) -> None:
+        from engine.media.color_harmonizer import generate_static_caption_scrim
+
+        with tempfile.TemporaryDirectory() as td:
+            sc916 = Path(td) / "static_caption_scrim.png"
+            sc169 = Path(td) / "static_caption_scrim_16x9.png"
+            generate_static_caption_scrim(sc916, width=1080, height=420)
+            generate_static_caption_scrim(sc169, width=1920, height=300)
+            self.assertTrue(sc916.is_file() and sc169.is_file())
+            with Image.open(sc916) as im:
+                self.assertEqual(im.size, (1080, 420))
+                self.assertEqual(im.mode, "RGBA")
+                arr = np.asarray(im)
+                self.assertEqual(int(arr[0, 540, 3]), 0)
+                self.assertAlmostEqual(int(arr[-1, 540, 3]), 219, delta=2)
+                self.assertEqual(tuple(int(x) for x in arr[-1, 540, :3]), (14, 16, 20))
+
+    def test_motion_engine_director_anti_slideshow_motion_spec_dedup_and_arabic_cases(self) -> None:
+        from engine.editorial.visual_director import (
+            enforce_anti_slideshow_cap,
+            enforce_episode_asset_uniqueness,
+            fix_arabic_spoken_decade_cases,
+            trace_to_script_scenes,
+            validate_and_normalize_motion_spec,
+        )
+
+        # 1) Arabic accusative/genitive decade hygiene (`tts_text` ONLY)
+        self.assertEqual(fix_arabic_spoken_decade_cases("لا تملك سوى أربعون بالمئة"), "لا تملك سوى أربعين بالمئة")
+        self.assertEqual(fix_arabic_spoken_decade_cases("تكتشف ستون من طاقتك"), "تكتشف ستين من طاقتك")
+        self.assertEqual(fix_arabic_spoken_decade_cases("من أربعون وخمسون وستون"), "من أربعين وخمسين وستين")
+        self.assertEqual(fix_arabic_spoken_decade_cases("أكثر من خمسون"), "أكثر من خمسين")
+
+        # 2) Validated motion_spec: gauge_barrier rejects ungrounded numbers & vector_prism caps at 4 nodes
+        ungrounded_gauge = validate_and_normalize_motion_spec(
+            {"stage_type": "gauge_barrier", "initial_pct": 40, "final_pct": 60},
+            display_text="لا يوجد أي رقم في هذه الجملة",
+            visual_mode="editorial_scene_full",
+        )
+        self.assertNotEqual(ungrounded_gauge["stage_type"], "gauge_barrier")
+
+        grounded_gauge = validate_and_normalize_motion_spec(
+            {"stage_type": "gauge_barrier", "initial_pct": 40, "final_pct": 60, "barrier_label_ar": "وهم التعب"},
+            display_text="حاجز 40% يختفي لتصل إلى 60%.",
+            visual_mode="editorial_scene_full",
+        )
+        self.assertEqual(grounded_gauge["stage_type"], "gauge_barrier")
+        self.assertEqual(grounded_gauge["initial_pct"], 40.0)
+        self.assertEqual(grounded_gauge["final_pct"], 60.0)
+
+        prism_spec = validate_and_normalize_motion_spec(
+            {
+                "stage_type": "vector_prism",
+                "nodes": [
+                    {"id": f"n{i}", "label_ar": f"عقدة {i}", "icon_shape": "brain", "x": 0.2 + i * 0.15, "y": 0.45}
+                    for i in range(6)
+                ],
+                "edges": [{"from": "n0", "to": "n1", "curve": 0.2}],
+                "morph_from": "chain",
+                "morph_to": "shield",
+            },
+            display_text="ثلاث حلقات متصلة",
+            visual_mode="editorial_scene_full",
+            focal_x=0.72,
+            focal_y=0.45,
+        )
+        self.assertEqual(prism_spec["stage_type"], "vector_prism")
+        self.assertLessEqual(len(prism_spec["nodes"]), 4)
+        self.assertEqual(prism_spec["layout_contract"]["subject_zone"], "right")
+
+        # 3) Anti-slideshow cap + episode-wide asset uniqueness + display_text untouched
+        pass1 = {
+            "title": "قاعدة الأربعين بالمئة",
+            "thesis": "عقلك يوقفك مبكراً",
+            "beats": [
+                {
+                    "beat_id": f"Scene{i+1:02d}",
+                    "display_text": "لا تملك سوى أربعون بالمئة" if i == 0 else ("تكتشف ستون بالمئة من قوتك" if i == 3 else f"مشهد سردي رقم {i+1} يوضح الفكرة بتسلسل واضح"),
+                    "tts_text": "لا تملك سوى أربعون بالمئة" if i == 0 else ("تكتشف ستون بالمئة من قوتك" if i == 3 else f"مشهد سردي رقم {i+1} يوضح الفكرة بتسلسل واضح"),
+                    "estimated_duration_sec": 2.8,
+                    "narrative_role": "setup",
+                }
+                for i in range(6)
+            ],
+        }
+        pass2 = {
+            "visual_bible": {
+                "world_title": "مضمار الليل",
+                "world_setting": "dark running track",
+                "illustration_texture": "dark editorial ink",
+                "lighting_mood": "tungsten rim light",
+                "motif_family": ["track"],
+            },
+            "directed_beats": [
+                {
+                    "beat_id": f"Scene{i+1:02d}",
+                    "visual_mode": "editorial_scene_full",
+                    "camera_framing": "wide",
+                    "transition": "cut",
+                    "scene_setting": f"setting {i}",
+                    "core_action": f"action {i}",
+                    "shot_evidence": f"ev {i}",
+                    "positive_prompt": f"dark track athlete moment {i}",
+                    # Reuse same asset path & dHash on Scene02 and Scene05 (non-adjacent!)
+                    "asset_path": "assets/ep/hands_bar.png" if i in (1, 4) else f"assets/ep/s{i}.png",
+                    "dhash_hex": "aaaaaaaaaaaaaaaa" if i in (1, 4) else f"{i+1:016x}",
+                    "motion_spec": {"stage_type": "editorial_scene_full"},
+                }
+                for i in range(6)
+            ],
+        }
+        trace = run_two_pass_visual_director(
+            "قاعدة الأربعين بالمئة",
+            slug="ep-40",
+            platform="tiktok",
+            pass1_override=pass1,
+            pass2_override=pass2,
+        )
+        # Verify display_text untouched while tts_text fixed
+        self.assertIn("سوى أربعون", trace.beats[0].display_text)
+        self.assertIn("سوى أربعين", trace.beats[0].tts_text)
+        self.assertIn("تكتشف ستون", trace.beats[3].display_text)
+        self.assertIn("تكتشف ستين", trace.beats[3].tts_text)
+
+        # Verify anti-slideshow cap (never > 2 consecutive static editorial_scene_full beats)
+        run = 0
+        for b in trace.beats:
+            if b.motion_spec.get("stage_type") == "editorial_scene_full":
+                run += 1
+                self.assertLessEqual(run, 2, "Anti-slideshow cap violated (>2 consecutive static editorial_scene_full)")
+            else:
+                run = 0
+
+        # Verify zero duplicate assets across non-adjacent beats
+        seen_paths = [b.asset_path for b in trace.beats if b.asset_path]
+        self.assertEqual(len(seen_paths), len(set(seen_paths)))
+        emitted = trace_to_script_scenes(trace)
+        self.assertIn("motion_spec", emitted[0])
+
 
 if __name__ == "__main__":
     unittest.main()

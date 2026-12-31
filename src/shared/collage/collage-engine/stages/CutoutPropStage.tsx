@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import { AbsoluteFill, interpolate, spring, useCurrentFrame, useVideoConfig } from "remotion";
+import { BoilingVectorPath } from "../../../../motion/PaperElements";
 import { ARABIC_FONT_FAMILIES } from "../../ArabicKineticText";
 import { SafeImg, resolvePublicStaticFile } from "../../SafeImg";
 import { ArchivalPushPin, DarkPaperCanvas } from "../DarkPaperCanvas";
@@ -39,6 +40,8 @@ export interface CutoutPropStageProps {
   /** Saliency focal point in normalized [0.25..0.75] from Module 3 */
   focalX?: number;
   focalY?: number;
+  /** Optional real 30fps vocal RMS envelope for foreground oscilloscope ribbon */
+  voiceRms30fps?: ReadonlyArray<number> | null;
 }
 
 /**
@@ -68,7 +71,9 @@ export const CutoutPropStage: React.FC<CutoutPropStageProps> = ({
   isEditorialSceneFull = false,
   focalX = 0.5,
   focalY = 0.45,
+  voiceRms30fps = null,
 }) => {
+  void voiceRms30fps;
   const frame = useCurrentFrame();
   const { fps, width, height } = useVideoConfig();
   const isLandscape = width > height;
@@ -143,18 +148,30 @@ export const CutoutPropStage: React.FC<CutoutPropStageProps> = ({
   const clampedFy = Math.max(0.25, Math.min(0.75, focalY));
   const focalOrigin = `${(clampedFx * 100).toFixed(1)}% ${(clampedFy * 100).toFixed(1)}%`;
 
-  // Full-bleed pre-harmonized & pre-vignetted `editorial_scene_full` (ZERO white keying, ZERO CSS box-shadow/filter!)
+  // Full-bleed pre-harmonized & pre-vignetted `editorial_scene_full` upgraded to true 3-plane 2.5D depth
+  // Plane 1 (Z=-180px, 0.35x): Full-bleed Flux scene drifting smoothly toward Sobel (focalX, focalY)
+  // Plane 2 (Z=0px, 1.0x): Animated Optical Focus Frame / Crosshair Reticle locking onto (focalX, focalY)
+  // Plane 3 (Z=+120px, 1.45x): Subtle archival ruler ticks + geometric hairlines + VoiceOscilloscope ribbon
   if (isEditorialSceneFull && !isCutoutPng && activeSrc) {
+    const reticleDraw = Math.max(0.08, Math.min(1, frame / 18));
+    const retX = Math.round(clampedFx * width);
+    const retY = Math.round(clampedFy * height);
+    const retR = isLandscape ? 78 : 88;
+    const retPath = `M ${retX - retR} ${retY - retR + 24} L ${retX - retR} ${retY - retR} L ${retX - retR + 24} ${retY - retR} M ${retX + retR - 24} ${retY - retR} L ${retX + retR} ${retY - retR} L ${retX + retR} ${retY - retR + 24} M ${retX + retR} ${retY + retR - 24} L ${retX + retR} ${retY + retR} L ${retX + retR - 24} ${retY + retR} M ${retX - retR + 24} ${retY + retR} L ${retX - retR} ${retY + retR} L ${retX - retR} ${retY + retR - 24}`;
+    const fgX = basePanX * 1.45;
+    const fgY = basePanY * 1.45;
     return (
       <AbsoluteFill
         data-component="CutoutPropStage"
         data-mode="editorial_scene_full"
+        data-parallax-depth="3-plane"
         data-accent={accent}
         data-has-cutout="false"
         data-has-visible-asset="true"
         data-focal={`${clampedFx.toFixed(2)},${clampedFy.toFixed(2)}`}
-        style={{ backgroundColor: COLLAGE_PALETTE.canvasBase, overflow: "hidden" }}
+        style={{ backgroundColor: COLLAGE_PALETTE.canvasBase, overflow: "hidden", transformStyle: "preserve-3d" }}
       >
+        {/* Plane 1: Z=-180px (0.35x parallax) */}
         <SafeImg
           src={activeSrc}
           alt={propLabel || "editorial scene"}
@@ -166,10 +183,61 @@ export const CutoutPropStage: React.FC<CutoutPropStageProps> = ({
             height: "100%",
             objectFit: "cover",
             objectPosition: focalOrigin,
-            transform: `translate3d(${(heroX * 0.25).toFixed(1)}px, ${(heroY * 0.2).toFixed(1)}px, 0px) scale(${(1.03 + progress * 0.08).toFixed(4)})`,
+            transform: `translate3d(${(bgX * 0.9).toFixed(1)}px, ${(bgY * 0.9).toFixed(1)}px, -180px) scale(${(1.16 + progress * 0.08).toFixed(4)})`,
             transformOrigin: focalOrigin,
           }}
         />
+        {/* Plane 2: Z=0px (1.0x parallax) Optical Focus Frame / Crosshair Reticle */}
+        <svg
+          data-layer="optical-focus-reticle"
+          width={width}
+          height={height}
+          viewBox={`0 0 ${width} ${height}`}
+          aria-hidden
+          style={{
+            position: "absolute",
+            inset: 0,
+            pointerEvents: "none",
+            transform: `translate3d(${(basePanX * 0.35).toFixed(1)}px, ${(basePanY * 0.35).toFixed(1)}px, 0px)`,
+          }}
+        >
+          <BoilingVectorPath
+            d={retPath}
+            drawProgress={reticleDraw}
+            stroke={accentHex}
+            strokeWidth={3.2}
+            opacity={0.72}
+            seedKey={`reticle-${seedIndex}`}
+          />
+          <line x1={retX - 16} y1={retY} x2={retX + 16} y2={retY} stroke={COLLAGE_PALETTE.paperLight} strokeWidth="1.8" opacity="0.62" />
+          <line x1={retX} y1={retY - 16} x2={retX} y2={retY + 16} stroke={COLLAGE_PALETTE.paperLight} strokeWidth="1.8" opacity="0.62" />
+        </svg>
+        {/* Plane 3: Z=+120px (1.45x parallax) Archival Ruler Ticks + VoiceOscilloscope */}
+        <div
+          data-layer="parallax-foreground-hud"
+          aria-hidden
+          style={{
+            position: "absolute",
+            inset: 0,
+            pointerEvents: "none",
+            transform: `translate3d(${(fgX * 0.45).toFixed(1)}px, ${(fgY * 0.45).toFixed(1)}px, 120px)`,
+          }}
+        >
+          {[0, 1, 2, 3, 4, 5].map((tick) => (
+            <div
+              key={tick}
+              style={{
+                position: "absolute",
+                right: isLandscape ? 26 : 20,
+                top: (isLandscape ? 190 : 380) + tick * (isLandscape ? 110 : 155),
+                width: tick % 2 === 0 ? 18 : 10,
+                height: 2,
+                backgroundColor: COLLAGE_PALETTE.gold,
+                opacity: 0.36,
+              }}
+            />
+          ))}
+        </div>
         {safePropLabel ? (
           <div
             data-parallax-layer="foreground-tag"

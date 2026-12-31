@@ -81,6 +81,7 @@ export const BrollCollageStage: React.FC<BrollCollageStageProps> = ({
     <DarkPaperCanvas bgBlurUrl={bgBlurUrl} accent={accent} backdropScale={1.06 + progress * 0.03}>
       <AbsoluteFill
         data-component="BrollCollageStage"
+        data-parallax-depth="3-plane"
         data-accent={accent}
         data-has-video={resolvedVideo ? "true" : "false"}
         data-clip-max-sec={String(clampedClipMaxSec)}

@@ -263,6 +263,42 @@ def generate_static_vignette_overlay(
     return dst
 
 
+def generate_static_caption_scrim(
+    output_path: str | Path,
+    *,
+    width: int = 1080,
+    height: int = 420,
+    top_alpha: int = 0,
+    bottom_alpha: int = 219,  # rgba(14, 16, 20, 0.86)
+    color_rgb: Tuple[int, int, int] = CHARCOAL_BASE_RGB,
+) -> Path:
+    """Pre-bake a smooth transparent vertical PNG caption scrim (`#0E1014` fade).
+
+    Keeps bottom Arabic karaoke subtitles razor-sharp over bright footage with
+    ZERO per-frame CSS `linear-gradient` compositing on CPU-only GitHub Actions runners.
+    """
+    dst = Path(output_path)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    w = max(32, int(width))
+    h = max(32, int(height))
+
+    t = np.linspace(0.0, 1.0, h, dtype=np.float32)[:, None]
+    # Smooth perceptual ramp: silky transparent top, confident dark footing at bottom
+    eased = (t * t * (3.0 - 2.0 * t)) * 0.72 + np.power(t, 1.65) * 0.28
+    a_lo = float(np.clip(top_alpha, 0, 255))
+    a_hi = float(np.clip(bottom_alpha, 0, 255))
+    alpha_col = np.clip(a_lo + eased * (a_hi - a_lo), 0.0, 255.0).round().astype(np.uint8)
+
+    rgba = np.empty((h, w, 4), dtype=np.uint8)
+    rgba[..., 0] = color_rgb[0]
+    rgba[..., 1] = color_rgb[1]
+    rgba[..., 2] = color_rgb[2]
+    rgba[..., 3] = np.repeat(alpha_col, w, axis=1)
+
+    Image.fromarray(rgba, mode="RGBA").save(dst, format="PNG", optimize=True)
+    return dst
+
+
 def compute_sobel_saliency_focal_point(
     img_or_path: Image.Image | np.ndarray | str | Path,
     *,
@@ -452,6 +488,7 @@ __all__ = [
     "compute_sobel_saliency_focal_point",
     "dhash_hamming_distance",
     "format_dhash_hex",
+    "generate_static_caption_scrim",
     "generate_static_vignette_overlay",
     "harmonize_editorial_scene",
     "is_dhash_duplicate",

@@ -15,3 +15,7 @@ export * from "./SplitContrast";
 export * from "./KineticQuote";
 export * from "./MotionBeatStage";
 export * from "./MotionShowcaseFixture";
+export * from "./physics";
+export * from "./vectorMath";
+export * from "./WorldCamera3D";
+export * from "./PaperElements";

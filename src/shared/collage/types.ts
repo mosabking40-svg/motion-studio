@@ -311,6 +311,69 @@ export interface TestAndCompareConcept {
   variant?: "A" | "B" | "C";
 }
 
+export type MotionStageType =
+  | "hero_kinetic"
+  | "gauge_barrier"
+  | "vector_prism"
+  | "split_wipe"
+  | "parallax_25d"
+  | "editorial_scene_full"
+  | "broll_video"
+  | "archival_doc";
+
+export type VectorPrismIconShape =
+  | "circle"
+  | "shield"
+  | "barrier"
+  | "arrow"
+  | "clock"
+  | "brain"
+  | "chain"
+  | "target"
+  | "bars";
+
+export interface ActLayoutContract {
+  subject_zone: "center" | "top" | "left" | "right";
+  text_zone: "top" | "center" | "bottom_safe";
+}
+
+export interface VectorPrismNodeSpec {
+  id: string;
+  label_ar: string;
+  icon_shape: VectorPrismIconShape;
+  x: number;
+  y: number;
+}
+
+export interface VectorPrismEdgeSpec {
+  from: string;
+  to: string;
+  curve?: number;
+}
+
+export interface MotionSpec {
+  stage_type: MotionStageType;
+  layout_contract?: ActLayoutContract;
+  carry_transition?:
+    | "whip_rtl"
+    | "dive_push"
+    | "paper_peel"
+    | "tear_apart"
+    | "match_expand"
+    | "cut_on_motion";
+  pacing_class?: "punch" | "standard" | "breathe";
+  // VectorPrismStage structured semantic choreography
+  nodes?: VectorPrismNodeSpec[];
+  edges?: VectorPrismEdgeSpec[];
+  morph_from?: VectorPrismIconShape;
+  morph_to?: VectorPrismIconShape;
+  // AnimatedGaugeStage grounded numeric threshold barrier
+  initial_pct?: number;
+  barrier_label_ar?: string;
+  final_pct?: number;
+  break_on_word?: string;
+}
+
 export interface VideoSceneSpec {
   id: string;
   archetype?: SceneArchetypeName;
@@ -372,6 +435,7 @@ export interface VideoSceneSpec {
   focal_y?: number;
   allow_hand_circle?: boolean;
   dhash_hex?: string;
+  motion_spec?: MotionSpec;
   image_query?: string;
   entity_name?: string;
   visual_search_query_en?: string;
@@ -653,6 +717,7 @@ export interface VideoTimings {
   totalFrames: number;
   usedFallbackTimings: boolean;
   seamlessLoop?: boolean;
+  voice_rms_30fps?: number[];
   scenes: SceneTiming[];
   words: WordTiming[];
 }

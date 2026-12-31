@@ -372,16 +372,21 @@ export function buildGlobalWordTimeline(
       durFrames,
     );
     const aligned = alignDisplayWordsToTimings(cleanedText, effective, startFrame, durFrames, safeFps);
+    const clampedEndLimit = Math.max(startFrame + aligned.length, endFrame);
     for (const w of aligned) {
-      out.push(w);
+      // Prevent drifted word timings inside one scene from overflowing into the next scene
+      const clampedStart = Math.max(startFrame, Math.min(clampedEndLimit - 1, w.startFrame));
+      const clampedEnd = Math.max(clampedStart + 1, Math.min(clampedEndLimit, w.endFrame));
+      out.push({ word: w.word, startFrame: clampedStart, endFrame: clampedEnd });
     }
   }
 
-  // Enforce strict global monotonic ordering without dropping any token
+  // Enforce strict global monotonic ordering clamped inside each scene boundary
+  // so a drifted word in Scene N NEVER freezes or swallows Scene N+1's spoken words!
   let prevStart = 0;
   return out.map((w) => {
-    const sf = Math.max(prevStart, Math.round(w.startFrame));
-    const ef = Math.max(sf + 1, Math.round(w.endFrame));
+    const sf = Math.max(prevStart, Math.min(Math.max(0, durationInFrames - 1), Math.round(w.startFrame)));
+    const ef = Math.max(sf + 1, Math.min(Math.max(sf + 1, durationInFrames), Math.round(w.endFrame)));
     prevStart = sf;
     return { word: w.word, startFrame: sf, endFrame: ef };
   });
@@ -433,6 +438,9 @@ export const GlobalKaraokeCaptions: React.FC<GlobalKaraokeCaptionsProps> = ({
   let activeIdx = 0;
   for (let i = 0; i < chunks.length; i += 1) {
     if (globalFrame >= chunks[i].switchStartFrame) {
+      activeIdx = i;
+    } else if (i > 0 && globalFrame >= chunks[i - 1].switchEndFrame) {
+      // Root-cause fix (00:17-00:21 freeze): NEVER stick on a previous chunk past its 2.2s cap during gaps!
       activeIdx = i;
     } else {
       break;

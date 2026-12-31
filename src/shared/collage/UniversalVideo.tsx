@@ -25,6 +25,7 @@ import {
   stripCaptionQuoteMarks,
   type CollageStageKind,
 } from "./collage-engine";
+import { SafeImg } from "./SafeImg";
 import { ThemeProvider } from "./ThemeContext";
 import { ChapterTransitionCard } from "./YoutubeChaptersBar";
 import { ATHAR_LOCKS, ATHAR_PALETTE, ATHAR_Z_INDEX } from "../../visual_engine/theme";
@@ -49,7 +50,7 @@ export const shouldRenderBottomCaptionScene = (params: {
 }): boolean => {
   const { isLandscape, useCollageCaptions, stageKind, isClosingQuestion, scene, displayText } = params;
   if (useCollageCaptions) {
-    return stageKind !== "archival_doc";
+    return stageKind !== "archival_doc" && stageKind !== "hero_kinetic";
   }
   if (!isLandscape && !isClosingQuestion) {
     const tpl = (scene.template || "").trim().toLowerCase();
@@ -433,9 +434,10 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
     const last = collageBeatTimeline[collageBeatTimeline.length - 1];
     return frame >= last.endFrame ? last : collageBeatTimeline[0];
   }, [useCollageCaptions, collageBeatTimeline, frame]);
-  // Suppress bottom karaoke captions strictly when ArchivalDocStage is active on screen
+  // Suppress bottom karaoke captions strictly when ArchivalDocStage or HeroKineticTypeStage is active
   const hideBottomCaptionsForArchivalDoc =
-    activeCollageSlice?.stageKind === "archival_doc";
+    activeCollageSlice?.stageKind === "archival_doc" ||
+    activeCollageSlice?.stageKind === "hero_kinetic";
 
   const resolvedAudioEndFrame =
     typeof rawAudioDurationSec === "number" && Number.isFinite(rawAudioDurationSec) && rawAudioDurationSec > 0
@@ -513,6 +515,7 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
               musicDropSec={effectiveMusicDropSec}
               viralSpinoffs={effectiveViralSpinoffs}
               collageMode={script.collage_engine !== false}
+              voiceRms30fps={effectiveTimings.voice_rms_30fps ?? null}
             />
           </CaptionLayerProvider>
         </AbsoluteFill>
@@ -533,6 +536,26 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
             data-suppressed-for-doc="false"
             style={{ pointerEvents: "none", zIndex: ATHAR_Z_INDEX.unifiedSubtitles }}
           >
+            {/* Pre-baked transparent PNG scrim (`static_caption_scrim.png`) — ZERO live CSS linear-gradient! */}
+            {useCollageCaptions ? (
+              <SafeImg
+                src={isLandscape ? "assets/static_caption_scrim_16x9.png" : "assets/static_caption_scrim.png"}
+                alt=""
+                fallback={null}
+                aria-hidden
+                style={{
+                  position: "absolute",
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  width: "100%",
+                  height: isLandscape ? 300 : 420,
+                  objectFit: "cover",
+                  pointerEvents: "none",
+                  zIndex: 0,
+                }}
+              />
+            ) : null}
             {useCollageCaptions ? (
               <GlobalKaraokeCaptions
                 globalWords={globalKaraokeWords}

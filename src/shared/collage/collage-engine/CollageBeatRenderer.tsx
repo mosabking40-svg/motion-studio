@@ -1,6 +1,14 @@
 import React from "react";
-import { AbsoluteFill } from "remotion";
+import { AbsoluteFill, useCurrentFrame } from "remotion";
 import type { WordTiming } from "../types";
+import { WorldCamera3D } from "../../../motion/WorldCamera3D";
+import { PaperPeelTransition, TearApartTransition } from "../../../motion/PaperElements";
+import {
+  AnimatedGaugeStage,
+  HeroKineticTypeStage,
+  SplitWipeCompareStage,
+  VectorPrismStage,
+} from "../../../stages";
 import { CameraChoreography } from "./CameraChoreography";
 import {
   extractAssetDedupKey,
@@ -37,6 +45,10 @@ export interface CollageBeatRendererProps {
   fallbackMediaUrl?: string | null;
   /** Asset dedup keys from the immediately preceding collage slice so consecutive beats never repeat visuals */
   prevAssetKeys?: ReadonlyArray<string>;
+  /** Carry transition of the previous beat for continuous 3D camera handoff */
+  prevCarryTransition?: NonNullable<CollageBeatSlice["carryTransition"]>;
+  /** Pre-computed 30fps vocal RMS envelope exported from prosody_cuts.py */
+  voiceRms30fps?: ReadonlyArray<number> | null;
 }
 
 const DANGLING_EVIDENCE_TAIL_WORDS = new Set([
@@ -221,7 +233,11 @@ export const CollageBeatRenderer: React.FC<CollageBeatRendererProps> = ({
   fps,
   fallbackMediaUrl,
   prevAssetKeys = [],
+  prevCarryTransition = "cut_on_motion",
+  voiceRms30fps = null,
 }) => {
+  void voiceRms30fps;
+  const beatLocalFrame = useCurrentFrame();
   const { scene } = slice;
   const displayText = normalizeArabicDisplayTypos(
     String(slice.overrideDisplayText || scene.display_text || scene.displayText || scene.narration || "").trim(),
@@ -279,9 +295,14 @@ export const CollageBeatRenderer: React.FC<CollageBeatRendererProps> = ({
             ? "broll_video"
             : "cutout_prop"
           : slice.stageKind;
-  // Never stack a duplicate "فخ" StampOverlay on top of comparison cards that already carry verdict pills!
+  // Never stack duplicate floating StampOverlay stickers on comparison/gauge/vector/kinetic stages!
+  const isProgrammaticCleanStage =
+    effectiveStageKind === "hero_kinetic" ||
+    effectiveStageKind === "gauge_barrier" ||
+    effectiveStageKind === "vector_prism" ||
+    effectiveStageKind === "split_wipe";
   const effectiveSliceForAccent =
-    isComparisonBeat && effectiveStageKind === "data_hud"
+    isProgrammaticCleanStage || (isComparisonBeat && effectiveStageKind === "data_hud")
       ? { ...slice, stageKind: effectiveStageKind, stampText: null }
       : { ...slice, stageKind: effectiveStageKind };
   const microAccent = resolveActiveMicroAccent(effectiveSliceForAccent, hasVisibleCutoutAsset);
@@ -310,6 +331,68 @@ export const CollageBeatRenderer: React.FC<CollageBeatRendererProps> = ({
 
   const renderStage = () => {
     switch (effectiveStageKind) {
+      case "hero_kinetic":
+        return (
+          <HeroKineticTypeStage
+            displayText={displayText}
+            sceneWords={sceneWords}
+            sceneStartFrame={slice.startFrame}
+            durationFrames={slice.durationFrames}
+            highlightWords={slice.highlightWords}
+            bgBlurUrl={slice.bgBlurUrl}
+            accent={slice.accent}
+            layoutContract={slice.motionSpec?.layout_contract}
+          />
+        );
+      case "gauge_barrier":
+        return (
+          <AnimatedGaugeStage
+            initialPct={Number(slice.motionSpec?.initial_pct ?? slice.detectedPercent?.value ?? 0)}
+            finalPct={slice.motionSpec?.final_pct}
+            barrierLabelAr={slice.motionSpec?.barrier_label_ar}
+            breakOnWord={slice.motionSpec?.break_on_word}
+            sceneWords={sceneWords}
+            sceneStartFrame={slice.startFrame}
+            durationFrames={slice.durationFrames}
+            bgBlurUrl={slice.bgBlurUrl}
+          />
+        );
+      case "vector_prism":
+        return (
+          <VectorPrismStage
+            nodes={slice.motionSpec?.nodes ?? []}
+            edges={slice.motionSpec?.edges}
+            morphFrom={slice.motionSpec?.morph_from}
+            morphTo={slice.motionSpec?.morph_to}
+            durationFrames={slice.durationFrames}
+            bgBlurUrl={slice.bgBlurUrl}
+            accent={slice.accent}
+          />
+        );
+      case "split_wipe":
+        if (scene.comparisonData?.sideALabel && scene.comparisonData?.sideBLabel) {
+          return (
+            <SplitWipeCompareStage
+              comparisonData={scene.comparisonData}
+              durationFrames={slice.durationFrames}
+              bgBlurUrl={slice.bgBlurUrl}
+            />
+          );
+        }
+        return (
+          <WordSyncedDataHUD
+            statData={scene.statData}
+            kineticAccent={scene.kineticAccent}
+            comparisonData={scene.comparisonData}
+            fallbackText={displayText}
+            accent={slice.accent}
+            bgBlurUrl={slice.bgBlurUrl}
+            fallbackMediaUrl={effectiveMedia}
+            cutoutUrl={slice.cutoutUrl}
+            withCanvasBackdrop
+            durationFrames={slice.durationFrames}
+          />
+        );
       case "checklist_beat":
         return (
           <ChecklistBeatStage
@@ -342,6 +425,7 @@ export const CollageBeatRenderer: React.FC<CollageBeatRendererProps> = ({
             isEditorialSceneFull={slice.isEditorialSceneFull}
             focalX={slice.focalX}
             focalY={slice.focalY}
+            voiceRms30fps={voiceRms30fps}
           />
         );
       case "broll_video":
@@ -422,10 +506,21 @@ export const CollageBeatRenderer: React.FC<CollageBeatRendererProps> = ({
             isEditorialSceneFull={slice.isEditorialSceneFull}
             focalX={slice.focalX}
             focalY={slice.focalY}
+            voiceRms30fps={voiceRms30fps}
           />
         );
     }
   };
+
+  const carryTransition = slice.carryTransition ?? "cut_on_motion";
+  const stageContent =
+    carryTransition === "paper_peel" && beatGlobalIndex > 0 ? (
+      <PaperPeelTransition localFrame={beatLocalFrame} durationFrames={12} direction="rtl">
+        {renderStage()}
+      </PaperPeelTransition>
+    ) : (
+      renderStage()
+    );
 
   return (
     <AbsoluteFill
@@ -434,21 +529,36 @@ export const CollageBeatRenderer: React.FC<CollageBeatRendererProps> = ({
       data-active-micro-accent={microAccent.kind}
       data-shot-size={slice.shotSize}
       data-transition={slice.transitionKind}
+      data-carry-transition={carryTransition}
     >
-      <CameraChoreography
+      <WorldCamera3D
         beatIndex={beatGlobalIndex}
-        transitionKind={slice.transitionKind}
-        shotSize={slice.shotSize}
-        durationFrames={slice.durationFrames}
-        accent={slice.accent}
-        shakeFrame={slamLocalFrame}
+        beatStartFrame={slice.startFrame}
+        beatDurationFrames={slice.durationFrames}
+        carryTransition={carryTransition}
+        prevCarryTransition={prevCarryTransition}
         focalX={slice.focalX}
         focalY={slice.focalY}
       >
-        {renderStage()}
-      </CameraChoreography>
+        <CameraChoreography
+          beatIndex={beatGlobalIndex}
+          transitionKind={slice.transitionKind}
+          shotSize={slice.shotSize}
+          durationFrames={slice.durationFrames}
+          accent={slice.accent}
+          shakeFrame={slamLocalFrame}
+          focalX={slice.focalX}
+          focalY={slice.focalY}
+        >
+          {stageContent}
+        </CameraChoreography>
+      </WorldCamera3D>
 
-      {/* Auto-triggered word-synced spoken percentage HUD badge (max 1 micro-accent at a time!) */}
+      {carryTransition === "tear_apart" && beatGlobalIndex > 0 ? (
+        <TearApartTransition localFrame={beatLocalFrame} durationFrames={11} />
+      ) : null}
+
+      {/* Auto-triggered word-synced spoken percentage HUD badge (max 1 micro-accent, never duplicated!) */}
       {microAccent.kind === "pop_number" && slice.detectedPercent ? (
         <WordSyncedPercentBadge
           value={slice.detectedPercent.value}

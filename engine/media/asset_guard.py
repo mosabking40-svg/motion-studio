@@ -58,6 +58,7 @@ from engine.media.color_harmonizer import (
     compute_dhash,
     compute_sobel_saliency_focal_point,
     format_dhash_hex,
+    generate_static_caption_scrim,
     generate_static_vignette_overlay,
     harmonize_editorial_scene,
     is_dhash_duplicate,
@@ -3341,6 +3342,12 @@ def source_episode_visual_assets(
                 generate_static_vignette_overlay(v916, width=1080, height=1920)
             if not v169.is_file():
                 generate_static_vignette_overlay(v169, width=1920, height=1080)
+            sc916 = vignette_root / "static_caption_scrim.png"
+            sc169 = vignette_root / "static_caption_scrim_16x9.png"
+            if not sc916.is_file():
+                generate_static_caption_scrim(sc916, width=1080, height=420)
+            if not sc169.is_file():
+                generate_static_caption_scrim(sc169, width=1920, height=300)
     except Exception as _vig_exc:
         _LOGGER.debug("[asset-guard] static vignette pre-bake skipped: %s", _vig_exc)
 
@@ -3561,6 +3568,8 @@ def source_episode_visual_assets(
         # Immediately auto-switch to `editorial_scene_full` via Flux inside #0E1014/#D4AF37 world.
         if not cutout_ref:
             raw_path.unlink(missing_ok=True)
+            if isinstance(scene_ref, dict):
+                scene_ref["cutout_url"] = ""
             ed_fb = _run_cf_editorial(sid, f"{label}_edfb", eff_prompt or prop_prompt, spoken_text, scene_ref=scene_ref)
             if ed_fb is not None:
                 return ed_fb[0], (f"__BLUR__:{ed_fb[1]}" if ed_fb[1] else "__EDFULL__:")
@@ -3921,10 +3930,12 @@ def source_episode_visual_assets(
                         b_fb = c_ref.split("__BLUR__:", 1)[1]
                         if b_fb:
                             sc["bg_blur_url"] = b_fb
+                        sc["cutout_url"] = ""
                         sc["visual_mode"] = "editorial_scene_full"
                         sc["collage_visual_mode"] = "editorial_scene_full"
                         source_provider = "cloudflare_flux_scene"
                     elif c_ref.startswith("__EDFULL__:"):
+                        sc["cutout_url"] = ""
                         sc["visual_mode"] = "editorial_scene_full"
                         sc["collage_visual_mode"] = "editorial_scene_full"
                         source_provider = "cloudflare_flux_scene"
@@ -3932,6 +3943,7 @@ def source_episode_visual_assets(
                         sc["cutout_url"] = c_ref
                         source_provider = "cloudflare_flux_cutout"
                     else:
+                        sc["cutout_url"] = ""
                         sc["visual_mode"] = "editorial_scene_full"
                         sc["collage_visual_mode"] = "editorial_scene_full"
                         source_provider = "cloudflare_flux_scene"

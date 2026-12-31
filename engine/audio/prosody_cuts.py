@@ -86,6 +86,7 @@ class ProsodyCutReport:
     snapped_cuts: list[SnappedCut] = field(default_factory=list)
     j_cuts: list[JCutCue] = field(default_factory=list)
     contiguous: bool = True
+    voice_rms_30fps: list[float] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -99,6 +100,7 @@ class ProsodyCutReport:
             "snapped_cuts": [c.to_dict() for c in self.snapped_cuts],
             "j_cuts": [j.to_dict() for j in self.j_cuts],
             "contiguous": self.contiguous,
+            "voice_rms_30fps": list(self.voice_rms_30fps),
         }
 
 
@@ -208,6 +210,50 @@ def compute_rms_envelope(
     frames = padded.reshape(n_hops, hop_samples).astype(np.float64)
     rms = np.sqrt(np.mean(frames * frames, axis=1))
     return rms.astype(np.float32)
+
+
+def downsample_rms_envelope_30fps(
+    rms_envelope: np.ndarray,
+    *,
+    hop_ms: float = DEFAULT_HOP_MS,
+    target_fps: int = 30,
+    duration_sec: float | None = None,
+) -> list[float]:
+    """Downsample and normalize a 10ms vocal RMS envelope to 30 samples/sec `[0.0..1.0]`.
+
+    Rounded to 3 decimal places so Remotion's `VoiceOscilloscope` reacts smoothly
+    to the narrator's genuine speech energy without bloating `timings.json`.
+    """
+    arr = np.asarray(rms_envelope, dtype=np.float32).reshape(-1)
+    safe_target_fps = max(1, int(target_fps))
+    safe_hop_ms = max(1.0, float(hop_ms))
+    if arr.size == 0:
+        return []
+
+    raw_dur_sec = (arr.size * safe_hop_ms) / 1000.0
+    eff_dur_sec = float(duration_sec) if (duration_sec is not None and duration_sec > 0.0) else raw_dur_sec
+    n_out = max(1, int(round(eff_dur_sec * safe_target_fps)))
+
+    # Bin 10ms RMS frames over each 1/30s window using RMS pooling for faithful energy tracking
+    hop_per_out = (1000.0 / safe_target_fps) / safe_hop_ms
+    pooled = np.zeros(n_out, dtype=np.float32)
+    for i in range(n_out):
+        s_idx = int(np.floor(i * hop_per_out))
+        e_idx = int(np.ceil((i + 1) * hop_per_out))
+        if s_idx >= arr.size:
+            pooled[i] = 0.0
+            continue
+        seg = arr[s_idx : min(arr.size, max(s_idx + 1, e_idx))]
+        pooled[i] = float(np.sqrt(np.mean(seg * seg)))
+
+    peak = float(np.percentile(pooled, 98.0)) if pooled.size >= 10 else float(np.max(pooled))
+    abs_max = float(np.max(pooled))
+    norm_ref = peak if peak > 1e-6 else abs_max
+    if norm_ref <= 1e-6:
+        return [0.0] * n_out
+
+    normalized = np.clip(pooled / norm_ref, 0.0, 1.0)
+    return [round(float(v), 3) for v in normalized]
 
 
 def detect_silence_valleys(
@@ -556,6 +602,13 @@ def snap_cuts_to_prosody(
         and all(snapped_scenes[i]["endFrame"] == snapped_scenes[i + 1]["startFrame"] for i in range(n_scenes - 1))
     )
 
+    voice_rms_30fps = downsample_rms_envelope_30fps(
+        env,
+        hop_ms=hop_ms,
+        target_fps=30,
+        duration_sec=(total_frames / safe_fps) if total_frames > 0 else None,
+    )
+
     report = ProsodyCutReport(
         hop_ms=hop_ms,
         min_pause_ms=min_pause_ms,
@@ -566,6 +619,7 @@ def snap_cuts_to_prosody(
         snapped_cuts=final_snapped_cuts,
         j_cuts=j_cuts,
         contiguous=contiguous,
+        voice_rms_30fps=voice_rms_30fps,
     )
     return snapped_scenes, report
 
@@ -625,6 +679,8 @@ def apply_prosody_cuts_to_timings(
             )
         timings["scenes"] = updated_timing_scenes
         timings["prosody_cuts"] = report.to_dict()
+        if report.voice_rms_30fps:
+            timings["voice_rms_30fps"] = list(report.voice_rms_30fps)
         script["j_cuts"] = [j.to_dict() for j in report.j_cuts]
     return report
 
@@ -642,6 +698,7 @@ __all__ = [
     "apply_prosody_cuts_to_timings",
     "compute_rms_envelope",
     "detect_silence_valleys",
+    "downsample_rms_envelope_30fps",
     "load_audio_mono_samples",
     "load_pcm_mono_wav",
     "snap_cuts_to_prosody",
