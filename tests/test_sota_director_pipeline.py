@@ -2201,6 +2201,189 @@ class TestSotaDirectorPipeline(unittest.TestCase):
             self.assertIn("black_frame_collapse", {d.code for d in rep_blank.defects})
             self.assertIn("tile_stats", rep_blank.checks)
 
+    def test_prerender_visual_heal_gate_and_workflow_wiring(self) -> None:
+        """Test zero-AI scripts/prerender_visual_heal.py with synthetic Pillow PNGs (NO local Chromium):
+        a) Healthy high-contrast dark-luxury frame (mean~26, std~34, bright_pct=10%) stays PASS untouched.
+        b) Underexposed dark-void frame (mean~9.9, std~17.6, bright_pct=1.2%) is healed to editorial_scene_full.
+        c) Two identical blank low-content beats (mean~18.1, std~15.1, bright_pct=4.0%) are both caught & healed.
+        d) Capture failure fails open safely; render-video.yml wires prerender_visual_heal.py before full render.
+        """
+        import prerender_visual_heal as pvh
+        import yaml
+
+        # Zero-AI import guarantee
+        src_text = (REPO_ROOT / "scripts" / "prerender_visual_heal.py").read_text(encoding="utf-8")
+        self.assertNotIn("gemini_models", src_text)
+        self.assertNotIn("asset_guard", src_text)
+        self.assertEqual(pvh.MAX_PASSES, 1)
+
+        def _make_luma_png(bg: int, fg: int, bright_pixels: int, size: int = 100) -> Image.Image:
+            arr = np.full((size, size, 3), bg, dtype=np.uint8)
+            flat = arr.reshape(-1, 3)
+            flat[:bright_pixels] = fg
+            return Image.fromarray(arr, mode="RGB")
+
+        img_healthy = _make_luma_png(15, 128, 1000)      # mean=26.3, std=33.9, bright_pct=10.0%
+        img_dark_void = _make_luma_png(8, 170, 120)      # mean=9.94, std=17.64, bright_pct=1.2%
+        img_dup_low = _make_luma_png(15, 92, 400)        # mean=18.08, std=15.09, bright_pct=4.0% (duplicate only!)
+
+        m_h = pvh.compute_still_metrics(img_healthy)
+        m_d = pvh.compute_still_metrics(img_dark_void)
+        m_dup = pvh.compute_still_metrics(img_dup_low)
+        self.assertAlmostEqual(m_h["mean"], 26.3, delta=0.5)
+        self.assertAlmostEqual(m_h["std"], 33.9, delta=0.5)
+        self.assertAlmostEqual(m_h["bright_pct"], 10.0, delta=0.1)
+        self.assertAlmostEqual(m_d["mean"], 9.94, delta=0.5)
+        self.assertAlmostEqual(m_d["std"], 17.64, delta=0.5)
+        self.assertAlmostEqual(m_d["bright_pct"], 1.2, delta=0.1)
+        self.assertAlmostEqual(m_dup["mean"], 18.08, delta=0.5)
+        self.assertAlmostEqual(m_dup["std"], 15.09, delta=0.5)
+        self.assertAlmostEqual(m_dup["bright_pct"], 4.0, delta=0.1)
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            pub = tmp / "public"
+            ep_dir = pub / "assets" / "athar-heal-test"
+            ep_dir.mkdir(parents=True)
+            for fname, col in (("s1.png", (42, 48, 60)), ("s2.png", (62, 50, 38)), ("s5.png", (52, 44, 48))):
+                (ep_dir / fname).write_bytes(_make_png_bytes(width=320, height=480, rgb=col))
+
+            props_path = tmp / "draft-props.json"
+            props_payload = {
+                "slug": "athar-heal-test",
+                "platform": "tiktok",
+                "fps": 60,
+                "script": {
+                    "slug": "athar-heal-test",
+                    "platform": "tiktok",
+                    "scenes": [
+                        {
+                            "id": "Scene01",
+                            "display_text": "حقيقة سريعة واضحة",
+                            "visual_mode": "editorial_scene_full",
+                            "media_url": "assets/athar-heal-test/s1.png",
+                            "motion_spec": {"stage_type": "hero_kinetic", "carry_transition": "whip_rtl"},
+                        },
+                        {
+                            "id": "Scene02",
+                            "display_text": "أنت تهدر 80% من وقتك",
+                            "visual_mode": "editorial_scene_full",
+                            "media_url": "assets/athar-heal-test/s2.png",
+                            "motion_spec": {"stage_type": "gauge_barrier", "initial_pct": 80, "final_pct": 80},
+                        },
+                        {
+                            "id": "Scene03",
+                            "display_text": "نقطة أولى ثم نقطة ثانية",
+                            "visual_mode": "editorial_scene_full",
+                            "template": "pause_dossier",
+                            "checklist_items": ["نقطة أولى", "نقطة ثانية"],
+                            "motion_spec": {
+                                "stage_type": "vector_prism",
+                                "nodes": [
+                                    {"id": "n1", "label_ar": "نقطة أولى", "icon_shape": "brain", "x": 0.3, "y": 0.3},
+                                    {"id": "n2", "label_ar": "نقطة ثانية", "icon_shape": "shield", "x": 0.7, "y": 0.6},
+                                ],
+                            },
+                        },
+                        {
+                            "id": "Scene04",
+                            "display_text": "الأغلب يتردد لكن القلة تقرر",
+                            "visual_mode": "editorial_scene_full",
+                            "template": "split_contrast",
+                            "comparisonData": {"sideALabel": "التردد", "sideBLabel": "القرار", "positiveSide": "B"},
+                            "motion_spec": {"stage_type": "split_wipe"},
+                        },
+                        {
+                            "id": "Scene05",
+                            "display_text": "خاتمة تحفيزية قصيرة",
+                            "visual_mode": "editorial_scene_full",
+                            "media_url": "assets/athar-heal-test/s5.png",
+                            "motion_spec": {"stage_type": "hero_kinetic"},
+                        },
+                    ],
+                },
+                "timings": {
+                    "fps": 60,
+                    "totalFrames": 900,
+                    "scenes": [
+                        {"sceneId": f"Scene0{i + 1}", "startFrame": i * 180, "endFrame": (i + 1) * 180, "durationFrames": 180}
+                        for i in range(5)
+                    ],
+                },
+            }
+            props_path.write_text(json.dumps(props_payload, ensure_ascii=False, indent=2), encoding="utf-8")
+
+            # Midpoint frames: Scene01=90 (healthy), Scene02=270 (dark void),
+            # Scene03=450 (dup low), Scene04=630 (dup low), Scene05=810 (capture error -> fail open)
+            frame_map = {
+                90: img_healthy,
+                270: img_dark_void,
+                450: img_dup_low,
+                630: img_dup_low,
+            }
+
+            def _mock_capture(_pp: Path, fr: int, out_p: Path):
+                if fr == 810:
+                    return False, "simulated transient chromium timeout"
+                frame_map[fr].save(out_p, format="PNG")
+                return True, None
+
+            report_p = tmp / "heal-report.json"
+            rep = pvh.run_prerender_visual_heal(
+                props_path,
+                public_dir=pub,
+                report_json=report_p,
+                capture_fn=_mock_capture,
+            )
+            self.assertEqual(rep["passes"], 1)
+            self.assertEqual(rep["inspected"], 4)
+            self.assertEqual(rep["capture_errors"], 1)
+            self.assertEqual(rep["healed"], 3)
+            self.assertTrue(report_p.is_file())
+
+            patched = json.loads(props_path.read_text(encoding="utf-8"))
+            sc_by_id = {sc["id"]: sc for sc in patched["script"]["scenes"]}
+
+            # (a) Healthy beat untouched
+            self.assertEqual(sc_by_id["Scene01"]["motion_spec"]["stage_type"], "hero_kinetic")
+            self.assertNotIn("prerender_healed", sc_by_id["Scene01"])
+
+            # (b) Underexposed dark-void beat deterministically healed, keeping its own verified asset
+            self.assertEqual(sc_by_id["Scene02"]["stage_type"], "editorial_scene_full")
+            self.assertEqual(sc_by_id["Scene02"]["visual_mode"], "editorial_scene_full")
+            self.assertEqual(sc_by_id["Scene02"]["motion_spec"]["stage_type"], "editorial_scene_full")
+            self.assertNotIn("initial_pct", sc_by_id["Scene02"]["motion_spec"])
+            self.assertEqual(sc_by_id["Scene02"]["media_url"], "assets/athar-heal-test/s2.png")
+            self.assertIn("underexposed_void", sc_by_id["Scene02"]["prerender_heal_reason"])
+
+            # (c) Both identical low-content beats caught & healed + borrowed non-empty pool assets
+            for dup_id in ("Scene03", "Scene04"):
+                sc_dup = sc_by_id[dup_id]
+                self.assertEqual(sc_dup["stage_type"], "editorial_scene_full")
+                self.assertEqual(sc_dup["visual_mode"], "editorial_scene_full")
+                self.assertEqual(sc_dup["motion_spec"]["stage_type"], "editorial_scene_full")
+                self.assertEqual(sc_dup["template"], "editorial_scene_full")
+                self.assertNotIn("nodes", sc_dup["motion_spec"])
+                self.assertNotIn("checklist_items", sc_dup)
+                self.assertTrue(sc_dup.get("media_url"))
+                self.assertIn("duplicate_low_content_frame", sc_dup["prerender_heal_reason"])
+
+            # (d) Capture error failed open without mutating Scene05
+            self.assertEqual(sc_by_id["Scene05"]["motion_spec"]["stage_type"], "hero_kinetic")
+            self.assertNotIn("prerender_healed", sc_by_id["Scene05"])
+
+        # Verify render-video.yml invokes prerender_visual_heal.py after verify_render_assets.py
+        # and BEFORE the tiktok_viral full remotion render command
+        wf = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "render-video.yml").read_text(encoding="utf-8"))
+        render_steps = wf["jobs"]["render"]["steps"]
+        render_step = next(s for s in render_steps if "Render OOM-safe video" in str(s.get("name") or ""))
+        run_block = str(render_step["run"])
+        idx_verify = run_block.index("scripts/verify_render_assets.py")
+        idx_heal = run_block.index("scripts/prerender_visual_heal.py")
+        idx_tt_render = run_block.index('npx remotion render AtharFactoryVideo "out/${SLUG}-raw.mp4"')
+        self.assertLess(idx_verify, idx_heal)
+        self.assertLess(idx_heal, idx_tt_render)
+
 
 if __name__ == "__main__":
     unittest.main()
