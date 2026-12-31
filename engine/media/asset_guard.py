@@ -332,7 +332,8 @@ FLUX_EDITORIAL_SCENE_PROMPT_TEMPLATE = (
     "{prompt}, dark archival editorial documentary illustration, "
     "deep charcoal shadows #0E1014, warm tungsten gold rim light #D4AF37, "
     "subtle crimson focal accent #C62828, tactile linen paper grain, "
-    "cinematic documentary framing, clean surfaces"
+    "physical human actions lighting shadows and clean unmarked props, "
+    "cinematic documentary framing"
 )
 
 BANNED_VAGUE_DARK_PROMPT_RE = re.compile(
@@ -436,11 +437,20 @@ _FLUX_CLUTTER_WRAPPER_RE = re.compile(
     r"\b(?:vintage\s+desk|detective\s+desk|antique\s+desk|archival\s+desk|vintage\s+office|detective|surrounded\s+(?:by|with)\s+[^,.;()]*)\b",
     re.IGNORECASE,
 )
+_FLUX_SCREEN_TEXT_RE = re.compile(
+    r"\b(?:(?:smartphone|mobile|phone|tablet|laptop|computer|monitor|tv|digital|app)\s+(?:screen|display|interface|ui|notifications?|dashboard|menu)|"
+    r"close[- ]?up\s+(?:of\s+)?(?:screen|phone\s+screen|ui|text|sign|signage|document|headline|newspaper)|"
+    r"readable\s+(?:text|words|letters|headline|sign|writing|screen)|"
+    r"neon\s+sign(?:age)?|street\s+sign(?:age)?|billboards?|shop\s+sign(?:age)?|"
+    r"text\s+overlay|caption\s+text|subtitle(?:s)?|english\s+(?:words|text|screen))\b",
+    re.IGNORECASE,
+)
 
 
 def strip_negative_phrases_for_flux(prompt: str) -> str:
     """Strip ALL negative clauses ('no ...', 'avoid ...', 'without ...', 'strictly no ...',
-    'zero text') and clutter wrappers strictly in Python before sending positive prompts to Flux.
+    'zero text'), garbled phone/UI/signage text cues, and clutter wrappers strictly in Python
+    before sending positive prompts to Flux.
     """
     text = str(prompt or "")
     if not text:
@@ -450,6 +460,7 @@ def strip_negative_phrases_for_flux(prompt: str) -> str:
     text = _FLUX_LEADING_NO_ITEM_RE.sub(" ", text)
     text = _FLUX_NO_ITEM_RE.sub(" ", text)
     text = _FLUX_CLUTTER_WRAPPER_RE.sub(" ", text)
+    text = _FLUX_SCREEN_TEXT_RE.sub("dramatic light shadow across clean blank matte prop", text)
     text = re.sub(r"\bwith\s*(?=[,.;]|$)", " ", text, flags=re.IGNORECASE)
     text = re.sub(r"\s*,\s*(?:,\s*)+", ", ", text)
     text = re.sub(r"\s+([,.;])", r"\1", text)
@@ -841,7 +852,7 @@ def synthesize_flux_prompt_from_arabic_beat(
         "RULES:\n"
         "1. Describe concrete visible objects, human body language, or real environments matching THIS exact Arabic beat.\n"
         "2. Positive visible elements ONLY (zero negative lists like 'no X' or 'without Y').\n"
-        "3. Do NOT include text, words, logos, watermarks, silhouettes, glowing orbs, cartoons, or unrelated antique desk clichés.\n"
+        "3. Do NOT include phone screens, app UI displays, readable document words, signage, text, words, logos, watermarks, silhouettes, glowing orbs, cartoons, or unrelated antique desk clichés — use physical human actions, lighting, shadows, and clean unmarked props.\n"
         '4. Output strictly JSON: {"editorial_scene_prompt": "..."}'
     )
     caller = gemini_caller or call_gemini_generate_content
@@ -983,7 +994,7 @@ def batch_synthesize_flux_prompts_from_arabic_beats(
             "1. Describe concrete visible objects, human body language, or real environments matching EACH exact beat.\n"
             "2. Ensure every beat has a DISTINCT visual subject (zero repetition across beats).\n"
             "3. Positive visible elements ONLY (zero negative lists like 'no X' or 'without Y').\n"
-            "4. Do NOT include text, words, logos, watermarks, silhouettes, glowing orbs, cartoons, or unrelated antique desk clichés.\n"
+            "4. Do NOT include phone screens, app UI displays, readable document words, signage, text, words, logos, watermarks, silhouettes, glowing orbs, cartoons, or unrelated antique desk clichés — use physical human actions, lighting, shadows, and clean unmarked props.\n"
             '5. Return STRICT JSON ONLY: {"prompts": [{"id": "Scene02", "editorial_scene_prompt": "..."}]}'
         )
         caller = gemini_caller or call_gemini_generate_content
@@ -2962,13 +2973,18 @@ def score_broll_candidate_against_5d(
     if 4.0 <= candidate.duration_sec <= 20.0:
         score += 0.4
 
-    # Heavy penalty for unrelated nature/forest hits unless scene_setting/query requests nature
+    # Heavy penalty for unrelated nature/forest or courtroom/gavel hits unless scene_setting/query requests them
     intent_all = f"{t5.get('scene_setting', '')} {t5.get('core_action', '')} {query}".lower()
     nature_penalty_terms = ("forest", "trees", "woodland", "jungle", "meadow", "waterfall", "mountain")
     if any(term in tag_blob for term in nature_penalty_terms) and not any(
         term in intent_all for term in nature_penalty_terms
     ):
         score -= 5.0
+    court_penalty_terms = ("gavel", "judge", "courtroom", "court", "verdict", "hammer", "lawyer", "justice")
+    if any(term in tag_blob for term in court_penalty_terms) and not any(
+        term in intent_all for term in court_penalty_terms
+    ):
+        score -= 6.0
 
     return round(score, 3)
 
@@ -3369,6 +3385,8 @@ def source_episode_visual_assets(
     is_fast_test = bool(script.get("fast_test_45s"))
     is_short_episode = (platform != "youtube") or is_fast_test
     short_seen_stems: set[str] = set()
+    short_seen_urls: set[str] = set()
+    short_seen_dhashes: list[int] = []
     if max_flux_images is not None:
         flux_budget_cap: int | None = max(0, int(max_flux_images))
     elif platform == "youtube" and not is_fast_test:
@@ -3440,8 +3458,9 @@ def source_episode_visual_assets(
                 _pre_sc["flux_prompt"] = _sp
                 _pre_sc["visual_prompt_synthesized"] = True
                 if str(_pre_sc.get("visual_mode") or "").strip().lower() in ("cutout_prop", "integrated_cutout"):
-                    _pre_sc["visual_mode"] = "editorial_scene_full"
-                    _pre_sc["collage_visual_mode"] = "editorial_scene_full"
+                    if is_short_episode or _pre_sc.get("visual_prompt_synthesized"):
+                        _pre_sc["visual_mode"] = "editorial_scene_full"
+                        _pre_sc["collage_visual_mode"] = "editorial_scene_full"
                 if not str(_pre_sc.get("broll_query") or "").strip():
                     _bq = _derive_broll_query_from_prompt(
                         _sp,
@@ -3449,6 +3468,13 @@ def source_episode_visual_assets(
                     )
                     if _bq:
                         _pre_sc["broll_query"] = _bq
+    # On vertical Shorts / fast_test_45s, permanently ban `integrated_cutout` / `cutout_prop`
+    if is_short_episode:
+        for _sh_sc in scenes:
+            if isinstance(_sh_sc, dict) and str(_sh_sc.get("visual_mode") or "").strip().lower() in ("cutout_prop", "integrated_cutout"):
+                _sh_sc["visual_mode"] = "editorial_scene_full"
+                _sh_sc["collage_visual_mode"] = "editorial_scene_full"
+                _sh_sc.pop("cutout_url", None)
 
     def _run_cf_cutout(
         sid: str,
@@ -3649,6 +3675,9 @@ def source_episode_visual_assets(
         asset_id = f"cf-flux-scene:{digest}"
         if not reg.register(asset_id, content_hash=digest, dhash_val=dh_scene):
             return None
+        if isinstance(scene_ref, dict) and dh_scene is not None:
+            # Record raw PRE-vignette dHash so shared #0E1014 vignette perimeter never causes false duplicate hits
+            scene_ref["dhash_hex"] = format_dhash_hex(dh_scene)
         assets_dir.mkdir(parents=True, exist_ok=True)
         raw_path = assets_dir / f"{sid}_{label}_scene.png"
         blur_path = assets_dir / f"{sid}_{label}_bg_blur.jpg"
@@ -3770,6 +3799,12 @@ def source_episode_visual_assets(
                         sc[fk] = ""
         is_hook = sc_idx == 0
         sc_visual_mode = str(sc.get("visual_mode") or "").strip().lower()
+        # On vertical Shorts / fast_test_45s, route ALL image beats straight to full-bleed `editorial_scene_full` (zero cutouts!)
+        if is_short_episode and sc_visual_mode in ("cutout_prop", "integrated_cutout"):
+            sc_visual_mode = "editorial_scene_full"
+            sc["visual_mode"] = "editorial_scene_full"
+            sc["collage_visual_mode"] = "editorial_scene_full"
+            sc.pop("cutout_url", None)
         is_step2_scene = sc_visual_mode in STEP2_COLLAGE_MODES
         sc_allow_wiki = (
             allow_wikimedia_fallback is True
@@ -4047,7 +4082,8 @@ def source_episode_visual_assets(
                         sc["focal_x"] = fx
                         sc["focal_y"] = fy
                         sc["focalPoint"] = {"x": round(fx * 100.0, 2), "y": round(fy * 100.0, 2)}
-                        sc["dhash_hex"] = format_dhash_hex(compute_dhash(cand_p))
+                        if not sc.get("dhash_hex"):
+                            sc["dhash_hex"] = format_dhash_hex(compute_dhash(cand_p))
                     except Exception:
                         pass
 
@@ -4076,8 +4112,24 @@ def source_episode_visual_assets(
                             pl.setdefault("source_provider", source_provider)
 
             if is_short_episode:
+                # Strict episode-wide zero-duplicate enforcement across path stems, URLs & dHash (hamming <= 10)
+                cur_img_ref = str(sc.get("media_url") or sc.get("mediaPath") or sc.get("imageUrl") or "").strip()
+                cur_dh_hex = str(sc.get("dhash_hex") or "").strip().lower().replace("0x", "")
+                if cur_dh_hex and re.fullmatch(r"[0-9a-f]{16}", cur_dh_hex):
+                    cur_dh_int = int(cur_dh_hex, 16)
+                    if is_dhash_duplicate(cur_dh_int, short_seen_dhashes, max_distance=DEFAULT_DHASH_MAX_HAMMING):
+                        for dk_clear in ("media_url", "mediaPath", "imageUrl", "cutout_url", "dhash_hex"):
+                            sc.pop(dk_clear, None)
+                    else:
+                        short_seen_dhashes.append(cur_dh_int)
+                if cur_img_ref and cur_img_ref in short_seen_urls:
+                    for dk_clear in ("media_url", "mediaPath", "imageUrl", "cutout_url"):
+                        sc.pop(dk_clear, None)
                 for fk in ("video_url", "videoUrl", "brollUrl", "cutout_url", "media_url", "mediaPath", "imageUrl", "mediaUrl"):
-                    fdk = _asset_dedup_key(sc.get(fk))
+                    raw_fv = str(sc.get(fk) or "").strip()
+                    if raw_fv:
+                        short_seen_urls.add(raw_fv)
+                    fdk = _asset_dedup_key(raw_fv)
                     if fdk:
                         short_seen_stems.add(fdk)
 

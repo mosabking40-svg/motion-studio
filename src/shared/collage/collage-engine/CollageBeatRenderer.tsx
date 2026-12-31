@@ -1,5 +1,5 @@
 import React from "react";
-import { AbsoluteFill, useCurrentFrame } from "remotion";
+import { AbsoluteFill, useCurrentFrame, useVideoConfig } from "remotion";
 import type { WordTiming } from "../types";
 import { WorldCamera3D } from "../../../motion/WorldCamera3D";
 import { PaperPeelTransition, TearApartTransition } from "../../../motion/PaperElements";
@@ -238,6 +238,8 @@ export const CollageBeatRenderer: React.FC<CollageBeatRendererProps> = ({
 }) => {
   void voiceRms30fps;
   const beatLocalFrame = useCurrentFrame();
+  const { width, height } = useVideoConfig();
+  const isLandscape = width > height;
   const { scene } = slice;
   const displayText = normalizeArabicDisplayTypos(
     String(slice.overrideDisplayText || scene.display_text || scene.displayText || scene.narration || "").trim(),
@@ -247,7 +249,7 @@ export const CollageBeatRenderer: React.FC<CollageBeatRendererProps> = ({
     scene.bookTitle && isCitationOrBookGrounded(scene.bookTitle, displayText)
       ? normalizeArabicDisplayTypos(String(scene.bookTitle).trim())
       : null;
-  const shortPropLabel = slice.isClosingQuestion ? null : groundedBookTitle;
+  const shortPropLabel = !isLandscape || slice.isClosingQuestion ? null : groundedBookTitle;
   const slamLocalFrame = slice.stampText
     ? resolveStampSlamFrame(slice.stampText, sceneWords, slice.startFrame, fps)
     : null;
@@ -301,9 +303,15 @@ export const CollageBeatRenderer: React.FC<CollageBeatRendererProps> = ({
     effectiveStageKind === "gauge_barrier" ||
     effectiveStageKind === "vector_prism" ||
     effectiveStageKind === "split_wipe";
+  // Zero floating corner stamps & zero duplicate percent badges on vertical Shorts!
   const effectiveSliceForAccent =
-    isProgrammaticCleanStage || (isComparisonBeat && effectiveStageKind === "data_hud")
-      ? { ...slice, stageKind: effectiveStageKind, stampText: null }
+    !isLandscape || isProgrammaticCleanStage || (isComparisonBeat && effectiveStageKind === "data_hud")
+      ? {
+          ...slice,
+          stageKind: effectiveStageKind,
+          stampText: !isLandscape || isProgrammaticCleanStage || (isComparisonBeat && effectiveStageKind === "data_hud") ? null : slice.stampText,
+          detectedPercent: !isLandscape ? null : slice.detectedPercent,
+        }
       : { ...slice, stageKind: effectiveStageKind };
   const microAccent = resolveActiveMicroAccent(effectiveSliceForAccent, hasVisibleCutoutAsset);
 
@@ -379,6 +387,28 @@ export const CollageBeatRenderer: React.FC<CollageBeatRendererProps> = ({
             />
           );
         }
+        if (!isLandscape) {
+          return (
+            <CutoutPropStage
+              cutoutUrl={null}
+              fallbackMediaUrl={effectiveMedia}
+              fallbackFraming={effectiveFallbackFraming}
+              bgBlurUrl={slice.bgBlurUrl}
+              accent={slice.accent}
+              propLabel={null}
+              durationFrames={slice.durationFrames}
+              seedIndex={beatGlobalIndex}
+              isPowerHook={beatGlobalIndex === 0 || Boolean(slice.isClosingQuestion)}
+              shotSize={slice.shotSize}
+              showHandCircle={false}
+              showHandCrossX={false}
+              isEditorialSceneFull
+              focalX={slice.focalX}
+              focalY={slice.focalY}
+              voiceRms30fps={voiceRms30fps}
+            />
+          );
+        }
         return (
           <WordSyncedDataHUD
             statData={scene.statData}
@@ -419,10 +449,10 @@ export const CollageBeatRenderer: React.FC<CollageBeatRendererProps> = ({
             seedIndex={beatGlobalIndex}
             isPowerHook={beatGlobalIndex === 0 || Boolean(slice.isClosingQuestion)}
             shotSize={slice.shotSize}
-            showHandCircle={microAccent.kind === "draw_circle"}
-            showHandCrossX={microAccent.kind === "cross_out"}
+            showHandCircle={isLandscape && microAccent.kind === "draw_circle"}
+            showHandCrossX={isLandscape && microAccent.kind === "cross_out"}
             accentStartFrame={microAccent.triggerLocalFrame}
-            isEditorialSceneFull={slice.isEditorialSceneFull}
+            isEditorialSceneFull={slice.isEditorialSceneFull || !isLandscape}
             focalX={slice.focalX}
             focalY={slice.focalY}
             voiceRms30fps={voiceRms30fps}
@@ -435,10 +465,10 @@ export const CollageBeatRenderer: React.FC<CollageBeatRendererProps> = ({
             bgBlurUrl={slice.bgBlurUrl}
             fallbackMediaUrl={effectiveMedia}
             accent={slice.accent}
-            plateLabel={shortPropLabel}
+            plateLabel={isLandscape ? shortPropLabel : null}
             durationFrames={slice.durationFrames}
             clipMaxSec={slice.clipMaxSec}
-            framed={beatGlobalIndex % 2 === 1}
+            framed={isLandscape && beatGlobalIndex % 2 === 1}
             focalX={slice.focalX}
             focalY={slice.focalY}
           />
@@ -500,10 +530,10 @@ export const CollageBeatRenderer: React.FC<CollageBeatRendererProps> = ({
             durationFrames={slice.durationFrames}
             seedIndex={beatGlobalIndex}
             shotSize={slice.shotSize}
-            showHandCircle={microAccent.kind === "draw_circle"}
-            showHandCrossX={microAccent.kind === "cross_out"}
+            showHandCircle={isLandscape && microAccent.kind === "draw_circle"}
+            showHandCrossX={isLandscape && microAccent.kind === "cross_out"}
             accentStartFrame={microAccent.triggerLocalFrame}
-            isEditorialSceneFull={slice.isEditorialSceneFull}
+            isEditorialSceneFull={slice.isEditorialSceneFull || !isLandscape}
             focalX={slice.focalX}
             focalY={slice.focalY}
             voiceRms30fps={voiceRms30fps}
@@ -558,8 +588,8 @@ export const CollageBeatRenderer: React.FC<CollageBeatRendererProps> = ({
         <TearApartTransition localFrame={beatLocalFrame} durationFrames={11} />
       ) : null}
 
-      {/* Auto-triggered word-synced spoken percentage HUD badge (max 1 micro-accent, never duplicated!) */}
-      {microAccent.kind === "pop_number" && slice.detectedPercent ? (
+      {/* Auto-triggered word-synced spoken percentage HUD badge (landscape only — Shorts use full-screen AnimatedGaugeStage!) */}
+      {isLandscape && microAccent.kind === "pop_number" && slice.detectedPercent ? (
         <WordSyncedPercentBadge
           value={slice.detectedPercent.value}
           triggerPhrase={slice.detectedPercent.triggerPhrase}
@@ -571,8 +601,8 @@ export const CollageBeatRenderer: React.FC<CollageBeatRendererProps> = ({
         />
       ) : null}
 
-      {/* Bold Arabic Archival Stamp slammed OVER active collage visuals (max 1 micro-accent at a time!) */}
-      {microAccent.kind === "stamp" && slice.stampText ? (
+      {/* Bold Arabic Archival Stamp (landscape master only — ZERO tilted corner stamps on vertical Shorts!) */}
+      {isLandscape && microAccent.kind === "stamp" && slice.stampText ? (
         <StampOverlay
           stampText={slice.stampText}
           accent={slice.stampText === "حقيقة" || slice.stampText === "مؤكد" || slice.stampText === "دليل" ? "gold" : "crimson"}

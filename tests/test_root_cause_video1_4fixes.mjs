@@ -363,7 +363,7 @@ test("35s multi-scene Short: ArchivalDocStage <= 1, never back-to-back, never cl
   );
   assert.equal(timeline[timeline.length - 1].isClosingQuestion, true);
   assert.ok(
-    timeline[timeline.length - 1].cutoutUrl || timeline[timeline.length - 1].mediaUrl || timeline[timeline.length - 1].videoUrl,
+    timeline[timeline.length - 1].cutoutUrl || timeline[timeline.length - 1].mediaUrl || timeline[timeline.length - 1].videoUrl || timeline[timeline.length - 1].fallbackAssetUrl,
     "Closing question beat must keep a real visual asset (ArchivalDocStage must not consume unused assets)",
   );
   for (let i = 1; i < timeline.length; i += 1) {
@@ -391,9 +391,9 @@ test("35s multi-scene Short: ArchivalDocStage <= 1, never back-to-back, never cl
   assert.equal(docHtml.includes("المحطة 2"), false, "Duplicate المحطة badge inside ArchivalDocStage must be deleted");
   assert.equal(docHtml.includes("سجل التحقيق"), false, "Robotic سجل التحقيق footer must be deleted");
 
-  // Comparison beat renders ZERO duplicate StampOverlay "فخ"
+  // Comparison beat routes to full-screen SplitWipeCompareStage on Shorts (legacy WordSyncedDataHUD killed!) & renders ZERO StampOverlay
   const compSlice = timeline.find((sl) => sl.scene.id === "Scene06");
-  assert.equal(compSlice?.stageKind, "data_hud");
+  assert.equal(compSlice?.stageKind, "split_wipe");
   const compHtml = renderWithRemotionContext(
     React.createElement(engine.CollageBeatRenderer, {
       slice: compSlice,
@@ -403,7 +403,7 @@ test("35s multi-scene Short: ArchivalDocStage <= 1, never back-to-back, never cl
     }),
     { width: 1080, height: 1920, fps, durationInFrames, frame: 45 },
   );
-  assert.ok(compHtml.includes('data-component="WordSyncedDataHUD"'));
+  assert.ok(compHtml.includes('data-component="SplitWipeCompareStage"'));
   assert.equal(compHtml.includes('data-component="StampOverlay"'), false, "Comparison beat must not duplicate فخ StampOverlay");
 });
 
@@ -522,8 +522,11 @@ test("Multi-scene Short with split beats and closing question: 100% visual beats
   const visualSlices = timeline.filter((sl) => sl.stageKind !== "archival_doc" && sl.stageKind !== "checklist_beat");
   assert.ok(visualSlices.length >= 3, `Expected >= 3 visual slices, got ${visualSlices.length}`);
 
-  for (let i = 0; i < visualSlices.length; i += 1) {
-    const sl = visualSlices[i];
+  // FIX 5: Strict zero cross-scene asset duplication on Shorts — Scene02 (intentionally given NO asset)
+  // MUST NOT borrow Scene01/Scene03's image! Every scene that owns a real asset renders full-bleed cleanly.
+  const ownedVisualSlices = visualSlices.filter((sl) => sl.scene.id !== "Scene02");
+  for (let i = 0; i < ownedVisualSlices.length; i += 1) {
+    const sl = ownedVisualSlices[i];
     const hasAnyRealAsset = Boolean(sl.cutoutUrl || sl.mediaUrl || sl.videoUrl || sl.fallbackAssetUrl);
     assert.equal(hasAnyRealAsset, true, `Visual slice ${sl.id} (${sl.stageKind}) lacked real media!`);
 
@@ -548,6 +551,11 @@ test("Multi-scene Short with split beats and closing question: 100% visual beats
       );
     }
   }
+  const s2Slices = visualSlices.filter((sl) => sl.scene.id === "Scene02");
+  assert.ok(
+    s2Slices.every((sl) => !sl.mediaUrl && !sl.fallbackAssetUrl),
+    "Scene02 with no asset must NOT duplicate Scene01/Scene03 images on a Short",
+  );
 
   // Closing question slice specifically has real media and NEVER renders red `!` icon
   const closingSlice = timeline[timeline.length - 1];

@@ -1,6 +1,6 @@
 import React, { useState } from "react";
 import { AbsoluteFill, interpolate, spring, useCurrentFrame, useVideoConfig } from "remotion";
-import { BoilingVectorPath } from "../../../../motion/PaperElements";
+import { accelExit, softLand } from "../../../../motion/physics";
 import { ARABIC_FONT_FAMILIES } from "../../ArabicKineticText";
 import { SafeImg, resolvePublicStaticFile } from "../../SafeImg";
 import { ArchivalPushPin, DarkPaperCanvas } from "../DarkPaperCanvas";
@@ -129,8 +129,13 @@ export const CutoutPropStage: React.FC<CutoutPropStageProps> = ({
     fallbackMediaUrl && resolvedFallbackUrl && !failedUrls.includes(fallbackMediaUrl) ? fallbackMediaUrl : null;
   const validBlurFallbackSrc =
     bgBlurUrl && resolvedBlurFallbackUrl && !failedUrls.includes(bgBlurUrl) ? bgBlurUrl : null;
-  const activeSrc = validCutoutSrc || validFallbackSrc || validBlurFallbackSrc || null;
-  const isCutoutPng = Boolean(validCutoutSrc);
+  // On vertical Shorts, NEVER render floating tilted cutout stickers over black void!
+  // Always prefer full-bleed `fallbackMediaUrl` / `bgBlurUrl` / `cutoutUrl` rendered edge-to-edge `cover`.
+  const forceFullBleedShort = !isLandscape;
+  const activeSrc = forceFullBleedShort
+    ? validFallbackSrc || validBlurFallbackSrc || validCutoutSrc || null
+    : validCutoutSrc || validFallbackSrc || validBlurFallbackSrc || null;
+  const isCutoutPng = !forceFullBleedShort && Boolean(validCutoutSrc);
   const isZoomCroppedFallback = !isCutoutPng && (Boolean(fallbackFraming) || (!validFallbackSrc && Boolean(validBlurFallbackSrc)));
   const hasVisibleAsset = Boolean(activeSrc);
 
@@ -148,30 +153,36 @@ export const CutoutPropStage: React.FC<CutoutPropStageProps> = ({
   const clampedFy = Math.max(0.25, Math.min(0.75, focalY));
   const focalOrigin = `${(clampedFx * 100).toFixed(1)}% ${(clampedFy * 100).toFixed(1)}%`;
 
-  // Full-bleed pre-harmonized & pre-vignetted `editorial_scene_full` upgraded to true 3-plane 2.5D depth
-  // Plane 1 (Z=-180px, 0.35x): Full-bleed Flux scene drifting smoothly toward Sobel (focalX, focalY)
-  // Plane 2 (Z=0px, 1.0x): Animated Optical Focus Frame / Crosshair Reticle locking onto (focalX, focalY)
-  // Plane 3 (Z=+120px, 1.45x): Subtle archival ruler ticks + geometric hairlines + VoiceOscilloscope ribbon
-  if (isEditorialSceneFull && !isCutoutPng && activeSrc) {
-    const reticleDraw = Math.max(0.08, Math.min(1, frame / 18));
-    const retX = Math.round(clampedFx * width);
-    const retY = Math.round(clampedFy * height);
-    const retR = isLandscape ? 78 : 88;
-    const retPath = `M ${retX - retR} ${retY - retR + 24} L ${retX - retR} ${retY - retR} L ${retX - retR + 24} ${retY - retR} M ${retX + retR - 24} ${retY - retR} L ${retX + retR} ${retY - retR} L ${retX + retR} ${retY - retR + 24} M ${retX + retR} ${retY + retR - 24} L ${retX + retR} ${retY + retR} L ${retX + retR - 24} ${retY + retR} M ${retX - retR + 24} ${retY + retR} L ${retX - retR} ${retY + retR} L ${retX - retR} ${retY + retR - 24}`;
-    const fgX = basePanX * 1.45;
-    const fgY = basePanY * 1.45;
+  // 100% Full-Bleed edge-to-edge `editorial_scene_full` (and ALL vertical Short image beats!):
+  // - ZERO black margins, ZERO floating tilted stickers, ZERO [ + ] optical crosshair reticle,
+  //   ZERO archival ruler ticks, ZERO corner tags on Shorts!
+  // - Smooth, genuinely noticeable camera motion: alternating `1.14 -> 1.02` or `1.02 -> 1.15`
+  //   scale swing + clear directional pan toward Sobel `(focalX, focalY)` via `softLand` / `accelExit`.
+  if ((isEditorialSceneFull || forceFullBleedShort) && !isCutoutPng && activeSrc) {
+    const isZoomOutBeat = seedIndex % 2 === 0;
+    const motionT = isZoomOutBeat ? softLand(progress) : accelExit(progress) * 0.35 + softLand(progress) * 0.65;
+    const camScale = isZoomOutBeat
+      ? 1.14 - motionT * 0.12 // 1.14 -> 1.02
+      : 1.02 + motionT * 0.13; // 1.02 -> 1.15
+    const panDirX = (clampedFx - 0.5) * 140 + (isZoomOutBeat ? 22 : -22);
+    const panDirY = (clampedFy - 0.5) * 100 + (isZoomOutBeat ? -14 : 14);
+    const camX = (motionT - 0.5) * panDirX;
+    const camY = (motionT - 0.5) * panDirY;
+    const staticVignetteAsset = isLandscape
+      ? "assets/static_vignette_overlay_16x9.png"
+      : "assets/static_vignette_overlay.png";
     return (
       <AbsoluteFill
         data-component="CutoutPropStage"
         data-mode="editorial_scene_full"
-        data-parallax-depth="3-plane"
+        data-full-bleed="true"
         data-accent={accent}
         data-has-cutout="false"
         data-has-visible-asset="true"
         data-focal={`${clampedFx.toFixed(2)},${clampedFy.toFixed(2)}`}
-        style={{ backgroundColor: COLLAGE_PALETTE.canvasBase, overflow: "hidden", transformStyle: "preserve-3d" }}
+        data-cam-scale={camScale.toFixed(4)}
+        style={{ backgroundColor: COLLAGE_PALETTE.canvasBase, overflow: "hidden" }}
       >
-        {/* Plane 1: Z=-180px (0.35x parallax) */}
         <SafeImg
           src={activeSrc}
           alt={propLabel || "editorial scene"}
@@ -183,70 +194,34 @@ export const CutoutPropStage: React.FC<CutoutPropStageProps> = ({
             height: "100%",
             objectFit: "cover",
             objectPosition: focalOrigin,
-            transform: `translate3d(${(bgX * 0.9).toFixed(1)}px, ${(bgY * 0.9).toFixed(1)}px, -180px) scale(${(1.16 + progress * 0.08).toFixed(4)})`,
+            transform: `translate3d(${camX.toFixed(1)}px, ${camY.toFixed(1)}px, 0px) scale(${camScale.toFixed(4)})`,
             transformOrigin: focalOrigin,
           }}
         />
-        {/* Plane 2: Z=0px (1.0x parallax) Optical Focus Frame / Crosshair Reticle */}
-        <svg
-          data-layer="optical-focus-reticle"
-          width={width}
-          height={height}
-          viewBox={`0 0 ${width} ${height}`}
+        <SafeImg
+          src={staticVignetteAsset}
+          alt=""
+          fallback={null}
           aria-hidden
           style={{
             position: "absolute",
             inset: 0,
+            width: "100%",
+            height: "100%",
+            objectFit: "cover",
             pointerEvents: "none",
-            transform: `translate3d(${(basePanX * 0.35).toFixed(1)}px, ${(basePanY * 0.35).toFixed(1)}px, 0px)`,
+            zIndex: 2,
           }}
-        >
-          <BoilingVectorPath
-            d={retPath}
-            drawProgress={reticleDraw}
-            stroke={accentHex}
-            strokeWidth={3.2}
-            opacity={0.72}
-            seedKey={`reticle-${seedIndex}`}
-          />
-          <line x1={retX - 16} y1={retY} x2={retX + 16} y2={retY} stroke={COLLAGE_PALETTE.paperLight} strokeWidth="1.8" opacity="0.62" />
-          <line x1={retX} y1={retY - 16} x2={retX} y2={retY + 16} stroke={COLLAGE_PALETTE.paperLight} strokeWidth="1.8" opacity="0.62" />
-        </svg>
-        {/* Plane 3: Z=+120px (1.45x parallax) Archival Ruler Ticks + VoiceOscilloscope */}
-        <div
-          data-layer="parallax-foreground-hud"
-          aria-hidden
-          style={{
-            position: "absolute",
-            inset: 0,
-            pointerEvents: "none",
-            transform: `translate3d(${(fgX * 0.45).toFixed(1)}px, ${(fgY * 0.45).toFixed(1)}px, 120px)`,
-          }}
-        >
-          {[0, 1, 2, 3, 4, 5].map((tick) => (
-            <div
-              key={tick}
-              style={{
-                position: "absolute",
-                right: isLandscape ? 26 : 20,
-                top: (isLandscape ? 190 : 380) + tick * (isLandscape ? 110 : 155),
-                width: tick % 2 === 0 ? 18 : 10,
-                height: 2,
-                backgroundColor: COLLAGE_PALETTE.gold,
-                opacity: 0.36,
-              }}
-            />
-          ))}
-        </div>
-        {safePropLabel ? (
+        />
+        {isLandscape && safePropLabel ? (
           <div
             data-parallax-layer="foreground-tag"
             dir="rtl"
             lang="ar"
             style={{
               position: "absolute",
-              bottom: isLandscape ? 110 : 280,
-              right: isLandscape ? 64 : 52,
+              bottom: 110,
+              right: 64,
               padding: "9px 20px",
               backgroundColor: "rgba(20, 23, 29, 0.90)",
               borderRight: `6px solid ${accentHex}`,
@@ -256,7 +231,7 @@ export const CutoutPropStage: React.FC<CutoutPropStageProps> = ({
             <span
               style={{
                 fontFamily: ARABIC_FONT_FAMILIES.display,
-                fontSize: isLandscape ? 24 : 26,
+                fontSize: 24,
                 fontWeight: 800,
                 color: COLLAGE_PALETTE.textPrimary,
               }}

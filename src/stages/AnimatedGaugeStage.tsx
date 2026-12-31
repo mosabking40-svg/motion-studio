@@ -313,7 +313,7 @@ export const AnimatedGaugeStage: React.FC<AnimatedGaugeStageProps> = ({
             />
           </div>
 
-          {/* Grounded numeric tick anchors beneath bar */}
+          {/* Grounded numeric tick anchors beneath bar (never duplicate `%` or emit `% - %` blanks) */}
           <div
             dir="ltr"
             style={{
@@ -322,15 +322,15 @@ export const AnimatedGaugeStage: React.FC<AnimatedGaugeStageProps> = ({
               justifyContent: "space-between",
               marginTop: 18,
               fontFamily: ARABIC_FONT_FAMILIES.body,
-              fontSize: 21,
+              fontSize: 22,
               fontWeight: 700,
-              color: "rgba(242, 239, 233, 0.72)",
+              color: "rgba(242, 239, 233, 0.78)",
               fontVariantNumeric: "tabular-nums",
             }}
           >
             <span>0%</span>
             <span style={{ color: COLLAGE_PALETTE.crimsonBright }}>{`${Math.round(initClamped)}%`}</span>
-            <span style={{ color: COLLAGE_PALETTE.gold }}>{`${Math.round(targetFinal)}%`}</span>
+            <span style={{ color: COLLAGE_PALETTE.gold }}>{`${Math.round(hasBreakthrough ? targetFinal : 100)}%`}</span>
           </div>
         </div>
       </div>

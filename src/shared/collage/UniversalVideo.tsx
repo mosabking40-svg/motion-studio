@@ -547,9 +547,9 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
                   position: "absolute",
                   left: 0,
                   right: 0,
-                  bottom: 0,
+                  bottom: isLandscape ? 0 : "16%",
                   width: "100%",
-                  height: isLandscape ? 300 : 420,
+                  height: isLandscape ? 300 : 480,
                   objectFit: "cover",
                   pointerEvents: "none",
                   zIndex: 0,
@@ -651,8 +651,8 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
           />
         ) : null}
 
-        {/* Center-Safe Discreet Brand Watermark ("أثر") — zero corner chrome, zero top/bottom bars */}
-        <AtharWatermark text="أثر" opacity={0.28} />
+        {/* Center-Safe Discreet Brand Watermark ("أثر") — landscape YouTube only (100% clean vertical Shorts) */}
+        {isLandscape ? <AtharWatermark text="أثر" opacity={0.28} /> : null}
 
         <ChapterTransitionCard
           scenes={script.scenes}

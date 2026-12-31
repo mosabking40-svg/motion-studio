@@ -231,12 +231,16 @@ class TestSotaDirectorPipeline(unittest.TestCase):
         self.assertNotIn("ٍ", tts_clean)
 
         # Geometry check: room/door MUST route to editorial_scene_full, never integrated_cutout!
-        m_room, r_room = enforce_geometry_visual_mode("integrated_cutout", prompt="dark wooden door inside narrow office room")
+        m_room, r_room = enforce_geometry_visual_mode("integrated_cutout", prompt="dark wooden door inside narrow office room", is_short=False)
         self.assertEqual(m_room, "editorial_scene_full")
         self.assertEqual(r_room, "geometry_too_complex_for_cutout")
 
-        m_obj, _ = enforce_geometry_visual_mode("integrated_cutout", prompt="single cracked brass hourglass")
-        self.assertEqual(m_obj, "integrated_cutout")
+        # On 16:9 YouTube, single isolated object may use integrated_cutout; on Shorts, ALL cutouts are banned (full-bleed!).
+        m_obj_yt, _ = enforce_geometry_visual_mode("integrated_cutout", prompt="single cracked brass hourglass", is_short=False)
+        self.assertEqual(m_obj_yt, "integrated_cutout")
+        m_obj_sh, r_obj_sh = enforce_geometry_visual_mode("integrated_cutout", prompt="single cracked brass hourglass", is_short=True)
+        self.assertEqual(m_obj_sh, "editorial_scene_full")
+        self.assertEqual(r_obj_sh, "cutout_banned_in_shorts_full_bleed")
 
         cleaned_pos = sanitize_positive_prompt("broken hourglass, no pocket watch, without compass (avoid text)")
         self.assertNotIn("pocket watch", cleaned_pos.lower())
@@ -1738,6 +1742,112 @@ class TestSotaDirectorPipeline(unittest.TestCase):
         }
         with self.assertRaises(ValueError):
             extract_json_object_from_gemini_response(empty_list_payload)
+
+    def test_shorts_cleanup_live_pipeline_wiring_and_trust_guards(self) -> None:
+        from engine.editorial.tts_preprocessor import convert_percentage_digits_for_tts, build_tts_text
+        from engine.editorial.visual_director import (
+            DirectedBeat,
+            Scene5DTags,
+            enforce_episode_asset_uniqueness,
+            sanitize_positive_prompt,
+        )
+
+        # 1) Spoken Arabic prepositional percentages (`tts_text` ONLY, display digits stay untouched!)
+        self.assertEqual(convert_percentage_digits_for_tts("أقل من 20% فقط"), "أقل من عشرين بالمئة فقط")
+        self.assertEqual(convert_percentage_digits_for_tts("لا تملك سوى 40%"), "لا تملك سوى أربعين بالمئة")
+        self.assertEqual(convert_percentage_digits_for_tts("تعتمد على 80% من وقتك"), "تعتمد على ثمانين بالمئة من وقتك")
+        self.assertEqual(convert_percentage_digits_for_tts("ترتفع بنسبة 60%"), "ترتفع بنسبة ستين بالمئة")
+        self.assertIn("عشرين بالمئة", build_tts_text("من 20% من طاقتك"))
+
+        # 2) Ban garbled UI / phone screens / readable text / signage in Flux prompts
+        p_clean = sanitize_positive_prompt("close-up of smartphone screen showing app interface and neon sign")
+        self.assertNotIn("smartphone screen", p_clean.lower())
+        self.assertNotIn("app interface", p_clean.lower())
+        self.assertNotIn("neon sign", p_clean.lower())
+        p_ag = asset_guard.strip_negative_phrases_for_flux("person staring at phone screen notifications and billboard")
+        self.assertNotIn("phone screen", p_ag.lower())
+        self.assertNotIn("billboard", p_ag.lower())
+
+        # 3) Courtroom/gavel B-roll clip rejected cleanly on productivity beat
+        gavel_cand = asset_guard.BrollVideoCandidate(
+            asset_id="px:gavel",
+            provider="pixabay",
+            video_url="https://cdn.example/gavel.mp4",
+            thumbnail_url="",
+            width=1920,
+            height=1080,
+            duration_sec=8.0,
+            title="judge gavel courtroom hammer justice",
+            description="court verdict",
+        )
+        gavel_score = asset_guard.score_broll_candidate_against_5d(
+            gavel_cand,
+            {"scene_setting": "quiet desk office", "core_action": "focused planning", "shot_evidence": "hands paper"},
+            query="focused productivity routine",
+        )
+        self.assertLess(gavel_score, asset_guard.BROLL_RERANK_MIN_SCORE)
+
+        # 4) dHash near-duplicate (hamming <= 10) cleared across Short beats
+        dummy_tags = Scene5DTags("desk", "pause", "ink", "setup", "hand", "cause_effect")
+        b1 = DirectedBeat("S1", 0, "جملة أولى", "جملة أولى", "editorial_scene_full", "wide", "cut", dummy_tags, "clean room", asset_path="assets/ep/a.png", dhash_hex="ffffffffffffffff")
+        b2 = DirectedBeat("S2", 1, "جملة ثانية", "جملة ثانية", "editorial_scene_full", "close", "cut", dummy_tags, "clean lamp", asset_path="assets/ep/b.png", dhash_hex="fffffffffffffffe")
+        cleared = enforce_episode_asset_uniqueness([b1, b2], max_dhash_distance=10)
+        self.assertEqual(cleared, 1)
+        self.assertEqual(b2.asset_path, "")
+
+        # 5) Live-shape tiktok_viral end-to-end: cloud_director.postprocess -> write_remotion_props -> draft-props.json
+        raw_short = {
+            "title": "لماذا يضيع 80% من تعبك بلا قيمة",
+            "subtitle": "أغلب جهدك يضيع في التشتت",
+            "scenes": [
+                {"id": "Scene01", "displayText": "تعبك يضيع بلا قيمة", "spokenText": "تعبك يضيع بلا قيمة", "emotion": "hook", "visual_mode": "integrated_cutout", "stamp_text": "فخ"},
+                {"id": "Scene02", "displayText": "أنت تهدر 80% من وقتك وتكسب 20% فقط.", "spokenText": "أنت تهدر 80% من وقتك وتكسب 20% فقط.", "emotion": "revelation", "visual_mode": "cutout_prop", "template": "stat_timeline"},
+                {"id": "Scene03", "displayText": "ثلاثة لصوص يسرقون تركيزك: التنبيهات، التشتت، والتأجيل.", "spokenText": "ثلاثة لصوص يسرقون تركيزك: التنبيهات، التشتت، والتأجيل.", "emotion": "tension", "template": "pause_dossier"},
+                {"id": "Scene04", "displayText": "الأغلب يركض بينما القلة تبني النظام الحقيقي.", "spokenText": "الأغلب يركض بينما القلة تبني النظام الحقيقي.", "emotion": "tension", "visual_mode": "cutout_prop"},
+                {"id": "Scene05", "displayText": "ابدأ اليوم بخطوة صامتة تحمي وقتك.", "spokenText": "ابدأ اليوم بخطوة صامتة تحمي وقتك.", "emotion": "calm", "visual_mode": "cutout_prop"},
+                {"id": "Scene06", "displayText": "أين يضيع يومك فعلاً؟", "spokenText": "أين يضيع يومك فعلاً؟", "emotion": "loop", "visual_mode": "editorial_scene_full"},
+            ],
+        }
+        meta = cloud_director.postprocess_director_output(
+            raw_short,
+            slug="tt-cleanup-live",
+            platform="tiktok",
+            target_duration_sec=35,
+            user_prompt="لماذا يضيع 80% من تعبك بلا قيمة",
+        )
+        with tempfile.TemporaryDirectory() as td:
+            sp = Path(td) / "script.json"
+            tp = Path(td) / "timings.json"
+            pp = Path(td) / "draft-props.json"
+            sp.write_text(json.dumps(meta["script_json"], ensure_ascii=False), encoding="utf-8")
+            tp.write_text(json.dumps({"fps": 60, "totalFrames": 1800, "scenes": [], "words": []}), encoding="utf-8")
+            with mock.patch("cloud_director.fetch_studio_settings_from_supabase", return_value={}):
+                props = cloud_director.write_remotion_props(
+                    "tt-cleanup-live",
+                    sp,
+                    tp,
+                    pp,
+                    skip_asset_sourcing=True,
+                    skip_critic_council=True,
+                    skip_vision_critic=True,
+                )
+            loaded_props = json.loads(pp.read_text(encoding="utf-8"))
+            out_scenes = loaded_props["script"]["scenes"]
+            self.assertEqual(props["platform"], "tiktok")
+            stages = [str((sc.get("motion_spec") or {}).get("stage_type") or "") for sc in out_scenes]
+            prog_stages = [st for st in stages if st in ("hero_kinetic", "gauge_barrier", "split_wipe", "vector_prism")]
+            self.assertGreaterEqual(len(prog_stages), 3, f"Expected >=3 programmatic stages in {stages}")
+            self.assertIn("hero_kinetic", stages)
+            self.assertIn("gauge_barrier", stages)
+            self.assertTrue("vector_prism" in stages or "split_wipe" in stages, f"Expected vector_prism or split_wipe in {stages}")
+            for sc in out_scenes:
+                self.assertNotIn(sc.get("visual_mode"), ("integrated_cutout", "cutout_prop"))
+                self.assertIsNone(sc.get("stamp_text"))
+            # Verify spoken Arabic percentage conversion strictly in tts_text (display_text stays 80% / 20%!)
+            pct_scene = next(sc for sc in out_scenes if "80%" in str(sc.get("display_text") or ""))
+            self.assertIn("80%", pct_scene["display_text"])
+            self.assertIn("ثمانين بالمئة", pct_scene["tts_text"])
+            self.assertNotIn("%", pct_scene["tts_text"])
 
 
 if __name__ == "__main__":

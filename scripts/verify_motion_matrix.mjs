@@ -328,12 +328,12 @@ export async function runMotionMatrixVerification() {
   assert.ok(animatedFrameRatio >= 0.98, `Gate G2 violated: animatedFrameRatio=${animatedFrameRatio.toFixed(4)} < 0.98`);
   assert.ok(maxDeadStreak <= 3, `Gate G2 violated: maxDeadStreak=${maxDeadStreak} > 3`);
 
-  // 2) ACT Layout Contract Non-Overlap (1080x1920 subtitle safe band y >= 1460)
+  // 2) ACT Layout Contract Non-Overlap (1080x1920 raised TikTok subtitle safe band y >= VERTICAL_SUBTITLE_SAFE_Y)
   const actViolations = [];
   const bounds = layout.resolveActSafeBounds(1080, 1920, { subject_zone: "center", text_zone: "top" });
-  const subtitleBand = { x: 0, y: 1460, width: 1080, height: 460 };
+  const subtitleBand = { x: 0, y: layout.VERTICAL_SUBTITLE_SAFE_Y, width: 1080, height: 1920 - layout.VERTICAL_SUBTITLE_SAFE_Y };
   if (layout.rectsIntersect(bounds.stageBox, subtitleBand)) {
-    actViolations.push("stageBox intersects subtitle safe band y>=1460");
+    actViolations.push(`stageBox intersects subtitle safe band y>=${layout.VERTICAL_SUBTITLE_SAFE_Y}`);
   }
   for (const sl of slices) {
     if (sl.stageKind === "vector_prism" && Array.isArray(sl.motionSpec?.nodes)) {

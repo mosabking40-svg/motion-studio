@@ -145,6 +145,7 @@ _DECADE_OBL_TRIGGER_RE = re.compile(
     r"مقابل|بنسبة|بمقدار|بقيمة|نسبة|أكثر\s+من|أقل\s+من|"
     r"تكتشف|يكتشف|تكشف|يكشف|تجد|يجد|ترى|يرى|تصل|يصل|تخسر|يخسر|تكسب|يكسب|تربح|يربح|"
     r"تدفع|يدفع|تعرف|يعرف|تملك|يملك|تستهلك|يستهلك|تحتاج|يحتاج|تحقق|يحقق|"
+    r"تهدر|يهدر|تضيع|يضيع|تنفق|ينفق|تحفظ|يحفظ|تحمي|يحمي|تمنح|يمنح|تسرق|يسرق|تعطي|يعطي|"
     r"تتجاوز|يتجاوز|تتخطى|يتخطى|تفوق|يفوق|تتوقف|يتوقف|تبلغ|يبلغ|تقطع|يقطع|"
     r"تختصر|يختصر|تتذكر|يتذكر|تصنع|يصنع|تضاعف|يضاعف"
     r")(\s+)(عشرون|ثلاثون|أربعون|اربعون|خمسون|ستون|سبعون|ثمانون|تسعون)(?=$|[\s،,.؛:!؟«»\"')])"
@@ -195,6 +196,23 @@ _NEG_CLAUSE_RE = re.compile(
 )
 _NEG_NO_ITEM_RE = re.compile(r"(?:,\s*|;\s*|\s+)(?<!saying\s)(?<!say\s)\bno\s+[^,.;()]+", re.IGNORECASE)
 _NEG_LEADING_NO_RE = re.compile(r"^\s*no\s+[^,.;()]+(?:,\s*|;\s*|$)", re.IGNORECASE)
+_GARBLED_SCREEN_OR_TEXT_RE = re.compile(
+    r"\b(?:(?:smartphone|mobile|phone|tablet|laptop|computer|monitor|tv|digital|app)\s+(?:screen|display|interface|ui|notifications?|dashboard|menu)|"
+    r"close[- ]?up\s+(?:of\s+)?(?:screen|phone\s+screen|ui|text|sign|signage|document|headline|newspaper)|"
+    r"readable\s+(?:text|words|letters|headline|sign|writing|screen)|"
+    r"neon\s+sign(?:age)?|street\s+sign(?:age)?|billboards?|shop\s+sign(?:age)?|"
+    r"text\s+overlay|caption\s+text|subtitle(?:s)?|english\s+(?:words|text|screen))\b",
+    re.IGNORECASE,
+)
+
+
+def sanitize_flux_no_screens_or_text(prompt: str) -> str:
+    """Steer Flux prompts away from close-up phone screens, UI interfaces, signage, and readable text."""
+    text = str(prompt or "")
+    if not text:
+        return ""
+    text = _GARBLED_SCREEN_OR_TEXT_RE.sub("dramatic light shadow across clean blank matte prop", text)
+    return re.sub(r"\s+", " ", text).strip()
 
 # Arabic hamza preservation patterns (fixes commonly dropped hamzas in display_text)
 _HAMZA_RESTORATION_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
@@ -231,7 +249,7 @@ _DIACRITICS_ALL_RE = re.compile(r"[\u064B-\u065F\u0670\u06D6-\u06ED\u0640]")
 
 
 def sanitize_positive_prompt(prompt: str) -> str:
-    """Strip ALL negative noun lists / clauses strictly in Python before generation."""
+    """Strip ALL negative noun lists / clauses and garbled UI/screen/signage cues strictly in Python."""
     text = str(prompt or "")
     if not text:
         return ""
@@ -239,6 +257,7 @@ def sanitize_positive_prompt(prompt: str) -> str:
     text = _NEG_CLAUSE_RE.sub(" ", text)
     text = _NEG_LEADING_NO_RE.sub(" ", text)
     text = _NEG_NO_ITEM_RE.sub(" ", text)
+    text = sanitize_flux_no_screens_or_text(text)
     text = re.sub(r"\s*,\s*(?:,\s*)+", ", ", text)
     text = re.sub(r"\s+([,.;])", r"\1", text)
     text = re.sub(r"^[,\s;:\-]+|[,\s;:\-]+$", "", text)
@@ -416,6 +435,9 @@ def enforce_geometry_visual_mode(
         return "archival_doc", "approved_archival_doc"
 
     if m == "integrated_cutout":
+        # FIX 2: Permanently ban floating void cutouts on vertical Shorts — every image beat is full-bleed!
+        if is_short:
+            return "editorial_scene_full", "cutout_banned_in_shorts_full_bleed"
         if not is_single_isolated_object_prompt(prompt, scene_setting, core_action):
             return "editorial_scene_full", "geometry_too_complex_for_cutout"
         return "integrated_cutout", "approved_single_object_cutout"
@@ -790,16 +812,20 @@ def enforce_anti_slideshow_cap(beats: list["DirectedBeat"]) -> int:
     return upgraded
 
 
-def enforce_episode_asset_uniqueness(beats: list["DirectedBeat"]) -> int:
-    """Ban reusing the exact same visual asset path or perceptual `dhash_hex` across ANY two beats in a Short."""
+def enforce_episode_asset_uniqueness(beats: list["DirectedBeat"], *, max_dhash_distance: int = 10) -> int:
+    """Ban reusing the exact same visual asset path or perceptual `dhash_hex` (hamming <= 10) across ANY two beats in a Short."""
     seen_paths: set[str] = set()
-    seen_dhashes: set[str] = set()
+    seen_dhashes: list[int] = []
     cleared = 0
     for beat in beats:
         raw_path = str(beat.asset_path or "").strip().lower().replace("\\", "/")
         norm_stem = re.sub(r"\.(?:mp4|webm|mov|png|jpg|jpeg|webp)$", "", raw_path) if raw_path else ""
-        dh = str(beat.dhash_hex or "").strip().lower()
-        is_dup = (bool(norm_stem) and norm_stem in seen_paths) or (bool(dh) and dh in seen_dhashes)
+        dh = str(beat.dhash_hex or "").strip().lower().replace("0x", "")
+        dh_int: int | None = None
+        if re.fullmatch(r"[0-9a-f]{16}", dh):
+            dh_int = int(dh, 16)
+        dh_dup = dh_int is not None and any(bin(dh_int ^ prev).count("1") <= max_dhash_distance for prev in seen_dhashes)
+        is_dup = (bool(norm_stem) and norm_stem in seen_paths) or dh_dup
         if is_dup:
             beat.asset_path = ""
             beat.dhash_hex = ""
@@ -808,8 +834,8 @@ def enforce_episode_asset_uniqueness(beats: list["DirectedBeat"]) -> int:
             continue
         if norm_stem:
             seen_paths.add(norm_stem)
-        if dh:
-            seen_dhashes.add(dh)
+        if dh_int is not None:
+            seen_dhashes.append(dh_int)
     return cleared
 
 
@@ -898,17 +924,13 @@ def _enforce_restraint_budgets_and_framing(
             hand_circles_used += 1
             last_hand_circle_sec = elapsed_sec
 
-        # 6) Editorial Restraint Budget: stamp (MAX 2/Short, 1-2 grounded Arabic words only)
+        # 6) Editorial Restraint Budget: stamp (0 on vertical Shorts; MAX 2/long-form, 1-2 grounded Arabic words only)
         clean_stamp: str | None = None
-        if beat.stamp_text:
+        if not is_short and beat.stamp_text:
             st = _DIACRITICS_ALL_RE.sub("", str(beat.stamp_text)).strip()
             st = re.sub(r"\s+", " ", st)
             words = st.split()
-            if (
-                1 <= len(words) <= STAMP_MAX_WORDS
-                and len(st) <= STAMP_MAX_CHARS
-                and (not is_short or stamps_used < MAX_STAMPS_PER_SHORT)
-            ):
+            if 1 <= len(words) <= STAMP_MAX_WORDS and len(st) <= STAMP_MAX_CHARS and stamps_used < MAX_STAMPS_PER_SHORT:
                 clean_stamp = st
                 stamps_used += 1
         beat.stamp_text = clean_stamp
@@ -978,14 +1000,15 @@ def _build_pass2_prompt(pass1: dict[str, Any], *, platform: str) -> str:
         "RULES:\n"
         "1. First define `visual_bible`: {world_title, world_setting, illustration_texture, lighting_mood, motif_family: [str], style_reference_prompt}.\n"
         "2. Plan EVERY beat in `directed_beats` with 5D tags (scene_setting, core_action, visual_style, narrative_role, shot_evidence, visual_bridge).\n"
-        "3. `visual_mode` MUST obey geometry strictly:\n"
-        "   - `integrated_cutout`: SINGLE isolated physical object ONLY (crisp silhouette). NEVER rooms, doors, landscapes, crowds, or human interactions.\n"
-        "   - `editorial_scene_full`: human actions, confrontations, offices, doors, rooms, environments directly inside #0E1014/#D4AF37 atmosphere.\n"
-        "   - `broll_video`: ONLY real-world concrete motion that genuinely elevates the sentence.\n"
+        "3. `visual_mode` MUST obey format & geometry strictly:\n"
+        "   - On vertical Shorts (`tiktok` / `shorts`): NEVER emit `integrated_cutout`; use FULL-BLEED `editorial_scene_full`, `broll_video`, or programmatic `motion_spec`.\n"
+        "   - On 16:9 `youtube`: `integrated_cutout` is allowed ONLY for a SINGLE isolated physical object.\n"
+        "   - `editorial_scene_full`: physical human actions, lighting, shadows, clean props, environments directly inside #0E1014/#D4AF37 atmosphere.\n"
+        "   - `broll_video`: 2-3 concrete real-world motion clips per Short that genuinely elevate the sentence.\n"
         "   - `archival_doc`: MAX 1 per Short, core thesis/quote ONLY, NEVER on closing beat.\n"
         "4. Alternate `camera_framing` (`wide` | `medium` | `close`) strictly across consecutive beats.\n"
         "5. ZERO repeated subjects/metaphors across the episode.\n"
-        "6. `positive_prompt` MUST describe ONLY positive visible elements — NEVER include negative lists ('no X', 'without Y').\n"
+        "6. `positive_prompt` MUST describe ONLY positive visible physical elements (lighting, shadows, body language, clean unmarked props) — NEVER close-up phone screens, app UIs, documents with readable words, signage, or negative lists.\n"
         "7. `allow_hand_circle`: true on at most 2 climax/twist beats spaced >=10s apart.\n"
         "8. `transition`: default `cut`; `whip_pan` only on major idea shift; `zoom_punch` only on genuine twist.\n"
         "9. Target balanced visual mix: ~40% programmatic motion graphics (`hero_kinetic`, `gauge_barrier`, `vector_prism`, `split_wipe`, `parallax_25d`), ~40% camera-driven Flux visuals, ~20% B-roll/Archival. NEVER schedule >2 consecutive `editorial_scene_full` beats.\n"

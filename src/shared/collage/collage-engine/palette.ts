@@ -51,9 +51,102 @@ export type TriggerWordEventSpec = NonNullable<VideoSceneSpec["events"]>[number]
 export const HEAVY_TRANSITION_MIN_GAP_SEC = 8.0;
 export const MAX_BROLL_CLIP_SEC = 4.0;
 export const SENTENCE_BEAT_MAX_SEC = 4.0;
+export const SHORT_BEAT_MAX_SEC = 2.8;
 export const SENTENCE_BEAT_TARGET_SEC = 3.2;
 export const MAX_HAND_CIRCLES_PER_SHORT = 2;
 export const MIN_HAND_CIRCLE_GAP_SEC = 10.0;
+export const DHASH_MAX_HAMMING = 10;
+
+/**
+ * Computes Hamming distance between two 16-char hexadecimal 64-bit dHashes.
+ * Returns `Infinity` when either input is missing/invalid.
+ */
+export function dhashHexHammingDistance(a: string | null | undefined, b: string | null | undefined): number {
+  const ha = String(a || "").trim().toLowerCase().replace(/^0x/, "");
+  const hb = String(b || "").trim().toLowerCase().replace(/^0x/, "");
+  if (!/^[0-9a-f]{16}$/.test(ha) || !/^[0-9a-f]{16}$/.test(hb)) return Infinity;
+  let dist = 0;
+  for (let i = 0; i < 16; i += 1) {
+    let x = parseInt(ha[i], 16) ^ parseInt(hb[i], 16);
+    while (x !== 0) {
+      dist += x & 1;
+      x >>>= 1;
+    }
+  }
+  return dist;
+}
+
+/**
+ * Pure helper converting 2–4 Arabic checklist/step items into structured `VectorPrismStage`
+ * nodes & curved edges (replacing legacy static 6s dark list cards on Shorts!).
+ */
+export function buildVectorPrismSpecFromItems(
+  items: ReadonlyArray<string>,
+  accent?: "gold" | "crimson",
+): NonNullable<VideoSceneSpec["motion_spec"]> {
+  const shapeCycle = ["brain", "barrier", "target", "shield"] as const;
+  const clean = items
+    .map((it) => String(it || "").replace(/\s+/g, " ").trim())
+    .filter((it) => it.length >= 2)
+    .slice(0, 4);
+  const count = Math.max(2, clean.length);
+  const coordsByCount: Record<number, ReadonlyArray<{ x: number; y: number }>> = {
+    2: [{ x: 0.28, y: 0.42 }, { x: 0.72, y: 0.42 }],
+    3: [{ x: 0.24, y: 0.34 }, { x: 0.52, y: 0.50 }, { x: 0.78, y: 0.32 }],
+    4: [{ x: 0.22, y: 0.28 }, { x: 0.76, y: 0.28 }, { x: 0.26, y: 0.54 }, { x: 0.74, y: 0.54 }],
+  };
+  const coords = coordsByCount[count] ?? coordsByCount[3];
+  const nodes = clean.map((label, idx) => ({
+    id: `n${idx + 1}`,
+    label_ar: label.split(/\s+/).slice(0, 4).join(" "),
+    icon_shape: shapeCycle[idx % shapeCycle.length],
+    x: coords[idx].x,
+    y: coords[idx].y,
+  }));
+  const edges = nodes.slice(0, -1).map((n, idx) => ({
+    from: n.id,
+    to: nodes[idx + 1].id,
+    curve: idx % 2 === 0 ? 0.22 : -0.22,
+  }));
+  return {
+    stage_type: "vector_prism",
+    carry_transition: "paper_peel",
+    pacing_class: "standard",
+    morph_from: "chain",
+    morph_to: accent === "crimson" ? "target" : "shield",
+    nodes,
+    edges,
+    layout_contract: { subject_zone: "center", text_zone: "top" },
+  };
+}
+
+/**
+ * Pure helper deriving `SplitWipeCompareStage` `comparisonData` from a contrast Arabic beat.
+ */
+export function deriveComparisonDataFromArabicText(
+  displayText: string,
+): NonNullable<VideoSceneSpec["comparisonData"]> | null {
+  const txt = String(displayText || "").replace(/\s+/g, " ").trim();
+  if (!txt) return null;
+  const parts = txt.split(/\s*(?:بينما|لكن|مقابل|بدلاً\s+من|بدلا\s+من|وليس|وليست|عكس)\s+/);
+  if (parts.length < 2) return null;
+  const cleanSide = (s: string, fb: string) =>
+    s
+      .replace(/[.,،؛:!؟«»"'()\-—–…]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .split(" ")
+      .slice(0, 4)
+      .join(" ") || fb;
+  const a = cleanSide(parts[0], "الوهم");
+  const b = cleanSide(parts[1], "الحقيقة");
+  if (!a || !b || a === b) return null;
+  return {
+    sideALabel: a,
+    sideBLabel: b,
+    positiveSide: "B",
+  };
+}
 
 export const BANNED_HALLUCINATED_CHECKLIST_PHRASES: ReadonlyArray<string> = [
   "راقب أفعالك التلقائية",
@@ -981,10 +1074,15 @@ export function selectCollageStageKind(
   if (beatIndex === 0 && rawMotionStage) {
     if (rawMotionStage === "hero_kinetic") {
       const disp = String(scene.display_text || scene.displayText || scene.narration || "").trim();
-      if (disp.split(/\s+/).filter(Boolean).length <= 7) return "hero_kinetic";
+      if (disp.split(/\s+/).filter(Boolean).length <= 8) return "hero_kinetic";
     }
-    if (rawMotionStage === "gauge_barrier" && Number(scene.motion_spec?.initial_pct) > 0) {
-      return "gauge_barrier";
+    if (rawMotionStage === "gauge_barrier") {
+      const pctFallback = extractArabicSpokenPercentage(
+        String(scene.display_text || scene.displayText || scene.narration || ""),
+      );
+      if (Number(scene.motion_spec?.initial_pct) > 0 || (pctFallback && pctFallback.value > 0)) {
+        return "gauge_barrier";
+      }
     }
     if (
       rawMotionStage === "vector_prism" &&
@@ -998,6 +1096,7 @@ export function selectCollageStageKind(
     }
     if (rawMotionStage === "archival_doc") return "archival_doc";
     if (rawMotionStage === "broll_video" && videoUrl) return "broll_video";
+    if (rawMotionStage === "editorial_scene_full" || rawMotionStage === "parallax_25d") return "cutout_prop";
   }
 
   // Route explicit `split_contrast` template directly to dynamic `SplitWipeCompareStage`
@@ -1134,9 +1233,29 @@ export function buildCollageBeatTimeline(
     "data_hud",
   ];
 
-  // Track episode-wide used asset keys for Shorts (`isVertical === true`) so NO videoUrl / cutoutUrl / mediaUrl repeats anywhere!
-  const usedShortAssetKeys = new Set<string>();
+  // Track episode-wide used asset keys & perceptual dHashes for Shorts (`isVertical === true`)
+  // so NO TWO DIFFERENT SCENES share any videoUrl / cutoutUrl / mediaUrl / near-duplicate dHash!
+  const usedShortAssetOwner = new Map<string, string>();
+  const usedShortAssetKeys = {
+    has: (k: string) => usedShortAssetOwner.has(k),
+    hasCrossScene: (k: string, sceneId: string) => {
+      const owner = usedShortAssetOwner.get(k);
+      return Boolean(owner && owner !== sceneId);
+    },
+    add: (k: string, sceneId: string) => {
+      if (k && !usedShortAssetOwner.has(k)) usedShortAssetOwner.set(k, sceneId);
+    },
+  };
+  const usedShortDhashOwners: Array<{ hex: string; sceneId: string }> = [];
   const isStrictZeroReuse = Boolean(options.isVertical);
+  const effectiveBeatMaxSec = isStrictZeroReuse ? SHORT_BEAT_MAX_SEC : SENTENCE_BEAT_MAX_SEC;
+  const isDuplicateShortDhash = (dh: string | null | undefined, sceneId = ""): boolean => {
+    const clean = String(dh || "").trim().toLowerCase();
+    if (!clean) return false;
+    return usedShortDhashOwners.some(
+      (prev) => prev.sceneId !== sceneId && dhashHexHammingDistance(clean, prev.hex) <= DHASH_MAX_HAMMING,
+    );
+  };
 
   // Collect verified episode-wide visual pool for ALL episodes so NO visual split/closing beat
   // ever collapses to a bare red icon card. Used for primary fields ONLY on non-vertical long-form,
@@ -1202,15 +1321,18 @@ export function buildCollageBeatTimeline(
     }
     return null;
   };
-  const registerUsedShortSliceKeys = (sl: {
-    videoUrl: string | null;
-    cutoutUrl: string | null;
-    mediaUrl: string | null;
-  }) => {
+  const registerUsedShortSliceKeys = (
+    sl: {
+      videoUrl: string | null;
+      cutoutUrl: string | null;
+      mediaUrl: string | null;
+    },
+    sceneId: string,
+  ) => {
     if (!isStrictZeroReuse) return;
     for (const u of [sl.videoUrl, sl.cutoutUrl, sl.mediaUrl]) {
       const dk = extractAssetDedupKey(u);
-      if (dk) usedShortAssetKeys.add(dk);
+      if (dk) usedShortAssetKeys.add(dk, sceneId);
     }
   };
 
@@ -1264,7 +1386,8 @@ export function buildCollageBeatTimeline(
     const stampCand = typeof stampRaw === "string" && stampRaw.trim().length > 0 ? stampRaw.trim() : null;
     const stampText = sanitizeStampText(stampCand, displayFull, scene.bookTitle || null);
 
-    // Dedicated cohesive ChecklistBeatStage ONLY for real verbatim 3–4 item Arabic enumerations!
+    // Vertical Shorts KILL legacy static `ChecklistBeatStage` dark list cards and upgrade them
+    // straight into dynamic `VectorPrismStage` (`vector_prism`) with structured nodes & edges!
     if (isChecklistScene) {
       const transitionKind = resolveCollageTransition(scene, slices.length, lastTransition, {
         fps: safeFps,
@@ -1278,14 +1401,53 @@ export function buildCollageBeatTimeline(
       lastShotSize = shotSize;
       const prevSlice = slices[slices.length - 1];
       const dupMedia =
-        (isStrictZeroReuse && urls.mediaUrl && usedShortAssetKeys.has(extractAssetDedupKey(urls.mediaUrl))) ||
+        (isStrictZeroReuse && urls.mediaUrl && usedShortAssetKeys.hasCrossScene(extractAssetDedupKey(urls.mediaUrl), scene.id)) ||
+        (isStrictZeroReuse && isDuplicateShortDhash(scene.dhash_hex, scene.id)) ||
         (prevSlice && urls.mediaUrl && (urls.mediaUrl === prevSlice.mediaUrl || extractAssetDedupKey(urls.mediaUrl) === extractAssetDedupKey(prevSlice.mediaUrl)));
       const dupVideo =
-        (isStrictZeroReuse && urls.videoUrl && usedShortAssetKeys.has(extractAssetDedupKey(urls.videoUrl))) ||
+        (isStrictZeroReuse && urls.videoUrl && usedShortAssetKeys.hasCrossScene(extractAssetDedupKey(urls.videoUrl), scene.id)) ||
         (prevSlice && urls.videoUrl && extractAssetDedupKey(urls.videoUrl) === extractAssetDedupKey(prevSlice.videoUrl));
       const clVideoUrl = dupVideo ? null : urls.videoUrl;
       const clMediaUrl = dupMedia ? null : urls.mediaUrl;
-      registerUsedShortSliceKeys({ videoUrl: clVideoUrl, cutoutUrl: null, mediaUrl: clMediaUrl });
+      if (isStrictZeroReuse && !dupMedia && scene.dhash_hex) {
+        usedShortDhashOwners.push({ hex: scene.dhash_hex, sceneId: scene.id });
+      }
+      registerUsedShortSliceKeys({ videoUrl: clVideoUrl, cutoutUrl: null, mediaUrl: clMediaUrl }, scene.id);
+
+      if (isStrictZeroReuse) {
+        const prismSpec =
+          scene.motion_spec?.stage_type === "vector_prism" &&
+          Array.isArray(scene.motion_spec.nodes) &&
+          scene.motion_spec.nodes.length >= 2
+            ? scene.motion_spec
+            : buildVectorPrismSpecFromItems(checklistItems, accent);
+        slices.push({
+          id: `${scene.id}-vp0`,
+          scene: { ...scene, motion_spec: prismSpec },
+          sceneIndex: sceneIdx,
+          beatIndex: 0,
+          startFrame,
+          endFrame: Math.max(startFrame + 1, endFrame),
+          durationFrames: totalDurFrames,
+          stageKind: "vector_prism",
+          transitionKind,
+          shotSize,
+          accent,
+          stationLabel,
+          highlightWords,
+          stampText: null,
+          cutoutUrl: null,
+          bgBlurUrl: urls.bgBlurUrl,
+          videoUrl: null,
+          mediaUrl: clMediaUrl,
+          activeMotionBeat: scene.motion_beats?.[0],
+          motionSpec: prismSpec,
+          detectedPercent,
+          events: scene.events,
+        });
+        return;
+      }
+
       slices.push({
         id: `${scene.id}-cl0`,
         scene,
@@ -1344,14 +1506,25 @@ export function buildCollageBeatTimeline(
       : { quotePart: combinedQuoteCandidate, questionPart: null };
     const hasSplitClosingQuestion = Boolean(splitClosing.questionPart && sceneDurSec >= 2.6);
 
-    // Strict sentence-level 2.5s–4.0s beat pacing (NEVER 9-second stagnant clips!)
+    // Fast retention pacing on vertical Shorts: `1.6s–2.8s` max per visual beat
+    // (split long 5–6s narration beats into 2+ distinct visual beats so no frame stalls!)
+    // Preserve intact programmatic full-screen stages (`hero_kinetic`, `gauge_barrier`, `vector_prism`, `split_wipe`)
+    // when duration <= 4.5s so their choreographed animation completes cleanly.
+    const explicitStageType = String(scene.motion_spec?.stage_type || "").trim().toLowerCase();
+    const isChoreographedStage =
+      explicitStageType === "hero_kinetic" ||
+      explicitStageType === "gauge_barrier" ||
+      explicitStageType === "vector_prism" ||
+      explicitStageType === "split_wipe";
     const subCount = hasSplitClosingQuestion
-      ? Math.max(2, Math.ceil(sceneDurSec / SENTENCE_BEAT_MAX_SEC))
-      : isComparisonScene || isQuoteOrDocScene
-        ? Math.max(1, Math.ceil(sceneDurSec / SENTENCE_BEAT_MAX_SEC))
-        : sceneDurSec > SENTENCE_BEAT_MAX_SEC
-          ? Math.max(2, Math.ceil(sceneDurSec / SENTENCE_BEAT_MAX_SEC))
-          : 1;
+      ? Math.max(2, Math.ceil(sceneDurSec / effectiveBeatMaxSec))
+      : isChoreographedStage && sceneDurSec <= 6.2
+        ? 1
+        : isComparisonScene || isQuoteOrDocScene
+          ? Math.max(1, Math.ceil(sceneDurSec / effectiveBeatMaxSec))
+          : sceneDurSec > effectiveBeatMaxSec
+            ? Math.max(2, Math.ceil(sceneDurSec / effectiveBeatMaxSec))
+            : 1;
 
     // For a split quote + closing question beat, ensure Beat 0 (quote card) is <= 4.5s
     // and Beat 1+ transitions immediately to the closing rhetorical question!
@@ -1418,13 +1591,75 @@ export function buildCollageBeatTimeline(
           ? (urls.cutoutUrl || urls.mediaUrl ? "cutout_prop" : urls.videoUrl ? "broll_video" : "cutout_prop")
           : selectCollageStageKind(scene, sceneIdx, bi);
 
+      // KILL LEGACY DEAD TEMPLATES on vertical Shorts (`data_hud` notebook circle stat card,
+      // broken `% - %` chart overlay, and `checklist_beat` static dark list card)!
+      let derivedMotionSpec: VideoSceneSpec["motion_spec"] = scene.motion_spec;
+      let derivedComparisonData: VideoSceneSpec["comparisonData"] = scene.comparisonData;
+      if (isStrictZeroReuse) {
+        if (stageKind === "data_hud") {
+          const hasComp = Boolean(scene.comparisonData?.sideALabel && scene.comparisonData?.sideBLabel);
+          if (hasComp) {
+            stageKind = "split_wipe";
+            derivedMotionSpec = derivedMotionSpec?.stage_type === "split_wipe"
+              ? derivedMotionSpec
+              : {
+                  stage_type: "split_wipe",
+                  carry_transition: "tear_apart",
+                  pacing_class: "standard",
+                  layout_contract: { subject_zone: "center", text_zone: "center" },
+                };
+          } else if (detectedPercent && detectedPercent.value > 0) {
+            stageKind = "gauge_barrier";
+            derivedMotionSpec = derivedMotionSpec?.stage_type === "gauge_barrier"
+              ? derivedMotionSpec
+              : {
+                  stage_type: "gauge_barrier",
+                  initial_pct: detectedPercent.value,
+                  final_pct: detectedPercent.value,
+                  carry_transition: "dive_push",
+                  pacing_class: "standard",
+                  layout_contract: { subject_zone: "center", text_zone: "top" },
+                };
+          } else {
+            const autoComp = deriveComparisonDataFromArabicText(displayFull);
+            if (autoComp) {
+              derivedComparisonData = autoComp;
+              stageKind = "split_wipe";
+              derivedMotionSpec = {
+                stage_type: "split_wipe",
+                carry_transition: "tear_apart",
+                pacing_class: "standard",
+                layout_contract: { subject_zone: "center", text_zone: "center" },
+              };
+            } else {
+              stageKind = urls.videoUrl ? "broll_video" : "cutout_prop";
+            }
+          }
+        } else if (stageKind === "gauge_barrier" && (!derivedMotionSpec?.initial_pct || derivedMotionSpec.initial_pct <= 0) && detectedPercent) {
+          derivedMotionSpec = {
+            ...(derivedMotionSpec || { stage_type: "gauge_barrier" }),
+            stage_type: "gauge_barrier",
+            initial_pct: detectedPercent.value,
+            final_pct: derivedMotionSpec?.final_pct ?? detectedPercent.value,
+          };
+        } else if (stageKind === "checklist_beat") {
+          const items = extractChecklistItemsFromScene(scene);
+          if (items.length >= 2) {
+            stageKind = "vector_prism";
+            derivedMotionSpec = buildVectorPrismSpecFromItems(items, accent);
+          } else {
+            stageKind = urls.videoUrl ? "broll_video" : "cutout_prop";
+          }
+        }
+      }
+
       // Hard cap on ArchivalDocStage: MAX 1 per Short, NEVER back-to-back, NEVER on closing question/final beat!
       if (stageKind === "archival_doc" && archivalDocBlocked) {
         stageKind = urls.videoUrl
           ? "broll_video"
           : urls.cutoutUrl || urls.mediaUrl
             ? "cutout_prop"
-            : hasNumericStatCue(scene)
+            : !isStrictZeroReuse && hasNumericStatCue(scene)
               ? "data_hud"
               : boardValid
                 ? "investigation_board"
@@ -1449,9 +1684,14 @@ export function buildCollageBeatTimeline(
       let effMediaUrl = urls.mediaUrl;
       let effCutoutUrl = urls.cutoutUrl;
       if (isStrictZeroReuse) {
-        if (effVideoUrl && usedShortAssetKeys.has(extractAssetDedupKey(effVideoUrl))) effVideoUrl = null;
-        if (effMediaUrl && usedShortAssetKeys.has(extractAssetDedupKey(effMediaUrl))) effMediaUrl = null;
-        if (effCutoutUrl && usedShortAssetKeys.has(extractAssetDedupKey(effCutoutUrl))) effCutoutUrl = null;
+        // Permanently ban floating void cutouts on Shorts; promote legacy cutout-only fixtures to full-bleed mediaUrl
+        if (effCutoutUrl && !effMediaUrl) {
+          effMediaUrl = effCutoutUrl;
+        }
+        effCutoutUrl = null;
+        if (effVideoUrl && usedShortAssetKeys.hasCrossScene(extractAssetDedupKey(effVideoUrl), scene.id)) effVideoUrl = null;
+        if (effMediaUrl && usedShortAssetKeys.hasCrossScene(extractAssetDedupKey(effMediaUrl), scene.id)) effMediaUrl = null;
+        if (effMediaUrl && isDuplicateShortDhash(scene.dhash_hex, scene.id)) effMediaUrl = null;
       }
       if (prevSlice) {
         const sameVideo = Boolean(
@@ -1483,21 +1723,33 @@ export function buildCollageBeatTimeline(
       }
 
       if (stageKind === "broll_video" && !effVideoUrl) {
-        stageKind = detectedPercent
-          ? "data_hud"
-          : effCutoutUrl || effMediaUrl
-            ? "cutout_prop"
-            : boardValid
-              ? "investigation_board"
-              : "cutout_prop";
+        stageKind = isStrictZeroReuse
+          ? (detectedPercent ? "gauge_barrier" : effMediaUrl ? "cutout_prop" : boardValid ? "investigation_board" : "cutout_prop")
+          : (detectedPercent ? "data_hud" : effCutoutUrl || effMediaUrl ? "cutout_prop" : boardValid ? "investigation_board" : "cutout_prop");
+        if (isStrictZeroReuse && stageKind === "gauge_barrier" && detectedPercent && (!derivedMotionSpec || derivedMotionSpec.stage_type !== "gauge_barrier")) {
+          derivedMotionSpec = {
+            stage_type: "gauge_barrier",
+            initial_pct: detectedPercent.value,
+            final_pct: detectedPercent.value,
+            carry_transition: "dive_push",
+            pacing_class: "standard",
+          };
+        }
       } else if (stageKind === "cutout_prop" && !effCutoutUrl && !effMediaUrl) {
         stageKind = effVideoUrl
           ? "broll_video"
-          : detectedPercent
-            ? "data_hud"
-            : boardValid
-              ? "investigation_board"
-              : "cutout_prop";
+          : isStrictZeroReuse
+            ? (detectedPercent ? "gauge_barrier" : boardValid ? "investigation_board" : "cutout_prop")
+            : (detectedPercent ? "data_hud" : boardValid ? "investigation_board" : "cutout_prop");
+        if (isStrictZeroReuse && stageKind === "gauge_barrier" && detectedPercent && (!derivedMotionSpec || derivedMotionSpec.stage_type !== "gauge_barrier")) {
+          derivedMotionSpec = {
+            stage_type: "gauge_barrier",
+            initial_pct: detectedPercent.value,
+            final_pct: detectedPercent.value,
+            carry_transition: "dive_push",
+            pacing_class: "standard",
+          };
+        }
       }
 
       // Never leave a numberless beat routed to data_hud
@@ -1508,14 +1760,28 @@ export function buildCollageBeatTimeline(
       // Anti-repetition lock: same stage template NEVER repeats more than twice consecutively
       const len = slices.length;
       if (!isQuestionOutroBeat && len >= 2 && slices[len - 1].stageKind === stageKind && slices[len - 2].stageKind === stageKind) {
-        const candidates = antiRepeatRotation.filter((cand) => {
+        const rotationPool: CollageStageKind[] = isStrictZeroReuse
+          ? ["cutout_prop", "broll_video", "gauge_barrier", "hero_kinetic"]
+          : antiRepeatRotation;
+        const candidates = rotationPool.filter((cand) => {
           if (cand === stageKind) return false;
           if (cand === "broll_video" && !effVideoUrl) return false;
           if (cand === "cutout_prop" && !effCutoutUrl && !effMediaUrl) return false;
-          if (cand === "data_hud" && !hasNumericStatCue(scene)) return false;
+          if (cand === "data_hud" && (isStrictZeroReuse || !hasNumericStatCue(scene))) return false;
+          if (cand === "gauge_barrier" && !detectedPercent) return false;
+          if (cand === "hero_kinetic" && displayFull.split(/\s+/).filter(Boolean).length > 8) return false;
           return true;
         });
         stageKind = candidates[(sceneIdx + bi) % Math.max(1, candidates.length)] ?? (boardValid ? "investigation_board" : "cutout_prop");
+        if (isStrictZeroReuse && stageKind === "gauge_barrier" && detectedPercent && (!derivedMotionSpec || derivedMotionSpec.stage_type !== "gauge_barrier")) {
+          derivedMotionSpec = {
+            stage_type: "gauge_barrier",
+            initial_pct: detectedPercent.value,
+            final_pct: detectedPercent.value,
+            carry_transition: "dive_push",
+            pacing_class: "standard",
+          };
+        }
       }
 
       // Final guard: cap any individual archival_doc beat strictly at <= 4.5s
@@ -1569,7 +1835,7 @@ export function buildCollageBeatTimeline(
         const tailCutout = effCutoutUrl ?? (isStrictZeroReuse ? null : (tailFallback?.cutoutUrl ?? null));
         const tailMedia = effMediaUrl ?? (isStrictZeroReuse ? null : (tailFallback?.mediaUrl ?? null));
         const tailVideo = altStage === "broll_video" ? effVideoUrl : null;
-        registerUsedShortSliceKeys({ videoUrl: tailVideo, cutoutUrl: tailCutout, mediaUrl: tailMedia });
+        registerUsedShortSliceKeys({ videoUrl: tailVideo, cutoutUrl: tailCutout, mediaUrl: tailMedia }, scene.id);
         slices.push({
           id: `${scene.id}-b${bi}-tail`,
           scene,
@@ -1602,12 +1868,23 @@ export function buildCollageBeatTimeline(
       }
       // Don't burn unused scene visuals on archival_doc slices so subsequent beats (e.g. closing question) keep real media!
       const emittedVideoUrl = stageKind === "archival_doc" ? null : effVideoUrl;
-      const emittedCutoutUrl = stageKind === "archival_doc" ? null : effCutoutUrl;
+      const emittedCutoutUrl = isStrictZeroReuse || stageKind === "archival_doc" ? null : effCutoutUrl;
       const emittedMediaUrl = stageKind === "archival_doc" ? null : effMediaUrl;
-      registerUsedShortSliceKeys({ videoUrl: emittedVideoUrl, cutoutUrl: emittedCutoutUrl, mediaUrl: emittedMediaUrl });
+      if (isStrictZeroReuse && emittedMediaUrl && scene.dhash_hex) {
+        usedShortDhashOwners.push({ hex: scene.dhash_hex, sceneId: scene.id });
+      }
+      registerUsedShortSliceKeys({ videoUrl: emittedVideoUrl, cutoutUrl: emittedCutoutUrl, mediaUrl: emittedMediaUrl }, scene.id);
+      const effectiveSliceScene =
+        derivedComparisonData !== scene.comparisonData || derivedMotionSpec !== scene.motion_spec
+          ? {
+              ...scene,
+              ...(derivedComparisonData ? { comparisonData: derivedComparisonData } : {}),
+              ...(derivedMotionSpec ? { motion_spec: derivedMotionSpec } : {}),
+            }
+          : scene;
       slices.push({
         id: `${scene.id}-b${bi}`,
-        scene,
+        scene: effectiveSliceScene,
         sceneIndex: sceneIdx,
         beatIndex: bi,
         startFrame: bStart,
@@ -1619,12 +1896,14 @@ export function buildCollageBeatTimeline(
         accent: isQuestionOutroBeat ? (accent === "gold" ? "crimson" : "gold") : accent,
         stationLabel,
         highlightWords,
-        stampText: isQuestionOutroBeat ? (stampText || "فخ") : bi === 0 ? stampText : null,
+        // ZERO corner stamps (`فخ`, `حقيقة`, `تحذير`, `طبقها اليوم`, `سؤال لك`, `وهم`) on vertical Shorts!
+        stampText: isStrictZeroReuse ? null : (isQuestionOutroBeat ? (stampText || "فخ") : bi === 0 ? stampText : null),
         cutoutUrl: emittedCutoutUrl,
         bgBlurUrl: urls.bgBlurUrl,
         videoUrl: emittedVideoUrl,
         mediaUrl: emittedMediaUrl,
         activeMotionBeat: scene.motion_beats?.[bi] ?? scene.motion_beats?.[0],
+        motionSpec: derivedMotionSpec,
         overrideDisplayText:
           hasSplitClosingQuestion
             ? bi === 0
@@ -1677,7 +1956,7 @@ export function buildCollageBeatTimeline(
       chosenUrl = ownCandidate;
       chosenBlur = chosenBlur || ownUrls.bgBlurUrl;
     }
-    if (!chosenUrl && verifiedSceneMediaPool.length > 0) {
+    if (!chosenUrl && verifiedSceneMediaPool.length > 0 && !isStrictZeroReuse) {
       for (let off = 0; off < verifiedSceneMediaPool.length; off += 1) {
         const cand = verifiedSceneMediaPool[(idx + off) % verifiedSceneMediaPool.length];
         if (!prevActiveKeys.has(cand.dedupKey)) {
@@ -1693,7 +1972,12 @@ export function buildCollageBeatTimeline(
         chosenUrl = fallback.url;
         chosenBlur = chosenBlur || fallback.bgBlurUrl;
       }
-    } else if (!chosenUrl && ownCandidate) {
+    } else if (
+      !chosenUrl &&
+      ownCandidate &&
+      !(isStrictZeroReuse && usedShortAssetKeys.hasCrossScene(extractAssetDedupKey(ownCandidate), sl.scene.id)) &&
+      !(isStrictZeroReuse && isDuplicateShortDhash(sl.scene.dhash_hex, sl.scene.id))
+    ) {
       chosenUrl = ownCandidate;
       chosenBlur = chosenBlur || ownUrls.bgBlurUrl;
     }
@@ -1723,12 +2007,15 @@ export function buildCollageBeatTimeline(
   const enrichedWithGuards = withRealVisualFallback.map((sl, idx) => {
     const sc = sl.scene;
     const vm = String(sc.collage_visual_mode || sc.visual_mode || "").trim().toLowerCase();
+    // On vertical Shorts, EVERY image beat renders full-bleed `editorial_scene_full` (ZERO void cutouts!)
     const isEdFull =
+      isStrictZeroReuse ||
       vm === "editorial_scene_full" ||
       (vm === "editorial_scene" && !sl.cutoutUrl);
     const fx = clampFocal(sc.focal_x ?? sc.focalPoint?.x ?? sc.focal_point?.x, 0.5);
     const fy = clampFocal(sc.focal_y ?? sc.focalPoint?.y ?? sc.focal_point?.y, 0.45);
     const wantsCircle =
+      !isStrictZeroReuse &&
       sl.stageKind === "cutout_prop" &&
       Boolean(sl.cutoutUrl || sl.mediaUrl || sl.fallbackAssetUrl) &&
       (sc.allow_hand_circle === true ||
@@ -1767,12 +2054,14 @@ export function buildCollageBeatTimeline(
 
     return {
       ...sl,
+      stampText: isStrictZeroReuse ? null : sl.stampText,
+      cutoutUrl: isStrictZeroReuse ? null : sl.cutoutUrl,
       detectedPercent: dedupedPct,
       focalX: fx,
       focalY: fy,
       allowHandCircle,
       isEditorialSceneFull: isEdFull,
-      motionSpec: sc.motion_spec,
+      motionSpec: sl.motionSpec ?? sc.motion_spec,
       carryTransition,
     };
   });

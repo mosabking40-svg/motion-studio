@@ -244,30 +244,32 @@ export const InfiniteDeskCamera: React.FC<InfiniteDeskCameraProps> = ({
           })()}
         </DarkPaperCanvas>
 
-        {/* Persistent Documentary Chrome: Top-Right torn-paper title strip & Top-Left taped station pill */}
-        <PaperCollageChrome
-          episodeTitle={episodeTitle}
-          narrationContext={scenes.map((s) => s.display_text || s.displayText || s.narration || "").join(" ")}
-          stationLabel={activeCollageSlice.stationLabel}
-          accent={activeCollageSlice.accent}
-          stationChangeFrame={stationStartFrame}
-        />
-
-        {/* Minimalist voice-reactive gold oscilloscope ribbon pinned in clean non-colliding top margin */}
-        <VoiceOscilloscope
-          voiceRms30fps={voiceRms30fps}
-          isWordActive={activeSceneWords.some((w) => frame >= w.startFrame && frame <= w.endFrame)}
-          widthPx={isLandscape ? 260 : 280}
-          heightPx={26}
-          style={{
-            position: "absolute",
-            top: isLandscape ? 82 : 220,
-            left: "50%",
-            transform: "translate3d(-50%, 0px, 0px)",
-            zIndex: 43,
-            opacity: 0.84,
-          }}
-        />
+        {/* Persistent Documentary Chrome (landscape YouTube master ONLY — 100% decluttered vertical Shorts) */}
+        {isLandscape ? (
+          <>
+            <PaperCollageChrome
+              episodeTitle={episodeTitle}
+              narrationContext={scenes.map((s) => s.display_text || s.displayText || s.narration || "").join(" ")}
+              stationLabel={activeCollageSlice.stationLabel}
+              accent={activeCollageSlice.accent}
+              stationChangeFrame={stationStartFrame}
+            />
+            <VoiceOscilloscope
+              voiceRms30fps={voiceRms30fps}
+              isWordActive={activeSceneWords.some((w) => frame >= w.startFrame && frame <= w.endFrame)}
+              widthPx={260}
+              heightPx={26}
+              style={{
+                position: "absolute",
+                top: 82,
+                left: "50%",
+                transform: "translate3d(-50%, 0px, 0px)",
+                zIndex: 43,
+                opacity: 0.84,
+              }}
+            />
+          </>
+        ) : null}
       </AbsoluteFill>
     );
   }

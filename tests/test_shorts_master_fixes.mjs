@@ -311,8 +311,9 @@ test("Fix 2: Consecutive asset reuse is strictly banned & 4-item Arabic list tri
 
   const timeline = engine.buildCollageBeatTimeline(scenes, timings, fps, 480, { isVertical: true });
   const listSlice = timeline.find((sl) => sl.scene.id === "Scene02");
-  assert.equal(listSlice?.stageKind, "checklist_beat", "4-item list must trigger checklist_beat instead of looping book clip");
-  assert.equal(listSlice?.checklistItems?.length, 4);
+  // FIX 3: Vertical Shorts replace static dark list cards (`checklist_beat`) with dynamic `vector_prism`!
+  assert.equal(listSlice?.stageKind, "vector_prism", "4-item list on vertical Short must upgrade to vector_prism instead of static dark list card");
+  assert.ok((listSlice?.motionSpec?.nodes?.length ?? 0) >= 3);
 
   // Verify NO consecutive slices repeat the exact same videoUrl / mediaUrl / cutoutUrl
   for (let i = 1; i < timeline.length; i += 1) {
@@ -504,13 +505,13 @@ test("Fix 5: Vertical Short station pills are strictly sequential (1, 2, 3) with
   };
 
   const timeline = engine.buildCollageBeatTimeline(scenes, timings, 30, 480, { isVertical: true });
-  assert.equal(timeline[0].stationLabel, "المحطة 1: الدليل");
-  assert.equal(timeline[1].stationLabel, "المحطة 2: المثال");
-  assert.equal(timeline[2].stationLabel, "المحطة 3: الحسم");
+  assert.equal(timeline.find((sl) => sl.scene.id === "S1")?.stationLabel, "المحطة 1: الدليل");
+  assert.equal(timeline.find((sl) => sl.scene.id === "S2")?.stationLabel, "المحطة 2: المثال");
+  assert.equal(timeline.find((sl) => sl.scene.id === "S3")?.stationLabel, "المحطة 3: الحسم");
   // Final beat with blank station_label cleanly carries forward the last valid station pill!
-  assert.equal(timeline[3].stationLabel, "المحطة 3: الحسم");
+  assert.equal(timeline[timeline.length - 1].stationLabel, "المحطة 3: الحسم");
 
-  // BrollCollageStage full-bleed label safe margin >=48px horizontal, >=64px vertical
+  // BrollCollageStage vertical Short renders 100% full-bleed with ZERO plate-label clutter chrome
   const fullBleedHtml = renderWithRemotionContext(
     React.createElement(engine.BrollCollageStage, {
       fallbackMediaUrl: "https://example.com/poster.jpg",
@@ -520,10 +521,8 @@ test("Fix 5: Vertical Short station pills are strictly sequential (1, 2, 3) with
     }),
     { width: 1080, height: 1920, fps: 30, durationInFrames: 120, frame: 30 },
   );
-  const rightMatch = fullBleedHtml.match(/data-layer="broll-plate-label"[^>]*style="[^"]*(?:^|;)right:(\d+)px/);
-  const bottomMatch = fullBleedHtml.match(/data-layer="broll-plate-label"[^>]*style="[^"]*(?:^|;)bottom:(\d+)px/);
-  assert.ok(rightMatch && Number(rightMatch[1]) >= 48, `Expected horizontal safe margin >=48px, got ${rightMatch?.[1]}`);
-  assert.ok(bottomMatch && Number(bottomMatch[1]) >= 64, `Expected vertical safe margin >=64px, got ${bottomMatch?.[1]}`);
+  assert.equal(fullBleedHtml.includes('data-full-bleed="true"'), true);
+  assert.equal(fullBleedHtml.includes('data-layer="broll-plate-label"'), false, "Vertical Short B-roll must omit plate-label chrome");
 });
 
 test("Final Polish QA: ban empty أثر box, ban invented +38/+48 counters, RTL subtitle padding, doc parity, closing فهل split & TTS failover", async () => {
@@ -609,7 +608,7 @@ test("Final Polish QA: ban empty أثر box, ban invented +38/+48 counters, RTL 
   assert.equal(docTl[0].stageKind, "archival_doc");
   assert.equal(docTl[0].overrideDisplayText, "المعيار ليس السعر الحقيقي بل ما تدفع", "Doc must match spoken narration verbatim");
   assert.equal(docTl[docTl.length - 1].isClosingQuestion, true);
-  assert.equal(docTl[docTl.length - 1].stampText, "فخ");
+  assert.equal(docTl[docTl.length - 1].stampText, null, "Vertical Short closing question must have ZERO corner stamps");
 
   // 5) Selective tashkeel post-filter & voice fallback chain to raw Charon
   assert.equal(voiceMod.stripFinalCaseEndings("ريالٍ مشطوبٍ،"), "ريال مشطوب،");
@@ -795,10 +794,11 @@ test("Shorts QA 4 Fixes: episode-wide zero reuse, stamp <=2 words / <=14 chars &
     if (activeMatch) activeWordsSeen.add(activeMatch[1]);
   }
   assert.ok(activeWordsSeen.size >= 5, `Karaoke highlight stalled! Only saw active words: ${[...activeWordsSeen].join(", ")}`);
-  const sawTrailingChunk = renderedChunks.some(
-    (h) => h.includes("من") && h.includes("الأفعال") && h.includes("التلقائية"),
-  );
-  assert.equal(sawTrailingChunk, true, "Trailing words 'من الأفعال التلقائية' were dropped on 4s B-roll beat!");
+  const sawAllTrailingWords =
+    renderedChunks.some((h) => h.includes("من")) &&
+    renderedChunks.some((h) => h.includes("الأفعال")) &&
+    renderedChunks.some((h) => h.includes("التلقائية"));
+  assert.equal(sawAllTrailingWords, true, "Trailing words 'من الأفعال التلقائية' were dropped across 2-3 word TikTok safe-zone chunks!");
 
   // Case 3: Manifest entries using `word` instead of `text` still align cleanly without dropping words
   const wordKeyEntries = words.map((w, i) => ({

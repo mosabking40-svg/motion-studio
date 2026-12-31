@@ -88,20 +88,22 @@ export const DarkPaperCanvas: React.FC<DarkPaperCanvasProps> = ({
         </AbsoluteFill>
       ) : null}
 
-      {/* 3. Subtle procedural archival notebook grid (transform/position only) */}
-      <AbsoluteFill
-        data-layer="notebook-grid"
-        style={{
-          pointerEvents: "none",
-          backgroundImage: [
-            `linear-gradient(to right, ${COLLAGE_PALETTE.gridLine} 1px, transparent 1px)`,
-            `linear-gradient(to bottom, ${COLLAGE_PALETTE.gridLine} 1px, transparent 1px)`,
-          ].join(", "),
-          backgroundSize: `${gridStep}px ${gridStep}px, ${gridStep}px ${gridStep}px`,
-          backgroundPosition: `${driftX.toFixed(1)}px ${driftY.toFixed(1)}px`,
-          opacity: bgBlurUrl ? 0.56 : 0.85,
-        }}
-      />
+      {/* 3. Subtle procedural archival notebook grid (landscape master only — clean vertical Shorts) */}
+      {isLandscape ? (
+        <AbsoluteFill
+          data-layer="notebook-grid"
+          style={{
+            pointerEvents: "none",
+            backgroundImage: [
+              `linear-gradient(to right, ${COLLAGE_PALETTE.gridLine} 1px, transparent 1px)`,
+              `linear-gradient(to bottom, ${COLLAGE_PALETTE.gridLine} 1px, transparent 1px)`,
+            ].join(", "),
+            backgroundSize: `${gridStep}px ${gridStep}px, ${gridStep}px ${gridStep}px`,
+            backgroundPosition: `${driftX.toFixed(1)}px ${driftY.toFixed(1)}px`,
+            opacity: bgBlurUrl ? 0.56 : 0.85,
+          }}
+        />
+      ) : null}
 
       {/* 4. Lightweight static paper grain PNG tile */}
       <AbsoluteFill

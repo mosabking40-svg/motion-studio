@@ -2,16 +2,16 @@
  * ACT Layout Contract Helpers (`src/stages/layoutContract.ts`).
  *
  * Guarantees active hero text and diagram bounding boxes NEVER intersect
- * the bottom subtitle safe band (`y >= 1460` on `1080x1920`) and NEVER clip
- * outside viewport bounds `[0..width, 0..height]`.
+ * the raised TikTok/Reels subtitle safe band (`bottom: 24%`, cleared above `y >= 1280`
+ * on `1080x1920`) and NEVER clip outside viewport bounds `[0..width, 0..height]`.
  */
 
 import type { ActLayoutContract } from "../shared/collage/types";
 
 export const VERTICAL_CANVAS_W = 1080;
 export const VERTICAL_CANVAS_H = 1920;
-export const VERTICAL_TOP_SAFE_Y = 250;
-export const VERTICAL_SUBTITLE_SAFE_Y = 1460;
+export const VERTICAL_TOP_SAFE_Y = 140;
+export const VERTICAL_SUBTITLE_SAFE_Y = 1280;
 export const VERTICAL_SIDE_SAFE_X = 64;
 
 export interface ActRect {
@@ -64,7 +64,7 @@ export function resolveActSafeBounds(
 
 /**
  * Maps normalized diagram node coordinates `(x, y)` strictly inside ACT safe stage bounds
- * so labels pinned below each node NEVER enter the subtitle safe band (`y >= 1460` on 9:16).
+ * so labels pinned below each node NEVER enter the raised subtitle safe band (`y >= 1280` on 9:16).
  */
 export function computeVectorNodeScreenRect(
   normX: number,

@@ -169,8 +169,15 @@ export const KineticArabicCallout: React.FC<KineticArabicCalloutProps> = ({
   );
 
   const beats = useMemo(
-    () => chunkKaraokeCaptionPhrases(alignedWords, safeFps, { maxWords: 5, minWords: 3, maxDurationSec: 2.2 }),
-    [alignedWords, safeFps],
+    () =>
+      chunkKaraokeCaptionPhrases(
+        alignedWords,
+        safeFps,
+        isLandscape
+          ? { maxWords: 5, minWords: 3, maxDurationSec: 2.2 }
+          : { maxWords: 3, minWords: 2, maxDurationSec: 1.8 },
+      ),
+    [alignedWords, safeFps, isLandscape],
   );
 
   // Runtime safeguard: strictly strip Arabic stop-words from highlighter
@@ -210,24 +217,25 @@ export const KineticArabicCallout: React.FC<KineticArabicCalloutProps> = ({
   const fontSize = isHookScene
     ? isLandscape
       ? 52
-      : 60
+      : 66
     : isLandscape
       ? 42
-      : 52;
+      : 62;
 
   return (
     <div
       data-component="KineticArabicCallout"
       data-accent={accent}
       data-power-hook={isHookScene ? "true" : "false"}
+      data-safe-zone={isLandscape ? "bottom-px" : "tiktok-24pct"}
       dir="rtl"
       lang="ar"
       style={{
         position: "absolute",
-        bottom: isLandscape ? 42 : 168,
+        bottom: isLandscape ? 42 : "24%",
         left: "50%",
         transform: `translate(-50%, ${((1 - enter) * 14).toFixed(1)}px)`,
-        maxWidth: isLandscape ? "82%" : "90%",
+        maxWidth: isLandscape ? "82%" : "88%",
         width: "max-content",
         pointerEvents: "none",
         zIndex: 41,
@@ -235,9 +243,11 @@ export const KineticArabicCallout: React.FC<KineticArabicCalloutProps> = ({
         flexWrap: "wrap",
         justifyContent: "center",
         alignItems: "baseline",
-        gap: isLandscape ? "6px 14px" : "10px 18px",
-        paddingInline: 18,
-        paddingBlock: 8,
+        gap: isLandscape ? "6px 14px" : "8px 18px",
+        paddingInline: isLandscape ? 18 : 26,
+        paddingBlock: isLandscape ? 8 : 12,
+        borderRadius: isLandscape ? 0 : 14,
+        backgroundColor: isLandscape ? undefined : "rgba(14, 16, 20, 0.72)",
         overflow: "visible",
         textAlign: "center",
       }}
@@ -415,12 +425,14 @@ export const GlobalKaraokeCaptions: React.FC<GlobalKaraokeCaptionsProps> = ({
 
   const chunks = useMemo(
     () =>
-      chunkKaraokeCaptionPhrases(globalWords, safeFps, {
-        maxWords: 5,
-        minWords: 3,
-        maxDurationSec: 2.2,
-      }),
-    [globalWords, safeFps],
+      chunkKaraokeCaptionPhrases(
+        globalWords,
+        safeFps,
+        isLandscape
+          ? { maxWords: 5, minWords: 3, maxDurationSec: 2.2 }
+          : { maxWords: 3, minWords: 2, maxDurationSec: 1.8 },
+      ),
+    [globalWords, safeFps, isLandscape],
   );
 
   const highlightNormSet = useMemo(
@@ -450,7 +462,7 @@ export const GlobalKaraokeCaptions: React.FC<GlobalKaraokeCaptionsProps> = ({
   if (!activeChunk) return null;
 
   const accentHex = resolveAccentColor(accent);
-  const fontSize = isLandscape ? 42 : 52;
+  const fontSize = isLandscape ? 42 : 62;
 
   return (
     <div
@@ -458,14 +470,15 @@ export const GlobalKaraokeCaptions: React.FC<GlobalKaraokeCaptionsProps> = ({
       data-word-count={String(globalWords.length)}
       data-chunk-index={String(activeIdx)}
       data-accent={accent}
+      data-safe-zone={isLandscape ? "bottom-px" : "tiktok-24pct"}
       dir="rtl"
       lang="ar"
       style={{
         position: "absolute",
-        bottom: isLandscape ? 42 : 168,
+        bottom: isLandscape ? 42 : "24%",
         left: "50%",
         transform: "translate3d(-50%, 0px, 0px)",
-        maxWidth: isLandscape ? "82%" : "90%",
+        maxWidth: isLandscape ? "82%" : "88%",
         width: "max-content",
         pointerEvents: "none",
         zIndex: 41,
@@ -473,9 +486,11 @@ export const GlobalKaraokeCaptions: React.FC<GlobalKaraokeCaptionsProps> = ({
         flexWrap: "wrap",
         justifyContent: "center",
         alignItems: "baseline",
-        gap: isLandscape ? "6px 14px" : "10px 18px",
-        paddingInline: 18,
-        paddingBlock: 8,
+        gap: isLandscape ? "6px 14px" : "8px 18px",
+        paddingInline: isLandscape ? 18 : 26,
+        paddingBlock: isLandscape ? 8 : 12,
+        borderRadius: isLandscape ? 0 : 14,
+        backgroundColor: isLandscape ? undefined : "rgba(14, 16, 20, 0.74)",
         overflow: "visible",
         textAlign: "center",
       }}
@@ -517,6 +532,8 @@ export const GlobalKaraokeCaptions: React.FC<GlobalKaraokeCaptionsProps> = ({
                     ? COLLAGE_PALETTE.textPrimary
                     : "rgba(242, 239, 233, 0.62)",
               borderBottom: isHighlighted ? `3px solid ${accentHex}` : undefined,
+              WebkitTextStroke: isLandscape ? undefined : "1.5px rgba(14, 16, 20, 0.90)",
+              paintOrder: isLandscape ? undefined : "stroke fill",
               transform: isSpokenNow && !isStopWord ? "scale(1.04)" : "scale(1)",
               zIndex: 1,
             }}

@@ -77,11 +77,22 @@ from engine.editorial import (  # noqa: E402
     validate_athar_tiktok_script,
     validate_pillar_tag,
 )
+from engine.editorial.tts_preprocessor import convert_percentage_digits_for_tts  # noqa: E402
 from engine.editorial.visual_director import (  # noqa: E402
+    _extract_grounded_percentages,
+    derive_layout_contract,
+    fix_arabic_spoken_decade_cases,
     restore_arabic_hamzas,
     sanitize_positive_prompt,
     semantic_title_audit,
+    validate_and_normalize_motion_spec,
     write_director_trace,
+)
+from engine.media.color_harmonizer import (  # noqa: E402
+    DEFAULT_DHASH_MAX_HAMMING,
+    compute_dhash,
+    format_dhash_hex,
+    is_dhash_duplicate,
 )
 from engine.audio.prosody_cuts import apply_prosody_cuts_to_timings  # noqa: E402
 from engine.audio.word_aligner import (  # noqa: E402
@@ -834,9 +845,9 @@ def split_narration_into_sentence_beats(
                 for mk in (
                     "video_url", "videoUrl", "brollUrl", "backgroundVideo",
                     "media_url", "mediaPath", "imageUrl", "mediaUrl", "photoUrl", "backgroundImage",
-                    "cutout_url", "bg_blur_url", "source_provider", "asset_id",
+                    "cutout_url", "bg_blur_url", "source_provider", "asset_id", "dhash_hex",
                     "literal_prop_prompt", "flux_prompt", "editorial_scene_prompt", "visual_prompt", "positive_prompt",
-                    "broll_query",
+                    "broll_query", "motion_spec",
                 ):
                     sub_sc.pop(mk, None)
                 sub_sc.pop("stamp_text", None)
@@ -850,6 +861,353 @@ def split_narration_into_sentence_beats(
         if isinstance(item, dict):
             item["id"] = f"Scene{i_re + 1:02d}"
     return out
+
+
+_SHORT_CONTRAST_CUE_RE = re.compile(
+    r"(?:بينما|لكن|مقابل|بدلاً\s+من|بدلا\s+من|وليس|وليست|الوهم|الحقيقة|القلة|الأغلب|عكس|الفرق)"
+)
+_SHORT_MECHANISM_CUE_RE = re.compile(
+    r"(?:خطوات|أسباب|اسباب|علامات|لصوص|طرق|مراحل|دلائل|ثلاث|ثلاثة|أربع|اربعة|أربعة|أولاً|اولا|ثانياً|ثانيا|آلية|الآلية)"
+)
+
+
+def _derive_short_comparison_from_text(display_text: str) -> Optional[Dict[str, Any]]:
+    txt = re.sub(r"\s+", " ", str(display_text or "").strip())
+    if not txt:
+        return None
+    parts = re.split(r"\s*(?:بينما|لكن|مقابل|بدلاً\s+من|بدلا\s+من|وليس|وليست|عكس)\s+", txt, maxsplit=1)
+    if len(parts) < 2:
+        return None
+    def _trim(raw_s: str, fb: str) -> str:
+        s = re.sub(r"[.,،؛:!؟«»\"'()\-—–…]+", " ", raw_s).strip()
+        toks = [t for t in s.split() if t]
+        return " ".join(toks[:4]) if toks else fb
+    a_lbl = _trim(parts[0], "الفخ")
+    b_lbl = _trim(parts[1], "الحقيقة")
+    if a_lbl == b_lbl:
+        return None
+    return {"sideALabel": a_lbl, "sideBLabel": b_lbl, "positiveSide": "B"}
+
+
+def _build_short_vector_nodes_from_scene(sc: Dict[str, Any], display_text: str) -> List[Dict[str, Any]]:
+    raw_items: List[str] = []
+    for lk in ("checklist_items", "dossier_items", "steps"):
+        if isinstance(sc.get(lk), list):
+            for it in sc[lk]:
+                clean_it = re.sub(r"\s+", " ", str(it or "").strip())
+                if len(clean_it) >= 2 and clean_it not in raw_items:
+                    raw_items.append(clean_it)
+    if len(raw_items) < 2:
+        clauses = [
+            re.sub(r"[.,،؛:!؟«»\"'()\-—–…]+", " ", c).strip()
+            for c in re.split(r"[،؛.:—–]+", display_text)
+            if len(c.strip().split()) >= 2
+        ]
+        raw_items = clauses[:3]
+    if len(raw_items) < 2:
+        toks = [t for t in re.sub(r"[.,،؛:!؟«»\"'()\-—–…]+", " ", display_text).split() if len(t) >= 2]
+        if len(toks) >= 4:
+            step = max(2, len(toks) // 3)
+            raw_items = [
+                " ".join(toks[i : i + step]).strip()
+                for i in range(0, min(len(toks), step * 3), step)
+                if toks[i : i + step]
+            ]
+    shapes = ("brain", "barrier", "target", "shield")
+    coords_map = {
+        2: ((0.28, 0.42), (0.72, 0.42)),
+        3: ((0.24, 0.34), (0.52, 0.50), (0.78, 0.32)),
+        4: ((0.22, 0.28), (0.76, 0.28), (0.26, 0.54), (0.74, 0.54)),
+    }
+    trimmed = raw_items[:4]
+    coords = coords_map.get(len(trimmed), coords_map[3])
+    nodes: List[Dict[str, Any]] = []
+    for idx_n, lbl in enumerate(trimmed):
+        nodes.append(
+            {
+                "id": f"n{idx_n + 1}",
+                "label_ar": " ".join(lbl.split()[:4]),
+                "icon_shape": shapes[idx_n % len(shapes)],
+                "x": coords[idx_n][0],
+                "y": coords[idx_n][1],
+            }
+        )
+    return nodes
+
+
+def assign_shorts_motion_specs(
+    scenes: List[Dict[str, Any]],
+    *,
+    is_short_or_fast_test: bool = True,
+) -> Dict[str, int]:
+    """Live pipeline wiring for Athar Shorts (`tiktok_viral`, `fast_test_45s`, `extract-shorts`).
+
+    1. Permanently bans `integrated_cutout` / `cutout_prop` and floating corner stamps on Shorts.
+    2. Preserves any valid existing LLM/trace `motion_spec`.
+    3. Schedules at least **3 to 4** full-screen programmatic motion stages across every Short:
+       - `hero_kinetic` on punchy hook/climax sentences (`<= 7` words)
+       - `gauge_barrier` whenever a beat mentions a real grounded percentage/ratio (`80%`, `20%`, etc.)
+       - `split_wipe` on contrast/comparison beats (replacing legacy notebook circle/faint `%-%` HUD)
+       - `vector_prism` on mechanism / 3-step / enumeration beats (replacing static 6s list card)
+    4. Schedules **2 to 3** spaced `broll_video` beats per Short (leaving remaining visual beats as full-bleed `editorial_scene_full`).
+    """
+    stats = {"hero_kinetic": 0, "gauge_barrier": 0, "split_wipe": 0, "vector_prism": 0, "broll_video": 0}
+    if not is_short_or_fast_test or not scenes:
+        return stats
+
+    total = len(scenes)
+    prog_stages = ("hero_kinetic", "gauge_barrier", "split_wipe", "vector_prism")
+
+    # 1) Normalize away void cutouts & stamps on Shorts; validate existing motion_spec
+    for sc in scenes:
+        if not isinstance(sc, dict):
+            continue
+        disp = str(sc.get("display_text") or sc.get("displayText") or sc.get("narration") or "").strip()
+        vm = str(sc.get("visual_mode") or "").strip().lower()
+        if vm in ("cutout_prop", "integrated_cutout"):
+            sc["visual_mode"] = "editorial_scene_full"
+            sc["collage_visual_mode"] = "editorial_scene_full"
+            sc.pop("cutout_url", None)
+        sc["stamp_text"] = None
+        sc.pop("stampText", None)
+
+        existing_ms = sc.get("motion_spec") if isinstance(sc.get("motion_spec"), dict) else None
+        if existing_ms and str(existing_ms.get("stage_type") or "").strip().lower() in prog_stages:
+            norm_ms = validate_and_normalize_motion_spec(
+                existing_ms,
+                display_text=disp,
+                visual_mode=str(sc.get("visual_mode") or "editorial_scene_full"),
+                narrative_role=str(sc.get("emotion") or "setup"),
+                focal_x=float(sc.get("focal_x") or 0.5),
+                focal_y=float(sc.get("focal_y") or 0.45),
+                estimated_duration_sec=float(sc.get("estimatedDurationSec") or 2.5),
+            )
+            sc["motion_spec"] = norm_ms
+
+    def _current_stage(sc_obj: Dict[str, Any]) -> str:
+        ms_obj = sc_obj.get("motion_spec")
+        if isinstance(ms_obj, dict):
+            return str(ms_obj.get("stage_type") or "").strip().lower()
+        return ""
+
+    # 2) Pass A: Wire grounded semantic motion stages directly from narration content
+    for idx, sc in enumerate(scenes):
+        if not isinstance(sc, dict) or _current_stage(sc) in prog_stages:
+            continue
+        disp = str(sc.get("display_text") or sc.get("displayText") or sc.get("narration") or "").strip()
+        wc = len([t for t in disp.split() if _is_word_token(t)])
+        pcts = _extract_grounded_percentages(disp)
+        has_comp = isinstance(sc.get("comparisonData"), dict) and bool(sc["comparisonData"].get("sideALabel")) and bool(sc["comparisonData"].get("sideBLabel"))
+        has_list = (
+            (isinstance(sc.get("checklist_items"), list) and len(sc["checklist_items"]) >= 2)
+            or (isinstance(sc.get("dossier_items"), list) and len(sc["dossier_items"]) >= 2)
+            or (isinstance(sc.get("steps"), list) and len(sc["steps"]) >= 2)
+        )
+        est_dur = float(sc.get("estimatedDurationSec") or 2.5)
+        fx = float(sc.get("focal_x") or 0.5)
+        fy = float(sc.get("focal_y") or 0.45)
+
+        if pcts:
+            init_p = pcts[0]
+            final_p = pcts[1] if len(pcts) > 1 else init_p
+            break_word = ""
+            m_brk = re.search(r"(?:لكنك|تكتشف|وتكتشف|تصل|فتصل|ترتفع|تهدر|تضيع|يتجاوز|تتجاوز)\s+(\S+)", disp)
+            if m_brk:
+                break_word = m_brk.group(1).strip("،,.؛:!؟")
+            sc["motion_spec"] = validate_and_normalize_motion_spec(
+                {
+                    "stage_type": "gauge_barrier",
+                    "initial_pct": init_p,
+                    "final_pct": final_p,
+                    "break_on_word": break_word,
+                    "carry_transition": "dive_push",
+                    "pacing_class": "standard",
+                },
+                display_text=disp,
+                visual_mode=str(sc.get("visual_mode") or "editorial_scene_full"),
+                focal_x=fx,
+                focal_y=fy,
+                estimated_duration_sec=est_dur,
+            )
+            if str(sc.get("template") or "").lower() == "stat_timeline":
+                sc["template"] = "animated_data_visual"
+        elif has_list or _SHORT_MECHANISM_CUE_RE.search(disp):
+            nodes = _build_short_vector_nodes_from_scene(sc, disp)
+            if len(nodes) >= 2:
+                edges = [
+                    {"from": nodes[ni]["id"], "to": nodes[ni + 1]["id"], "curve": 0.22 if ni % 2 == 0 else -0.22}
+                    for ni in range(len(nodes) - 1)
+                ]
+                sc["motion_spec"] = validate_and_normalize_motion_spec(
+                    {
+                        "stage_type": "vector_prism",
+                        "nodes": nodes,
+                        "edges": edges,
+                        "morph_from": "chain",
+                        "morph_to": "shield",
+                        "carry_transition": "paper_peel",
+                        "pacing_class": "standard",
+                    },
+                    display_text=disp,
+                    visual_mode=str(sc.get("visual_mode") or "editorial_scene_full"),
+                    focal_x=fx,
+                    focal_y=fy,
+                    estimated_duration_sec=est_dur,
+                )
+                if str(sc.get("template") or "").lower() in ("pause_dossier", "practical"):
+                    sc["template"] = "cutout_story"
+        elif has_comp or _SHORT_CONTRAST_CUE_RE.search(disp):
+            comp_obj = sc.get("comparisonData") if has_comp else _derive_short_comparison_from_text(disp)
+            if comp_obj:
+                sc["comparisonData"] = comp_obj
+                sc["template"] = "split_contrast"
+                sc["motion_spec"] = validate_and_normalize_motion_spec(
+                    {
+                        "stage_type": "split_wipe",
+                        "carry_transition": "tear_apart",
+                        "pacing_class": "standard",
+                    },
+                    display_text=disp,
+                    visual_mode=str(sc.get("visual_mode") or "editorial_scene_full"),
+                    focal_x=fx,
+                    focal_y=fy,
+                    estimated_duration_sec=est_dur,
+                )
+        elif (idx == 0 or idx == total - 1 or str(sc.get("emotion") or "").lower() in ("hook", "shock", "twist", "revelation")) and 2 <= wc <= 7:
+            sc["motion_spec"] = validate_and_normalize_motion_spec(
+                {
+                    "stage_type": "hero_kinetic",
+                    "carry_transition": "whip_rtl" if idx == 0 else "dive_push",
+                    "pacing_class": "punch",
+                },
+                display_text=disp,
+                visual_mode=str(sc.get("visual_mode") or "editorial_scene_full"),
+                narrative_role="hook" if idx == 0 else "twist",
+                focal_x=fx,
+                focal_y=fy,
+                estimated_duration_sec=est_dur,
+            )
+
+    # 3) Pass B: Guarantee >= 3-4 full-screen programmatic motion stages across every Short
+    prog_indices = [i for i, s in enumerate(scenes) if isinstance(s, dict) and _current_stage(s) in prog_stages]
+    target_prog = min(max(3, 1), min(4, max(3, total // 2))) if total >= 3 else total
+
+    # Ensure at least one punchy `hero_kinetic` if any `<= 7`-word beat exists
+    if not any(_current_stage(s) == "hero_kinetic" for s in scenes if isinstance(s, dict)):
+        for cand_idx in [0, total - 1] + list(range(1, max(1, total - 1))):
+            if cand_idx >= total or not isinstance(scenes[cand_idx], dict):
+                continue
+            sc_c = scenes[cand_idx]
+            if _current_stage(sc_c) in prog_stages:
+                continue
+            d_c = str(sc_c.get("display_text") or sc_c.get("displayText") or sc_c.get("narration") or "").strip()
+            wc_c = len([t for t in d_c.split() if _is_word_token(t)])
+            if 2 <= wc_c <= 7:
+                sc_c["motion_spec"] = validate_and_normalize_motion_spec(
+                    {"stage_type": "hero_kinetic", "carry_transition": "whip_rtl", "pacing_class": "punch"},
+                    display_text=d_c,
+                    visual_mode=str(sc_c.get("visual_mode") or "editorial_scene_full"),
+                    narrative_role="hook" if cand_idx == 0 else "twist",
+                    estimated_duration_sec=float(sc_c.get("estimatedDurationSec") or 2.2),
+                )
+                prog_indices.append(cand_idx)
+                break
+
+    # If still under target_prog (3–4), upgrade a mid scene to `vector_prism` or `split_wipe`
+    for cand_idx in range(1, total):
+        if len(set(prog_indices)) >= target_prog:
+            break
+        if cand_idx in prog_indices or not isinstance(scenes[cand_idx], dict):
+            continue
+        sc_c = scenes[cand_idx]
+        d_c = str(sc_c.get("display_text") or sc_c.get("displayText") or sc_c.get("narration") or "").strip()
+        if not any(_current_stage(s) == "vector_prism" for s in scenes if isinstance(s, dict)):
+            nodes = _build_short_vector_nodes_from_scene(sc_c, d_c)
+            if len(nodes) >= 2:
+                edges = [{"from": nodes[ni]["id"], "to": nodes[ni + 1]["id"], "curve": 0.22 if ni % 2 == 0 else -0.22} for ni in range(len(nodes) - 1)]
+                sc_c["motion_spec"] = validate_and_normalize_motion_spec(
+                    {
+                        "stage_type": "vector_prism",
+                        "nodes": nodes,
+                        "edges": edges,
+                        "morph_from": "chain",
+                        "morph_to": "shield",
+                        "carry_transition": "paper_peel",
+                        "pacing_class": "standard",
+                    },
+                    display_text=d_c,
+                    visual_mode=str(sc_c.get("visual_mode") or "editorial_scene_full"),
+                    estimated_duration_sec=float(sc_c.get("estimatedDurationSec") or 2.6),
+                )
+                prog_indices.append(cand_idx)
+                continue
+        if not any(_current_stage(s) == "split_wipe" for s in scenes if isinstance(s, dict)):
+            comp_obj = _derive_short_comparison_from_text(d_c)
+            if comp_obj:
+                sc_c["comparisonData"] = comp_obj
+                sc_c["template"] = "split_contrast"
+                sc_c["motion_spec"] = validate_and_normalize_motion_spec(
+                    {"stage_type": "split_wipe", "carry_transition": "tear_apart", "pacing_class": "standard"},
+                    display_text=d_c,
+                    visual_mode=str(sc_c.get("visual_mode") or "editorial_scene_full"),
+                    estimated_duration_sec=float(sc_c.get("estimatedDurationSec") or 2.6),
+                )
+                prog_indices.append(cand_idx)
+                continue
+        wc_c = len([t for t in d_c.split() if _is_word_token(t)])
+        if 2 <= wc_c <= 7:
+            sc_c["motion_spec"] = validate_and_normalize_motion_spec(
+                {"stage_type": "hero_kinetic", "carry_transition": "dive_push", "pacing_class": "punch"},
+                display_text=d_c,
+                visual_mode=str(sc_c.get("visual_mode") or "editorial_scene_full"),
+                estimated_duration_sec=float(sc_c.get("estimatedDurationSec") or 2.2),
+            )
+            prog_indices.append(cand_idx)
+
+    # 4) Pass C: Ensure 2–3 spaced `broll_video` clips per Short (non-programmatic, non-adjacent)
+    broll_indices = [
+        i for i, s in enumerate(scenes)
+        if isinstance(s, dict) and str(s.get("visual_mode") or "").lower() == "broll_video" and _current_stage(s) not in prog_stages
+    ]
+    target_broll = 3 if total >= 9 else (2 if total >= 5 else 1)
+    for idx_b, sc_b in enumerate(scenes):
+        if len(broll_indices) >= target_broll:
+            break
+        if idx_b in (0, total - 1) or idx_b in broll_indices or not isinstance(sc_b, dict):
+            continue
+        if _current_stage(sc_b) in prog_stages:
+            continue
+        if any(abs(idx_b - bi) <= 1 for bi in broll_indices):
+            continue
+        sc_b["visual_mode"] = "broll_video"
+        sc_b["collage_visual_mode"] = "broll_video"
+        sc_b["clip_max_sec"] = TIER1_MAX_CLIP_PLAY_SEC
+        sc_b["trim_end_sec"] = TIER1_MAX_CLIP_PLAY_SEC
+        sc_b["motion_spec"] = {
+            "stage_type": "broll_video",
+            "carry_transition": "cut_on_motion",
+            "pacing_class": "standard",
+            "layout_contract": derive_layout_contract(float(sc_b.get("focal_x") or 0.5), float(sc_b.get("focal_y") or 0.45), "broll_video"),
+        }
+        broll_indices.append(idx_b)
+
+    # 5) Populate default editorial_scene_full motion_spec on remaining image beats & count stats
+    for sc in scenes:
+        if not isinstance(sc, dict):
+            continue
+        st = _current_stage(sc)
+        if st in stats:
+            stats[st] += 1
+        elif str(sc.get("visual_mode") or "").lower() == "broll_video":
+            stats["broll_video"] += 1
+        elif not st:
+            sc["motion_spec"] = {
+                "stage_type": "editorial_scene_full",
+                "carry_transition": "cut_on_motion",
+                "pacing_class": "standard",
+                "layout_contract": derive_layout_contract(float(sc.get("focal_x") or 0.5), float(sc.get("focal_y") or 0.45), "editorial_scene_full"),
+            }
+    return stats
 
 
 def reindex_short_stations(scenes: List[Dict[str, Any]]) -> None:
@@ -1520,20 +1878,20 @@ def enrich_scene_collage_direction(
 
     raw_mode = str(sc.get("visual_mode") or "").strip().lower()
     if raw_mode in STEP2_VISUAL_MODES:
-        step2_mode = raw_mode
+        # FIX 2: Permanently ban `cutout_prop` / `integrated_cutout` on vertical Shorts / fast_test_45s!
+        if is_short_or_fast_test and raw_mode in ("cutout_prop", "integrated_cutout"):
+            step2_mode = "editorial_scene_full"
+        else:
+            step2_mode = raw_mode
     elif raw_mode == "archival_person" and (sc.get("allow_wikimedia") is True or sc.get("is_historical_archival") is True):
         step2_mode = "archival_person"
     else:
         if is_short_or_fast_test:
-            # 80% Flux (4/5 beats: cutout_prop/editorial_scene) + 20% Pixabay broll_video accents!
-            if idx == 0 or emotion in ("hook", "revelation"):
-                step2_mode = "cutout_prop"
-            elif idx % 5 == 3:
+            # Vertical Shorts: full-bleed `editorial_scene_full` + spaced `broll_video` (ZERO black-void cutouts!)
+            if idx % 4 == 2:
                 step2_mode = "broll_video"
-            elif idx % 5 == 2:
-                step2_mode = "editorial_scene"
             else:
-                step2_mode = "cutout_prop"
+                step2_mode = "editorial_scene_full"
         else:
             # Long-form youtube_master: keep expressive Flux balanced with short-cut Pixabay HD
             if idx == 0 or emotion in ("hook", "revelation"):
@@ -1547,6 +1905,9 @@ def enrich_scene_collage_direction(
         if raw_mode and raw_mode not in STEP2_VISUAL_MODES:
             sc.setdefault("legacy_visual_mode", raw_mode)
     sc["visual_mode"] = step2_mode
+    if is_short_or_fast_test:
+        sc["collage_visual_mode"] = step2_mode
+        sc.pop("cutout_url", None)
 
     raw_prop = resolve_scene_flux_prompt(sc, visual_bible=visual_bible, spoken_text=display_text)
     prop_prompt = sanitize_literal_prop_prompt(
@@ -1600,18 +1961,23 @@ def enrich_scene_collage_direction(
         sc["collage_accent"] = "crimson" if emotion in ("hook", "tension", "shock", "twist") or (idx % 2 == 1 and re.search(r"فخ|خطأ|خسار|انهار|وهم|تحذير", display_text)) else "gold"
 
     eff_book_title = str(book_title_ar or sc.get("bookTitle") or "").strip()
-    sc["stamp_text"] = pick_dramatic_stamp(
-        display_text,
-        sc.get("stamp_text") if "stamp_text" in sc else sc.get("stampText"),
-        emotion=emotion,
-        book_title_ar=eff_book_title,
-    )
-    if sc.get("stampText") is not None:
-        sanitized_camel_stamp = sanitize_stamp_text(sc.get("stampText"), display_text, book_title_ar=eff_book_title)
-        if sanitized_camel_stamp:
-            sc["stampText"] = sanitized_camel_stamp
-        else:
-            sc.pop("stampText", None)
+    if is_short_or_fast_test:
+        # FIX 1: Zero tilted corner stamps (`فخ`, `حقيقة`, `تحذير`, `طبقها اليوم`, `سؤال لك`, `وهم`) on Shorts!
+        sc["stamp_text"] = None
+        sc.pop("stampText", None)
+    else:
+        sc["stamp_text"] = pick_dramatic_stamp(
+            display_text,
+            sc.get("stamp_text") if "stamp_text" in sc else sc.get("stampText"),
+            emotion=emotion,
+            book_title_ar=eff_book_title,
+        )
+        if sc.get("stampText") is not None:
+            sanitized_camel_stamp = sanitize_stamp_text(sc.get("stampText"), display_text, book_title_ar=eff_book_title)
+            if sanitized_camel_stamp:
+                sc["stampText"] = sanitized_camel_stamp
+            else:
+                sc.pop("stampText", None)
     is_doc_or_quote = bool(sc.get("quoteText")) or str(sc.get("template") or "").lower() in ("peak_quote", "document_highlighter", "archival_doc")
     sc["highlight_words"] = _pick_beat_highlight_words(
         display_text,
@@ -3910,9 +4276,14 @@ def postprocess_director_output(
         )
         scenes.append(sc)
 
-    # Sentence-level 2.5s–4.0s beat splitting + vivid literal direction + clean cut/shot_size choreography
-    scenes = split_narration_into_sentence_beats(scenes, target_beat_sec=3.2, max_beat_sec=4.0)
+    # Sentence-level pacing: tight 1.6s–2.8s on vertical Shorts / fast_test_45s (2.5s–4.0s on 16:9 long-form)
     _is_short_or_fast = (platform != "youtube") or bool(raw.get("fast_test_45s"))
+    scenes = split_narration_into_sentence_beats(
+        scenes,
+        target_beat_sec=2.2 if _is_short_or_fast else 3.2,
+        max_beat_sec=2.8 if _is_short_or_fast else 4.0,
+        max_words_per_beat=8 if _is_short_or_fast else 10,
+    )
     _used_broll_qs: Set[str] = set()
     _used_prop_ps: Set[str] = set()
     _raw_vb = raw.get("visual_bible") if isinstance(raw.get("visual_bible"), dict) else (raw.get("episode_visual_world") if isinstance(raw.get("episode_visual_world"), dict) else None)
@@ -3927,6 +4298,9 @@ def postprocess_director_output(
             book_title_ar=book_title_ar,
             visual_bible=_raw_vb,
         )
+    if _is_short_or_fast:
+        ms_stats = assign_shorts_motion_specs(scenes, is_short_or_fast_test=True)
+        print(f"[cloud-director] wired Short motion_spec stages: {ms_stats}", flush=True)
     choreograph_transitions_and_shot_sizes(scenes)
     # Sequential station re-indexing, crisp <= 6 word Short title (zero `...` / unspoken stats) & zero duplication
     if platform != "youtube":
@@ -4538,7 +4912,7 @@ def auto_tashkeel_scenes(
                 s_txt = strip_final_case_endings(str(sc.get("narration_tashkeel") or sc.get("spokenText") or d_txt).strip())
                 if d_txt or s_txt:
                     d_out, s_out = enforce_word_parity(d_txt, s_txt)
-                    s_out = strip_final_case_endings(s_out)
+                    s_out = fix_arabic_spoken_decade_cases(convert_percentage_digits_for_tts(strip_final_case_endings(s_out)))
                     sc["narration"] = d_out
                     sc["displayText"] = d_out
                     sc["narration_tashkeel"] = s_out
@@ -4585,8 +4959,12 @@ OUTPUT STRICTLY VALID JSON (no markdown fences):
             cand = by_id.get(sid)
             orig_clean = str(sc.get("narration") or sc.get("displayText") or "").strip()
             if not cand:
-                # Still strip classical final case endings on untouched scenes
-                cur_s = strip_final_case_endings(str(sc.get("narration_tashkeel") or sc.get("spokenText") or orig_clean))
+                # Still strip classical final case endings & convert spoken percentages on untouched scenes
+                cur_s = fix_arabic_spoken_decade_cases(
+                    convert_percentage_digits_for_tts(
+                        strip_final_case_endings(str(sc.get("narration_tashkeel") or sc.get("spokenText") or orig_clean))
+                    )
+                )
                 sc["narration_tashkeel"] = cur_s
                 sc["spokenText"] = cur_s
                 sc["tts_text"] = cur_s
@@ -4596,7 +4974,7 @@ OUTPUT STRICTLY VALID JSON (no markdown fences):
             cand_norms = [normalize_arabic(w) for w in cand_sanitized.split() if _is_word_token(w)]
             if orig_norms and orig_norms == cand_norms:
                 d_out, s_out = enforce_word_parity(orig_clean, cand_sanitized)
-                s_out = strip_final_case_endings(s_out)
+                s_out = fix_arabic_spoken_decade_cases(convert_percentage_digits_for_tts(strip_final_case_endings(s_out)))
                 sc["narration"] = d_out
                 sc["displayText"] = d_out
                 sc["narration_tashkeel"] = s_out
@@ -4666,8 +5044,9 @@ def extract_shorts_from_episode(parent_ep: Dict[str, Any], api_key: str) -> Dict
         )
         auto_tashkeel_scenes(meta["script_json"]["scenes"], api_key)
         reindex_short_stations(meta["script_json"]["scenes"])
+        assign_shorts_motion_specs(meta["script_json"]["scenes"], is_short_or_fast_test=True)
         choreograph_transitions_and_shot_sizes(meta["script_json"]["scenes"])
-        enforce_no_consecutive_asset_reuse(meta["script_json"]["scenes"])
+        enforce_episode_wide_asset_uniqueness(meta["script_json"]["scenes"])
         clean_short_t = sanitize_short_title_claims(meta["title"], meta["script_json"]["scenes"], max_words=6)
         meta["title"] = clean_short_t
         meta["script_json"]["title"] = clean_short_t
@@ -5228,6 +5607,9 @@ def source_and_wire_episode_assets(
                 book_title_ar=_book_title_ar,
                 visual_bible=_script_vb,
             )
+    if is_short_or_fast:
+        ms_stats = assign_shorts_motion_specs(scenes, is_short_or_fast_test=True)
+        print(f"[cloud-director] source_and_wire Short motion_spec stages: {ms_stats}", flush=True)
     choreograph_transitions_and_shot_sizes(scenes)
 
     slug_for_storyboard = str(script.get("slug") or "episode").strip()
@@ -5525,7 +5907,8 @@ def write_remotion_props(
         resolve_trigger_word_events(script.get("scenes") or [], wm_words, fps=resolved_fps)
     choreograph_transitions_and_shot_sizes(script.get("scenes") or [])
 
-    # Module 1: Semantic Title Audit & Arabic hamza preservation lock on display_text
+    # Module 1: Semantic Title Audit, Arabic hamza preservation, live Short `motion_spec` wiring,
+    # and spoken Arabic percentage/decade hygiene (`tts_text` ONLY, keeping `display_text` digits intact!).
     t_audit = semantic_title_audit(
         str(script.get("title") or ""),
         thesis=str(script.get("subtitle") or script.get("title") or ""),
@@ -5533,6 +5916,7 @@ def write_remotion_props(
     if not t_audit.get("passed"):
         script["title"] = t_audit["corrected_title"]
         print(f"[cloud-director][title-audit] {t_audit['issue']}", flush=True)
+    is_short_props = (platform_val != "youtube") or bool(script.get("fast_test_45s"))
     for sc in script.get("scenes") or []:
         if isinstance(sc, dict):
             disp = str(sc.get("display_text") or sc.get("displayText") or "").strip()
@@ -5540,6 +5924,17 @@ def write_remotion_props(
                 restored = restore_arabic_hamzas(disp)
                 sc["display_text"] = restored
                 sc["displayText"] = restored
+            raw_tts = str(sc.get("tts_text") or sc.get("narration_tashkeel") or sc.get("spokenText") or disp).strip()
+            if raw_tts:
+                clean_tts = fix_arabic_spoken_decade_cases(
+                    convert_percentage_digits_for_tts(strip_final_case_endings(raw_tts))
+                )
+                sc["tts_text"] = clean_tts
+                sc["narration_tashkeel"] = clean_tts
+                sc["spokenText"] = clean_tts
+    if is_short_props and isinstance(script.get("scenes"), list):
+        ms_props_stats = assign_shorts_motion_specs(script["scenes"], is_short_or_fast_test=True)
+        print(f"[cloud-director][draft-props] Short motion_spec stages locked: {ms_props_stats}", flush=True)
 
     # Module 2: Acoustic Breath-Pause Cut Snapping (pure wave+numpy, contiguous frames + J-cuts)
     try:
@@ -5660,7 +6055,7 @@ def write_remotion_props(
                 vc_repair_counter["n"] += 1
                 sid = str(sc.get("id") or f"Scene{vc_repair_counter['n']:02d}")
                 spoken = str(sc.get("display_text") or sc.get("displayText") or sc.get("narration") or "")
-                want_cutout = action == "regenerate_cutout"
+                want_cutout = (action == "regenerate_cutout") and (not is_short_props)
                 target_mode = "integrated_cutout" if want_cutout else "editorial_scene_full"
                 eff_prompt = sanitize_positive_prompt(positive_prompt) or resolve_scene_flux_prompt(
                     sc, visual_bible=eff_vc_bible, spoken_text=spoken
@@ -5678,9 +6073,31 @@ def write_remotion_props(
                 )
                 if not img_bytes:
                     return None
+                # FIX 5: Prevent Vision Critic repairs from saving perceptual dHash duplicates on Shorts!
+                new_dh_val: Optional[int] = None
+                if is_short_props:
+                    try:
+                        from PIL import Image as _PILImage  # type: ignore
+                        import io as _io
+                        with _PILImage.open(_io.BytesIO(img_bytes)) as _vim:
+                            new_dh_val = compute_dhash(_vim)
+                        other_dhashes = [
+                            int(str(o.get("dhash_hex")).lower().replace("0x", ""), 16)
+                            for o in (script.get("scenes") or [])
+                            if isinstance(o, dict)
+                            and str(o.get("id") or "") != sid
+                            and re.fullmatch(r"[0-9a-f]{16}", str(o.get("dhash_hex") or "").lower().replace("0x", ""))
+                        ]
+                        if is_dhash_duplicate(new_dh_val, other_dhashes, max_distance=DEFAULT_DHASH_MAX_HAMMING):
+                            print(f"[vision-critic] rejected duplicate dHash repair image for {sid}", flush=True)
+                            return None
+                    except Exception:
+                        new_dh_val = None
                 vc_assets_dir.mkdir(parents=True, exist_ok=True)
                 stamp = f"vcrepair{vc_repair_counter['n']}"
                 updated = dict(sc)
+                if new_dh_val is not None:
+                    updated["dhash_hex"] = format_dhash_hex(new_dh_val)
                 if want_cutout:
                     raw_p = vc_assets_dir / f"{sid}_{stamp}_raw.png"
                     cut_p = vc_assets_dir / f"{sid}_{stamp}_cutout.png"
@@ -5788,6 +6205,9 @@ def write_remotion_props(
             flush=True,
         )
 
+    # Final invariant right before serializing /tmp/draft-props.json: enforce uniqueness on Shorts
+    if is_short_props and isinstance(script.get("scenes"), list):
+        enforce_episode_wide_asset_uniqueness(script["scenes"])
     # Refresh exact millisecond-synced timeline_map + actual_duration_sec before rendering
     write_episode_workspace(script, episode_id=episode_id or slug, timings=timings)
     script_path.write_text(

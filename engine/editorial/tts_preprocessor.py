@@ -543,6 +543,61 @@ def _normalize_western_digits(text: str) -> str:
     return text.translate(trans)
 
 
+_PERCENT_OBLIQUE_TRIGGER_RE = re.compile(
+    r"(?:^|[\s،,.؛:!؟«»\"'(])("
+    r"من|إلى|الى|على|عن|في|سوى|إلا|الا|بعد|قبل|نحو|حوالي|قرابة|فوق|تحت|دون|بين|حتى|"
+    r"مقابل|بنسبة|بمقدار|بقيمة|نسبة|أكثر\s+من|أقل\s+من|"
+    r"تكتشف|يكتشف|تكشف|يكشف|تجد|يجد|ترى|يرى|تصل|يصل|تخسر|يخسر|تكسب|يكسب|تربح|يربح|"
+    r"تدفع|يدفع|تعرف|يعرف|تملك|يملك|تستهلك|يستهلك|تحتاج|يحتاج|تحقق|يحقق|"
+    r"تهدر|يهدر|تضيع|يضيع|تنفق|ينفق|تحفظ|يحفظ|تحمي|يحمي|تمنح|يمنح|تسرق|يسرق|تعطي|يعطي|"
+    r"تتجاوز|يتجاوز|تتخطى|يتخطى|تفوق|يفوق|تتوقف|يتوقف|تبلغ|يبلغ|تقطع|يقطع|"
+    r"تختصر|يختصر|تتذكر|يتذكر|تصنع|يصنع|تضاعف|يضاعف"
+    r")\s*$"
+)
+_NOM_TO_OBL_DECADE_TTS: Dict[str, str] = {
+    "عشرون": "عشرين",
+    "ثلاثون": "ثلاثين",
+    "أربعون": "أربعين",
+    "اربعون": "أربعين",
+    "خمسون": "خمسين",
+    "ستون": "ستين",
+    "سبعون": "سبعين",
+    "ثمانون": "ثمانين",
+    "تسعون": "تسعين",
+}
+
+
+def convert_percentage_digits_for_tts(text: str) -> str:
+    """Convert percentage digits in `tts_text` ONLY to natural spoken Arabic (`بالمئة`)
+    with accurate oblique decade forms after prepositions/verbs:
+      - `من 20%` -> `من عشرين بالمئة`
+      - `سوى 40%` -> `سوى أربعين بالمئة`
+      - `على 80%` -> `على ثمانين بالمئة`
+      - `بنسبة 60%` -> `بنسبة ستين بالمئة`
+    Leaves `display_text` strictly untouched (`20%`, `80%`).
+    """
+    s = _normalize_western_digits(str(text or ""))
+    if "%" not in s and "٪" not in s:
+        return s
+
+    def _repl_pct(m: re.Match[str]) -> str:
+        num_str = m.group(1)
+        prefix = s[: m.start()]
+        is_oblique = bool(_PERCENT_OBLIQUE_TRIGGER_RE.search(prefix))
+        if "." in num_str:
+            whole, frac = num_str.split(".", 1)
+            w_words = int_to_arabic_words(int(whole))
+            f_words = int_to_arabic_words(int(frac))
+            return f"{w_words} فاصلة {f_words} بالمئة"
+        words = int_to_arabic_words(int(num_str))
+        if is_oblique:
+            for nom, obl in _NOM_TO_OBL_DECADE_TTS.items():
+                words = re.sub(rf"(^|\s|و){nom}(?=$|\s)", rf"\1{obl}", words)
+        return f"{words} بالمئة"
+
+    return re.sub(r"\b(\d+(?:\.\d+)?)\s*[%٪]", _repl_pct, s)
+
+
 def _expand_numbers_for_tts(text: str) -> str:
     s = _normalize_western_digits(text)
 
@@ -573,15 +628,8 @@ def _expand_numbers_for_tts(text: str) -> str:
         s,
     )
 
-    # 3. Percentages e.g. 85% or 12.5%
-    def _repl_pct(m: re.Match[str]) -> str:
-        num_str = m.group(1)
-        if "." in num_str:
-            whole, frac = num_str.split(".", 1)
-            return f"{int_to_arabic_words(int(whole))} فاصلة {int_to_arabic_words(int(frac))} في المئة"
-        return f"{int_to_arabic_words(int(num_str))} في المئة"
-
-    s = re.sub(r"\b(\d+(?:\.\d+)?)\s*[%٪]", _repl_pct, s)
+    # 3. Percentages with natural spoken Arabic oblique case (`من 20%` -> `من عشرين بالمئة`, etc.)
+    s = convert_percentage_digits_for_tts(s)
 
     # 4. Decimal numbers e.g. 1.3 مليار -> واحدٌ وثلاثةٍ من عشرة مليار
     def _repl_decimal(m: re.Match[str]) -> str:
@@ -673,6 +721,13 @@ def build_tts_text(raw_tts: str, *, tone_hint: str = "narrative_steady") -> str:
 
     # Strip ALL Arabic tanween (ً ٌ ٍ) and ALL final-letter harakat (َ ُ ِ ْ), keeping shadda & internal marks
     s = strip_all_tanween_and_final_harakat(s)
+
+    # Ensure oblique spoken Arabic decades after prepositions/verbs (`من عشرون` -> `من عشرين`)
+    try:
+        from engine.editorial.visual_director import fix_arabic_spoken_decade_cases
+        s = fix_arabic_spoken_decade_cases(s)
+    except Exception:
+        pass
 
     # Clean punctuation & add gentle dash pauses around ellipsis/clauses
     s = re.sub(r"\s*[—–]{1,2}\s*", " — ", s)
