@@ -79,7 +79,7 @@ function main() {
     try {
       const parsed = JSON.parse(fs.readFileSync(timingsPath, "utf8"));
       const tf = Number(parsed?.totalFrames || 0);
-      const tFps = Number(parsed?.fps || 60);
+      const tFps = Number(parsed?.fps || 30);
       const minFrames = Math.max(120, Math.round(5 * tFps));
       timingsPassed = Number.isFinite(tf) && tf >= minFrames;
       timingsDetail = `totalFrames=${tf} @ ${tFps}fps`;

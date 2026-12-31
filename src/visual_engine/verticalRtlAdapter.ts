@@ -1522,7 +1522,7 @@ export const enrichTrackAVisualScenes = <T extends TrackAEnrichableScene>(
 
   const direction: TextDirection = options?.direction ?? "rtl";
   const dna: ChannelVisualDNA = options?.dna ?? "athar_dossier";
-  const fps = Math.max(1, options?.fps ?? (options?.viewportMode === "16:9" ? 30 : 60));
+  const fps = Math.max(1, options?.fps ?? 30);
   const hookWindowSec = options?.hookWindowSec ?? 12;
   const maxHookBeatSec = Math.min(3.0, Math.max(1.2, options?.maxHookBeatSec ?? 3.0));
   const maxListItems = Math.min(3, Math.max(2, options?.maxListItems ?? 3));

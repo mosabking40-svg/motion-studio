@@ -359,7 +359,7 @@ def snap_cuts_to_prosody(
     scenes: Sequence[dict[str, Any]],
     word_timings: Sequence[dict[str, Any]] = (),
     *,
-    fps: int = 60,
+    fps: int = 30,
     duration_in_frames: int | None = None,
     audio_path: str | Path | None = None,
     samples: np.ndarray | None = None,
@@ -633,7 +633,7 @@ def apply_prosody_cuts_to_timings(
 ) -> ProsodyCutReport:
     """Apply prosody cut-snapping directly onto `timings.json` dict in-place (preserving audio stack)."""
     scenes = script.get("scenes") if isinstance(script.get("scenes"), list) else []
-    fps = int(timings.get("fps") or script.get("fps") or 60)
+    fps = int(timings.get("fps") or script.get("fps") or 30)
     total_frames = int(timings.get("totalFrames") or 0) or None
 
     timing_by_id = {

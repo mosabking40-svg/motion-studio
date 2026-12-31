@@ -4320,7 +4320,7 @@ def postprocess_director_output(
     )
 
     raw_fps = raw.get("fps")
-    resolved_fps = int(raw_fps) if raw_fps in (30, 60) else (30 if platform == "youtube" else 60)
+    resolved_fps = (int(raw_fps) if raw_fps in (30, 60) else 30) if platform == "youtube" else 30
 
     voice_mp3_candidate = Path("public") / "assets" / slug / "voice.mp3"
     raw_audio_sec = raw.get("probedAudioDurationSec")
@@ -4333,7 +4333,7 @@ def postprocess_director_output(
         1,
         int(round(sum(float(sc.get("estimatedDurationSec") or 3.5) for sc in scenes) * resolved_fps)),
     )
-    tail_frames_lock = round(2.5 * resolved_fps) if platform == "youtube" else 15
+    tail_frames_lock = round(2.5 * resolved_fps) if platform == "youtube" else (6 if resolved_fps <= 35 else 15)
     locked_total_frames = compute_locked_total_frames(
         calculated_frames=calc_frames,
         audio_duration_sec=probed_audio_sec,
@@ -5173,7 +5173,7 @@ def sync_existing_episode(ep: Dict[str, Any], out_script_path: Path, out_meta_pa
     script_json["slug"] = slug
     script_json["platform"] = platform
     raw_fps = script_json.get("fps") or ep.get("fps")
-    script_json["fps"] = 60 if platform != "youtube" else (int(raw_fps) if raw_fps in (30, 60) else 30)
+    script_json["fps"] = 30 if platform != "youtube" else (int(raw_fps) if raw_fps in (30, 60) else 30)
     script_json["targetDurationSec"] = duration
     script_json["title"] = title
     script_json["description"] = caption
@@ -5802,7 +5802,7 @@ def write_remotion_props(
 
     platform_val = str(script.get("platform") or "tiktok").strip().lower()
     raw_fps = script.get("fps") or timings.get("fps")
-    resolved_fps = int(raw_fps) if raw_fps in (30, 60) else (30 if platform_val == "youtube" else 60)
+    resolved_fps = (int(raw_fps) if raw_fps in (30, 60) else 30) if platform_val == "youtube" else 30
     script["fps"] = resolved_fps
 
     # Read-only audio duration probe -> enforce Zero-Cutoff Lock: ceil(audioSec * fps) + 15
@@ -5818,7 +5818,7 @@ def write_remotion_props(
             * resolved_fps
         )
     )
-    tail_frames_sync = round(2.5 * resolved_fps) if platform_val == "youtube" else 15
+    tail_frames_sync = round(2.5 * resolved_fps) if platform_val == "youtube" else (6 if resolved_fps <= 35 else 15)
     locked_total_frames = compute_locked_total_frames(
         calculated_frames=max(1, calc_frames),
         audio_duration_sec=probed_audio_sec,
@@ -6241,6 +6241,7 @@ def write_remotion_props(
         "slug": slug,
         "platform": platform_val,
         "fps": resolved_fps,
+        "cinema_motion_blur_samples": 1 if platform_val == "youtube" else 6,
         "lockedTotalFrames": locked_total_frames,
         **({"probedAudioDurationSec": round(probed_audio_sec, 4)} if probed_audio_sec is not None else {}),
         "music_drop_sec": round(music_drop_sec, 3),

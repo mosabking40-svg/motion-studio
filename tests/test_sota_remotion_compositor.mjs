@@ -210,14 +210,15 @@ test("Module 5: ArchivalDocStage live word-synced highlighter sweep across ALL h
   assert.equal(highlightedMatches.length, 3, "All 3 highlight words must receive live sweep spans");
 });
 
-test("Module 5: CPU-Optimal stages remove CSS radial-gradient & filter killers from BrollCollageStage / DarkPaperCanvas / CutoutPropStage", () => {
+test("Module 5: Cinema-CPU stages keep static PNG vignettes, permit controlled studio rim lighting, and ban WebGL/Three.js", () => {
   const brollSrc = fs.readFileSync(path.join(REPO_ROOT, "src/shared/collage/collage-engine/stages/BrollCollageStage.tsx"), "utf8");
   assert.ok(brollSrc.includes('from "@remotion/media"'), "BrollCollageStage must migrate to @remotion/media <Video>");
   assert.ok(brollSrc.includes("static_vignette_overlay"), "BrollCollageStage must use pre-baked static PNG vignette");
-  assert.ok(!brollSrc.includes("radial-gradient("), "BrollCollageStage must not paint per-frame CSS radial-gradient");
-  assert.ok(!brollSrc.includes("filter:"), "BrollCollageStage must not use live CSS filter");
+  assert.ok(brollSrc.includes('data-layer="studio-rim-glow"'), "BrollCollageStage must render controlled Cinema-CPU warm studio rim light");
+  assert.ok(!/\bwebgl2?\b|three\.js|@remotion\/three/i.test(brollSrc), "BrollCollageStage must not use WebGL/Three.js");
+  assert.ok(!brollSrc.includes("filter:"), "BrollCollageStage must not apply full-frame live CSS blur filters");
 
   const canvasSrc = fs.readFileSync(path.join(REPO_ROOT, "src/shared/collage/collage-engine/DarkPaperCanvas.tsx"), "utf8");
   assert.ok(canvasSrc.includes("static_vignette_overlay"), "DarkPaperCanvas must use pre-baked static PNG vignette");
-  assert.ok(!canvasSrc.includes("radial-gradient("), "DarkPaperCanvas must not paint per-frame CSS radial-gradient");
+  assert.ok(!/\bwebgl2?\b|three\.js|@remotion\/three/i.test(canvasSrc), "DarkPaperCanvas must not use WebGL/Three.js");
 });

@@ -556,7 +556,7 @@ test("Stage contrast & fallback guards: non-empty Arabic text, frame-4 opacity>=
     assert.ok(lowOpacityHits.every((v) => v >= 0.2), `${name} contains unexpectedly faint element opacity ${lowOpacityHits}`);
   }
 
-  // 4) Enforce high-contrast palette tokens, elevated base, no rgba(0,0,0,0.8+) blackout, and zero GPU-heavy CSS in source
+  // 4) Enforce high-contrast palette tokens, elevated base, no rgba(0,0,0,0.8+) blackout, Cinema-CPU lighting, and zero WebGL/<svg><text>
   const stageFiles = [
     "src/stages/HeroKineticTypeStage.tsx",
     "src/stages/SplitWipeCompareStage.tsx",
@@ -569,8 +569,10 @@ test("Stage contrast & fallback guards: non-empty Arabic text, frame-4 opacity>=
     assert.ok(codeOnly.includes("#161B24"), `${rel} must use elevated base #161B24`);
     assert.ok(codeOnly.includes("#FAF6EE"), `${rel} must use crisp ivory foreground #FAF6EE`);
     assert.ok(codeOnly.includes("#F2C94C") || codeOnly.includes("#D4AF37"), `${rel} must use luminous gold #F2C94C / #D4AF37`);
-    assert.equal(/rgba\(\s*0\s*,\s*0\s*,\s*0\s*,\s*(?:0?\.[89]\d*|1(?:\.0+)?)\s*\)/i.test(codeOnly), false, `${rel} must NOT stack rgba(0,0,0,0.8+) blackout overlays`);
-    assert.equal(/filter:\s*["'`]blur|filter:\s*["'`]drop-shadow|box-?shadow\s*:|boxShadow\s*:|radial-gradient\(|linear-gradient\(|<text\b/i.test(codeOnly), false, `${rel} violated CPU-only / no-<svg><text> invariant`);
+    assert.equal(/background(?:Color|Image)?\s*:\s*["'`][^"'`]*rgba\(\s*0\s*,\s*0\s*,\s*0\s*,\s*(?:0?\.[89]\d*|1(?:\.0+)?)\s*\)/i.test(codeOnly), false, `${rel} must NOT stack rgba(0,0,0,0.8+) blackout overlays`);
+    assert.equal(/\bwebgl2?\b|from\s+["']three["']|@remotion\/three|\bthree\.js\b|<text\b/i.test(codeOnly), false, `${rel} violated WebGL / no-<svg><text> invariant`);
+    assert.ok(codeOnly.includes("studio-rim-glow"), `${rel} must include subtle Cinema-CPU studio rim lighting`);
+    assert.ok(codeOnly.includes("boxShadow"), `${rel} must include elevated Cinema-CPU card shadow`);
   }
 
   // 5) static_caption_scrim.png stays strictly OFF HeroKineticTypeStage & ArchivalDocStage
@@ -579,4 +581,171 @@ test("Stage contrast & fallback guards: non-empty Arabic text, frame-4 opacity>=
   assert.equal(shouldSuppressCaptionScrim("split_wipe"), false);
   assert.equal(shouldSuppressCaptionScrim("vector_prism"), false);
   assert.equal(shouldSuppressCaptionScrim("gauge_barrier"), false);
+});
+
+test("Cinema-CPU Phase 1: 30fps timing parity (no 2x drift), CameraMotionBlur 180deg, CinemaAtmosphere bokeh & typography depth", async () => {
+  const m = await loadMotion();
+  const s = await loadStages();
+  const engine = await loadEngine();
+  const { BRAND_CONFIG, resolvePlatformFps } = await import(pathToFileURL(path.join(REPO_ROOT, "src/config/brand.ts")).href);
+  const { normalizeTimingsToFps } = await import(pathToFileURL(path.join(REPO_ROOT, "src/shared/collage/timingUtils.ts")).href);
+  const { computeTrackATailHoldFrames, calculateUniversalMetadata } = await import(pathToFileURL(path.join(REPO_ROOT, "src/shared/collage/UniversalVideo.tsx")).href);
+  const { InfiniteDeskCamera } = await import(pathToFileURL(path.join(REPO_ROOT, "src/shared/collage/InfiniteDeskCamera.tsx")).href);
+
+  // 1) 30fps Short defaults & duration_drift_sec < 0.3s
+  assert.equal(BRAND_CONFIG.canvas.fps, 30);
+  assert.equal(resolvePlatformFps("tiktok"), 30);
+  assert.equal(computeTrackATailHoldFrames(30), 6, "30fps tail hold must be 6 frames (0.20s < 0.3s)");
+
+  // Convert legacy 60fps timings (30.0s = 1800 frames) -> 30fps timeline (900 frames + 6f hold = 906)
+  const legacy60Timings = {
+    slug: "legacy-60",
+    voice: "Orus",
+    fps: 60,
+    totalMs: 30000,
+    audioDurationMs: 30000,
+    loopTailFrames: 0,
+    totalFrames: 1800,
+    usedFallbackTimings: false,
+    seamlessLoop: true,
+    scenes: [
+      { sceneId: "Scene01", startMs: 0, endMs: 15000, startFrame: 0, endFrame: 900, durationFrames: 900, wordCount: 2 },
+      { sceneId: "Scene02", startMs: 15000, endMs: 30000, startFrame: 900, endFrame: 1800, durationFrames: 900, wordCount: 2 },
+    ],
+    words: [
+      { word: "الأولى", sceneId: "Scene01", startMs: 0, endMs: 600, startFrame: 0, endFrame: 36 },
+      { word: "الثانية", sceneId: "Scene01", startMs: 12000, endMs: 12800, startFrame: 720, endFrame: 768 },
+      { word: "الثالثة", sceneId: "Scene02", startMs: 15500, endMs: 16200, startFrame: 930, endFrame: 972 },
+      { word: "الأخيرة", sceneId: "Scene02", startMs: 28800, endMs: 29600, startFrame: 1728, endFrame: 1776 },
+    ],
+  };
+  const meta30 = await calculateUniversalMetadata({
+    props: {
+      slug: "nonexistent-cinema-short-slug",
+      platform: "tiktok",
+      seamless_loop: true,
+      script: { slug: "legacy-60", platform: "tiktok", title: "اختبار", scenes: [{ id: "Scene01", displayText: "الأولى الثانية", spokenText: "الأولى الثانية", emotion: "hook" }] },
+      timings: legacy60Timings,
+    },
+    defaultProps: {},
+    abortSignal: new AbortController().signal,
+    compositionId: "AtharFactoryVideo",
+    isRendering: false,
+  });
+  assert.equal(meta30.fps, 30);
+  assert.equal(meta30.durationInFrames, 906, "Legacy 60fps 30s timings must rescale cleanly to 900 + 6 = 906 @ 30fps (no 2x speed drift!)");
+  const driftSec = Math.abs(meta30.durationInFrames / 30 - 30.0);
+  assert.ok(driftSec < 0.3, `Expected duration drift < 0.3s, got ${driftSec.toFixed(3)}s`);
+
+  const norm30 = normalizeTimingsToFps(legacy60Timings, 30, 906);
+  assert.equal(norm30.fps, 30);
+  assert.equal(norm30.scenes[0].endFrame, 450);
+  assert.equal(norm30.scenes[1].startFrame, 450);
+  assert.equal(norm30.scenes[1].endFrame, 906);
+  assert.equal(norm30.words.length, 4);
+  assert.equal(norm30.words[1].startFrame, 360, "12000ms @ 30fps must map to exact frame 360");
+  assert.equal(norm30.words[3].startFrame, 864, "28800ms @ 30fps must map to exact frame 864");
+
+  // 2) Real 180° shutter CameraMotionBlur integration & removal of legacy smear when samples > 1
+  const blurOnHtml = renderWithRemotionContext(
+    React.createElement(m.WorldCamera3D, {
+      beatIndex: 1,
+      beatStartFrame: 90,
+      beatDurationFrames: 90,
+      carryTransition: "whip_rtl",
+      prevCarryTransition: "whip_rtl",
+      motionBlurSamples: 6,
+      shutterAngle: 180,
+      children: React.createElement("div", null, "cinema-stage"),
+    }),
+    { frame: 94, fps: 30, durationInFrames: 300 },
+  );
+  assert.ok(blurOnHtml.includes('data-motion-blur-active="true"'));
+  assert.ok(blurOnHtml.includes('data-motion-blur-samples="6"'));
+  assert.ok(blurOnHtml.includes('data-shutter-angle="180"'));
+  assert.equal(blurOnHtml.includes('data-layer="directional-motion-smear"'), false, "Legacy smear hack must be disabled when CameraMotionBlur is active");
+  assert.ok(blurOnHtml.includes("plus-lighter"), "Real @remotion/motion-blur CameraMotionBlur must render multi-sample plus-lighter layers");
+
+  const blurOffHtml = renderWithRemotionContext(
+    React.createElement(m.WorldCamera3D, {
+      beatIndex: 1,
+      beatStartFrame: 90,
+      beatDurationFrames: 90,
+      carryTransition: "whip_rtl",
+      prevCarryTransition: "whip_rtl",
+      motionBlurSamples: 1,
+      children: React.createElement("div", null, "fast-check"),
+    }),
+    { frame: 91, fps: 30, durationInFrames: 300 },
+  );
+  assert.ok(blurOffHtml.includes('data-motion-blur-active="false"'));
+  assert.ok(blurOffHtml.includes('data-motion-blur-samples="1"'));
+
+  // 3) CinemaAtmosphere bokeh dust layer (14-18 motes, blur 1..4px, opacity 0.15..0.38)
+  const atmosHtml = renderWithRemotionContext(
+    React.createElement(m.CinemaAtmosphere, { moteCount: 16, seedKey: "test-bokeh" }),
+    { frame: 25, fps: 30, durationInFrames: 300 },
+  );
+  assert.ok(atmosHtml.includes('data-component="CinemaAtmosphere"'));
+  assert.ok(atmosHtml.includes('data-mote-count="16"'));
+  const moteMatches = [...atmosHtml.matchAll(/data-bokeh-mote="\d+"/g)];
+  assert.equal(moteMatches.length, 16);
+  const blurVals = [...atmosHtml.matchAll(/blur\(([0-9.]+)px\)/g)].map((x) => Number(x[1]));
+  assert.equal(blurVals.length, 16);
+  assert.ok(blurVals.every((b) => b >= 1.0 && b <= 4.0), `Bokeh blur must stay in [1..4px], got ${blurVals}`);
+  const opVals = [...atmosHtml.matchAll(/opacity:\s*([0-9.]+)/g)].map((x) => Number(x[1]));
+  assert.ok(opVals.every((o) => o >= 0.15 && o <= 0.38), `Bokeh opacity must stay in [0.15..0.38], got ${opVals}`);
+
+  // Mounted inside InfiniteDeskCamera on vertical Shorts with default samples=6
+  const shortScene = [
+    {
+      id: "Scene01",
+      display_text: "حقيقة واضحة في ثلاثين إطاراً",
+      displayText: "حقيقة واضحة في ثلاثين إطاراً",
+      spokenText: "حقيقة واضحة في ثلاثين إطاراً",
+      visual_mode: "editorial_scene_full",
+      media_url: "assets/demo/s1.png",
+      motion_spec: { stage_type: "hero_kinetic", carry_transition: "whip_rtl" },
+    },
+  ];
+  const shortTimings = {
+    fps: 30,
+    totalFrames: 120,
+    scenes: [{ sceneId: "Scene01", startMs: 0, endMs: 4000, startFrame: 0, endFrame: 120, durationFrames: 120, wordCount: 5 }],
+    words: [],
+  };
+  const deskHtml = renderWithRemotionContext(
+    React.createElement(InfiniteDeskCamera, {
+      slug: "cinema-test",
+      scenes: shortScene,
+      timings: shortTimings,
+      collageMode: true,
+    }),
+    { width: 1080, height: 1920, fps: 30, durationInFrames: 120, frame: 18 },
+  );
+  assert.ok(deskHtml.includes('data-component="CinemaAtmosphere"'), "CinemaAtmosphere must mount on vertical Shorts");
+  assert.ok(deskHtml.includes('data-motion-blur-active="true"'), "Shorts must default to real CameraMotionBlur active");
+  assert.ok(deskHtml.includes('data-motion-blur-samples="6"'), "Shorts must default to samples=6");
+
+  // 4) Typography depth shadows on GlobalKaraokeCaptions & HeroKineticTypeStage
+  const capDepthHtml = renderWithRemotionContext(
+    React.createElement(engine.GlobalKaraokeCaptions, {
+      globalWords: [{ word: "الحقيقة", startFrame: 0, endFrame: 25 }],
+      highlightWords: ["الحقيقة"],
+      accent: "gold",
+    }),
+    { width: 1080, height: 1920, fps: 30, durationInFrames: 120, frame: 5 },
+  );
+  assert.ok(capDepthHtml.includes("text-shadow:"), "GlobalKaraokeCaptions must include editorial text-shadow depth");
+  const heroDepthHtml = renderWithRemotionContext(
+    React.createElement(s.HeroKineticTypeStage, {
+      displayText: "لا تتوقف عند أول ألم",
+      sceneStartFrame: 0,
+      durationFrames: 90,
+      highlightWords: ["أول"],
+    }),
+    { width: 1080, height: 1920, fps: 30, durationInFrames: 90, frame: 15 },
+  );
+  assert.ok(heroDepthHtml.includes("text-shadow:"), "HeroKineticTypeStage must include multi-layered editorial text-shadow");
+  assert.ok(heroDepthHtml.includes('data-layer="studio-rim-glow"'), "HeroKineticTypeStage must render studio rim glow");
 });

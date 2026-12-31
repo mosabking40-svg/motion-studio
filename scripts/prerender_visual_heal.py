@@ -5,7 +5,8 @@ Athar Studio Zero-AI Pre-Render Single-Frame Visual Gate & Deterministic Auto-He
 
 Purpose:
 - Runs strictly ONCE (`MAX_PASSES = 1`) right AFTER props JSON + assets are finalized
-  and BEFORE the full 60fps `npx remotion render` step on `tiktok_viral` / Shorts renders.
+  and BEFORE the full 30fps Cinema-CPU chunked render step on `tiktok_viral` / Shorts renders.
+- Uses `cinema_motion_blur_samples: 1` during single-frame checks so healing stays fast.
 - Captures 1 mid-beat PNG still frame per programmatic stage beat
   (`hero_kinetic`, `gauge_barrier`, `vector_prism`, `split_wipe`), capped at 8 stills
   with a strict per-still timeout so CI can never hang.
@@ -160,9 +161,9 @@ def _compute_scene_frame_ranges(
 
     explicit_fps = props.get("fps") or script.get("fps")
     try:
-        fps = float(explicit_fps) if explicit_fps else (30.0 if is_youtube else 60.0)
+        fps = float(explicit_fps) if explicit_fps else 30.0
     except Exception:
-        fps = 30.0 if is_youtube else 60.0
+        fps = 30.0
     fps = max(1.0, fps)
 
     try:
@@ -652,16 +653,26 @@ def run_prerender_visual_heal(
         work_dir.mkdir(parents=True, exist_ok=True)
 
     bundle_tmp_ctx: Optional[tempfile.TemporaryDirectory[str]] = None
+    heal_props_tmp_ctx: Optional[tempfile.TemporaryDirectory[str]] = None
     effective_bundle = bundle_dir if (bundle_dir is not None and (bundle_dir / "index.html").is_file()) else None
     try:
         if capture_fn is None:
+            # Force cinema_motion_blur_samples=1 in a temporary props copy so single-frame checks stay fast
+            heal_props_tmp_ctx = tempfile.TemporaryDirectory(prefix="athar-prerender-props-")
+            fast_props_path = Path(heal_props_tmp_ctx.name) / "heal-props.json"
+            fast_props = json.loads(json.dumps(props))
+            fast_props["cinema_motion_blur_samples"] = 1
+            if isinstance(fast_props.get("script"), dict):
+                fast_props["script"]["cinema_motion_blur_samples"] = 1
+            fast_props_path.write_text(json.dumps(fast_props, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
             if effective_bundle is None and len(targets) >= 2:
                 bundle_tmp_ctx = tempfile.TemporaryDirectory(prefix="athar-prerender-bundle-")
                 effective_bundle = _maybe_bundle_remotion(Path(bundle_tmp_ctx.name))
 
-            def _default_capture(pp: Path, fr: int, out_p: Path) -> Tuple[bool, Optional[str]]:
+            def _default_capture(_pp: Path, fr: int, out_p: Path) -> Tuple[bool, Optional[str]]:
                 return capture_still_remotion(
-                    pp,
+                    fast_props_path,
                     fr,
                     out_p,
                     composition=composition,
@@ -778,6 +789,8 @@ def run_prerender_visual_heal(
             _atomic_write_json(report_json, report)
         return report
     finally:
+        if heal_props_tmp_ctx is not None:
+            heal_props_tmp_ctx.cleanup()
         if bundle_tmp_ctx is not None:
             bundle_tmp_ctx.cleanup()
         if temp_ctx is not None:

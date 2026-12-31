@@ -650,6 +650,7 @@ export interface VideoScriptSpec {
   probedAudioDurationSec?: number;
   music_drop_sec?: number;
   music_drop_ms?: number;
+  cinema_motion_blur_samples?: number;
   viral_spinoffs?: ViralSpinoffBound[];
   test_and_compare_concepts?: TestAndCompareConcept[];
   wordTimingsManifest?: WordTimingsManifest;
@@ -737,6 +738,7 @@ export type UniversalVideoProps = {
   lockedTotalFrames?: number;
   probedAudioDurationSec?: number;
   music_drop_sec?: number;
+  cinema_motion_blur_samples?: number;
   wordTimingsManifest?: WordTimingsManifest;
   script: VideoScriptSpec;
   timings: VideoTimings;

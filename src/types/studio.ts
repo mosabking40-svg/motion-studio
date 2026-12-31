@@ -246,7 +246,7 @@ export const PRODUCTION_BLUEPRINTS: Record<BlueprintId, ProductionBlueprint> = {
     aspect_ratio: "9:16",
     width: 1080,
     height: 1920,
-    fps: 60,
+    fps: 30,
     language: "ar",
     direction: "rtl",
     target_duration_min_sec: 26,

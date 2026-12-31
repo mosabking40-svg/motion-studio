@@ -309,7 +309,9 @@ export const KineticArabicCallout: React.FC<KineticArabicCalloutProps> = ({
                     ? COLLAGE_PALETTE.textPrimary
                     : "rgba(242, 239, 233, 0.62)",
               transform: `scale(${popScale.toFixed(3)})`,
-              textShadow: "0 4px 18px rgba(0, 0, 0, 0.96), 0 1px 6px rgba(0, 0, 0, 0.92)",
+              textShadow: isSpokenNow && !isStopWord
+                ? "0 3px 10px rgba(0, 0, 0, 0.96), 0 8px 26px rgba(0, 0, 0, 0.84), 0 0 18px rgba(242, 201, 76, 0.28)"
+                : "0 4px 18px rgba(0, 0, 0, 0.96), 0 1px 6px rgba(0, 0, 0, 0.92), 0 10px 28px rgba(0, 0, 0, 0.72)",
               zIndex: 1,
             }}
           >
@@ -534,6 +536,9 @@ export const GlobalKaraokeCaptions: React.FC<GlobalKaraokeCaptionsProps> = ({
               borderBottom: isHighlighted ? `3px solid ${accentHex}` : undefined,
               WebkitTextStroke: isLandscape ? undefined : "1.5px rgba(14, 16, 20, 0.90)",
               paintOrder: isLandscape ? undefined : "stroke fill",
+              textShadow: isSpokenNow && !isStopWord
+                ? "0 2px 8px rgba(0, 0, 0, 0.95), 0 8px 24px rgba(0, 0, 0, 0.82), 0 0 20px rgba(242, 201, 76, 0.30)"
+                : "0 2px 8px rgba(0, 0, 0, 0.94), 0 8px 24px rgba(0, 0, 0, 0.78), 0 14px 36px rgba(0, 0, 0, 0.56)",
               transform: isSpokenNow && !isStopWord ? "scale(1.04)" : "scale(1)",
               zIndex: 1,
             }}

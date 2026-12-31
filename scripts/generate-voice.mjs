@@ -6,7 +6,7 @@ import { pathToFileURL } from "node:url";
 import ffmpegPath from "ffmpeg-static";
 import ffprobeStatic from "ffprobe-static";
 
-const DEFAULT_SHORT_FPS = 60;
+const DEFAULT_SHORT_FPS = 30;
 const DEFAULT_YOUTUBE_FPS = 30;
 const COMPOSITION_TAIL_BUFFER_MS = 180;
 const YOUTUBE_OUTRO_STING_SEC = 2.5;

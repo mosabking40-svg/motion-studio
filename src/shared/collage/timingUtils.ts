@@ -18,7 +18,7 @@ export const msToFrames = (ms: number, fps: number, roundMode: "round" | "ceil" 
 /**
  * Normalizes any `VideoTimings` object (whether generated at 30fps or 60fps) onto `targetFps`
  * using its exact millisecond timestamps (`startMs` / `endMs`), ensuring 100% locked audio,
- * caption, transition, and scene synchronization across both 60 FPS Shorts and 30 FPS YouTube.
+ * caption, transition, and scene synchronization across 30 FPS Cinema Shorts and YouTube.
  */
 export const normalizeTimingsToFps = (
   timings: VideoTimings,

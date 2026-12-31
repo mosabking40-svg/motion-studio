@@ -123,7 +123,7 @@ def _compute_scene_frame_spans(
         or ("athar_youtube_ar" if storyboard.get("platform") == "youtube" else "athar_tiktok_ar")
     ).strip()
     bp = get_blueprint(blueprint_id)
-    fps = int(storyboard.get("fps") or (timings or {}).get("fps") or bp.fps or 60)
+    fps = int(storyboard.get("fps") or (timings or {}).get("fps") or bp.fps or 30)
 
     explicit_total = None
     for tk in ("lockedTotalFrames", "totalFrames", "total_frames"):
@@ -359,7 +359,7 @@ def build_remotion_props_payload(
 
     platform_val = str(storyboard.get("platform") or ("youtube" if blueprint_id == "athar_youtube_ar" else "tiktok")).strip().lower()
     bp = get_blueprint(blueprint_id)
-    fps = int(storyboard.get("fps") or (timings or {}).get("fps") or bp.fps or 60)
+    fps = int(storyboard.get("fps") or (timings or {}).get("fps") or bp.fps or 30)
     spans, total_frames = _compute_scene_frame_spans(storyboard, timings=timings)
     scenes = storyboard.get("scenes") if isinstance(storyboard.get("scenes"), list) else []
 

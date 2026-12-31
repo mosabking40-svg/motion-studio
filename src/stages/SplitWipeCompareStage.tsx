@@ -33,7 +33,8 @@ export interface SplitWipeCompareStageProps {
  *   high-contrast `#FAF6EE` bold `52px–60px` Arabic text, thick `6px` `#EAE4D7` diagonal wipe bar.
  * - Elevated `#161B24` base + `mediaUrl`/`bgBlurUrl` at clear atmospheric visibility (single tint).
  * - Guaranteed non-empty Arabic fallback text & `opacity >= 0.9` by frame 4.
- * - ZERO `<svg><text>`, ZERO CSS blur/box-shadow/full-frame gradients.
+ * - Cinema-CPU studio lighting: directional crimson/gold radial rim glows, elevated container
+ *   shadow, and crisp editorial `textShadow` (ZERO `<svg><text>` or WebGL).
  */
 export const SplitWipeCompareStage: React.FC<SplitWipeCompareStageProps> = ({
   comparisonData,
@@ -123,6 +124,17 @@ export const SplitWipeCompareStage: React.FC<SplitWipeCompareStageProps> = ({
         </>
       ) : null}
 
+      {/* Controlled warm golden studio rim light framing the angled split panel */}
+      <AbsoluteFill
+        aria-hidden
+        data-layer="studio-rim-glow"
+        style={{
+          pointerEvents: "none",
+          background:
+            "radial-gradient(ellipse 68% 54% at 50% 42%, rgba(242, 201, 76, 0.16) 0%, rgba(229, 57, 53, 0.08) 46%, rgba(22, 27, 36, 0) 78%)",
+        }}
+      />
+
       {/* Architectural bright-gold outer frame accents (#D4AF37 @ 0.35 opacity) */}
       <div
         aria-hidden
@@ -161,6 +173,8 @@ export const SplitWipeCompareStage: React.FC<SplitWipeCompareStageProps> = ({
           overflow: "hidden",
           border: `3px solid ${GOLD_BORDER}`,
           borderRadius: 18,
+          boxShadow:
+            "0 30px 76px rgba(0, 0, 0, 0.68), 0 0 38px rgba(242, 201, 76, 0.11), inset 0 1px 0 rgba(250, 246, 238, 0.14)",
           opacity: panelOpacity,
         }}
       >
@@ -172,6 +186,8 @@ export const SplitWipeCompareStage: React.FC<SplitWipeCompareStageProps> = ({
             position: "absolute",
             inset: 0,
             backgroundColor: CRIMSON_PANEL_BG,
+            backgroundImage:
+              "radial-gradient(ellipse 75% 60% at 50% 24%, rgba(255, 92, 92, 0.18) 0%, rgba(61, 20, 25, 0) 72%)",
             display: "flex",
             flexDirection: "column",
             justifyContent: "center",
@@ -204,6 +220,7 @@ export const SplitWipeCompareStage: React.FC<SplitWipeCompareStageProps> = ({
               fontSize: headlineSize,
               fontWeight: 900,
               color: IVORY_HIGH,
+              textShadow: "0 4px 16px rgba(0, 0, 0, 0.84), 0 10px 28px rgba(0, 0, 0, 0.56)",
               lineHeight: 1.26,
               maxWidth: isLandscape ? 620 : 820,
               transform: `translate3d(${((1 - enterT) * -18).toFixed(1)}px, 0px, 0px) scale(${(MIN_ENTRANCE_SCALE + (1 - MIN_ENTRANCE_SCALE) * Math.max(0.6, enterT)).toFixed(4)})`,
@@ -245,6 +262,8 @@ export const SplitWipeCompareStage: React.FC<SplitWipeCompareStageProps> = ({
             position: "absolute",
             inset: 0,
             backgroundColor: GOLD_PANEL_BG,
+            backgroundImage:
+              "radial-gradient(ellipse 75% 60% at 50% 78%, rgba(242, 201, 76, 0.20) 0%, rgba(51, 40, 16, 0) 72%)",
             clipPath: isLandscape ? revealClipRight : verticalClipBottom,
             display: "flex",
             flexDirection: "column",
@@ -278,6 +297,7 @@ export const SplitWipeCompareStage: React.FC<SplitWipeCompareStageProps> = ({
               fontSize: headlineSize,
               fontWeight: 900,
               color: IVORY_HIGH,
+              textShadow: "0 4px 16px rgba(0, 0, 0, 0.84), 0 10px 28px rgba(0, 0, 0, 0.56)",
               lineHeight: 1.26,
               maxWidth: isLandscape ? 620 : 820,
               transform: `translate3d(${((1 - enterT) * 18).toFixed(1)}px, 0px, 0px) scale(${(MIN_ENTRANCE_SCALE + (1 - MIN_ENTRANCE_SCALE) * Math.max(0.6, enterT)).toFixed(4)})`,
@@ -323,6 +343,7 @@ export const SplitWipeCompareStage: React.FC<SplitWipeCompareStageProps> = ({
                   left: `${(seamMidPct + landscapeClipShift).toFixed(2)}%`,
                   width: 6,
                   backgroundColor: DIVIDER_IVORY,
+                  boxShadow: "0 0 18px rgba(242, 201, 76, 0.42)",
                   transform: "translate3d(-50%, 0px, 0px) rotate(12.8deg)",
                   pointerEvents: "none",
                 }
@@ -333,6 +354,7 @@ export const SplitWipeCompareStage: React.FC<SplitWipeCompareStageProps> = ({
                   top: `${vertMidY.toFixed(2)}%`,
                   height: 6,
                   backgroundColor: DIVIDER_IVORY,
+                  boxShadow: "0 0 18px rgba(242, 201, 76, 0.42)",
                   transform: "translate3d(0px, -50%, 0px) rotate(-5.0deg)",
                   pointerEvents: "none",
                 }

@@ -118,7 +118,7 @@ def _resolve_audio_duration_sec(
     *,
     audio_path: str | Path | None = None,
     timings: dict[str, Any] | None = None,
-    fps: int = 60,
+    fps: int = 30,
 ) -> float | None:
     for key in ("probedAudioDurationSec", "audioDurationSec", "audio_duration_sec"):
         raw = storyboard.get(key)
@@ -371,8 +371,8 @@ class DeterministicCodeGuard:
             or ("athar_youtube_ar" if working.get("platform") == "youtube" else "athar_tiktok_ar")
         ).strip()
         bp = get_blueprint(blueprint_id)
-        fps = int(working.get("fps") or (timings or {}).get("fps") or bp.fps or 60)
-        tail_frames = 15
+        fps = int(working.get("fps") or (timings or {}).get("fps") or bp.fps or 30)
+        tail_frames = 6 if fps <= 35 else 15
 
         # ------------------------------------------------------------------
         # CHECK 1: Zero-Cutoff Duration Lock (totalFrames >= ceil(audioSec * fps) + 15)

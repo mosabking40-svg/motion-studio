@@ -86,7 +86,8 @@ function deriveFallbackNodes(fallbackText: string | null | undefined): VectorPri
  * - Expands generously across `y: 200..1180` on vertical 9:16 (strictly above `y=1280` safe zone).
  * - Guaranteed non-empty Arabic fallback nodes when `motion_spec.nodes` is omitted or incomplete;
  *   NEVER returns `null` and hits `opacity >= 0.9` by frame 4.
- * - ZERO `<svg><text>`, ZERO CSS blur/box-shadow/full-frame gradients.
+ * - Cinema-CPU studio lighting: warm golden radial rim glow, elevated card shadows,
+ *   glowing gold SVG connector paths, and crisp `textShadow` (ZERO `<svg><text>` or WebGL).
  */
 export const VectorPrismStage: React.FC<VectorPrismStageProps> = ({
   nodes = [],
@@ -251,6 +252,19 @@ export const VectorPrismStage: React.FC<VectorPrismStageProps> = ({
         </>
       ) : null}
 
+      {/* Controlled warm golden studio rim light behind architectural cards */}
+      <AbsoluteFill
+        aria-hidden
+        data-layer="studio-rim-glow"
+        style={{
+          pointerEvents: "none",
+          background:
+            accent === "crimson"
+              ? "radial-gradient(ellipse 68% 54% at 50% 42%, rgba(229, 57, 53, 0.14) 0%, rgba(242, 201, 76, 0.11) 44%, rgba(22, 27, 36, 0) 78%)"
+              : "radial-gradient(ellipse 68% 54% at 50% 42%, rgba(242, 201, 76, 0.17) 0%, rgba(212, 175, 55, 0.08) 44%, rgba(22, 27, 36, 0) 78%)",
+        }}
+      />
+
       {/* Architectural bright-gold edge framing (#D4AF37 @ 0.35 opacity) */}
       <div
         aria-hidden
@@ -282,7 +296,12 @@ export const VectorPrismStage: React.FC<VectorPrismStageProps> = ({
         width={width}
         height={height}
         viewBox={`0 0 ${width} ${height}`}
-        style={{ position: "absolute", inset: 0, pointerEvents: "none" }}
+        style={{
+          position: "absolute",
+          inset: 0,
+          pointerEvents: "none",
+          filter: "drop-shadow(0 0 10px rgba(242, 201, 76, 0.38))",
+        }}
       >
         {morphFrom && morphTo ? (
           <g
@@ -374,9 +393,13 @@ export const VectorPrismStage: React.FC<VectorPrismStageProps> = ({
               width: w,
               height: h,
               backgroundColor: CARD_BG,
+              backgroundImage:
+                "linear-gradient(155deg, rgba(250, 246, 238, 0.06) 0%, rgba(31, 38, 51, 0) 52%, rgba(212, 175, 55, 0.06) 100%)",
               border: `3px solid ${GOLD_BORDER}`,
               borderRight: `10px solid ${stripColor}`,
               borderRadius: 18,
+              boxShadow:
+                "0 22px 54px rgba(0, 0, 0, 0.62), 0 0 28px rgba(242, 201, 76, 0.10), inset 0 1px 0 rgba(250, 246, 238, 0.16)",
               padding: isLandscape ? "24px 26px" : "24px 32px",
               display: "flex",
               flexDirection: isLandscape ? "column" : "row",
@@ -437,6 +460,7 @@ export const VectorPrismStage: React.FC<VectorPrismStageProps> = ({
                 fontSize: labelFontSize,
                 fontWeight: 900,
                 color: IVORY_HIGH,
+                textShadow: "0 3px 12px rgba(0, 0, 0, 0.78)",
                 lineHeight: 1.24,
                 textAlign: isLandscape ? "center" : "right",
                 overflow: "visible",

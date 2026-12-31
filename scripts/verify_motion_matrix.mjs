@@ -15,8 +15,9 @@
  *   5. Zero Dropped Words: 100% spoken word coverage across all beats including the
  *      `00:17–00:21` comparison beat (`تكسر الحاجز وتكتشف 60%`).
  *   6. Nothing Scales from Zero & Cut-on-Motion physics invariants.
- *   7. CPU Performance Guard: zero `filter: blur`, `filter: drop-shadow`, `boxShadow`,
- *      `box-shadow`, `radial-gradient`, `linear-gradient` in new motion/stage files.
+ *   7. Cinema-CPU Safety Policy: controlled cinema CSS (`box-shadow`, `drop-shadow`,
+ *      `radial-gradient`, `linear-gradient`, scoped bokeh/glow `blur`) is PERMITTED;
+ *      `WebGL`/`Three.js` and Arabic `<svg><text>` remain strictly BLOCKED.
  */
 
 import assert from "node:assert/strict";
@@ -379,11 +380,12 @@ export async function runMotionMatrixVerification() {
   const exitVel = physics.computeSpeedDerivative(physics.accelExit, 0.98);
   assert.ok(exitVel > 0.5, `Cut-on-motion violated: accelExit velocity at t=0.98 is ${exitVel.toFixed(3)}`);
 
-  // 6) Gate G5 & CPU Performance Guard (static source audit on all motion/stage files)
+  // 6) Gate G5 & Cinema-CPU Safety Policy (permits controlled CSS lighting/bokeh; blocks WebGL/Three.js & <svg><text>)
   const auditFiles = [
     "src/motion/physics.ts",
     "src/motion/vectorMath.ts",
     "src/motion/WorldCamera3D.tsx",
+    "src/motion/CinemaAtmosphere.tsx",
     "src/motion/PaperElements.tsx",
     "src/stages/layoutContract.ts",
     "src/stages/HeroKineticTypeStage.tsx",
@@ -398,21 +400,25 @@ export async function runMotionMatrixVerification() {
   const cpuViolations = [];
   const g5Violations = [];
   const rtlSvgViolations = [];
+  const webglPatterns = [
+    /\bwebgl2?\b/i,
+    /from\s+["']three["']/i,
+    /require\(\s*["']three["']\s*\)/i,
+    /@remotion\/three/i,
+    /\bthree\.js\b/i,
+    /getContext\(\s*["'](?:experimental-)?webgl/i,
+  ];
   for (const rel of auditFiles) {
     const content = fs.readFileSync(path.join(REPO_ROOT, rel), "utf8");
     const codeOnly = stripJsComments(content);
-    const isNewStrict = rel.startsWith("src/motion/") || rel.startsWith("src/stages/");
-    if (isNewStrict) {
-      for (const pat of [/filter:\s*["'`]blur/i, /filter:\s*["'`]drop-shadow/i, /box-?shadow\s*:/i, /boxShadow\s*:/, /radial-gradient\(/i, /linear-gradient\(/i]) {
-        if (pat.test(codeOnly)) cpuViolations.push(`${rel}: matched ${pat}`);
+    const isStrictStageOrMotion = rel.startsWith("src/motion/") || rel.startsWith("src/stages/");
+    for (const pat of webglPatterns) {
+      if (pat.test(codeOnly)) {
+        cpuViolations.push(`${rel}: forbidden WebGL/Three.js usage matched ${pat}`);
       }
-      if (/<text\b/i.test(codeOnly)) {
-        rtlSvgViolations.push(`${rel}: contains forbidden <svg><text> element`);
-      }
-    } else if (rel.endsWith("DarkPaperCanvas.tsx") || rel.endsWith("BrollCollageStage.tsx")) {
-      if (/filter:\s*["'`]blur/i.test(codeOnly) || /radial-gradient\(/i.test(codeOnly)) {
-        cpuViolations.push(`${rel}: GPU-heavy CSS detected`);
-      }
+    }
+    if (isStrictStageOrMotion && /<text\b/i.test(codeOnly)) {
+      rtlSvgViolations.push(`${rel}: contains forbidden <svg><text> element`);
     }
     for (const clutter of ["مؤشر سياقي", "مؤشر موثق", "من القرارات"]) {
       if (codeOnly.includes(clutter)) g5Violations.push(`${rel}: contains banned clutter "${clutter}"`);

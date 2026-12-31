@@ -19,9 +19,9 @@ export interface BrandFonts {
 export interface BrandCanvas {
   width: number;
   height: number;
-  /** Default FPS for vertical 9:16 Shorts/TikTok/Reels (60fps silky-smooth motion) */
+  /** Default FPS for vertical 9:16 Shorts/TikTok/Reels (30fps Cinema-CPU + 180° shutter motion blur) */
   fps: number;
-  /** Default FPS for long-form 16:9 YouTube (60fps silky-smooth motion) */
+  /** Default FPS for long-form 16:9 YouTube */
   youtubeFps: number;
   stopMotionStep: number;
 }
@@ -66,7 +66,7 @@ export const BRAND_CONFIG: BrandConfig = {
   canvas: {
     width: 1080,
     height: 1920,
-    fps: 60,
+    fps: 30,
     youtubeFps: 60,
     stopMotionStep: 2,
   },
@@ -90,8 +90,8 @@ export function getStopMotionStep(fps: number): number {
 
 /**
  * Resolves composition FPS dynamically:
- * - Vertical 9:16 Shorts / TikTok / Reels default to 60 FPS
- * - Long-form 16:9 YouTube defaults to 60 FPS (with optional 30fps override)
+ * - Vertical 9:16 Shorts / TikTok / Reels default to 30 FPS (Cinema-CPU + 180° shutter blur)
+ * - Long-form 16:9 YouTube keeps its own FPS parameter (with 30fps/60fps override)
  */
 export function resolvePlatformFps(
   platform?: string | null,

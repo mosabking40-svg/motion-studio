@@ -2157,7 +2157,7 @@ class TestSotaDirectorPipeline(unittest.TestCase):
             def _probe(_p: Path) -> dict:
                 return {
                     "streams": [
-                        {"codec_type": "video", "width": 1080, "height": 1920, "r_frame_rate": "60/1", "duration": "30.0"},
+                        {"codec_type": "video", "width": 1080, "height": 1920, "r_frame_rate": "30/1", "duration": "30.0"},
                         {"codec_type": "audio", "codec_name": "aac", "duration": "30.0"},
                     ],
                     "format": {"duration": "30.0", "size": str(vid_p.stat().st_size)},
@@ -2380,9 +2380,218 @@ class TestSotaDirectorPipeline(unittest.TestCase):
         run_block = str(render_step["run"])
         idx_verify = run_block.index("scripts/verify_render_assets.py")
         idx_heal = run_block.index("scripts/prerender_visual_heal.py")
-        idx_tt_render = run_block.index('npx remotion render AtharFactoryVideo "out/${SLUG}-raw.mp4"')
+        idx_tt_chunked = run_block.index("scripts/render_cinema_chunked.py")
+        idx_postgrade = run_block.index("scripts/cinema_postgrade.py")
         self.assertLess(idx_verify, idx_heal)
-        self.assertLess(idx_heal, idx_tt_render)
+        self.assertLess(idx_heal, idx_tt_chunked)
+        self.assertLess(idx_tt_chunked, idx_postgrade)
+
+    def test_cinema_chunked_boundary_math_and_pipeline_flow(self) -> None:
+        import subprocess
+        import render_cinema_chunked as rcc
+
+        # 1) Exact non-overlapping contiguous chunk coverage for 915 frames @ 150/chunk
+        ranges = rcc.compute_chunk_ranges(915, 150)
+        self.assertEqual(
+            ranges,
+            [
+                (0, 0, 149),
+                (1, 150, 299),
+                (2, 300, 449),
+                (3, 450, 599),
+                (4, 600, 749),
+                (5, 750, 899),
+                (6, 900, 914),
+            ],
+        )
+        self.assertEqual(sum(e - s + 1 for _, s, e in ranges), 915)
+        for (_, _s1, e1), (_, s2, _e2) in zip(ranges, ranges[1:]):
+            self.assertEqual(e1 + 1, s2, "Chunks must have zero gaps and zero overlaps")
+
+        # Edge cases
+        self.assertEqual(rcc.compute_chunk_ranges(1, 150), [(0, 0, 0)])
+        self.assertEqual(rcc.compute_chunk_ranges(150, 150), [(0, 0, 149)])
+        self.assertEqual(rcc.compute_chunk_ranges(151, 150), [(0, 0, 149), (1, 150, 150)])
+        self.assertEqual(rcc.compute_chunk_ranges(300, 150), [(0, 0, 149), (1, 150, 299)])
+
+        # 2) Mocked full run: single pre-bundle, master WAV export, --muted chunks, retry-once, concat -c copy
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            props_p = tmp / "props.json"
+            props_p.write_text(
+                json.dumps(
+                    {
+                        "slug": "chunk-test",
+                        "platform": "tiktok",
+                        "fps": 60,  # legacy value must normalize to 30fps
+                        "probedAudioDurationSec": 10.0,
+                        "script": {"slug": "chunk-test", "platform": "tiktok", "scenes": []},
+                        "timings": {"fps": 60, "totalFrames": 600, "scenes": [], "words": []},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            calls: list[list[str]] = []
+            chunk1_attempts = 0
+
+            def _mock_runner(cmd, _timeout):
+                nonlocal chunk1_attempts
+                c = [str(x) for x in cmd]
+                calls.append(c)
+                if "bundle" in c:
+                    return subprocess.CompletedProcess(c, 0, "bundled ok", "")
+                if "compositions" in c:
+                    return subprocess.CompletedProcess(c, 0, "AtharFactoryVideo    30    1080x1920    306 (10.20 sec)\n", "")
+                if "--codec=wav" in c:
+                    wav_out = Path(c[c.index("AtharFactoryVideo") + 1])
+                    wav_out.write_bytes(b"RIFF" + b"\x00" * 512)
+                    return subprocess.CompletedProcess(c, 0, "wav ok", "")
+                if any(a.startswith("--frames=") for a in c):
+                    out_chunk = Path(c[c.index("AtharFactoryVideo") + 1])
+                    if "--frames=150-299" in c and chunk1_attempts == 0:
+                        chunk1_attempts += 1
+                        return subprocess.CompletedProcess(c, 1, "", "simulated transient chromium crash")
+                    out_chunk.write_bytes(b"mp4chunk" * 80)
+                    return subprocess.CompletedProcess(c, 0, "chunk ok", "")
+                if "concat" in c:
+                    out_v = Path(c[-1])
+                    out_v.write_bytes(b"concatmp4" * 120)
+                    return subprocess.CompletedProcess(c, 0, "concat ok", "")
+                return subprocess.CompletedProcess(c, 0, "", "")
+
+            out_raw = tmp / "cinema_raw.mp4"
+            out_wav = tmp / "cinema_audio.wav"
+            rep = rcc.run_chunked_cinema_render(
+                props_path=props_p,
+                out_video=out_raw,
+                bundle_dir=tmp / "bundle",
+                chunks_dir=tmp / "chunks",
+                audio_out=out_wav,
+                chunk_frames=150,
+                motion_blur_samples=6,
+                concurrency=2,
+                crf=16,
+                target_fps=30,
+                runner=_mock_runner,
+            )
+            self.assertEqual(rep["total_frames"], 306)
+            self.assertEqual(rep["chunk_count"], 3)
+            self.assertEqual(rep["audio_mode"], "separate_wav")
+            self.assertEqual(chunk1_attempts, 1, "Transient chunk crash must retry once and succeed")
+            self.assertEqual(sum(1 for c in calls if "bundle" in c), 1, "Project must be bundled ONCE")
+            frame_flags = [next(a for a in c if a.startswith("--frames=")) for c in calls if any(a.startswith("--frames=") for a in c)]
+            self.assertEqual(frame_flags, ["--frames=0-149", "--frames=150-299", "--frames=150-299", "--frames=300-305"])
+            for c in calls:
+                if any(a.startswith("--frames=") for a in c):
+                    self.assertIn("--muted", c)
+                    self.assertIn("--concurrency=2", c)
+                    self.assertIn("--crf=16", c)
+            self.assertTrue(out_raw.is_file())
+            self.assertTrue(out_wav.is_file())
+
+    def test_cinema_postgrade_synthetic_clip_halation_grade_grain_and_luma(self) -> None:
+        import subprocess
+        import cinema_postgrade as cpg
+
+        ffmpeg_bin = cpg.resolve_ffmpeg_bin()
+        ffprobe_bin = cpg.resolve_ffprobe_bin()
+        fg = cpg.build_cinema_filtergraph()
+        for token in ("lutyuv", "gblur=sigma=14.0", "blend=all_mode=screen:all_opacity=0.22", "colorbalance", "noise=alls=4:allf=t+u"):
+            self.assertIn(token, fg)
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            src_mp4 = tmp / "synthetic_src.mp4"
+            src_wav = tmp / "synthetic_audio.wav"
+            out_mp4 = tmp / "synthetic_graded.mp4"
+            rep_json = tmp / "postgrade_report.json"
+
+            # Create tiny 1-second 360x640 @ 30fps dark-luxury synthetic clip with bright gold highlight patch
+            gen_v = subprocess.run(
+                [
+                    ffmpeg_bin,
+                    "-y",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "color=c=#1e2430:s=360x640:r=30:d=1",
+                    "-vf",
+                    "drawbox=x=80:y=180:w=200:h=160:color=#F2C94C:t=fill,drawbox=x=120:y=380:w=120:h=40:color=#FAF6EE:t=fill",
+                    "-c:v",
+                    "libx264",
+                    "-preset",
+                    "ultrafast",
+                    "-pix_fmt",
+                    "yuv420p",
+                    str(src_mp4),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(gen_v.returncode, 0, f"Synthetic clip generation failed: {gen_v.stderr}")
+
+            # 1-second synthetic audio tone (simulates master cinema_audio.wav)
+            gen_a = subprocess.run(
+                [
+                    ffmpeg_bin,
+                    "-y",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "sine=frequency=440:duration=1",
+                    "-ar",
+                    "48000",
+                    "-ac",
+                    "2",
+                    str(src_wav),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(gen_a.returncode, 0, f"Synthetic WAV generation failed: {gen_a.stderr}")
+
+            rep = cpg.apply_cinema_postgrade(
+                input_video=src_mp4,
+                output_video=out_mp4,
+                audio_path=src_wav,
+                report_json=rep_json,
+            )
+            self.assertTrue(out_mp4.is_file() and out_mp4.stat().st_size > 1000)
+            self.assertEqual(rep["audio_muxed"], "external_wav")
+            self.assertGreaterEqual(rep["post_mean_luma"], 22.0, f"Postgrade crushed luminance: {rep}")
+            self.assertTrue(rep_json.is_file())
+
+            probe_res = subprocess.run(
+                [
+                    ffprobe_bin,
+                    "-v",
+                    "error",
+                    "-show_entries",
+                    "stream=codec_type,codec_name,pix_fmt,width,height,r_frame_rate",
+                    "-of",
+                    "json",
+                    str(out_mp4),
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            probe_data = json.loads(probe_res.stdout)
+            v_stream = next(s for s in probe_data["streams"] if s["codec_type"] == "video")
+            a_stream = next(s for s in probe_data["streams"] if s["codec_type"] == "audio")
+            self.assertEqual(v_stream["codec_name"], "h264")
+            self.assertEqual(v_stream["pix_fmt"], "yuv420p")
+            self.assertEqual((v_stream["width"], v_stream["height"]), (360, 640))
+            self.assertEqual(v_stream["r_frame_rate"], "30/1")
+            self.assertEqual(a_stream["codec_name"], "aac")
 
 
 if __name__ == "__main__":

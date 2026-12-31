@@ -13,6 +13,7 @@ import {
   calculateThumbnailMetadata,
   calculateUniversalMetadata,
   computeTrackADurationWithVisualTail,
+  computeTrackATailHoldFrames,
   type VideoScriptSpec,
   type VideoTimings,
 } from "./shared/collage";
@@ -36,9 +37,10 @@ const scaleTimingsInitialFrames = (timings: VideoTimings, platform = "tiktok"): 
     typeof timings.audioDurationMs === "number" && timings.audioDurationMs > 0
       ? Math.ceil((timings.audioDurationMs / 1000) * targetFps)
       : 0;
+  const tailHold = computeTrackATailHoldFrames(targetFps);
   return Math.max(
-    computeTrackADurationWithVisualTail(baseFrames),
-    computeTrackADurationWithVisualTail(audioFrames),
+    computeTrackADurationWithVisualTail(baseFrames, tailHold),
+    computeTrackADurationWithVisualTail(audioFrames, tailHold),
   );
 };
 
@@ -253,8 +255,8 @@ export const RemotionRoot: React.FC = () => {
       <Composition
         id="AtharMotionShowcase9x16"
         component={MotionShowcaseFixture}
-        durationInFrames={11 * 3 * 60}
-        fps={60}
+        durationInFrames={11 * 3 * 30}
+        fps={30}
         width={1080}
         height={1920}
         defaultProps={{

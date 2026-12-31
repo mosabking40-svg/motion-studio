@@ -3,7 +3,7 @@
 Athar Studio Batch Vertical Spinoff Renderer (`scripts/render_spinoffs.py`).
 
 Takes `out/spinoffs/spinoffs_manifest.json` produced by `scripts/spinoff_slicer.py`,
-renders each 25-45s vertical clip natively via Remotion at `1080x1920 @ 60fps` (`JPEG 92`, `--concurrency=3`),
+renders each 25-45s vertical clip natively via Remotion at `1080x1920 @ 30fps` (`JPEG 92`, `--concurrency=3`),
 masters via FFmpeg (`-preset medium`, `CRF 18`, anti-banding grain, strictly `<45MB` per clip), and writes
 updated file sizes back into `spinoffs_manifest.json`.
 """
@@ -63,7 +63,7 @@ def render_spinoffs_manifest(manifest_path: Path, max_mb: float = 42.0) -> list[
             )
 
         t_clip = time.monotonic()
-        print(f"[timing] START spinoff {idx}/{total_items} {final_mp4.name} (1080x1920@60fps jpeg=92 concurrency=3)", flush=True)
+        print(f"[timing] START spinoff {idx}/{total_items} {final_mp4.name} (1080x1920@30fps jpeg=92 concurrency=3)", flush=True)
         t_remotion = time.monotonic()
         subprocess.run(
             [
@@ -137,7 +137,7 @@ def render_spinoffs_manifest(manifest_path: Path, max_mb: float = 42.0) -> list[
             flush=True,
         )
         print(
-            f"[render-spinoffs] Rendered {final_mp4.name} ({item['size_mb']} MB, {dur_sec:.1f}s @ 60fps)",
+            f"[render-spinoffs] Rendered {final_mp4.name} ({item['size_mb']} MB, {dur_sec:.1f}s @ 30fps)",
             flush=True,
         )
 
@@ -146,7 +146,7 @@ def render_spinoffs_manifest(manifest_path: Path, max_mb: float = 42.0) -> list[
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description="Render 9:16 60fps spinoff clips from spinoffs_manifest.json")
+    p = argparse.ArgumentParser(description="Render 9:16 30fps spinoff clips from spinoffs_manifest.json")
     p.add_argument("--manifest", default="out/spinoffs/spinoffs_manifest.json")
     p.add_argument("--max-mb", type=float, default=42.0)
     args = p.parse_args()

@@ -55,7 +55,8 @@ export interface HeroKineticTypeStageProps {
  *   Arabic headlines (`76px–92px`, `fontWeight: 900`), bold `#D4AF37` gold highlight pill
  *   (`#0E1014` ink), and `#E53935` animated crimson strike-through bar.
  * - Guaranteed non-empty fallback text & `opacity >= 0.9` by frame 4.
- * - ZERO `<svg><text>`, ZERO CSS blur/box-shadow/full-frame gradients.
+ * - Cinema-CPU studio lighting: subtle warm golden radial rim glow, elevated card shadow,
+ *   and multi-layered editorial `textShadow` (ZERO `<svg><text>` or WebGL).
  */
 export const HeroKineticTypeStage: React.FC<HeroKineticTypeStageProps> = ({
   displayText,
@@ -197,6 +198,19 @@ export const HeroKineticTypeStage: React.FC<HeroKineticTypeStageProps> = ({
         </>
       ) : null}
 
+      {/* Controlled warm golden studio rim light behind editorial card */}
+      <AbsoluteFill
+        aria-hidden
+        data-layer="studio-rim-glow"
+        style={{
+          pointerEvents: "none",
+          background:
+            accent === "crimson"
+              ? "radial-gradient(ellipse 68% 48% at 50% 38%, rgba(229, 57, 53, 0.16) 0%, rgba(242, 201, 76, 0.10) 42%, rgba(22, 27, 36, 0) 76%)"
+              : "radial-gradient(ellipse 68% 48% at 50% 38%, rgba(242, 201, 76, 0.18) 0%, rgba(212, 175, 55, 0.08) 44%, rgba(22, 27, 36, 0) 76%)",
+        }}
+      />
+
       {/* Architectural bright-gold framing accents (#D4AF37 @ 0.35 opacity) */}
       <div
         aria-hidden
@@ -259,9 +273,13 @@ export const HeroKineticTypeStage: React.FC<HeroKineticTypeStageProps> = ({
           width: cardWidth,
           height: cardHeight,
           backgroundColor: EDITORIAL_CARD_BG,
+          backgroundImage:
+            "linear-gradient(160deg, rgba(250, 246, 238, 0.05) 0%, rgba(31, 38, 51, 0) 48%, rgba(212, 175, 55, 0.06) 100%)",
           border: `3px solid ${GOLD_BORDER}`,
           borderTop: `10px solid ${accentHex}`,
           borderRadius: 18,
+          boxShadow:
+            "0 28px 72px rgba(0, 0, 0, 0.64), 0 0 40px rgba(242, 201, 76, 0.12), inset 0 1px 0 rgba(250, 246, 238, 0.16)",
           padding: isLandscape ? "44px 72px" : "64px 52px",
           display: "flex",
           flexDirection: "column",
@@ -346,11 +364,17 @@ export const HeroKineticTypeStage: React.FC<HeroKineticTypeStageProps> = ({
                   borderRadius: isHighlightPill ? 14 : 0,
                   backgroundColor: isHighlightPill ? GOLD_PRIMARY : "transparent",
                   border: isHighlightPill ? `2px solid ${GOLD_BRIGHT}` : "none",
+                  boxShadow: isHighlightPill
+                    ? "0 10px 28px rgba(0, 0, 0, 0.48), 0 0 22px rgba(242, 201, 76, 0.28)"
+                    : undefined,
                   fontFamily: ARABIC_FONT_FAMILIES.display,
                   fontSize,
                   fontWeight: 900,
                   lineHeight: 1.24,
                   color: isHighlightPill ? INK_DARK : IVORY_HIGH,
+                  textShadow: isHighlightPill
+                    ? "0 1px 2px rgba(255, 248, 223, 0.35)"
+                    : "0 4px 14px rgba(0, 0, 0, 0.86), 0 10px 30px rgba(0, 0, 0, 0.62)",
                   transform: `translate3d(0px, ${slideY.toFixed(1)}px, 0px) scale(${wordScale.toFixed(4)})`,
                   opacity: wordOpacity,
                   zIndex: 1,

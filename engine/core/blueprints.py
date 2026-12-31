@@ -130,7 +130,7 @@ def _build_blueprints() -> dict[str, ProductionBlueprint]:
             aspect_ratio="9:16",
             width=int(tz["width"]),
             height=int(tz["height"]),
-            fps=60,
+            fps=30,
             language="ar",
             direction="rtl",
             target_duration_min_sec=26,

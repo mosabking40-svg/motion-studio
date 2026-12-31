@@ -864,7 +864,7 @@ def align_audio_to_manifest(
 
     music_drop_sec = compute_music_drop_sec(scenes, word_timings)
     scene_outputs = bind_motion_beat_triggers(scenes, word_timings)
-    resolved_fps = int(script.get("fps") or (30 if str(script.get("platform") or "").lower() == "youtube" else 60))
+    resolved_fps = int(script.get("fps") or 30)
     resolve_trigger_word_events(scenes, word_timings, fps=resolved_fps)
     # Mirror resolved scene events cleanly onto scene_outputs too
     for sc, so in zip(scenes, scene_outputs):

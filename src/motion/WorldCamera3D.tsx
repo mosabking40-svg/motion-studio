@@ -1,4 +1,5 @@
 import React from "react";
+import { CameraMotionBlur } from "@remotion/motion-blur";
 import { AbsoluteFill, useCurrentFrame, useVideoConfig } from "remotion";
 import {
   computeCutOnMotionEnvelope,
@@ -173,22 +174,36 @@ export interface WorldCamera3DProps {
   prevCarryTransition?: CarryTransitionKind;
   focalX?: number;
   focalY?: number;
+  /** Number of 180° shutter motion-blur samples (`> 1` enables `@remotion/motion-blur`, `1` disables for fast single-frame checks). */
+  motionBlurSamples?: number;
+  /** Shutter angle in degrees (default `180` cinema standard). */
+  shutterAngle?: number;
   children: React.ReactNode;
 }
 
-/**
- * Continuous 3D World Camera wrapper (`perspective: 1400px`, `preserve-3d`, ZERO CSS blur/shadows).
- * Carries momentum seamlessly across beat boundaries with handheld `noise2D` drift and
- * optional 6-frame directional shutter smear on `whip_rtl` / `dive_push` cuts.
- */
-export const WorldCamera3D: React.FC<WorldCamera3DProps> = ({
+const WorldCamera3DRig: React.FC<{
+  beatIndex: number;
+  beatStartFrame: number;
+  beatDurationFrames: number;
+  carryTransition: CarryTransitionKind;
+  prevCarryTransition: CarryTransitionKind;
+  focalX: number;
+  focalY: number;
+  useRealMotionBlur: boolean;
+  shutterAngle: number;
+  motionBlurSamples: number;
+  children: React.ReactNode;
+}> = ({
   beatIndex,
   beatStartFrame,
   beatDurationFrames,
-  carryTransition = "cut_on_motion",
-  prevCarryTransition = "cut_on_motion",
-  focalX = 0.5,
-  focalY = 0.45,
+  carryTransition,
+  prevCarryTransition,
+  focalX,
+  focalY,
+  useRealMotionBlur,
+  shutterAngle,
+  motionBlurSamples,
   children,
 }) => {
   const globalFrame = useCurrentFrame();
@@ -205,11 +220,17 @@ export const WorldCamera3D: React.FC<WorldCamera3DProps> = ({
     focalY,
   });
 
+  // Remove the old synthetic 6-frame smear hack whenever real CameraMotionBlur is active (samples > 1)
+  const showLegacySmear = !useRealMotionBlur && cam.smearActive && cam.smearOpacity > 0.01;
+
   return (
     <AbsoluteFill
       data-component="WorldCamera3D"
       data-carry-transition={carryTransition}
-      data-smear-active={cam.smearActive ? "true" : "false"}
+      data-smear-active={showLegacySmear ? "true" : "false"}
+      data-motion-blur-active={useRealMotionBlur ? "true" : "false"}
+      data-motion-blur-samples={String(motionBlurSamples)}
+      data-shutter-angle={String(shutterAngle)}
       style={{
         perspective: 1400,
         perspectiveOrigin: "50% 45%",
@@ -227,8 +248,8 @@ export const WorldCamera3D: React.FC<WorldCamera3DProps> = ({
         {children}
       </AbsoluteFill>
 
-      {/* CPU-light 6-frame directional motion smear streak echo (ZERO CSS filter: blur!) */}
-      {cam.smearActive && cam.smearOpacity > 0.01 ? (
+      {/* Legacy fallback streak only when real CameraMotionBlur is disabled (samples <= 1) */}
+      {showLegacySmear ? (
         <AbsoluteFill
           data-layer="directional-motion-smear"
           aria-hidden
@@ -259,4 +280,54 @@ export const WorldCamera3D: React.FC<WorldCamera3DProps> = ({
       ) : null}
     </AbsoluteFill>
   );
+};
+
+/**
+ * Continuous 3D World Camera wrapper (`perspective: 1400px`, `preserve-3d`).
+ * When `motionBlurSamples > 1`, wraps the stage camera tree in real 180° shutter
+ * `<CameraMotionBlur shutterAngle={180} samples={motionBlurSamples}>` from `@remotion/motion-blur`
+ * and disables the legacy synthetic 6-frame smear overlay.
+ */
+export const WorldCamera3D: React.FC<WorldCamera3DProps> = ({
+  beatIndex,
+  beatStartFrame,
+  beatDurationFrames,
+  carryTransition = "cut_on_motion",
+  prevCarryTransition = "cut_on_motion",
+  focalX = 0.5,
+  focalY = 0.45,
+  motionBlurSamples = 1,
+  shutterAngle = 180,
+  children,
+}) => {
+  const resolvedSamples = Math.max(1, Math.min(12, Math.round(motionBlurSamples || 1)));
+  const resolvedShutter = Math.max(0, Math.min(360, Number.isFinite(shutterAngle) ? shutterAngle : 180));
+  const useRealMotionBlur = resolvedSamples > 1;
+
+  const rig = (
+    <WorldCamera3DRig
+      beatIndex={beatIndex}
+      beatStartFrame={beatStartFrame}
+      beatDurationFrames={beatDurationFrames}
+      carryTransition={carryTransition}
+      prevCarryTransition={prevCarryTransition}
+      focalX={focalX}
+      focalY={focalY}
+      useRealMotionBlur={useRealMotionBlur}
+      shutterAngle={resolvedShutter}
+      motionBlurSamples={resolvedSamples}
+    >
+      {children}
+    </WorldCamera3DRig>
+  );
+
+  if (useRealMotionBlur) {
+    return (
+      <CameraMotionBlur shutterAngle={resolvedShutter} samples={resolvedSamples}>
+        {rig}
+      </CameraMotionBlur>
+    );
+  }
+
+  return rig;
 };

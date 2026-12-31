@@ -46,7 +46,8 @@ export interface AnimatedGaugeStageProps {
  *   `#E53935` shattering barrier).
  * - Elevated `#161B24` base + `mediaUrl`/`bgBlurUrl` at clear atmospheric visibility (single tint).
  * - Guaranteed non-empty fallback text & percentage; NEVER returns `null` and hits `opacity >= 0.9` by frame 4.
- * - ZERO `<svg><text>`, ZERO CSS blur/box-shadow/full-frame gradients.
+ * - Cinema-CPU studio lighting: warm golden radial rim glow, elevated panel shadow, and glowing arc bloom
+ *   (ZERO `<svg><text>` or WebGL).
  */
 export const AnimatedGaugeStage: React.FC<AnimatedGaugeStageProps> = ({
   initialPct = 0,
@@ -184,6 +185,17 @@ export const AnimatedGaugeStage: React.FC<AnimatedGaugeStageProps> = ({
         </>
       ) : null}
 
+      {/* Controlled warm golden studio rim light behind gauge */}
+      <AbsoluteFill
+        aria-hidden
+        data-layer="studio-rim-glow"
+        style={{
+          pointerEvents: "none",
+          background:
+            "radial-gradient(ellipse 66% 52% at 50% 40%, rgba(242, 201, 76, 0.17) 0%, rgba(212, 175, 55, 0.08) 46%, rgba(22, 27, 36, 0) 78%)",
+        }}
+      />
+
       {/* Architectural bright-gold outer frame accents (#D4AF37 @ 0.35 opacity) */}
       <div
         aria-hidden
@@ -220,9 +232,13 @@ export const AnimatedGaugeStage: React.FC<AnimatedGaugeStageProps> = ({
           width: cardWidth,
           height: cardHeight,
           backgroundColor: PANEL_BG,
+          backgroundImage:
+            "linear-gradient(165deg, rgba(250, 246, 238, 0.05) 0%, rgba(31, 38, 51, 0) 46%, rgba(242, 201, 76, 0.06) 100%)",
           border: `3px solid ${GOLD_FILL}`,
           borderTop: `10px solid ${breakActive ? GOLD_BRIGHT : CRIMSON_BARRIER}`,
           borderRadius: 20,
+          boxShadow:
+            "0 28px 74px rgba(0, 0, 0, 0.66), 0 0 42px rgba(242, 201, 76, 0.11), inset 0 1px 0 rgba(250, 246, 238, 0.16)",
           padding: isLandscape ? "28px 48px" : "56px 44px 48px",
           display: "flex",
           flexDirection: "column",
@@ -244,6 +260,7 @@ export const AnimatedGaugeStage: React.FC<AnimatedGaugeStageProps> = ({
             fontSize: isLandscape ? 38 : 48,
             fontWeight: 900,
             color: IVORY_HIGH,
+            textShadow: "0 3px 14px rgba(0, 0, 0, 0.80)",
             lineHeight: 1.28,
             paddingBottom: 14,
             borderBottom: "2px solid rgba(229, 193, 88, 0.35)",
@@ -272,6 +289,7 @@ export const AnimatedGaugeStage: React.FC<AnimatedGaugeStageProps> = ({
               top: 0,
               left: 0,
               overflow: "visible",
+              filter: "drop-shadow(0 0 12px rgba(242, 201, 76, 0.34))",
             }}
           >
             <path
@@ -311,6 +329,9 @@ export const AnimatedGaugeStage: React.FC<AnimatedGaugeStageProps> = ({
               fontSize: numeralSize,
               fontWeight: 900,
               color: breakActive ? GOLD_BRIGHT : IVORY_HIGH,
+              textShadow: breakActive
+                ? "0 4px 18px rgba(0, 0, 0, 0.86), 0 0 28px rgba(242, 201, 76, 0.42)"
+                : "0 4px 18px rgba(0, 0, 0, 0.86), 0 0 22px rgba(250, 246, 238, 0.18)",
               fontVariantNumeric: "tabular-nums",
               unicodeBidi: "isolate",
               lineHeight: 1.0,
@@ -379,6 +400,9 @@ export const AnimatedGaugeStage: React.FC<AnimatedGaugeStageProps> = ({
                 borderRadius: 6,
                 width: `${clampedDisplayPct.toFixed(2)}%`,
                 backgroundColor: breakActive ? GOLD_BRIGHT : GOLD_FILL,
+                backgroundImage:
+                  "linear-gradient(90deg, #D4AF37 0%, #F2C94C 65%, #FFF2B8 100%)",
+                boxShadow: "0 0 20px rgba(242, 201, 76, 0.35)",
               }}
             />
 

@@ -1,6 +1,7 @@
 import React, { useMemo } from "react";
 import { AbsoluteFill, Sequence, useCurrentFrame, useVideoConfig } from "remotion";
 import { CameraRig } from "../../motion/CameraRig";
+import { CinemaAtmosphere } from "../../motion/CinemaAtmosphere";
 import { LivingCanvas } from "../../motion/LivingCanvas";
 import { MotionBeatStage } from "../../motion/MotionBeatStage";
 import { ATHAR_MOTION_PALETTE, type MotionBeatSpec, type ViralSpinoffBound } from "../../motion/palette";
@@ -40,6 +41,8 @@ export interface InfiniteDeskCameraProps {
   collageMode?: boolean;
   /** Real 30fps vocal RMS envelope from `prosody_cuts.py` for VoiceOscilloscope */
   voiceRms30fps?: ReadonlyArray<number> | null;
+  /** Real 180° shutter motion-blur samples (`6` default for vertical Shorts, `1` for fast preview / landscape). */
+  cinemaMotionBlurSamples?: number;
 }
 
 const isSceneInSpinoff = (
@@ -75,11 +78,15 @@ export const InfiniteDeskCamera: React.FC<InfiniteDeskCameraProps> = ({
   viralSpinoffs,
   collageMode,
   voiceRms30fps = null,
+  cinemaMotionBlurSamples,
 }) => {
   const frame = useCurrentFrame();
   const { fps, width, height, durationInFrames } = useVideoConfig();
   const safeFps = Math.max(1, fps);
   const isLandscape = width > height;
+  const effectiveMotionBlurSamples = isLandscape
+    ? 1
+    : Math.max(1, Math.min(12, Math.round(cinemaMotionBlurSamples ?? 6)));
   const useCollage = collageMode ?? shouldUseDarkPaperCollage(scenes);
 
   const collageTimeline = useMemo(
@@ -248,12 +255,21 @@ export const InfiniteDeskCamera: React.FC<InfiniteDeskCameraProps> = ({
                     prevAssetKeys={prevAssetKeys}
                     prevCarryTransition={prevSlice?.carryTransition ?? "cut_on_motion"}
                     voiceRms30fps={voiceRms30fps}
+                    motionBlurSamples={effectiveMotionBlurSamples}
                   />
                 )}
               </Sequence>
             );
           })()}
         </DarkPaperCanvas>
+
+        {/* Deterministic warm-gold/ivory bokeh dust atmosphere across all vertical Short scenes (under captions) */}
+        {!isLandscape ? (
+          <CinemaAtmosphere
+            moteCount={16}
+            seedKey={`athar-bokeh-${slug}`}
+          />
+        ) : null}
 
         {/* Persistent Documentary Chrome (landscape YouTube master ONLY — 100% decluttered vertical Shorts) */}
         {isLandscape ? (

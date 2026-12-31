@@ -1752,7 +1752,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--ref", default="", help="Legacy optional voice-ref path (unused by Tier 1-3)")
     parser.add_argument("--out-audio", required=True, help="Output mastered MP3 path")
     parser.add_argument("--out-timings", required=True, help="Output timings.json path")
-    parser.add_argument("--fps", type=int, default=0, help="Composition FPS (0 = auto: 60 for 9:16 vertical, 30 for 16:9 youtube)")
+    parser.add_argument("--fps", type=int, default=0, help="Composition FPS (0 = auto: 30 for Cinema-CPU Shorts & 16:9 YouTube)")
     parser.add_argument("--align-only", default="", help="Existing audio file to master & align without TTS synthesis")
     parser.add_argument("--engine", default="gemini", help="Locked TTS engine: gemini (or elevenlabs)")
     parser.add_argument("--voice", default="", help="Optional legacy voice hint")
@@ -1770,7 +1770,7 @@ def resolve_target_fps(script: Dict[str, Any], cli_fps: int) -> int:
     if script_fps in (30, 60):
         return int(script_fps)
     platform_val = str(script.get("platform") or "tiktok").strip().lower()
-    return 30 if platform_val == "youtube" else 60
+    return 30
 
 
 def main() -> None:

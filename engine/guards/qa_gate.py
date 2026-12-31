@@ -6,7 +6,7 @@ Runs MANDATORY verification BEFORE uploading ANY rendered video bundle to GitHub
 1. Deterministic Technical Checks (fail cleanly on violation):
    - Exact duration lock: `|videoDuration - (audioDuration + outroSec)| <= 0.5s`
    - `ffprobe` stream validation: valid video + audio streams, exact expected resolution/fps
-     (`2560x1440@30fps` YouTube master, `1080x1920@60fps` TikTok/Shorts), non-zero file size
+     (`2560x1440@30fps` YouTube master, `1080x1920@30fps` TikTok/Shorts Cinema-CPU), non-zero file size
    - Zero leaked `tts_text` diacritics or spelled-out numbers (`ألف وست مئة`) in `display_text`
    - Verified semantic polarity on comparison items
    - Zero black-frame collapse across sampled keyframes
@@ -598,7 +598,7 @@ def run_qa_gate(
 ) -> QAGateReport:
     """Execute both Deterministic Technical Gate and Gemini Vision 3x2 Art Director Gate."""
     expected_w, expected_h, expected_fps = (
-        (2560, 1440, 30.0) if mode == "youtube_master" else (1080, 1920, 60.0)
+        (2560, 1440, 30.0) if mode == "youtube_master" else (1080, 1920, 30.0)
     )
     defects: List[QADefect] = []
     checks: Dict[str, Any] = {}

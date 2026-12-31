@@ -95,8 +95,8 @@ def probe_audio_duration_sec(audio_path: str | Path, ffprobe_bin: str | None = N
 def compute_locked_total_frames(
     calculated_frames: int,
     audio_duration_sec: float | None,
-    fps: int = 60,
-    tail_frames: int = 15,
+    fps: int = 30,
+    tail_frames: int = 6,
     *,
     hard_lock_to_audio: bool = False,
 ) -> int:

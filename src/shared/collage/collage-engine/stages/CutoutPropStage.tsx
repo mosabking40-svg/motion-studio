@@ -213,6 +213,19 @@ export const CutoutPropStage: React.FC<CutoutPropStageProps> = ({
             zIndex: 2,
           }}
         />
+        {/* Controlled warm golden studio rim light unifying full-bleed shots with Cinema-CPU stages */}
+        <AbsoluteFill
+          aria-hidden
+          data-layer="studio-rim-glow"
+          style={{
+            pointerEvents: "none",
+            background:
+              accent === "crimson"
+                ? "radial-gradient(ellipse 72% 48% at 50% 24%, rgba(242, 201, 76, 0.11) 0%, rgba(229, 57, 53, 0.06) 44%, rgba(14, 16, 20, 0) 76%)"
+                : "radial-gradient(ellipse 72% 48% at 50% 24%, rgba(242, 201, 76, 0.12) 0%, rgba(212, 175, 55, 0.05) 46%, rgba(14, 16, 20, 0) 76%)",
+            zIndex: 3,
+          }}
+        />
         {isLandscape && safePropLabel ? (
           <div
             data-parallax-layer="foreground-tag"

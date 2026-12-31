@@ -198,7 +198,7 @@ export const BrollCollageStage: React.FC<BrollCollageStageProps> = ({
               </div>
             )}
 
-            {/* Pre-baked static transparent PNG vignette overlay (ZERO CSS radial-gradient cost!) */}
+            {/* Pre-baked static transparent PNG vignette overlay + subtle warm studio rim light */}
             <SafeImg
               src={staticVignetteAsset}
               alt=""
@@ -211,6 +211,20 @@ export const BrollCollageStage: React.FC<BrollCollageStageProps> = ({
                 height: "100%",
                 objectFit: "cover",
                 pointerEvents: "none",
+                zIndex: 2,
+              }}
+            />
+            <div
+              aria-hidden
+              data-layer="studio-rim-glow"
+              style={{
+                position: "absolute",
+                inset: 0,
+                pointerEvents: "none",
+                background:
+                  accent === "crimson"
+                    ? "radial-gradient(ellipse 70% 48% at 50% 26%, rgba(242, 201, 76, 0.09) 0%, rgba(229, 57, 53, 0.05) 44%, rgba(14, 16, 20, 0) 76%)"
+                    : "radial-gradient(ellipse 70% 48% at 50% 26%, rgba(242, 201, 76, 0.11) 0%, rgba(212, 175, 55, 0.04) 46%, rgba(14, 16, 20, 0) 76%)",
                 zIndex: 2,
               }}
             />

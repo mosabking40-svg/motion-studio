@@ -3,7 +3,7 @@
 Athar Studio Auto `1 -> 4` Viral Spinoff Slicer (`scripts/spinoff_slicer.py`).
 
 Slices a mastered `youtube_master` episode into up to 3 standalone native `9:16`
-(`1080x1920`, `60fps`) vertical viral clips (`25-45s` each):
+(`1080x1920`, `30fps` Cinema-CPU) vertical viral clips (`25-45s` each):
 - Slices mastered narration audio with FFmpeg (`-ss start -to end`) cleanly
 - Rebases `word_timings` manifest timestamps (`0.0s`-based) and computes a tight
   `music_drop_sec` cold-open silence-to-music reveal for each clip
@@ -163,7 +163,7 @@ def _apply_shot_size_and_transition_rhythm(scenes: List[Dict[str, Any]]) -> None
 SPINOFF_MIN_SEC = 25.0
 SPINOFF_MAX_SEC = 45.0
 SPINOFF_OUTRO_SEC = 1.5
-SPINOFF_FPS = 60
+SPINOFF_FPS = 30
 SPINOFF_WIDTH = 1080
 SPINOFF_HEIGHT = 1920
 
@@ -289,7 +289,7 @@ def slice_viral_spinoff_bundle(
     audio_slicer: Optional[AudioSliceFn] = None,
 ) -> List[dict[str, Any]]:
     """
-    Slice parent YouTube episode into up to 3 standalone 9:16 60fps viral clips.
+    Slice parent YouTube episode into up to 3 standalone 9:16 30fps viral clips.
     Returns a list of descriptor dicts containing `spinoff_id`, `slug`, `audio_path`,
     `script_path`, `timings_path`, `props_path`, `start_sec`, `end_sec`, `duration_sec`,
     `outro_sec`, and `title`.
@@ -621,7 +621,7 @@ def slice_viral_spinoff_bundle(
 
 
 def _parse_args() -> argparse.Namespace:
-    p = argparse.ArgumentParser(description="Slice YouTube master into 3 standalone 9:16 60fps viral clips")
+    p = argparse.ArgumentParser(description="Slice YouTube master into 3 standalone 9:16 30fps viral clips")
     p.add_argument("--slug", required=True)
     p.add_argument("--script", required=True)
     p.add_argument("--word-timings", required=True)

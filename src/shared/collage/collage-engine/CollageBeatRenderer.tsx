@@ -49,6 +49,8 @@ export interface CollageBeatRendererProps {
   prevCarryTransition?: NonNullable<CollageBeatSlice["carryTransition"]>;
   /** Pre-computed 30fps vocal RMS envelope exported from prosody_cuts.py */
   voiceRms30fps?: ReadonlyArray<number> | null;
+  /** Number of 180° shutter motion-blur samples passed to WorldCamera3D (`6` default for vertical Shorts). */
+  motionBlurSamples?: number;
 }
 
 const DANGLING_EVIDENCE_TAIL_WORDS = new Set([
@@ -235,11 +237,15 @@ export const CollageBeatRenderer: React.FC<CollageBeatRendererProps> = ({
   prevAssetKeys = [],
   prevCarryTransition = "cut_on_motion",
   voiceRms30fps = null,
+  motionBlurSamples,
 }) => {
   void voiceRms30fps;
   const beatLocalFrame = useCurrentFrame();
   const { width, height } = useVideoConfig();
   const isLandscape = width > height;
+  const effectiveMotionBlurSamples = isLandscape
+    ? 1
+    : Math.max(1, Math.min(12, Math.round(motionBlurSamples ?? 6)));
   const { scene } = slice;
   const rawTextCandidate = String(
     slice.overrideDisplayText ||
@@ -562,6 +568,8 @@ export const CollageBeatRenderer: React.FC<CollageBeatRendererProps> = ({
         prevCarryTransition={prevCarryTransition}
         focalX={slice.focalX}
         focalY={slice.focalY}
+        motionBlurSamples={effectiveMotionBlurSamples}
+        shutterAngle={180}
       >
         <CameraChoreography
           beatIndex={beatGlobalIndex}

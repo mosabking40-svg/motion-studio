@@ -76,11 +76,26 @@ export const shouldRenderBottomCaptionScene = (params: {
 };
 
 /**
- * Clean visual hold tail (+15 frames / 0.5s baseline) added strictly to Track-A
- * composition timeline duration after narration ends so the final spoken syllable
- * never clips in muxing/encoding, without modifying any audio track or props.
+ * Visual hold tail keeping duration drift strictly `< 0.3s`:
+ * - At 30fps Cinema-CPU Shorts: `6` frames (`0.20s` tail hold; worst-case drift `<= 0.234s`)
+ * - Legacy 60fps baseline constant: `15` frames (`0.25s` @ 60fps)
  */
 export const TRACK_A_VISUAL_TAIL_HOLD_FRAMES = 15;
+export const DEFAULT_CINEMA_MOTION_BLUR_SAMPLES = 6;
+
+export const computeTrackATailHoldFrames = (fps: number): number =>
+  fps <= 35 ? Math.max(1, Math.round(0.2 * fps)) : TRACK_A_VISUAL_TAIL_HOLD_FRAMES;
+
+export const resolveCinemaMotionBlurSamples = (
+  rawSamples?: number | null,
+  isLandscape = false,
+): number => {
+  if (isLandscape) return 1;
+  if (typeof rawSamples === "number" && Number.isFinite(rawSamples) && rawSamples >= 1) {
+    return Math.min(12, Math.max(1, Math.round(rawSamples)));
+  }
+  return DEFAULT_CINEMA_MOTION_BLUR_SAMPLES;
+};
 
 export const computeTrackADurationWithVisualTail = (
   baseDurationFrames: number,
@@ -93,8 +108,8 @@ export const isTrackARetentionEnabled = (
 ): boolean => (props.use_retention_engine ?? props.script?.use_retention_engine) === true;
 
 /**
- * Computes exact composition dimensions (9:16 TikTok/Reels/Shorts @ 60fps vs 16:9 YouTube @ 30fps default)
- * and FPS-locked duration from actual voice.mp3 audio + outro tail, plus +15f visual tail hold.
+ * Computes exact composition dimensions (9:16 TikTok/Reels/Shorts @ 30fps Cinema-CPU vs 16:9 YouTube parameterized)
+ * and FPS-locked duration from actual voice.mp3 audio + outro tail, plus FPS-scaled visual tail hold.
  */
 export const calculateUniversalMetadata: CalculateMetadataFunction<
   UniversalVideoProps
@@ -181,9 +196,10 @@ export const calculateUniversalMetadata: CalculateMetadataFunction<
     durationInFrames = Math.max(Math.round(8 * fps), Math.ceil(desiredSec * fps) + outroTailFrames);
   }
 
+  const tailHoldFrames = computeTrackATailHoldFrames(fps);
   let finalFrames = isYoutube
     ? Math.max(Math.round(5 * fps), durationInFrames)
-    : computeTrackADurationWithVisualTail(durationInFrames);
+    : computeTrackADurationWithVisualTail(durationInFrames, tailHoldFrames);
   const probedAudioSec =
     props.probedAudioDurationSec ?? props.script?.probedAudioDurationSec;
   if (typeof probedAudioSec === "number" && Number.isFinite(probedAudioSec) && probedAudioSec > 0) {
@@ -191,7 +207,7 @@ export const calculateUniversalMetadata: CalculateMetadataFunction<
       ? Math.ceil((probedAudioSec + 2.5) * fps)
       : Math.max(
           finalFrames,
-          Math.ceil(probedAudioSec * fps) + TRACK_A_VISUAL_TAIL_HOLD_FRAMES,
+          Math.ceil(probedAudioSec * fps) + tailHoldFrames,
         );
   }
   const lockedExplicit = props.lockedTotalFrames ?? props.script?.lockedTotalFrames;
@@ -262,7 +278,7 @@ const buildScaledFallbackTimings = (
 /**
  * Data-driven master composition assembling InfiniteDeskCamera, ProgressWhisperBar,
  * AudioRig, FilmAtmosphere, fixed Word-Pop Pro overlay, and clean outro fade-out
- * for both 9:16 Shorts (60 FPS) & 16:9 YouTube (30 FPS / optional 60 FPS).
+ * for both 9:16 Shorts (30 FPS Cinema-CPU + 180° shutter motion blur) & 16:9 YouTube (parameterized FPS).
  */
 export const UniversalVideo: React.FC<UniversalVideoProps> = ({
   slug,
@@ -276,6 +292,7 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
   targetDurationSec,
   use_retention_engine,
   music_drop_sec,
+  cinema_motion_blur_samples,
   wordTimingsManifest,
   script,
   timings,
@@ -284,6 +301,10 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
   const frame = useCurrentFrame();
   const { fps, durationInFrames, width, height } = useVideoConfig();
   const isLandscape = width > height;
+  const resolvedMotionBlurSamples = resolveCinemaMotionBlurSamples(
+    cinema_motion_blur_samples ?? script?.cinema_motion_blur_samples,
+    isLandscape,
+  );
   const voiceSrc = `assets/${slug}/voice.mp3`;
   const voiceEnergy = useVoiceEnergy(voiceSrc);
   const resolvedThemeId = theme ?? script?.theme ?? "power";
@@ -408,7 +429,7 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
   const audioEndFrame =
     typeof rawAudioDurationSec === "number" && Number.isFinite(rawAudioDurationSec) && rawAudioDurationSec > 0
       ? Math.ceil(rawAudioDurationSec * fps)
-      : Math.max(0, durationInFrames - TRACK_A_VISUAL_TAIL_HOLD_FRAMES);
+      : Math.max(0, durationInFrames - computeTrackATailHoldFrames(fps));
   const bridgeEnd = Math.max(1, durationInFrames - 1);
   const bridgeStart = Math.max(audioEndFrame, Math.max(0, durationInFrames - loopBridgeFrames));
   const loopBridgeT =
@@ -520,6 +541,7 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
               viralSpinoffs={effectiveViralSpinoffs}
               collageMode={script.collage_engine !== false}
               voiceRms30fps={effectiveTimings.voice_rms_30fps ?? null}
+              cinemaMotionBlurSamples={resolvedMotionBlurSamples}
             />
           </CaptionLayerProvider>
         </AbsoluteFill>
