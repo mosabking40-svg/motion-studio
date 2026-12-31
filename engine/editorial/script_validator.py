@@ -85,6 +85,9 @@ _STOP_WORDS_AR: frozenset[str] = frozenset(
     }
 )
 
+_PROTECTED_NEGATION_WORDS_AR: frozenset[str] = frozenset(
+    {"لا", "لم", "لن", "ليس", "ليست", "ما", "غير", "بلا", "دون", "بدون", "إلا", "الا"}
+)
 _NEGATION_MARKERS_AR: frozenset[str] = frozenset(
     {"لا", "لم", "لن", "ليس", "ليست", "ليسوا", "غير", "ممنوع", "ابدا", "أبداً", "مستحيل"}
 )
@@ -927,6 +930,151 @@ def repair_card_narration_numeric_mismatch(scene: dict[str, Any]) -> bool:
     return changed
 
 
+def _restore_stripped_negation_from_narration(
+    card_text: str,
+    narration: str,
+    *,
+    author_candidates: Sequence[str] = (),
+) -> str | None:
+    """Restore negation particles dropped from a card snippet derived from narration.
+
+    ONLY fires when the card text omits negation (`c_has_neg == False`) while its content
+    tokens match a negated narration clause (`cl_has_neg == True`), e.g.:
+      card:      'واشطب كل يصنع'
+      narration: 'واشطب كل ما لا يصنع فرقا حقيقيا في حياتك.'
+      restored:  'واشطب كل ما لا يصنع'
+    Genuine opposite-polarity cards that *add* negation not present in narration are left
+    untouched so higher-level repair/retry can handle them.
+    """
+    raw_card = str(card_text or "").strip()
+    if not raw_card or _is_arabic_question(raw_card):
+        return None
+    prefix_match = _LEADING_LIST_INDEX_RE.match(raw_card)
+    idx_prefix = prefix_match.group(0) if prefix_match else ""
+    body_card = raw_card[len(idx_prefix):].strip() if idx_prefix else raw_card
+    if not body_card:
+        return None
+
+    c_raw_tokens, c_content, c_has_neg = _extract_polarity_tokens(body_card, author_candidates)
+    if c_has_neg or not c_content or (c_raw_tokens & _PROTECTED_NEGATION_WORDS_AR):
+        return None
+    card_norm_seq = [
+        _normalize_polarity_content_token(t)
+        for t in normalize_arabic_for_match(body_card).split()
+        if t and t not in _STOP_WORDS_AR and t not in _PROTECTED_NEGATION_WORDS_AR and len(t) >= 3
+    ]
+    if len(card_norm_seq) < 2:
+        return None
+
+    clauses = _split_arabic_clauses(narration) or [narration]
+    for cl in clauses:
+        cl_raw_tokens, cl_content, cl_has_neg = _extract_polarity_tokens(cl, author_candidates)
+        if not cl_has_neg or not cl_content:
+            continue
+        if not (c_content & cl_content):
+            continue
+        shared_ratio = len(c_content & cl_content) / float(max(1, len(c_content)))
+        if shared_ratio < 0.85:
+            continue
+
+        raw_cl_tokens = [tok for tok in strip_diacritics(cl).split() if tok.strip()]
+        norm_cl_tokens = [normalize_arabic_for_match(tok) for tok in raw_cl_tokens]
+        content_cl_tokens = [_normalize_polarity_content_token(nt) for nt in norm_cl_tokens]
+        matched_positions = [
+            pos
+            for pos, ct in enumerate(content_cl_tokens)
+            if ct in c_content
+        ]
+        if len(matched_positions) < 2:
+            continue
+        start_pos = matched_positions[0]
+        end_pos = matched_positions[-1]
+        # Pull in a matching leading word (e.g. 'كل') or negation particle just before start_pos
+        card_norm_tokens = set(normalize_arabic_for_match(body_card).split())
+        while start_pos > 0 and (
+            norm_cl_tokens[start_pos - 1] in card_norm_tokens
+            or norm_cl_tokens[start_pos - 1] in _PROTECTED_NEGATION_WORDS_AR
+        ):
+            start_pos -= 1
+        span_norms = set(norm_cl_tokens[start_pos : end_pos + 1])
+        if not (span_norms & _NEGATION_MARKERS_AR):
+            continue
+        rebuilt = " ".join(raw_cl_tokens[start_pos : end_pos + 1]).strip(" ،.؛:!؟\"'«»()—–")
+        if rebuilt and rebuilt != body_card:
+            return f"{idx_prefix}{rebuilt}" if idx_prefix else rebuilt
+    return None
+
+
+def repair_card_narration_polarity_mismatch(
+    scene: dict[str, Any],
+    *,
+    author_candidates: Sequence[str] = (),
+) -> bool:
+    """Deterministically re-sync card/list snippets that lost Arabic negation particles."""
+    narration = str(scene.get("narration_text") or scene.get("narration") or scene.get("displayText") or "").strip()
+    if not narration:
+        return False
+    initial_errs = audit_card_narration_consistency(scene, author_candidates=author_candidates)
+    if not any("Polarity contradiction" in err for err in initial_errs):
+        return False
+
+    resolved_authors = list(author_candidates)
+    for key in ("authorName", "author", "source_author"):
+        v = str(scene.get(key) or "").strip()
+        if v and v not in resolved_authors:
+            resolved_authors.append(v)
+
+    changed = False
+    for k in _CARD_TEXT_KEYS:
+        val = scene.get(k)
+        if isinstance(val, str) and val.strip():
+            restored = _restore_stripped_negation_from_narration(
+                val,
+                narration,
+                author_candidates=resolved_authors,
+            )
+            if restored and restored != val:
+                scene[k] = restored
+                changed = True
+
+    for list_k in ("steps", "dossier_items"):
+        items = scene.get(list_k)
+        if isinstance(items, list):
+            new_items: list[Any] = []
+            list_changed = False
+            for it in items:
+                if isinstance(it, str) and it.strip():
+                    restored = _restore_stripped_negation_from_narration(
+                        it,
+                        narration,
+                        author_candidates=resolved_authors,
+                    )
+                    if restored and restored != it:
+                        new_items.append(restored)
+                        list_changed = True
+                        continue
+                new_items.append(it)
+            if list_changed:
+                scene[list_k] = new_items
+                changed = True
+
+    comp = scene.get("comparisonData")
+    if isinstance(comp, dict):
+        for ck in ("sideALabel", "sideAText", "sideBLabel", "sideBText"):
+            val = comp.get(ck)
+            if isinstance(val, str) and val.strip():
+                restored = _restore_stripped_negation_from_narration(
+                    val,
+                    narration,
+                    author_candidates=resolved_authors,
+                )
+                if restored and restored != val:
+                    comp[ck] = restored
+                    changed = True
+
+    return changed
+
+
 def audit_card_narration_consistency(
     scene: dict[str, Any],
     *,
@@ -1490,6 +1638,7 @@ def apply_athar_metadata_and_repairs(
                     comp[ck] = normalize_arabic_question_punctuation(repair_arabic_orthography(comp[ck]))
             classify_comparison_polarity(comp)
         repair_card_narration_numeric_mismatch(sc)
+        repair_card_narration_polarity_mismatch(sc, author_candidates=author_variants)
 
     if outro_question.strip():
         q_clean = normalize_arabic_question_punctuation(repair_arabic_orthography(outro_question.strip()))

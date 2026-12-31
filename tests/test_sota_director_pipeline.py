@@ -1578,6 +1578,167 @@ class TestSotaDirectorPipeline(unittest.TestCase):
         emitted = trace_to_script_scenes(trace)
         self.assertIn("motion_spec", emitted[0])
 
+    def test_ci_live_fix_negation_preserved_in_cards_and_polarity(self) -> None:
+        from engine.critics.story_script_critic import _derive_unique_scene_bullets
+        from engine.editorial.script_validator import (
+            apply_athar_tiktok_metadata_and_repairs,
+            audit_card_narration_consistency,
+        )
+
+        narr = "واشطب كل ما لا يصنع فرقا حقيقيا في حياتك."
+        bullets = _derive_unique_scene_bullets(narr, [])
+        self.assertTrue(bullets, "Expected derived bullets from narration")
+        self.assertIn("لا", bullets[0])
+        self.assertIn("ما", bullets[0])
+        self.assertNotEqual(bullets[0], "واشطب كل يصنع")
+
+        # Highlight stop-word check MUST never strip Arabic negation particles
+        for neg_tok in ("لا", "لم", "لن", "ليس", "ليست", "ما", "غير", "بلا", "دون", "بدون", "إلا"):
+            self.assertFalse(
+                cloud_director._is_highlight_stop_word(neg_tok),
+                f"Negation particle {neg_tok!r} was wrongly treated as a stop word!",
+            )
+
+        # Derived card bullets pass polarity validation with ZERO contradiction
+        derived_scene = {
+            "id": "Scene12",
+            "narration": narr,
+            "displayText": narr,
+            "steps": bullets,
+        }
+        self.assertEqual(audit_card_narration_consistency(derived_scene), [])
+
+        # Deterministic repair also restores stripped negation (`واشطب كل يصنع` -> keeps `ما لا`)
+        broken_scene = {
+            "id": "Scene12",
+            "narration": narr,
+            "displayText": narr,
+            "secondaryText": "واشطب كل يصنع",
+        }
+        self.assertTrue(
+            any("Polarity contradiction" in e for e in audit_card_narration_consistency(broken_scene))
+        )
+        script_broken = {"platform": "tiktok", "scenes": [broken_scene]}
+        apply_athar_tiktok_metadata_and_repairs(script_broken)
+        self.assertIn("لا", broken_scene["secondaryText"])
+        self.assertIn("ما", broken_scene["secondaryText"])
+        self.assertEqual(audit_card_narration_consistency(broken_scene), [])
+
+    def test_ci_live_fix_targeted_repair_locks_closing_question(self) -> None:
+        # Build a valid >=55 word TikTok script with Scene12 polarity contradiction & valid Scene13 closing question
+        orig_question = "وأنت، ما الشيء الذي ستشطبه من يومك اليوم؟"
+        filler_scenes = [
+            {"id": f"Scene{i:02d}", "narration": "في كل يوم يمر تتكرر قراراتك الصغيرة دون وعي حقيقي بتكلفتها.", "displayText": "في كل يوم يمر تتكرر قراراتك الصغيرة دون وعي حقيقي بتكلفتها."}
+            for i in range(1, 12)
+        ]
+        # Scene12 has genuine added-negation polarity contradiction so targeted Gemini repair runs
+        scene12 = {
+            "id": "Scene12",
+            "narration": "العقل يتمسك بالعادة القديمة خوفا من الخسارة الفورية.",
+            "displayText": "العقل يتمسك بالعادة القديمة خوفا من الخسارة الفورية.",
+            "secondaryText": "العقل لا يتمسك بالعادة القديمة أبدا",
+        }
+        scene13 = {
+            "id": "Scene13",
+            "narration": orig_question,
+            "displayText": orig_question,
+        }
+        script = {
+            "platform": "tiktok",
+            "outro_question": orig_question,
+            "metadata": {"author": "باحث تجريبي"},
+            "scenes": [*filler_scenes, scene12, scene13],
+        }
+
+        # Truncate total words cleanly into 55..105 accepted range (keep 7 scenes ending in Scene12/Scene13 IDs)
+        script["scenes"] = [
+            {"id": "Scene01", "narration": "كل قرار صغير يسرق منك طاقتك الذهنية دون أن تنتبه للتكلفة الخفية.", "displayText": "كل قرار صغير يسرق منك طاقتك الذهنية دون أن تنتبه للتكلفة الخفية."},
+            {"id": "Scene02", "narration": "التشتت المستمر يجعل يومك مزدحما بالأفعال لكنه فارغ من الأثر الحقيقي.", "displayText": "التشتت المستمر يجعل يومك مزدحما بالأفعال لكنه فارغ من الأثر الحقيقي."},
+            {"id": "Scene03", "narration": "الدماغ يميل تلقائيا لإبقاء كل الخيارات مفتوحة خوفا من الندم المفاجئ.", "displayText": "الدماغ يميل تلقائيا لإبقاء كل الخيارات مفتوحة خوفا من الندم المفاجئ."},
+            {"id": "Scene04", "narration": "حين تتراكم التفاصيل غير المهمة يضعف تركيزك عند اللحظة الحاسمة فعلا.", "displayText": "حين تتراكم التفاصيل غير المهمة يضعف تركيزك عند اللحظة الحاسمة فعلا."},
+            {"id": "Scene05", "narration": "القاعدة العملية بسيطة وتبدأ بحذف ما يستهلك انتباهك بلا عائد واضح.", "displayText": "القاعدة العملية بسيطة وتبدأ بحذف ما يستهلك انتباهك بلا عائد واضح."},
+            scene12,
+            scene13,
+        ]
+
+        # Mock Gemini repair fixing Scene12 BUT maliciously rewriting Scene13 into a non-question statement!
+        def fake_gemini_repair(_prompt: str, _api_key: str) -> dict:
+            repaired_scenes = []
+            for sc in script["scenes"]:
+                copy_sc = dict(sc)
+                if sc["id"] == "Scene12":
+                    copy_sc["secondaryText"] = "العقل يتمسك بالعادة خوفا"
+                elif sc["id"] == "Scene13":
+                    copy_sc["narration"] = "تذكر أن الوضوح يبدأ بالتبسيط كل يوم."
+                    copy_sc["displayText"] = "تذكر أن الوضوح يبدأ بالتبسيط كل يوم."
+                repaired_scenes.append(copy_sc)
+            return {
+                "outro_question": "تذكر أن الوضوح يبدأ بالتبسيط كل يوم.",
+                "scenes": repaired_scenes,
+            }
+
+        with mock.patch("cloud_director.call_gemini_flash", side_effect=fake_gemini_repair) as repair_mock:
+            rep = cloud_director.validate_and_repair_athar_tiktok_script(
+                script,
+                api_key="test-key",
+                author_name="باحث تجريبي",
+                outro_question=orig_question,
+            )
+        self.assertTrue(rep.passed, rep.errors)
+        repair_mock.assert_called_once()
+        self.assertEqual(script["scenes"][-2]["secondaryText"], "العقل يتمسك بالعادة خوفا")
+        self.assertEqual(script["scenes"][-1]["narration"], orig_question)
+        self.assertTrue(script["scenes"][-1]["narration"].endswith("؟"))
+        self.assertTrue(script["outro_question"].endswith("؟"))
+
+        # Also verify deterministic post-repair normalizes trailing ASCII '?' -> '؟' and adds closing '؟'
+        ascii_q_script = {
+            "platform": "tiktok",
+            "outro_question": "هل توافق على هذه القاعدة?",
+            "scenes": [
+                {"id": "Scene01", "narration": "كل قرار صغير?", "displayText": "كل قرار صغير?"},
+            ],
+        }
+        cloud_director._ensure_final_scene_closing_question(ascii_q_script)
+        self.assertEqual(ascii_q_script["scenes"][0]["narration"], "كل قرار صغير؟")
+        self.assertEqual(ascii_q_script["outro_question"], "هل توافق على هذه القاعدة؟")
+
+        statement_script = {
+            "platform": "tiktok",
+            "outro_question": "",
+            "scenes": [
+                {"id": "Scene01", "narration": "التبسيط يعيد لك تركيزك.", "displayText": "التبسيط يعيد لك تركيزك."},
+            ],
+        }
+        cloud_director._ensure_final_scene_closing_question(statement_script)
+        self.assertTrue(statement_script["scenes"][0]["narration"].endswith("؟"))
+        self.assertTrue(statement_script["outro_question"].endswith("؟"))
+
+    def test_ci_live_fix_gemini_json_parser_unwraps_single_dict_list(self) -> None:
+        from engine.core.gemini_models import extract_json_object_from_gemini_response
+
+        payload = {
+            "candidates": [
+                {
+                    "content": {
+                        "parts": [
+                            {"text": '[{"title": "test", "scenes": []}]'},
+                        ]
+                    }
+                }
+            ]
+        }
+        result = extract_json_object_from_gemini_response(payload)
+        self.assertIsInstance(result, dict)
+        self.assertEqual(result, {"title": "test", "scenes": []})
+
+        # Empty list must still fail loudly instead of silently returning bad data
+        empty_list_payload = {
+            "candidates": [{"content": {"parts": [{"text": "[]"}]}}]
+        }
+        with self.assertRaises(ValueError):
+            extract_json_object_from_gemini_response(empty_list_payload)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -56,7 +56,7 @@ _CARD_HEADLINE_KEYS: tuple[str, ...] = ("hookHeadline", "secondaryText", "headli
 _LIST_KEYS: tuple[str, ...] = ("steps", "items", "bullets", "list_items", "dossier_items")
 _STOP_WORDS_AR: frozenset[str] = frozenset(
     {
-        "في", "من", "على", "إلى", "الى", "عن", "أن", "ان", "إن", "ما", "لا", "لم", "لن",
+        "في", "من", "على", "إلى", "الى", "عن", "أن", "ان", "إن",
         "أو", "او", "ثم", "لكن", "و", "هذا", "هذه", "التي", "الذي", "عندما", "لماذا", "كيف",
         "كل", "بين", "مع", "هو", "هي", "كان", "قد", "انه", "انها",
     }

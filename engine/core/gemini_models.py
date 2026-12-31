@@ -772,6 +772,13 @@ def extract_json_object_from_gemini_response(parsed: dict[str, Any]) -> dict[str
         if obj is None:
             raise orig_exc
 
+    if isinstance(obj, list) and len(obj) >= 1 and isinstance(obj[0], dict):
+        if len(obj) > 1:
+            _LOGGER.warning(
+                "[gemini] Expected JSON object, got %d-element list; unwrapping first dict element.",
+                len(obj),
+            )
+        obj = obj[0]
     if not isinstance(obj, dict):
         raise ValueError(f"Expected JSON object from Gemini, got {type(obj).__name__}")
     return obj

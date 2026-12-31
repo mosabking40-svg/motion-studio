@@ -10,6 +10,7 @@ and fully vocalized `narration_tashkeel` (`spokenText`) with complete Arabic dia
 """
 
 import argparse
+import copy
 import json
 import math
 import os
@@ -497,13 +498,21 @@ DRAMATIC_STAMP_RULES: Tuple[Tuple[re.Pattern[str], str], ...] = (
 ALLOWED_SHORT_STAMPS = {"فخ", "وهم", "حقيقة", "مؤكد", "تحذير", "خطأ", "كشف", "انكشاف", "دليل", "صدمة"}
 STATION_LABELS_FALLBACK = ("الفخ", "الدليل", "الآلية", "المثال", "الحسم")
 
+# Arabic negation particles MUST NEVER be stripped from card/display/highlight text
+ARABIC_NEGATION_WORDS: Tuple[str, ...] = (
+    "لا", "لم", "لن", "ليس", "ليست", "ما", "غير", "بلا", "دون", "بدون", "إلا",
+)
+_ARABIC_NEGATION_NORMS: Set[str] = {
+    "لا", "لم", "لن", "ليس", "ليست", "ما", "غير", "بلا", "دون", "بدون", "الا",
+}
+
 # Strict Arabic stop-word ban list for highlighter (`highlight_words` / ArchivalDocStage / captions)
 HIGHLIGHT_STOP_WORDS_RAW: Tuple[str, ...] = (
-    "في", "من", "إلى", "الى", "على", "عن", "أن", "ان", "إن", "بل", "لا", "ما",
+    "في", "من", "إلى", "الى", "على", "عن", "أن", "ان", "إن", "بل",
     "هو", "هي", "هم", "هن", "هما", "أنا", "انا", "نحن", "أنت", "انت", "أنتِ", "أنتم", "انتم", "أنتن", "انتن",
     "إياه", "إياك", "إياها", "إياهم", "هذا", "هذه", "ذلك", "تلك", "التي", "الذي", "الذين", "اللذان", "اللتان", "اللائي", "اللاتي",
-    "مع", "قد", "كان", "كانت", "كانوا", "لم", "لن", "أو", "او", "أم", "ام", "ثم", "كما", "كل",
-    "عند", "دون", "بعد", "قبل", "بين", "حتى", "حتي", "بها", "فيه", "منه", "له", "لها",
+    "مع", "قد", "كان", "كانت", "كانوا", "أو", "او", "أم", "ام", "ثم", "كما", "كل",
+    "عند", "بعد", "قبل", "بين", "حتى", "حتي", "بها", "فيه", "منه", "له", "لها",
     "به", "عنها", "عنه", "فيها", "عليها", "عليه", "إليها", "إليه", "منها", "لهم", "لهن",
     "منهم", "منهن", "عنهم", "عنهن", "بهم", "بهن", "فيهم", "فيهن", "عليهم", "عليهن", "إليهم", "إليهن",
     "لنا", "لك", "لكم", "منا", "منك", "منكم", "فينا", "فيك", "فيكم", "بنا", "بك", "بكم", "عنا", "عنك", "عنكم",
@@ -913,9 +922,16 @@ def ensure_complete_evidence_headline(raw_text: str, max_words: int = 5, fallbac
     clauses = [c.strip() for c in re.split(r"[،,.؛:!؟—–…]+", cleaned) if len(c.strip().split()) >= 2]
     for cl in clauses or [cleaned]:
         words = cl.split()
-        cand = words[:max_words]
-        while cand and cand[-1] in _EVIDENCE_DANGLING_TAIL_WORDS:
+        end = min(max_words, len(words))
+        # Do not sever a trailing Arabic negation particle/chain from the word it negates.
+        while end < len(words) and normalize_arabic(words[end - 1]) in _ARABIC_NEGATION_NORMS and end < max_words + 2:
+            end += 1
+        cand = words[:end]
+        while cand and cand[-1] in _EVIDENCE_DANGLING_TAIL_WORDS and normalize_arabic(cand[-1]) not in _ARABIC_NEGATION_NORMS:
             cand.pop()
+        if cand and normalize_arabic(cand[-1]) in _ARABIC_NEGATION_NORMS:
+            while cand and normalize_arabic(cand[-1]) in _ARABIC_NEGATION_NORMS:
+                cand.pop()
         if len(cand) >= 2:
             return " ".join(cand)
         if len(words) <= 8:
@@ -933,10 +949,12 @@ def _is_highlight_stop_word(token: str) -> bool:
         return True
     if re.search(r"\d", clean):
         return False
-    stop_norms = {normalize_arabic(w) for w in HIGHLIGHT_STOP_WORDS_RAW}
     norm = normalize_arabic(clean)
     if not norm or len(norm) < 2:
         return True
+    if clean in ARABIC_NEGATION_WORDS or norm in _ARABIC_NEGATION_NORMS:
+        return False
+    stop_norms = {normalize_arabic(w) for w in HIGHLIGHT_STOP_WORDS_RAW}
     if clean in HIGHLIGHT_STOP_WORDS_RAW or norm in stop_norms:
         return True
     return False
@@ -6699,36 +6717,188 @@ def run_viral_brain_pipeline(
     return result
 
 
+def _scene_ends_with_ar_question(scene: Optional[Dict[str, Any]]) -> bool:
+    if not isinstance(scene, dict):
+        return False
+    narr = str(scene.get("narration") or scene.get("displayText") or "").strip()
+    return narr.endswith("؟")
+
+
+def _normalize_trailing_ar_question_mark(text: str) -> str:
+    s = str(text or "").strip()
+    if not s:
+        return ""
+    if s.endswith("?"):
+        return s[:-1].rstrip() + "؟"
+    return s
+
+
+def _ensure_final_scene_closing_question(
+    script_json: Dict[str, Any],
+    *,
+    original_final_scene: Optional[Dict[str, Any]] = None,
+    fallback_outro_question: str = "",
+) -> bool:
+    """Guarantee trailing `?` -> `؟` and preserve/restore a closing debate question on the final scene."""
+    changed = False
+    scenes = script_json.get("scenes") if isinstance(script_json.get("scenes"), list) else []
+    cur_outro_q = _normalize_trailing_ar_question_mark(str(script_json.get("outro_question") or ""))
+    if cur_outro_q and cur_outro_q != str(script_json.get("outro_question") or "").strip():
+        script_json["outro_question"] = cur_outro_q
+        changed = True
+
+    pk = script_json.get("publish_kit")
+    if isinstance(pk, dict) and isinstance(pk.get("outro_question"), str):
+        pk_q = _normalize_trailing_ar_question_mark(pk["outro_question"])
+        if pk_q and pk_q != pk["outro_question"].strip():
+            pk["outro_question"] = pk_q
+            changed = True
+
+    if scenes and isinstance(scenes[-1], dict):
+        last_sc = scenes[-1]
+        for fk in ("displayText", "narration", "spokenText", "narration_tashkeel"):
+            raw_v = str(last_sc.get(fk) or "").strip()
+            norm_v = _normalize_trailing_ar_question_mark(raw_v)
+            if norm_v and norm_v != raw_v:
+                last_sc[fk] = norm_v
+                changed = True
+
+        last_disp = str(last_sc.get("narration") or last_sc.get("displayText") or "").strip()
+        if not last_disp.endswith("؟"):
+            orig_disp = (
+                _normalize_trailing_ar_question_mark(
+                    str(original_final_scene.get("narration") or original_final_scene.get("displayText") or "")
+                )
+                if isinstance(original_final_scene, dict)
+                else ""
+            )
+            orig_sp = (
+                _normalize_trailing_ar_question_mark(
+                    str(original_final_scene.get("narration_tashkeel") or original_final_scene.get("spokenText") or orig_disp)
+                )
+                if isinstance(original_final_scene, dict)
+                else ""
+            )
+            if orig_disp.endswith("؟"):
+                last_sc["narration"] = orig_disp
+                last_sc["displayText"] = orig_disp
+                last_sc["narration_tashkeel"] = orig_sp or orig_disp
+                last_sc["spokenText"] = orig_sp or orig_disp
+                changed = True
+            else:
+                q_cand = _normalize_trailing_ar_question_mark(fallback_outro_question or cur_outro_q)
+                if not q_cand:
+                    q_cand = "هل ترى ذلك في حياتك؟"
+                elif not q_cand.endswith("؟"):
+                    q_cand = q_cand.rstrip(".!،:؛") + "؟"
+                base_disp = last_disp.rstrip(".!،:؛")
+                base_sp = str(last_sc.get("narration_tashkeel") or last_sc.get("spokenText") or last_disp).strip().rstrip(".!،:؛")
+                if not base_disp or len(base_disp.split()) > 10:
+                    fixed_disp = q_cand
+                    fixed_sp = q_cand
+                else:
+                    fixed_disp = f"{base_disp} {q_cand}".strip()
+                    fixed_sp = f"{base_sp} {q_cand}".strip()
+                last_sc["narration"] = fixed_disp
+                last_sc["displayText"] = fixed_disp
+                last_sc["narration_tashkeel"] = fixed_sp
+                last_sc["spokenText"] = fixed_sp
+                changed = True
+
+        final_disp = str(last_sc.get("narration") or last_sc.get("displayText") or "").strip()
+        if final_disp.endswith("؟") and (not cur_outro_q or not cur_outro_q.endswith("؟")):
+            script_json["outro_question"] = final_disp
+            changed = True
+    elif cur_outro_q and not cur_outro_q.endswith("؟"):
+        script_json["outro_question"] = cur_outro_q.rstrip(".!،:؛") + "؟"
+        changed = True
+    return changed
+
+
 def _merge_repaired_tiktok_script(
     script_json: Dict[str, Any],
     repaired_payload: Dict[str, Any],
+    *,
+    locked_scene_ids: Optional[Set[str]] = None,
+    original_scenes: Optional[List[Dict[str, Any]]] = None,
+    preserve_final_scene: bool = False,
 ) -> None:
-    """Safely merge Gemini-repaired fields into `script_json` while keeping structural metadata."""
+    """Safely merge Gemini-repaired fields into `script_json` while keeping locked/unflagged scenes intact."""
+    orig_list = (
+        original_scenes
+        if original_scenes is not None
+        else (script_json.get("scenes") if isinstance(script_json.get("scenes"), list) else [])
+    )
+    orig_outro_q = str(script_json.get("outro_question") or "").strip()
+    locked_ids = set(locked_scene_ids or ())
+
     new_scenes = repaired_payload.get("scenes")
     if isinstance(new_scenes, list) and new_scenes:
-        old_scenes = script_json.get("scenes") if isinstance(script_json.get("scenes"), list) else []
-        merged_scenes: List[Dict[str, Any]] = []
-        for idx, new_sc in enumerate(new_scenes):
-            if not isinstance(new_sc, dict):
-                continue
-            base_sc = dict(old_scenes[idx]) if idx < len(old_scenes) and isinstance(old_scenes[idx], dict) else {}
-            base_sc.update(new_sc)
-            d_txt = str(base_sc.get("displayText") or base_sc.get("narration") or "").strip()
-            s_txt = str(base_sc.get("spokenText") or base_sc.get("narration_tashkeel") or d_txt).strip()
-            d_clean, s_clean = enforce_word_parity(d_txt, s_txt)
-            base_sc["narration"] = d_clean
-            base_sc["displayText"] = d_clean
-            base_sc["narration_tashkeel"] = s_clean
-            base_sc["spokenText"] = s_clean
-            merged_scenes.append(base_sc)
-        if merged_scenes:
-            script_json["scenes"] = merged_scenes
+        if locked_ids and orig_list:
+            repaired_by_id: Dict[str, Dict[str, Any]] = {}
+            for new_sc in new_scenes:
+                if isinstance(new_sc, dict):
+                    nid = str(new_sc.get("id") or "").strip()
+                    if nid:
+                        repaired_by_id[nid] = new_sc
+            merged_scenes: List[Dict[str, Any]] = []
+            for idx, orig_sc in enumerate(orig_list):
+                if not isinstance(orig_sc, dict):
+                    continue
+                sid = str(orig_sc.get("id") or f"Scene{idx + 1:02d}").strip()
+                is_last = idx == len(orig_list) - 1
+                if sid in locked_ids or (preserve_final_scene and is_last):
+                    merged_scenes.append(copy.deepcopy(orig_sc))
+                    continue
+                cand_new = repaired_by_id.get(sid)
+                if cand_new is None and idx < len(new_scenes) and isinstance(new_scenes[idx], dict):
+                    cand_id = str(new_scenes[idx].get("id") or "").strip()
+                    if not cand_id or cand_id == sid:
+                        cand_new = new_scenes[idx]
+                if cand_new is None:
+                    merged_scenes.append(copy.deepcopy(orig_sc))
+                    continue
+                base_sc = copy.deepcopy(orig_sc)
+                base_sc.update(cand_new)
+                d_txt = str(base_sc.get("displayText") or base_sc.get("narration") or "").strip()
+                s_txt = str(base_sc.get("spokenText") or base_sc.get("narration_tashkeel") or d_txt).strip()
+                d_clean, s_clean = enforce_word_parity(d_txt, s_txt)
+                base_sc["narration"] = d_clean
+                base_sc["displayText"] = d_clean
+                base_sc["narration_tashkeel"] = s_clean
+                base_sc["spokenText"] = s_clean
+                merged_scenes.append(base_sc)
+            if merged_scenes:
+                script_json["scenes"] = merged_scenes
+        else:
+            merged_scenes = []
+            for idx, new_sc in enumerate(new_scenes):
+                if not isinstance(new_sc, dict):
+                    continue
+                orig_sc = orig_list[idx] if idx < len(orig_list) and isinstance(orig_list[idx], dict) else None
+                is_last = orig_sc is not None and idx == len(orig_list) - 1
+                if preserve_final_scene and is_last and _scene_ends_with_ar_question(orig_sc):
+                    merged_scenes.append(copy.deepcopy(orig_sc))
+                    continue
+                base_sc = copy.deepcopy(orig_sc) if orig_sc is not None else {}
+                base_sc.update(new_sc)
+                d_txt = str(base_sc.get("displayText") or base_sc.get("narration") or "").strip()
+                s_txt = str(base_sc.get("spokenText") or base_sc.get("narration_tashkeel") or d_txt).strip()
+                d_clean, s_clean = enforce_word_parity(d_txt, s_txt)
+                base_sc["narration"] = d_clean
+                base_sc["displayText"] = d_clean
+                base_sc["narration_tashkeel"] = s_clean
+                base_sc["spokenText"] = s_clean
+                merged_scenes.append(base_sc)
+            if merged_scenes:
+                script_json["scenes"] = merged_scenes
 
-    repaired_q = str(repaired_payload.get("outro_question") or "").strip()
+    repaired_q = _normalize_trailing_ar_question_mark(str(repaired_payload.get("outro_question") or ""))
     if repaired_q:
         if not repaired_q.endswith("؟"):
-            repaired_q = repaired_q.rstrip("?.!") + "؟"
-        script_json["outro_question"] = repaired_q
+            repaired_q = repaired_q.rstrip(".!") + "؟"
+        if not (preserve_final_scene and orig_outro_q.endswith("؟")):
+            script_json["outro_question"] = repaired_q
 
 
 def validate_and_repair_athar_tiktok_script(
@@ -6755,13 +6925,51 @@ def validate_and_repair_athar_tiktok_script(
             author_name=author_name,
             outro_question=outro_question,
         )
+        _ensure_final_scene_closing_question(
+            script_json,
+            fallback_outro_question=outro_question,
+        )
         report = validate_athar_tiktok_script(script_json, strict=False)
+
+    orig_scenes_snapshot = copy.deepcopy(script_json.get("scenes") if isinstance(script_json.get("scenes"), list) else [])
+    orig_final_scene = (
+        copy.deepcopy(orig_scenes_snapshot[-1])
+        if orig_scenes_snapshot and _scene_ends_with_ar_question(orig_scenes_snapshot[-1])
+        else None
+    )
 
     if not report.passed and api_key.strip():
         print(
             f"[cloud-director] Running 1 targeted Gemini repair retry for remaining validation issue(s): {report.errors}",
             flush=True,
         )
+        flagged_scene_ids: Set[str] = {
+            sid for err in report.errors for sid in re.findall(r"\bScene\d+\b", err)
+        }
+        has_global_error = any(not re.search(r"\bScene\d+\b", err) for err in report.errors)
+        final_scene_id = (
+            str(orig_scenes_snapshot[-1].get("id") or f"Scene{len(orig_scenes_snapshot):02d}").strip()
+            if orig_scenes_snapshot and isinstance(orig_scenes_snapshot[-1], dict)
+            else ""
+        )
+        final_scene_flagged = (
+            (final_scene_id in flagged_scene_ids)
+            or any(
+                ("final scene" in err.lower()) or ("outro_question" in err.lower())
+                for err in report.errors
+            )
+        )
+        preserve_final = bool(orig_final_scene is not None and not final_scene_flagged)
+        locked_scene_ids: Set[str] = set()
+        if flagged_scene_ids and not has_global_error:
+            for idx, sc in enumerate(orig_scenes_snapshot):
+                if isinstance(sc, dict):
+                    sid = str(sc.get("id") or f"Scene{idx + 1:02d}").strip()
+                    if sid not in flagged_scene_ids:
+                        locked_scene_ids.add(sid)
+        elif preserve_final and final_scene_id:
+            locked_scene_ids.add(final_scene_id)
+
         compact_payload = {
             "outro_question": script_json.get("outro_question") or outro_question,
             "metadata": script_json.get("metadata") or {},
@@ -6781,11 +6989,22 @@ def validate_and_repair_athar_tiktok_script(
         try:
             repaired_raw = call_gemini_flash(repair_prompt, api_key)
             if isinstance(repaired_raw, dict):
-                _merge_repaired_tiktok_script(script_json, repaired_raw)
+                _merge_repaired_tiktok_script(
+                    script_json,
+                    repaired_raw,
+                    locked_scene_ids=locked_scene_ids,
+                    original_scenes=orig_scenes_snapshot,
+                    preserve_final_scene=preserve_final,
+                )
                 apply_athar_tiktok_metadata_and_repairs(
                     script_json,
                     author_name=author_name,
                     outro_question=outro_question,
+                )
+                _ensure_final_scene_closing_question(
+                    script_json,
+                    original_final_scene=orig_final_scene,
+                    fallback_outro_question=outro_question,
                 )
         except Exception as repair_exc:
             print(
@@ -6794,6 +7013,11 @@ def validate_and_repair_athar_tiktok_script(
                 flush=True,
             )
 
+    _ensure_final_scene_closing_question(
+        script_json,
+        original_final_scene=orig_final_scene,
+        fallback_outro_question=outro_question,
+    )
     final_report = validate_athar_tiktok_script(script_json, strict=True)
     script_json["editorial_validation"] = {
         "passed": final_report.passed,

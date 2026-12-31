@@ -67,8 +67,14 @@ _WAJBA_REPLACE_RE = re.compile(
 _ATTR_PREFIX_RE = re.compile(
     r"(?:^|\s)(?:كما\s+(?:قال|ذكر|أوضح|أشار|شرح|كتب)|حسب(?:\s+قول)?|وفقاً?\s+لـ?|بقلم|يرى|يقول|أكد)\s*$"
 )
+_ARABIC_NEGATION_WORDS: frozenset[str] = frozenset(
+    {"لا", "لم", "لن", "ليس", "ليست", "ما", "غير", "بلا", "دون", "بدون", "إلا"}
+)
+_ARABIC_NEGATION_NORMS: frozenset[str] = frozenset(
+    normalize_arabic_for_match(w) for w in _ARABIC_NEGATION_WORDS
+)
 _LIST_ITEM_STOP_WORDS: frozenset[str] = frozenset(
-    {"في", "من", "على", "إلى", "الى", "عن", "أن", "ان", "إن", "ما", "لا", "و", "ثم", "لكن", "أو", "او", "هذا", "هذه", "الذي", "التي"}
+    {"في", "من", "على", "إلى", "الى", "عن", "أن", "ان", "إن", "و", "ثم", "لكن", "أو", "او", "هذا", "هذه", "الذي", "التي"}
 )
 
 
@@ -305,21 +311,45 @@ def _derive_unique_scene_bullets(narration: str, forbidden_norm_lists: Sequence[
     clauses = [c.strip() for c in re.split(r"[،؛.!؟\n]+", clean) if len(c.strip().split()) >= 2]
     candidates: list[str] = []
     for clause in clauses:
-        words = [w for w in clause.split() if normalize_arabic_for_match(w) not in _LIST_ITEM_STOP_WORDS]
+        raw_words = [w.strip("،.؟!") for w in clause.split() if w.strip("،.؟!")]
+        # Prefer intact clause tokens (keeps negations AND prepositions verbatim for polarity accuracy)
+        if 3 <= len(raw_words) <= 7:
+            words = raw_words
+        else:
+            words = [
+                w
+                for w in raw_words
+                if (norm_w := normalize_arabic_for_match(w)) in _ARABIC_NEGATION_NORMS
+                or norm_w not in _LIST_ITEM_STOP_WORDS
+            ]
         if len(words) < 3:
-            words = clause.split()
-        concise = " ".join(words[:5]).strip(" ،.؟!")
+            words = raw_words
+        end = min(5, len(words))
+        while end < len(words) and normalize_arabic_for_match(words[end - 1]) in _ARABIC_NEGATION_NORMS and end < 7:
+            end += 1
+        concise = " ".join(words[:end]).strip(" ،.؟!")
         if len(concise.split()) >= 3:
             candidates.append(concise)
 
     if len(candidates) < 2:
-        tokens = [w.strip("،.؟!") for w in clean.split() if len(normalize_arabic_for_match(w)) >= 2]
-        filtered = [w for w in tokens if normalize_arabic_for_match(w) not in _LIST_ITEM_STOP_WORDS]
-        if len(filtered) >= 6:
-            candidates = [
-                " ".join(filtered[:3]),
-                " ".join(filtered[3:6]),
-            ]
+        raw_tokens = [w.strip("،.؟!") for w in clean.split() if w.strip("،.؟!")]
+        # Split directly on intact tokens so every derived bullet remains a verbatim substring
+        # of narration — preserving negations (`ما`, `لا`) AND prepositions (`في`).
+        if len(raw_tokens) >= 6:
+            cut = 3
+            while cut < len(raw_tokens) and normalize_arabic_for_match(raw_tokens[cut - 1]) in _ARABIC_NEGATION_NORMS:
+                cut += 1
+            second_end = min(len(raw_tokens), max(cut + 3, len(raw_tokens) if len(raw_tokens) - cut <= 4 else cut + 3))
+            while (
+                second_end < len(raw_tokens)
+                and normalize_arabic_for_match(raw_tokens[second_end - 1]) in _ARABIC_NEGATION_NORMS
+            ):
+                second_end += 1
+            if len(raw_tokens) - cut >= 2:
+                candidates = [
+                    " ".join(raw_tokens[:cut]),
+                    " ".join(raw_tokens[cut:second_end]),
+                ]
     if len(candidates) >= 2:
         picked = candidates[:3]
         norm_picked = {_normalize_list_item(x) for x in picked}
