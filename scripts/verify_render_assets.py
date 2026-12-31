@@ -392,19 +392,27 @@ def verify_script_assets(
                     if key in pl:
                         pl[key] = ""
 
-    def _build_used_registry() -> Any:
+    def _build_used_registry(exclude_scene: Optional[Dict[str, Any]] = None) -> Any:
+        import re as _re
         from engine.media.asset_guard import EpisodeAssetRegistry
         reg = EpisodeAssetRegistry()
         for other_sc in scenes:
-            if not isinstance(other_sc, dict):
+            if not isinstance(other_sc, dict) or other_sc is exclude_scene:
                 continue
+            has_ref = False
             for rk in ("asset_id",):
                 if other_sc.get(rk):
                     reg.register(str(other_sc[rk]))
+                    has_ref = True
             for uk in ("video_url", "videoUrl", "brollUrl", "cutout_url", "media_url", "mediaPath", "imageUrl", "mediaUrl"):
                 u_val = str(other_sc.get(uk) or "").strip()
                 if u_val:
                     reg.register("", url=u_val)
+                    has_ref = True
+            if has_ref:
+                dh_hex = str(other_sc.get("dhash_hex") or "").strip().lower().replace("0x", "")
+                if _re.fullmatch(r"[0-9a-f]{16}", dh_hex):
+                    reg.register_dhash(int(dh_hex, 16))
         return reg
 
     def _network_repair_scene(sc: Dict[str, Any], sid: str, sc_results: Dict[str, AssetCheckResult]) -> None:
@@ -456,7 +464,7 @@ def verify_script_assets(
                 single_script,
                 output_dir=public_dir / "assets" / slug,
                 gemini_api_key=eff_gemini_key,
-                registry=_build_used_registry(),
+                registry=_build_used_registry(exclude_scene=sc),
             )
             modified = True
             for k in ("cutout_url", "media_url", "video_url", "bg_blur_url"):

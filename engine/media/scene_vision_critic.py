@@ -42,6 +42,7 @@ from engine.core.gemini_models import (
     call_gemini_generate_content,
 )
 from engine.editorial.visual_director import sanitize_positive_prompt, write_director_trace
+from engine.media import asset_guard as _asset_guard
 from engine.media.color_harmonizer import (
     CHARCOAL_BASE_RGB,
     GOLD_ACCENT_RGB,
@@ -592,6 +593,30 @@ def run_global_local_vision_critic(
                 f"(cap={cap_per_pass}); deferring {len(deferred)} beat(s) {[d.beat_index for d in deferred]}.",
                 flush=True,
             )
+        if _asset_guard.cf_quota_exhausted:
+            print(
+                f"[vision-critic] cf_quota_exhausted circuit breaker is tripped; "
+                f"skipping Flux regeneration for {len(to_repair)} beat(s) "
+                f"{[d.beat_index for d in to_repair]}.",
+                flush=True,
+            )
+            for fv in to_repair:
+                repair_log.append(
+                    {
+                        "pass": passes_used,
+                        "beat_index": fv.beat_index,
+                        "beat_id": fv.beat_id,
+                        "scores_before": {
+                            "semantic": fv.semantic_alignment,
+                            "aesthetic": fv.aesthetic_integration,
+                            "artifact_free": fv.artifact_free,
+                        },
+                        "action": fv.repair_action,
+                        "status": "skipped_cf_quota_exhausted",
+                    }
+                )
+            break
+
         repaired_any = False
         for fv in to_repair:
             sc = scenes[fv.beat_index - 1]

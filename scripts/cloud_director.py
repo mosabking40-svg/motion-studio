@@ -103,6 +103,7 @@ from engine.audio.word_aligner import (  # noqa: E402
     resolve_trigger_word_events,
 )
 from engine.media.asset_guard import (  # noqa: E402
+    EpisodeAssetRegistry,
     MAX_YOUTUBE_FLUX_IMAGES,
     TIER1_MAX_CLIP_PLAY_SEC,
     enforce_episode_wide_asset_uniqueness,
@@ -111,6 +112,7 @@ from engine.media.asset_guard import (  # noqa: E402
     is_banned_antique_cliche_prompt,
     is_banned_cartoon_style_prompt,
     is_banned_vague_dark_prompt,
+    is_cf_quota_exhausted,
     ensure_non_empty_scene_flux_prompt,
     generate_cloudflare_flux_with_ladder,
     resolve_scene_flux_prompt,
@@ -5986,6 +5988,21 @@ def write_remotion_props(
                     f"[cloud-director] filling {len(missing_before_vc)} empty scene(s) before vision-critic audit...",
                     flush=True,
                 )
+                # Seed registry with already-used assets so gap-fill never picks duplicates
+                # that enforce_episode_wide_asset_uniqueness would wipe back to empty.
+                fill_registry = EpisodeAssetRegistry()
+                for existing_sc in script["scenes"]:
+                    if not isinstance(existing_sc, dict):
+                        continue
+                    if existing_sc.get("asset_id"):
+                        fill_registry.register(str(existing_sc["asset_id"]))
+                    for uk in ("video_url", "videoUrl", "brollUrl", "cutout_url", "media_url", "mediaPath", "imageUrl", "mediaUrl"):
+                        u_val = str(existing_sc.get(uk) or "").strip()
+                        if u_val:
+                            fill_registry.register("", url=u_val)
+                    dh_hex = str(existing_sc.get("dhash_hex") or "").strip().lower().replace("0x", "")
+                    if re.fullmatch(r"[0-9a-f]{16}", dh_hex):
+                        fill_registry.register_dhash(int(dh_hex, 16))
                 fill_script = {
                     **script,
                     "scenes": missing_before_vc,
@@ -5998,6 +6015,7 @@ def write_remotion_props(
                     cloudflare_api_token=os.environ.get("CLOUDFLARE_API_TOKEN", ""),
                     pixabay_api_key=os.environ.get("PIXABAY_API_KEY", ""),
                     unsplash_access_key=os.environ.get("UNSPLASH_ACCESS_KEY", ""),
+                    registry=fill_registry,
                 )
             except Exception as fill_exc:
                 print(f"[cloud-director] pre-critic gap fill note: {fill_exc}", flush=True)
@@ -6050,7 +6068,7 @@ def write_remotion_props(
                 action: str,
                 positive_prompt: str,
             ) -> Optional[Dict[str, Any]]:
-                if not cf_acct_vc or not cf_token_vc:
+                if not cf_acct_vc or not cf_token_vc or is_cf_quota_exhausted():
                     return None
                 vc_repair_counter["n"] += 1
                 sid = str(sc.get("id") or f"Scene{vc_repair_counter['n']:02d}")
@@ -6171,7 +6189,11 @@ def write_remotion_props(
                 trace_path=trace_out_file,
                 max_repair_passes=2,
                 max_repairs_per_pass=4,
-                regenerate_fn=_regenerate_beat_for_vision_critic if (cf_acct_vc and cf_token_vc) else None,
+                regenerate_fn=(
+                    _regenerate_beat_for_vision_critic
+                    if (cf_acct_vc and cf_token_vc and not is_cf_quota_exhausted())
+                    else None
+                ),
             )
             script["vision_critic_report"] = vc_res.to_dict()
         except Exception as vc_exc:

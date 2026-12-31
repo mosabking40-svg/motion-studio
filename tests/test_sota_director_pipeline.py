@@ -117,9 +117,11 @@ def _make_png_bytes(width: int = 256, height: int = 256, rgb: tuple[int, int, in
 class TestSotaDirectorPipeline(unittest.TestCase):
     def setUp(self) -> None:
         clear_model_cache()
+        asset_guard.reset_cf_quota_circuit_breaker()
 
     def tearDown(self) -> None:
         clear_model_cache()
+        asset_guard.reset_cf_quota_circuit_breaker()
 
     def test_module0_zero_hardcoded_fallback_prop_arrays(self) -> None:
         forbidden_names_ag = (
@@ -1848,6 +1850,356 @@ class TestSotaDirectorPipeline(unittest.TestCase):
             self.assertIn("80%", pct_scene["display_text"])
             self.assertIn("ثمانين بالمئة", pct_scene["tts_text"])
             self.assertNotIn("%", pct_scene["tts_text"])
+
+    def test_resilience_cf4006_circuit_breaker_and_stock_fallback_repair(self) -> None:
+        """First Cloudflare 429 code 4006 trips circuit breaker so 5 subsequent scenes make 0 CF calls,
+        vision-critic skips Flux regen, and stock fallback (Pixabay video -> Unsplash -> Pixabay photo
+        with progressive broadening) fills all 6 scenes + verify_render_assets repair with empty_scenes == 0."""
+        cf_calls: list[str] = []
+        unsplash_queries: list[str] = []
+        pixabay_photo_queries: list[str] = []
+        pixabay_video_queries: list[str] = []
+
+        def _make_distinct_photo(idx: int) -> bytes:
+            # Distinct warm-charcoal editorial patterns with zero blue/green chroma dominance and distinct dHashes
+            bg_palette = (
+                (48, 44, 40), (72, 58, 44), (56, 48, 46), (86, 68, 48),
+                (62, 52, 42), (44, 40, 38), (94, 72, 52), (52, 48, 44),
+                (76, 60, 48), (68, 56, 46), (84, 64, 44), (58, 50, 44),
+            )
+            im = Image.new("RGB", (320, 480), bg_palette[idx % len(bg_palette)])
+            dr = ImageDraw.Draw(im)
+            fg_gold = (212, 175, 78)
+            fg_cream = (228, 218, 198)
+            fg_crimson = (184, 64, 48)
+            mode_i = idx % 8
+            if mode_i == 0:
+                dr.rectangle((20, 30, 300, 170), fill=fg_gold)
+                dr.ellipse((80, 260, 240, 420), fill=(26, 22, 20))
+            elif mode_i == 1:
+                for x in range(10, 310, 44):
+                    dr.rectangle((x, 25, x + 18, 455), fill=fg_gold)
+            elif mode_i == 2:
+                dr.polygon([(20, 440), (160, 30), (300, 440)], fill=fg_crimson)
+                dr.rectangle((110, 280, 210, 430), fill=(22, 20, 18))
+            elif mode_i == 3:
+                for y in range(20, 460, 56):
+                    dr.rectangle((16, y, 304, y + 22), fill=fg_cream)
+            elif mode_i == 4:
+                dr.rectangle((0, 0, 155, 240), fill=fg_cream)
+                dr.rectangle((165, 240, 320, 480), fill=fg_gold)
+            elif mode_i == 5:
+                dr.rectangle((165, 0, 320, 240), fill=fg_crimson)
+                dr.rectangle((0, 240, 155, 480), fill=fg_cream)
+            elif mode_i == 6:
+                dr.ellipse((20, 20, 210, 210), fill=fg_gold)
+                dr.rectangle((130, 260, 305, 455), fill=fg_cream)
+            else:
+                dr.polygon([(0, 0), (320, 0), (0, 480)], fill=fg_gold)
+                dr.ellipse((180, 260, 305, 410), fill=(22, 18, 16))
+            buf = io.BytesIO()
+            im.save(buf, format="JPEG", quality=92)
+            return buf.getvalue()
+
+        photo_pool = {f"https://stock.example/img_{i}.jpg": _make_distinct_photo(i) for i in range(12)}
+
+        def fake_cf_post(url: str, _hdrs: dict[str, str], _body: bytes, _timeout: float):
+            cf_calls.append(url)
+            err_payload = {
+                "errors": [
+                    {
+                        "code": 4006,
+                        "message": "AiError: daily free allocation of 10,000 neurons exhausted",
+                    }
+                ],
+                "success": False,
+            }
+            return 429, {"content-type": "application/json"}, json.dumps(err_payload).encode("utf-8")
+
+        import urllib.parse
+
+        def fake_stock_json(url: str, _hdrs: dict[str, str], _timeout: float):
+            parsed = urllib.parse.urlparse(url)
+            qs = urllib.parse.parse_qs(parsed.query)
+            q_val = (qs.get("q") or qs.get("query") or [""])[0]
+            if "pixabay.com/api/videos" in url:
+                pixabay_video_queries.append(q_val)
+                return {"hits": []}
+            if "api.unsplash.com/search/photos" in url:
+                unsplash_queries.append(q_val)
+                # Simulate verbose/specific queries returning 0 hits; only concise 2-word / dark moody succeed
+                if len(q_val.split()) <= 5 and ("dark" in q_val.lower() or "moody" in q_val.lower()):
+                    return {
+                        "results": [
+                            {
+                                "id": "u1",
+                                "urls": {"regular": "https://stock.example/img_0.jpg"},
+                                "width": 1200,
+                                "height": 1600,
+                                "alt_description": "dark moody office hallway",
+                            },
+                            {
+                                "id": "u2",
+                                "urls": {"regular": "https://stock.example/img_1.jpg"},
+                                "width": 1200,
+                                "height": 1600,
+                                "alt_description": "dark moody city shadow",
+                            },
+                            {
+                                "id": "u3",
+                                "urls": {"regular": "https://stock.example/img_2.jpg"},
+                                "width": 1200,
+                                "height": 1600,
+                                "alt_description": "dark moody desk lamp",
+                            },
+                        ]
+                    }
+                return {"results": []}
+            if "pixabay.com/api/" in url and "image_type=photo" in url:
+                pixabay_photo_queries.append(q_val)
+                return {
+                    "hits": [
+                        {
+                            "id": 500 + idx,
+                            "largeImageURL": f"https://stock.example/img_{3 + idx}.jpg",
+                            "imageWidth": 1280,
+                            "imageHeight": 1920,
+                            "tags": "dark shadow architecture editorial",
+                        }
+                        for idx in range(6)
+                    ]
+                }
+            return {}
+
+        def fake_get_bytes(url: str, _timeout: float) -> bytes | None:
+            return photo_pool.get(url)
+
+        scenes = [
+            {
+                "id": f"Scene{i+1:02d}",
+                "visual_mode": "editorial_scene_full",
+                "display_text": f"مشهد تجريبي رقم {i+1} عن اتخاذ القرار في اللحظة الحاسمة.",
+                "literal_prop_prompt": (
+                    f"very detailed executive figure pausing beside long corridor window "
+                    f"with dramatic golden tungsten beam variant {i+1}"
+                ),
+                "tags_5d": {
+                    "scene_setting": f"modern corridor angle {i+1}",
+                    "core_action": "pausing before decision",
+                },
+            }
+            for i in range(6)
+        ]
+        script = {
+            "slug": "athar-cf4006-test",
+            "platform": "tiktok",
+            "title": "decision corridor architecture",
+            "visual_bible": {
+                "world_setting": "modern executive corridor",
+                "lighting_mood": "warm tungsten shadow",
+            },
+            "scenes": scenes,
+        }
+
+        buf_log = io.StringIO()
+        with tempfile.TemporaryDirectory() as td:
+            with mock.patch("sys.stdout", new=buf_log):
+                audit = asset_guard.source_episode_visual_assets(
+                    script,
+                    output_dir=Path(td) / "public" / "assets" / "athar-cf4006-test",
+                    cloudflare_account_id="acct",
+                    cloudflare_api_token="tok",
+                    pixabay_api_key="px-key",
+                    unsplash_access_key="un-key",
+                    http_post=fake_cf_post,
+                    http_get_json=fake_stock_json,
+                    http_get_bytes=fake_get_bytes,
+                    sleep_fn=lambda _s: None,
+                )
+
+            # Exactly 1 Cloudflare HTTP call total across all 6 scenes (no retry, no flux-1-schnell, 0 calls on scenes 2..6!)
+            self.assertEqual(len(cf_calls), 1, f"Expected exactly 1 CF call before tripping, got {len(cf_calls)}: {cf_calls}")
+            self.assertTrue(asset_guard.cf_quota_exhausted)
+            self.assertTrue(audit["cf_quota_exhausted"])
+            # Single clear warning emitted ONCE
+            self.assertEqual(buf_log.getvalue().count(asset_guard.CF_QUOTA_EXHAUSTED_WARNING), 1)
+            # All 6 scenes filled cleanly from Unsplash + Pixabay photo fallback -> empty_scenes == 0!
+            self.assertEqual(audit["empty_scenes"], 0)
+            self.assertGreaterEqual(audit["unsplash"], 1)
+            self.assertGreaterEqual(audit["pixabay_photos"], 1)
+            self.assertTrue(all(sc.get("media_url") for sc in scenes))
+            # Never sent raw verbose 14-word Flux art prompt to Unsplash
+            for uq in unsplash_queries:
+                self.assertLessEqual(len(uq.split()), 6, f"Unsplash received verbose Flux prompt: {uq!r}")
+
+            # scene_vision_critic MUST skip Flux regeneration immediately when cf_quota_exhausted is tripped
+            regen_spy = mock.Mock(return_value=None)
+            vc_res = run_global_local_vision_critic(
+                scenes[:2],
+                slug="cf4006-vc",
+                public_dir=Path(td) / "public",
+                out_dir=Path(td) / "out",
+                vision_caller=lambda _b, _p: {
+                    "global_audit": {"global_cohesion_score": 5.0, "hook_impact_score": 5.0, "flagged_beats": [1]},
+                    "beats": [
+                        {"beat_index": 1, "beat_id": "Scene01", "semantic_alignment": 3, "aesthetic_integration": 5, "artifact_free": 8, "is_duplicate": False, "repair_action": "regenerate_editorial_scene", "rewritten_prompt": "new scene"},
+                        {"beat_index": 2, "beat_id": "Scene02", "semantic_alignment": 9, "aesthetic_integration": 9, "artifact_free": 9, "is_duplicate": False, "repair_action": "keep"},
+                    ],
+                },
+                regenerate_fn=regen_spy,
+            )
+            regen_spy.assert_not_called()
+            self.assertTrue(any(entry.get("status") == "skipped_cf_quota_exhausted" for entry in vc_res.repair_log))
+
+            # verify_render_assets auto-repair MUST fill an empty scene from stock fallback with 0 CF calls when tripped
+            import verify_render_assets
+
+            repair_script = {
+                "slug": "athar-cf4006-repair",
+                "platform": "tiktok",
+                "title": "decision corridor architecture",
+                "visual_bible": {"world_setting": "modern executive corridor"},
+                "scenes": [
+                    {
+                        "id": "Scene01",
+                        "visual_mode": "editorial_scene_full",
+                        "display_text": "قرار مفصلي يغير المسار بالكامل.",
+                        "literal_prop_prompt": "executive corridor window shadow",
+                    }
+                ],
+            }
+            with (
+                mock.patch("engine.media.asset_guard._default_http_post_raw", side_effect=fake_cf_post),
+                mock.patch("engine.media.asset_guard._default_http_get_json", side_effect=fake_stock_json),
+                mock.patch("engine.media.asset_guard._default_http_get_bytes", side_effect=fake_get_bytes),
+                mock.patch.dict(
+                    "os.environ",
+                    {
+                        "CLOUDFLARE_ACCOUNT_ID": "acct",
+                        "CLOUDFLARE_API_TOKEN": "tok",
+                        "PIXABAY_API_KEY": "px-key",
+                        "UNSPLASH_ACCESS_KEY": "un-key",
+                    },
+                    clear=False,
+                ),
+            ):
+                ok_rep, _res_rep, errs_rep = verify_render_assets.verify_script_assets(
+                    repair_script,
+                    public_dir=Path(td) / "public",
+                    auto_repair=True,
+                    allow_network_repair=True,
+                    strict=True,
+                )
+            self.assertTrue(ok_rep, f"verify_render_assets failed to repair empty scene via stock fallback: {errs_rep}")
+            self.assertEqual(len(cf_calls), 1, "Repair loop must make 0 additional Cloudflare calls after breaker tripped!")
+            self.assertTrue(repair_script["scenes"][0].get("media_url"))
+
+    def test_resilience_workflow_qa_gate_script_tile_stats_and_thresholds(self) -> None:
+        """Verify the exact QA-gate script invoked by .github/workflows/render-video.yml emits tile_stats
+        and passes a dark motion frame (mean=6.5, std=18, bright_pixel_ratio=0.04) while blocking a
+        truly blank black frame (mean=1.2, std=0.5, bright_pixel_ratio=0.0)."""
+        import importlib.util
+        import yaml
+
+        wf_path = REPO_ROOT / ".github" / "workflows" / "render-video.yml"
+        wf = yaml.safe_load(wf_path.read_text(encoding="utf-8"))
+        qa_steps = [
+            step for step in wf["jobs"]["render"]["steps"]
+            if "qa gate" in str(step.get("name") or "").lower() and "python " in str(step.get("run") or "")
+        ]
+        self.assertEqual(len(qa_steps), 1, "Expected exactly 1 QA-gate Python step in render-video.yml")
+        run_cmd = str(qa_steps[0]["run"])
+        m = re.search(r"python\s+([^\s\\]+\.py)", run_cmd)
+        self.assertIsNotNone(m, f"Could not extract QA-gate script path from:\n{run_cmd}")
+        qa_script_rel = m.group(1)
+        qa_script_path = REPO_ROOT / qa_script_rel
+        self.assertTrue(qa_script_path.is_file(), f"QA-gate script not found: {qa_script_path}")
+
+        # Dynamically load the exact script invoked by render-video.yml (no hardcoded alternate helper!)
+        spec = importlib.util.spec_from_file_location("workflow_qa_gate_mod", qa_script_path)
+        assert spec is not None and spec.loader is not None
+        qa_mod = importlib.util.module_from_spec(spec)
+        sys.modules["workflow_qa_gate_mod"] = qa_mod
+        spec.loader.exec_module(qa_mod)
+
+        # Direct threshold check on exact requested metrics
+        self.assertFalse(
+            qa_mod.is_tile_black_frame_collapsed({"mean": 6.5, "std": 18.0, "bright_pixel_ratio": 0.04})
+        )
+        self.assertTrue(
+            qa_mod.is_tile_black_frame_collapsed({"mean": 1.2, "std": 0.5, "bright_pixel_ratio": 0.0})
+        )
+
+        # End-to-end run_qa_gate check verifying tile_stats emitted in JSON report
+        # Construct 360x640 dark motion frame with mean≈6.5, std≈18.0, bright_pixel_ratio≈0.04
+        dark_frame = np.full((640, 360, 3), 3, dtype=np.uint8)
+        dark_frame[:26, :354] = (95, 95, 95)  # 9,204 / 230,400 ~= 0.03995 bright pixels
+        dark_stats = qa_mod.compute_tile_luma_stats(dark_frame)
+        self.assertAlmostEqual(dark_stats["mean"], 6.68, delta=0.5)
+        self.assertAlmostEqual(dark_stats["std"], 18.0, delta=1.5)
+        self.assertAlmostEqual(dark_stats["bright_pixel_ratio"], 0.04, delta=0.005)
+
+        # Construct truly blank black frame with mean≈1.2, std≈0.5, bright_pixel_ratio==0.0
+        blank_frame = np.full((640, 360, 3), 1, dtype=np.uint8)
+        blank_frame[:128, :] = 2
+        blank_stats = qa_mod.compute_tile_luma_stats(blank_frame)
+        self.assertAlmostEqual(blank_stats["mean"], 1.2, delta=0.2)
+        self.assertAlmostEqual(blank_stats["std"], 0.4, delta=0.2)
+        self.assertEqual(blank_stats["bright_pixel_ratio"], 0.0)
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            vid_p = tmp / "master.mp4"
+            vid_p.write_bytes(b"mp4bytes" * 64)
+            thumb_p = tmp / "thumb.png"
+            Image.fromarray(np.full((640, 360, 3), 24, dtype=np.uint8)).save(thumb_p)
+
+            def _probe(_p: Path) -> dict:
+                return {
+                    "streams": [
+                        {"codec_type": "video", "width": 1080, "height": 1920, "r_frame_rate": "60/1", "duration": "30.0"},
+                        {"codec_type": "audio", "codec_name": "aac", "duration": "30.0"},
+                    ],
+                    "format": {"duration": "30.0", "size": str(vid_p.stat().st_size)},
+                }
+
+            clean_script = {"scenes": [{"id": "Scene01", "display_text": "فكرة واضحة", "motion_beats": []}]}
+
+            rep_dark = qa_mod.run_qa_gate(
+                video_path=vid_p,
+                script=clean_script,
+                mode="tiktok_viral",
+                audio_duration_sec=30.0,
+                outro_sec=0.0,
+                thumbnail_path=thumb_p,
+                ffprobe_fn=_probe,
+                frame_extract_fn=lambda _v, _s, out_jpg: (Image.fromarray(dark_frame).save(out_jpg, format="JPEG", quality=95) or True),
+                skip_vision=True,
+            )
+            self.assertTrue(rep_dark.passed, f"Dark motion frame blocked unexpectedly: {rep_dark.defects}")
+            self.assertFalse(rep_dark.checks["black_frame_collapse"])
+            self.assertIn("tile_stats", rep_dark.checks)
+            self.assertEqual(len(rep_dark.checks["tile_stats"]), 6)
+            for ts in rep_dark.checks["tile_stats"][:5]:
+                self.assertIn("mean", ts)
+                self.assertIn("std", ts)
+                self.assertIn("bright_pct", ts)
+
+            rep_blank = qa_mod.run_qa_gate(
+                video_path=vid_p,
+                script=clean_script,
+                mode="tiktok_viral",
+                audio_duration_sec=30.0,
+                outro_sec=0.0,
+                thumbnail_path=thumb_p,
+                ffprobe_fn=_probe,
+                frame_extract_fn=lambda _v, _s, out_jpg: (Image.fromarray(blank_frame).save(out_jpg, format="JPEG", quality=95) or True),
+                skip_vision=True,
+            )
+            self.assertFalse(rep_blank.passed)
+            self.assertTrue(rep_blank.checks["black_frame_collapse"])
+            self.assertIn("black_frame_collapse", {d.code for d in rep_blank.defects})
+            self.assertIn("tile_stats", rep_blank.checks)
 
 
 if __name__ == "__main__":
