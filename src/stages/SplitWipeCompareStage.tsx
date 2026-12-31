@@ -3,28 +3,44 @@ import { AbsoluteFill, useCurrentFrame, useVideoConfig } from "remotion";
 import { MIN_ENTRANCE_SCALE, softLand, whipCurve } from "../motion/physics";
 import { ARABIC_FONT_FAMILIES } from "../shared/collage/ArabicKineticText";
 import { SafeImg } from "../shared/collage/SafeImg";
-import { COLLAGE_PALETTE } from "../shared/collage/collage-engine/palette";
+import { deriveComparisonDataFromArabicText } from "../shared/collage/collage-engine/palette";
 import type { ComparisonData } from "../shared/collage/types";
 import { resolveActSafeBounds } from "./layoutContract";
 
+const STAGE_BASE_BG = "#161B24";
+const CRIMSON_PANEL_BG = "#3D1419";
+const CRIMSON_BADGE_BG = "#FF5C5C";
+const GOLD_PANEL_BG = "#332810";
+const GOLD_BADGE_BG = "#F2C94C";
+const GOLD_ACCENT = "#D4AF37";
+const GOLD_BORDER = "#E5C158";
+const IVORY_HIGH = "#FAF6EE";
+const DIVIDER_IVORY = "#EAE4D7";
+const INK_DARK = "#0E1014";
+
 export interface SplitWipeCompareStageProps {
-  comparisonData: ComparisonData;
+  comparisonData?: Partial<ComparisonData> | null;
+  fallbackText?: string | null;
   durationFrames: number;
+  mediaUrl?: string | null;
   bgBlurUrl?: string | null;
 }
 
 /**
  * Dynamic Angled Split-Screen Comparison Stage (`split_wipe`).
- * - Fast angled `clipPath` wipe splitting the screen (`#C62828` illusion/trap vs `#D4AF37` truth/action).
- * - Crisp `#EAE4D7` angled divider seam sweeping along the split plane.
- * - Staggered entrances kept strictly above bottom subtitle band (`y < 1460` on 9:16) so
- *   `GlobalKaraokeCaptions` continues seamlessly underneath!
- * - ZERO duplicate floating corner stickers (`فخ` / `وهم`), ZERO CSS blur/box-shadow/full-frame gradients.
+ * - Two bold unmistakable contrasting halves filling `y: 160..1200` on 9:16:
+ *   deep crimson (`#3D1419`, `#FF5C5C` header badge) vs deep gold-bronze (`#332810`, `#F2C94C` badge),
+ *   high-contrast `#FAF6EE` bold `52px–60px` Arabic text, thick `6px` `#EAE4D7` diagonal wipe bar.
+ * - Elevated `#161B24` base + `mediaUrl`/`bgBlurUrl` at clear atmospheric visibility (single tint).
+ * - Guaranteed non-empty Arabic fallback text & `opacity >= 0.9` by frame 4.
+ * - ZERO `<svg><text>`, ZERO CSS blur/box-shadow/full-frame gradients.
  */
 export const SplitWipeCompareStage: React.FC<SplitWipeCompareStageProps> = ({
   comparisonData,
+  fallbackText = null,
   durationFrames,
-  bgBlurUrl,
+  mediaUrl = null,
+  bgBlurUrl = null,
 }) => {
   void durationFrames;
   const localFrame = useCurrentFrame();
@@ -32,42 +48,108 @@ export const SplitWipeCompareStage: React.FC<SplitWipeCompareStageProps> = ({
   const isLandscape = width > height;
   const safeBounds = resolveActSafeBounds(width, height);
 
-  const wipeT = whipCurve(Math.max(0, Math.min(1, localFrame / 11)));
-  const panelAT = softLand(Math.max(0, Math.min(1, (localFrame - 4) / 12)));
-  const panelBT = softLand(Math.max(0, Math.min(1, (localFrame - 9) / 12)));
+  // Start split visibly alive from frame 0 so early frames NEVER collapse into a single dark box
+  const wipeT = 0.72 + 0.28 * whipCurve(Math.max(0, Math.min(1, localFrame / 9)));
+  const enterT = softLand(Math.max(0, Math.min(1, (localFrame + 1) / 8)));
+  const panelOpacity = Math.min(1, 0.86 + (Math.max(0, localFrame) / 4) * 0.14);
 
-  const positiveIsB = comparisonData.positiveSide !== "A";
+  const derived = deriveComparisonDataFromArabicText(String(fallbackText || ""));
+  const cleanFallback = String(fallbackText || "").replace(/\s+/g, " ").trim();
+  const rawSideALabel = String(comparisonData?.sideALabel || "").trim() || derived?.sideALabel || "الوهم";
+  const rawSideBLabel = String(comparisonData?.sideBLabel || "").trim() || derived?.sideBLabel || "الحقيقة";
+  const rawSideAText = String(comparisonData?.sideAText || "").trim();
+  const rawSideBText = String(comparisonData?.sideBText || "").trim();
+
+  const positiveIsB = comparisonData?.positiveSide !== "A";
   const trapSide = positiveIsB
-    ? { label: comparisonData.sideALabel, text: comparisonData.sideAText || "", img: comparisonData.sideAMediaPath || null }
-    : { label: comparisonData.sideBLabel, text: comparisonData.sideBText || "", img: comparisonData.sideBMediaPath || null };
+    ? { label: rawSideALabel, text: rawSideAText }
+    : { label: rawSideBLabel, text: rawSideBText };
   const truthSide = positiveIsB
-    ? { label: comparisonData.sideBLabel, text: comparisonData.sideBText || "", img: comparisonData.sideBMediaPath || null }
-    : { label: comparisonData.sideALabel, text: comparisonData.sideAText || "", img: comparisonData.sideAMediaPath || null };
+    ? { label: rawSideBLabel, text: rawSideBText }
+    : { label: rawSideALabel, text: rawSideAText };
 
-  // Keep split-wipe container strictly above the bottom caption safe band (`y < 1460` on 9:16)
-  const containerTop = safeBounds.stageBox.y + 18;
-  const containerH = Math.max(360, safeBounds.subtitleSafeTopY - containerTop - 52);
+  const safeTrapPrimary = trapSide.label || cleanFallback.split(/\s+/).slice(0, 4).join(" ") || "الوهم";
+  const safeTruthPrimary = truthSide.label || cleanFallback.split(/\s+/).slice(-4).join(" ") || "الحقيقة";
+  const trapBadgeLabel = trapSide.text ? safeTrapPrimary : "✗ الفخ";
+  const trapHeadline = trapSide.text ? trapSide.text : safeTrapPrimary;
+  const truthBadgeLabel = truthSide.text ? safeTruthPrimary : "✓ الحقيقة";
+  const truthHeadline = truthSide.text ? truthSide.text : safeTruthPrimary;
 
-  // Angled split seam sweeping cleanly across the comparison plane
-  const seamMidX = isLandscape ? 50 : 50;
-  const topSplitPct = seamMidX + 7;
-  const botSplitPct = seamMidX - 7;
-  const revealClipRight = `polygon(${(topSplitPct + (1 - wipeT) * 52).toFixed(2)}% 0%, 100% 0%, 100% 100%, ${(botSplitPct + (1 - wipeT) * 52).toFixed(2)}% 100%)`;
+  // Fill y: 160..1200 generously on 9:16 (strictly above VERTICAL_SUBTITLE_SAFE_Y = 1280)
+  const containerTop = isLandscape ? safeBounds.stageBox.y + 16 : 160;
+  const containerH = isLandscape
+    ? Math.max(420, safeBounds.subtitleSafeTopY - containerTop - 28)
+    : 1040;
+  const backdropSrc = mediaUrl || bgBlurUrl || null;
+
+  // Angled diagonal split planes
+  const seamMidPct = 50;
+  const topSplitPct = seamMidPct + 7;
+  const botSplitPct = seamMidPct - 7;
+  const landscapeClipShift = (1 - wipeT) * 32;
+  const revealClipRight = `polygon(${(topSplitPct + landscapeClipShift).toFixed(2)}% 0%, 100% 0%, 100% 100%, ${(botSplitPct + landscapeClipShift).toFixed(2)}% 100%)`;
+
+  const vertShift = (1 - wipeT) * 20;
+  const vertTopY = 52 + vertShift;
+  const vertBotY = 44 + vertShift;
+  const vertMidY = (vertTopY + vertBotY) * 0.5;
+  const verticalClipBottom = `polygon(0% ${vertTopY.toFixed(2)}%, 100% ${vertBotY.toFixed(2)}%, 100% 100%, 0% 100%)`;
+
+  const headlineSize = isLandscape ? 54 : 58;
+  const secondarySize = isLandscape ? 30 : 34;
 
   return (
     <AbsoluteFill
       data-component="SplitWipeCompareStage"
       style={{
-        backgroundColor: "#141820",
+        backgroundColor: STAGE_BASE_BG,
         overflow: "hidden",
       }}
     >
-      {bgBlurUrl ? (
-        <AbsoluteFill style={{ opacity: 0.46 }}>
-          <SafeImg src={bgBlurUrl} alt="" fallback={null} style={{ width: "100%", height: "100%", objectFit: "cover" }} />
-        </AbsoluteFill>
+      {backdropSrc ? (
+        <>
+          <AbsoluteFill data-backdrop-src={backdropSrc} style={{ opacity: 0.48 }}>
+            <SafeImg
+              src={backdropSrc}
+              alt=""
+              fallback={null}
+              style={{ width: "100%", height: "100%", objectFit: "cover" }}
+            />
+          </AbsoluteFill>
+          <AbsoluteFill
+            aria-hidden
+            style={{ backgroundColor: "rgba(14, 18, 26, 0.42)", pointerEvents: "none" }}
+          />
+        </>
       ) : null}
 
+      {/* Architectural bright-gold outer frame accents (#D4AF37 @ 0.35 opacity) */}
+      <div
+        aria-hidden
+        style={{
+          position: "absolute",
+          left: safeBounds.stageBox.x - 10,
+          top: containerTop - 16,
+          width: safeBounds.stageBox.width + 20,
+          height: 3,
+          backgroundColor: GOLD_ACCENT,
+          opacity: 0.35,
+        }}
+      />
+      <div
+        aria-hidden
+        style={{
+          position: "absolute",
+          left: safeBounds.stageBox.x - 10,
+          top: containerTop + containerH + 13,
+          width: safeBounds.stageBox.width + 20,
+          height: 3,
+          backgroundColor: GOLD_ACCENT,
+          opacity: 0.35,
+        }}
+      />
+
+      {/* Main Split Comparison Container (y: 160..1200 on 9:16) */}
       <div
         data-act-zone="split-wipe-cards"
         style={{
@@ -77,143 +159,181 @@ export const SplitWipeCompareStage: React.FC<SplitWipeCompareStageProps> = ({
           width: safeBounds.stageBox.width,
           height: containerH,
           overflow: "hidden",
-          border: "2px solid rgba(234, 228, 215, 0.24)",
+          border: `3px solid ${GOLD_BORDER}`,
+          borderRadius: 18,
+          opacity: panelOpacity,
         }}
       >
-        {/* Left/First Half — Crimson Trap/Illusion */}
+        {/* First Half — Deep Crimson Panel (#3D1419) */}
         <div
           dir="rtl"
           lang="ar"
           style={{
             position: "absolute",
             inset: 0,
-            backgroundColor: "rgba(48, 20, 24, 0.90)",
+            backgroundColor: CRIMSON_PANEL_BG,
             display: "flex",
             flexDirection: "column",
             justifyContent: "center",
             alignItems: isLandscape ? "flex-start" : "center",
-            padding: isLandscape ? "48px 52px 48px 54%" : "44px 42px 52% 42px",
-            gap: 16,
+            padding: isLandscape ? "48px 56px 48px 54%" : "44px 52px 540px 52px",
+            gap: 24,
             textAlign: isLandscape ? "right" : "center",
+            boxSizing: "border-box",
           }}
         >
+          {/* Solid #FF5C5C Header Badge */}
           <div
             style={{
-              width: 58,
-              height: 6,
-              backgroundColor: COLLAGE_PALETTE.crimsonBright,
+              padding: isLandscape ? "10px 28px" : "12px 34px",
+              borderRadius: 99,
+              backgroundColor: CRIMSON_BADGE_BG,
+              color: INK_DARK,
+              fontFamily: ARABIC_FONT_FAMILIES.display,
+              fontSize: isLandscape ? 28 : 34,
+              fontWeight: 900,
+              lineHeight: 1.2,
             }}
-          />
+          >
+            {trapBadgeLabel}
+          </div>
+
           <div
             style={{
               fontFamily: ARABIC_FONT_FAMILIES.display,
-              fontSize: isLandscape ? 46 : 48,
+              fontSize: headlineSize,
               fontWeight: 900,
-              color: COLLAGE_PALETTE.crimsonBright,
-              lineHeight: 1.25,
-              transform: `translate3d(${((1 - panelAT) * -32).toFixed(1)}px, 0px, 0px) scale(${(MIN_ENTRANCE_SCALE + (1 - MIN_ENTRANCE_SCALE) * panelAT).toFixed(4)})`,
-              opacity: Math.max(0.25, panelAT),
+              color: IVORY_HIGH,
+              lineHeight: 1.26,
+              maxWidth: isLandscape ? 620 : 820,
+              transform: `translate3d(${((1 - enterT) * -18).toFixed(1)}px, 0px, 0px) scale(${(MIN_ENTRANCE_SCALE + (1 - MIN_ENTRANCE_SCALE) * Math.max(0.6, enterT)).toFixed(4)})`,
             }}
           >
-            {trapSide.label}
+            {trapHeadline}
           </div>
+
           {trapSide.text ? (
             <div
               style={{
+                width: 96,
+                height: 6,
+                borderRadius: 99,
+                backgroundColor: CRIMSON_BADGE_BG,
+                opacity: 0.85,
+              }}
+            />
+          ) : (
+            <div
+              style={{
                 fontFamily: ARABIC_FONT_FAMILIES.body,
-                fontSize: isLandscape ? 26 : 30,
-                fontWeight: 600,
-                color: COLLAGE_PALETTE.textPrimary,
-                lineHeight: 1.45,
-                maxWidth: isLandscape ? 420 : 680,
-                opacity: Math.max(0.2, panelAT),
+                fontSize: secondarySize,
+                fontWeight: 700,
+                color: CRIMSON_BADGE_BG,
+                lineHeight: 1.25,
               }}
             >
-              {trapSide.text}
+              المسار المكلف
             </div>
-          ) : null}
+          )}
         </div>
 
-        {/* Right/Second Half — Gold Truth/Action revealed by angled clipPath wipe */}
+        {/* Second Half — Deep Gold-Bronze Panel (#332810) */}
         <div
           dir="rtl"
           lang="ar"
           style={{
             position: "absolute",
             inset: 0,
-            backgroundColor: "rgba(21, 25, 34, 0.92)",
-            clipPath: isLandscape
-              ? revealClipRight
-              : `polygon(0% ${(46 + (1 - wipeT) * 56).toFixed(2)}%, 100% ${(39 + (1 - wipeT) * 56).toFixed(2)}%, 100% 100%, 0% 100%)`,
+            backgroundColor: GOLD_PANEL_BG,
+            clipPath: isLandscape ? revealClipRight : verticalClipBottom,
             display: "flex",
             flexDirection: "column",
             justifyContent: "center",
             alignItems: isLandscape ? "flex-end" : "center",
-            padding: isLandscape ? "48px 54% 48px 52px" : "52% 42px 44px 42px",
-            gap: 16,
+            padding: isLandscape ? "48px 54% 48px 56px" : "540px 52px 44px 52px",
+            gap: 24,
             textAlign: isLandscape ? "right" : "center",
+            boxSizing: "border-box",
           }}
         >
+          {/* Solid #F2C94C Header Badge */}
           <div
             style={{
-              width: 58,
-              height: 6,
-              backgroundColor: COLLAGE_PALETTE.gold,
+              padding: isLandscape ? "10px 28px" : "12px 34px",
+              borderRadius: 99,
+              backgroundColor: GOLD_BADGE_BG,
+              color: INK_DARK,
+              fontFamily: ARABIC_FONT_FAMILIES.display,
+              fontSize: isLandscape ? 28 : 34,
+              fontWeight: 900,
+              lineHeight: 1.2,
             }}
-          />
+          >
+            {truthBadgeLabel}
+          </div>
+
           <div
             style={{
               fontFamily: ARABIC_FONT_FAMILIES.display,
-              fontSize: isLandscape ? 46 : 48,
+              fontSize: headlineSize,
               fontWeight: 900,
-              color: COLLAGE_PALETTE.goldBright,
-              lineHeight: 1.25,
-              transform: `translate3d(${((1 - panelBT) * 32).toFixed(1)}px, 0px, 0px) scale(${(MIN_ENTRANCE_SCALE + (1 - MIN_ENTRANCE_SCALE) * panelBT).toFixed(4)})`,
-              opacity: Math.max(0.25, panelBT),
+              color: IVORY_HIGH,
+              lineHeight: 1.26,
+              maxWidth: isLandscape ? 620 : 820,
+              transform: `translate3d(${((1 - enterT) * 18).toFixed(1)}px, 0px, 0px) scale(${(MIN_ENTRANCE_SCALE + (1 - MIN_ENTRANCE_SCALE) * Math.max(0.6, enterT)).toFixed(4)})`,
             }}
           >
-            {truthSide.label}
+            {truthHeadline}
           </div>
+
           {truthSide.text ? (
             <div
               style={{
+                width: 96,
+                height: 6,
+                borderRadius: 99,
+                backgroundColor: GOLD_BADGE_BG,
+                opacity: 0.9,
+              }}
+            />
+          ) : (
+            <div
+              style={{
                 fontFamily: ARABIC_FONT_FAMILIES.body,
-                fontSize: isLandscape ? 26 : 30,
-                fontWeight: 600,
-                color: COLLAGE_PALETTE.textPrimary,
-                lineHeight: 1.45,
-                maxWidth: isLandscape ? 420 : 680,
-                opacity: Math.max(0.2, panelBT),
+                fontSize: secondarySize,
+                fontWeight: 700,
+                color: GOLD_BADGE_BG,
+                lineHeight: 1.25,
               }}
             >
-              {truthSide.text}
+              الخيار الأذكى
             </div>
-          ) : null}
+          )}
         </div>
 
-        {/* Crisp #EAE4D7 Torn-Paper Divider Seam */}
+        {/* Thick 6px #EAE4D7 Diagonal Wipe Divider Bar */}
         <div
           aria-hidden
           style={
             isLandscape
               ? {
                   position: "absolute",
-                  top: "-8%",
-                  bottom: "-8%",
-                  left: `${(seamMidX + (1 - wipeT) * 52).toFixed(2)}%`,
-                  width: 8,
-                  backgroundColor: COLLAGE_PALETTE.paperLight,
-                  transform: "translate3d(-50%, 0px, 0px) rotate(12deg)",
+                  top: "-10%",
+                  bottom: "-10%",
+                  left: `${(seamMidPct + landscapeClipShift).toFixed(2)}%`,
+                  width: 6,
+                  backgroundColor: DIVIDER_IVORY,
+                  transform: "translate3d(-50%, 0px, 0px) rotate(12.8deg)",
                   pointerEvents: "none",
                 }
               : {
                   position: "absolute",
                   left: "-8%",
                   right: "-8%",
-                  top: `${(42.5 + (1 - wipeT) * 56).toFixed(2)}%`,
-                  height: 8,
-                  backgroundColor: COLLAGE_PALETTE.paperLight,
-                  transform: "translate3d(0px, -50%, 0px) rotate(-4deg)",
+                  top: `${vertMidY.toFixed(2)}%`,
+                  height: 6,
+                  backgroundColor: DIVIDER_IVORY,
+                  transform: "translate3d(0px, -50%, 0px) rotate(-5.0deg)",
                   pointerEvents: "none",
                 }
           }

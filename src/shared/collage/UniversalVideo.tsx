@@ -40,6 +40,10 @@ import type { SceneTiming, UniversalVideoProps, VideoSceneSpec, VideoTimings } f
  * on screen (`stageKind === "archival_doc"`). NEVER suppress captions on the final vertical
  * scene just because `postprocess_director_output` stamped `archetype: "peak_quote"`!
  */
+export const shouldSuppressCaptionScrim = (
+  stageKind?: CollageStageKind | null,
+): boolean => stageKind === "archival_doc" || stageKind === "hero_kinetic";
+
 export const shouldRenderBottomCaptionScene = (params: {
   isLandscape: boolean;
   useCollageCaptions: boolean;
@@ -434,7 +438,7 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
     const last = collageBeatTimeline[collageBeatTimeline.length - 1];
     return frame >= last.endFrame ? last : collageBeatTimeline[0];
   }, [useCollageCaptions, collageBeatTimeline, frame]);
-  // Suppress bottom karaoke captions strictly when ArchivalDocStage or HeroKineticTypeStage is active
+  // Suppress bottom karaoke captions AND static_caption_scrim.png strictly when ArchivalDocStage or HeroKineticTypeStage is active
   const hideBottomCaptionsForArchivalDoc =
     activeCollageSlice?.stageKind === "archival_doc" ||
     activeCollageSlice?.stageKind === "hero_kinetic";
@@ -536,8 +540,8 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
             data-suppressed-for-doc="false"
             style={{ pointerEvents: "none", zIndex: ATHAR_Z_INDEX.unifiedSubtitles }}
           >
-            {/* Pre-baked transparent PNG scrim (`static_caption_scrim.png`) — ZERO live CSS linear-gradient! */}
-            {useCollageCaptions ? (
+            {/* Pre-baked transparent PNG scrim (`static_caption_scrim.png`) — ZERO live CSS linear-gradient, strictly OFF HeroKineticTypeStage & ArchivalDocStage! */}
+            {useCollageCaptions && !hideBottomCaptionsForArchivalDoc ? (
               <SafeImg
                 src={isLandscape ? "assets/static_caption_scrim_16x9.png" : "assets/static_caption_scrim.png"}
                 alt=""

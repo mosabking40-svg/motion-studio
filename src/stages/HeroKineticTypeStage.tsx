@@ -10,7 +10,6 @@ import {
 } from "../shared/collage/ArabicKineticText";
 import { SafeImg } from "../shared/collage/SafeImg";
 import {
-  COLLAGE_PALETTE,
   filterHighlightWords,
   normalizeArabicDisplayTypos,
   stripCaptionQuoteMarks,
@@ -18,17 +17,30 @@ import {
 import type { ActLayoutContract, WordTiming } from "../shared/collage/types";
 import { resolveActSafeBounds } from "./layoutContract";
 
-const NEGATION_STRIKE_TOKENS = new Set([
-  "لا", "ليس", "ليست", "لن", "لم", "دون", "بلا", "وهم", "فخ", "خطا", "كذب", "خدعه", "مستحيل",
-].map(normalizeArabicToken));
+const STAGE_BASE_BG = "#161B24";
+const EDITORIAL_CARD_BG = "#1F2633";
+const GOLD_PRIMARY = "#D4AF37";
+const GOLD_BRIGHT = "#F2C94C";
+const GOLD_BORDER = "#E5C158";
+const IVORY_HIGH = "#FAF6EE";
+const CRIMSON_BRIGHT = "#E53935";
+const INK_DARK = "#0E1014";
+
+const NEGATION_STRIKE_TOKENS = new Set(
+  ["لا", "ليس", "ليست", "لن", "لم", "دون", "بلا", "وهم", "فخ", "خطا", "كذب", "خدعه", "مستحيل"].map(
+    normalizeArabicToken,
+  ),
+);
 
 export interface HeroKineticTypeStageProps {
   displayText: string;
+  fallbackText?: string | null;
   sceneWords?: ReadonlyArray<WordTiming>;
   sceneStartFrame: number;
   durationFrames: number;
   highlightWords?: ReadonlyArray<string>;
   strikeWords?: ReadonlyArray<string>;
+  mediaUrl?: string | null;
   bgBlurUrl?: string | null;
   accent?: "gold" | "crimson";
   layoutContract?: ActLayoutContract | null;
@@ -37,20 +49,24 @@ export interface HeroKineticTypeStageProps {
 /**
  * Full-Screen Word-Synced Kinetic Typography Stage (`hero_kinetic`).
  * - Triggered on punch/climax Arabic sentences (`<= 7` words).
- * - Reveals each word on its exact `word_timings` frame via directional RTL `clipPath` mask slide-up (`softLand`).
- * - Draws an animated SVG crimson `Strike Through` (`BoilingVectorPath` via `evolvePath`) on negated words.
- * - Sweeps a gold highlight marker bar behind the key impact word + micro camera impulse.
+ * - Elevated charcoal-slate base (`#161B24`) with scene `mediaUrl` (preferred) or `bgBlurUrl`
+ *   at clear atmospheric visibility + single tint (ZERO double-darkening void).
+ * - Solid dark-slate editorial card (`#1F2633`, `3px solid #E5C158`) with massive crisp `#FAF6EE`
+ *   Arabic headlines (`76px–92px`, `fontWeight: 900`), bold `#D4AF37` gold highlight pill
+ *   (`#0E1014` ink), and `#E53935` animated crimson strike-through bar.
+ * - Guaranteed non-empty fallback text & `opacity >= 0.9` by frame 4.
  * - ZERO `<svg><text>`, ZERO CSS blur/box-shadow/full-frame gradients.
- * - Bottom karaoke captions are suppressed ONLY during active frames of this stage (zero duplication!).
  */
 export const HeroKineticTypeStage: React.FC<HeroKineticTypeStageProps> = ({
   displayText,
+  fallbackText = null,
   sceneWords = [],
   sceneStartFrame,
   durationFrames,
   highlightWords = [],
   strikeWords = [],
-  bgBlurUrl,
+  mediaUrl = null,
+  bgBlurUrl = null,
   accent = "gold",
   layoutContract,
 }) => {
@@ -60,22 +76,36 @@ export const HeroKineticTypeStage: React.FC<HeroKineticTypeStageProps> = ({
   const safeFps = Math.max(1, fps);
   const globalFrame = localFrame + sceneStartFrame;
 
-  const cleanedText = useMemo(
-    () => stripCaptionQuoteMarks(normalizeArabicQuestionPunctuation(normalizeArabicDisplayTypos(displayText))),
-    [displayText],
-  );
+  const cleanedText = useMemo(() => {
+    const candidate = String(displayText || fallbackText || "").trim() || "الحقيقة الأهم";
+    const norm = stripCaptionQuoteMarks(
+      normalizeArabicQuestionPunctuation(normalizeArabicDisplayTypos(candidate)),
+    );
+    return norm || "الحقيقة الأهم";
+  }, [displayText, fallbackText]);
 
-  const alignedWords = useMemo(
-    () =>
-      alignDisplayWordsToTimings(
-        cleanedText,
-        sceneWords as WordTiming[],
-        sceneStartFrame,
-        durationFrames,
-        safeFps,
-      ).slice(0, 8),
-    [cleanedText, sceneWords, sceneStartFrame, durationFrames, safeFps],
-  );
+  const alignedWords = useMemo(() => {
+    const words = alignDisplayWordsToTimings(
+      cleanedText,
+      sceneWords as WordTiming[],
+      sceneStartFrame,
+      durationFrames,
+      safeFps,
+    ).slice(0, 8);
+    if (words.length > 0) return words;
+    return [
+      {
+        word: "الحقيقة",
+        startFrame: sceneStartFrame,
+        endFrame: sceneStartFrame + Math.max(6, Math.round(durationFrames * 0.5)),
+      },
+      {
+        word: "الأهم",
+        startFrame: sceneStartFrame + Math.max(6, Math.round(durationFrames * 0.5)),
+        endFrame: sceneStartFrame + Math.max(12, durationFrames),
+      },
+    ];
+  }, [cleanedText, sceneWords, sceneStartFrame, durationFrames, safeFps]);
 
   const highlightSet = useMemo(
     () =>
@@ -96,7 +126,6 @@ export const HeroKineticTypeStage: React.FC<HeroKineticTypeStageProps> = ({
     return out;
   }, [strikeWords]);
 
-  // Identify single impact word for micro camera impulse
   const impactWordIdx = useMemo(() => {
     const hit = alignedWords.findIndex((w) => highlightSet.has(normalizeArabicToken(w.word)));
     if (hit >= 0) return hit;
@@ -104,23 +133,33 @@ export const HeroKineticTypeStage: React.FC<HeroKineticTypeStageProps> = ({
   }, [alignedWords, highlightSet]);
 
   const safeBounds = resolveActSafeBounds(width, height, layoutContract);
-  const impactStart = impactWordIdx >= 0 ? alignedWords[impactWordIdx].startFrame : sceneStartFrame + 10;
+  const impactStart = impactWordIdx >= 0 ? alignedWords[impactWordIdx].startFrame : sceneStartFrame + 8;
   const sinceImpact = Math.max(0, globalFrame - impactStart);
   const impulseScale =
     globalFrame >= impactStart && sinceImpact < 12
-      ? 1.0 + (1 - snapSettle(sinceImpact / 12)) * 0.045 + Math.sin(sinceImpact * 0.8) * 0.008 * (1 - sinceImpact / 12)
+      ? 1.0 +
+        (1 - snapSettle(sinceImpact / 12)) * 0.042 +
+        Math.sin(sinceImpact * 0.8) * 0.007 * (1 - sinceImpact / 12)
       : 1.0;
 
   const progress = Math.max(0, Math.min(1, localFrame / Math.max(1, durationFrames)));
   const bgScale = 1.04 + progress * 0.06;
-  const accentHex = accent === "crimson" ? COLLAGE_PALETTE.crimson : COLLAGE_PALETTE.gold;
+  const backdropSrc = mediaUrl || bgBlurUrl || null;
+  const accentHex = accent === "crimson" ? CRIMSON_BRIGHT : GOLD_PRIMARY;
   const fontSize = isLandscape
     ? alignedWords.length <= 4
       ? 92
-      : 74
+      : 76
     : alignedWords.length <= 4
-      ? 96
+      ? 92
       : 76;
+
+  // Frame-0 readable visibility: never sits dark/blank; hits opacity >= 0.9 by frame 4
+  const stageOpacity = Math.min(1, 0.84 + (Math.max(0, localFrame) / 4) * 0.16);
+  const cardTop = isLandscape ? safeBounds.stageBox.y + 42 : 260;
+  const cardBottomLimit = isLandscape ? safeBounds.subtitleSafeTopY - 40 : 1150;
+  const cardHeight = Math.max(360, cardBottomLimit - cardTop);
+  const cardWidth = safeBounds.stageBox.width;
 
   return (
     <AbsoluteFill
@@ -128,62 +167,87 @@ export const HeroKineticTypeStage: React.FC<HeroKineticTypeStageProps> = ({
       data-accent={accent}
       data-word-count={String(alignedWords.length)}
       style={{
-        backgroundColor: "#141820",
+        backgroundColor: STAGE_BASE_BG,
         overflow: "hidden",
       }}
     >
-      {/* Pre-baked darkened atmosphere backdrop (ZERO live CSS blur or double-darkening scrim!) */}
-      {bgBlurUrl ? (
-        <AbsoluteFill
-          style={{
-            opacity: 0.56,
-            transform: `scale(${bgScale.toFixed(4)})`,
-            transformOrigin: "50% 45%",
-          }}
-        >
-          <SafeImg
-            src={bgBlurUrl}
-            alt=""
-            fallback={null}
-            style={{ width: "100%", height: "100%", objectFit: "cover" }}
+      {/* Full-bleed atmospheric backdrop: prefers actual scene media_url over dark bg_blur_url */}
+      {backdropSrc ? (
+        <>
+          <AbsoluteFill
+            data-backdrop-src={backdropSrc}
+            style={{
+              opacity: 0.5,
+              transform: `scale(${bgScale.toFixed(4)})`,
+              transformOrigin: "50% 45%",
+            }}
+          >
+            <SafeImg
+              src={backdropSrc}
+              alt=""
+              fallback={null}
+              style={{ width: "100%", height: "100%", objectFit: "cover" }}
+            />
+          </AbsoluteFill>
+          {/* Single controlled charcoal tint — never stacked with dark vignette or extra scrim */}
+          <AbsoluteFill
+            aria-hidden
+            style={{ backgroundColor: "rgba(14, 18, 26, 0.42)", pointerEvents: "none" }}
           />
-        </AbsoluteFill>
+        </>
       ) : null}
 
-      {/* Light controlled charcoal veil so already-dark bg_blur_url never crushes to pitch black */}
-      <AbsoluteFill
-        aria-hidden
-        style={{ backgroundColor: "rgba(20, 24, 32, 0.24)", pointerEvents: "none" }}
-      />
-
-      {/* Crisp geometric gold framing hairlines inside ACT safe zone */}
+      {/* Architectural bright-gold framing accents (#D4AF37 @ 0.35 opacity) */}
       <div
         aria-hidden
         style={{
           position: "absolute",
-          left: safeBounds.stageBox.x,
-          top: safeBounds.stageBox.y + 84,
-          width: safeBounds.stageBox.width,
-          height: 2,
+          left: safeBounds.stageBox.x - 10,
+          top: cardTop - 30,
+          width: cardWidth + 20,
+          height: 3,
+          backgroundColor: GOLD_PRIMARY,
+          opacity: 0.35,
+        }}
+      />
+      <div
+        aria-hidden
+        style={{
+          position: "absolute",
+          left: safeBounds.stageBox.x - 10,
+          top: cardTop + cardHeight + 27,
+          width: cardWidth + 20,
+          height: 3,
+          backgroundColor: GOLD_PRIMARY,
+          opacity: 0.35,
+        }}
+      />
+      <div
+        aria-hidden
+        style={{
+          position: "absolute",
+          right: safeBounds.stageBox.x - 10,
+          top: cardTop - 30,
+          width: 72,
+          height: 10,
           backgroundColor: accentHex,
-          opacity: 0.42,
-          transform: `scaleX(${Math.max(0.15, softLand(Math.min(1, localFrame / 14))).toFixed(3)})`,
-          transformOrigin: "100% 50%",
+          opacity: 0.9,
         }}
       />
       <div
         aria-hidden
         style={{
           position: "absolute",
-          left: safeBounds.stageBox.x,
-          top: safeBounds.subtitleSafeTopY - 120,
-          width: safeBounds.stageBox.width,
-          height: 2,
-          backgroundColor: "rgba(234, 228, 215, 0.24)",
+          left: safeBounds.stageBox.x - 10,
+          top: cardTop + cardHeight + 20,
+          width: 72,
+          height: 10,
+          backgroundColor: GOLD_BRIGHT,
+          opacity: 0.9,
         }}
       />
 
-      {/* Center Safe Kinetic Arabic Typography Container */}
+      {/* Solid high-contrast dark-slate editorial card centered across y: 260..1150 */}
       <div
         data-act-zone="hero-text"
         dir="rtl"
@@ -191,122 +255,157 @@ export const HeroKineticTypeStage: React.FC<HeroKineticTypeStageProps> = ({
         style={{
           position: "absolute",
           left: safeBounds.stageBox.x,
-          top: safeBounds.stageBox.y + 110,
-          width: safeBounds.stageBox.width,
-          height: Math.max(220, safeBounds.subtitleSafeTopY - safeBounds.stageBox.y - 250),
+          top: cardTop,
+          width: cardWidth,
+          height: cardHeight,
+          backgroundColor: EDITORIAL_CARD_BG,
+          border: `3px solid ${GOLD_BORDER}`,
+          borderTop: `10px solid ${accentHex}`,
+          borderRadius: 18,
+          padding: isLandscape ? "44px 72px" : "64px 52px",
           display: "flex",
-          flexWrap: "wrap",
-          alignContent: "center",
+          flexDirection: "column",
+          alignItems: "center",
           justifyContent: "center",
-          alignItems: "baseline",
-          gap: isLandscape ? "18px 26px" : "22px 24px",
-          textAlign: "center",
+          gap: 36,
+          opacity: stageOpacity,
           transform: `scale(${Math.max(MIN_ENTRANCE_SCALE, impulseScale).toFixed(4)})`,
           overflow: "visible",
+          boxSizing: "border-box",
         }}
       >
-        {alignedWords.map((item, idx) => {
-          const revealDur = Math.max(7, Math.round(0.24 * safeFps));
-          const rawT = (globalFrame - item.startFrame + 2) / revealDur;
-          const clampedT = Math.max(0, Math.min(1, rawT));
-          const eased = softLand(clampedT);
-          const norm = normalizeArabicToken(item.word);
-          const isImpact = idx === impactWordIdx;
-          const isHighlight = highlightSet.has(norm) || isImpact;
-          const isStrike = strikeSet.has(norm) && norm.length >= 2;
-          const clipTopPct = (1 - eased) * 100;
-          const slideY = (1 - eased) * 34;
-          const wordScale = Math.max(MIN_ENTRANCE_SCALE, MIN_ENTRANCE_SCALE + (1 - MIN_ENTRANCE_SCALE) * eased);
+        {/* Top luminous gold divider pill inside card */}
+        <div
+          aria-hidden
+          style={{
+            width: isLandscape ? 160 : 180,
+            height: 8,
+            borderRadius: 99,
+            backgroundColor: accent === "crimson" ? CRIMSON_BRIGHT : GOLD_BRIGHT,
+          }}
+        />
 
-          const strikeDraw =
-            isStrike && globalFrame >= item.startFrame + 4
-              ? Math.max(0, Math.min(1, (globalFrame - (item.startFrame + 4)) / Math.max(8, Math.round(0.28 * safeFps))))
-              : 0;
-          const sweepW =
-            isHighlight && clampedT > 0.1
-              ? Math.max(0, Math.min(100, softLand(Math.min(1, (globalFrame - item.startFrame) / Math.max(9, Math.round(0.30 * safeFps)))) * 100))
-              : 0;
+        {/* Headline word grid */}
+        <div
+          style={{
+            width: "100%",
+            display: "flex",
+            flexWrap: "wrap",
+            alignContent: "center",
+            justifyContent: "center",
+            alignItems: "center",
+            gap: isLandscape ? "20px 26px" : "24px 22px",
+            textAlign: "center",
+            overflow: "visible",
+          }}
+        >
+          {alignedWords.map((item, idx) => {
+            const revealDur = Math.max(5, Math.round(0.2 * safeFps));
+            const rawT = (globalFrame - item.startFrame + 3) / revealDur;
+            const clampedT = Math.max(0, Math.min(1, rawT));
+            const eased = softLand(clampedT);
+            const isPastOrActive = globalFrame >= item.startFrame - 2;
+            const norm = normalizeArabicToken(item.word);
+            const isImpact = idx === impactWordIdx;
+            const isHighlightPill = isImpact || highlightSet.has(norm);
+            const isStrike = strikeSet.has(norm) && norm.length >= 2;
+            const slideY = isPastOrActive ? (1 - eased) * 18 : 10;
+            const wordScale = Math.max(
+              MIN_ENTRANCE_SCALE,
+              isImpact && isPastOrActive ? 1.0 + (1 - Math.min(1, eased)) * 0.08 : 0.94 + eased * 0.06,
+            );
+            // Keep ALL words legible at frame 0 (>= 0.80) and >= 0.92 by frame 4
+            const wordOpacity = isPastOrActive
+              ? Math.min(1, 0.9 + eased * 0.1)
+              : Math.min(0.96, Math.max(0.84, stageOpacity * 0.92));
 
-          return (
-            <span
-              key={`${idx}-${item.word}`}
-              data-kinetic-word="true"
-              data-strike={isStrike ? "true" : "false"}
-              data-impact={isImpact ? "true" : "false"}
-              style={{
-                position: "relative",
-                display: "inline-block",
-                paddingInline: "0.24em",
-                paddingBlock: "0.08em",
-                fontFamily: ARABIC_FONT_FAMILIES.display,
-                fontSize,
-                fontWeight: 900,
-                lineHeight: 1.35,
-                color: isImpact
-                  ? COLLAGE_PALETTE.goldBright
-                  : isStrike
-                    ? COLLAGE_PALETTE.paperLight
-                    : COLLAGE_PALETTE.textPrimary,
-                clipPath: clampedT >= 0.995 ? undefined : `inset(${clipTopPct.toFixed(1)}% 0% 0% 0%)`,
-                transform: `translate3d(0px, ${slideY.toFixed(1)}px, 0px) scale(${wordScale.toFixed(4)})`,
-                opacity: clampedT <= 0.01 ? 0 : Math.min(1, 0.35 + eased * 0.65),
-                zIndex: 1,
-                overflow: "visible",
-              }}
-            >
-              {/* Sweeping gold highlight marker bar */}
-              {isHighlight && sweepW > 1 ? (
-                <span
-                  aria-hidden
-                  style={{
-                    position: "absolute",
-                    right: 0,
-                    bottom: 8,
-                    height: "28%",
-                    width: `${sweepW.toFixed(1)}%`,
-                    backgroundColor: "rgba(212, 175, 55, 0.36)",
-                    borderBottom: `4px solid ${COLLAGE_PALETTE.gold}`,
-                    zIndex: -1,
-                  }}
-                />
-              ) : null}
+            const strikeDraw =
+              isStrike
+                ? localFrame >= 4 && globalFrame >= item.startFrame
+                  ? Math.max(
+                      0.45,
+                      Math.min(
+                        1,
+                        (globalFrame - item.startFrame + 3) / Math.max(6, Math.round(0.24 * safeFps)),
+                      ),
+                    )
+                  : 0.45
+                : 0;
 
+            return (
               <span
-                dir={/\d/.test(item.word) && !/[\u0600-\u06FF]/.test(item.word) ? "ltr" : undefined}
-                style={{ unicodeBidi: "isolate" }}
+                key={`${idx}-${item.word}`}
+                data-kinetic-word="true"
+                data-strike={isStrike ? "true" : "false"}
+                data-impact={isImpact ? "true" : "false"}
+                style={{
+                  position: "relative",
+                  display: "inline-block",
+                  paddingInline: isHighlightPill ? "0.34em" : "0.14em",
+                  paddingBlock: isHighlightPill ? "0.10em" : "0.04em",
+                  borderRadius: isHighlightPill ? 14 : 0,
+                  backgroundColor: isHighlightPill ? GOLD_PRIMARY : "transparent",
+                  border: isHighlightPill ? `2px solid ${GOLD_BRIGHT}` : "none",
+                  fontFamily: ARABIC_FONT_FAMILIES.display,
+                  fontSize,
+                  fontWeight: 900,
+                  lineHeight: 1.24,
+                  color: isHighlightPill ? INK_DARK : IVORY_HIGH,
+                  transform: `translate3d(0px, ${slideY.toFixed(1)}px, 0px) scale(${wordScale.toFixed(4)})`,
+                  opacity: wordOpacity,
+                  zIndex: 1,
+                  overflow: "visible",
+                }}
               >
-                {item.word}
-              </span>
-
-              {/* Animated crimson SVG strike-through on negated words */}
-              {isStrike && strikeDraw > 0.01 ? (
-                <svg
-                  aria-hidden
-                  viewBox="0 0 120 24"
-                  preserveAspectRatio="none"
-                  style={{
-                    position: "absolute",
-                    left: "-4%",
-                    right: "-4%",
-                    top: "44%",
-                    width: "108%",
-                    height: 22,
-                    pointerEvents: "none",
-                    overflow: "visible",
-                  }}
+                <span
+                  dir={/\d/.test(item.word) && !/[\u0600-\u06FF]/.test(item.word) ? "ltr" : undefined}
+                  style={{ unicodeBidi: "isolate" }}
                 >
-                  <BoilingVectorPath
-                    d="M 4 15 Q 58 7, 116 11"
-                    drawProgress={strikeDraw}
-                    stroke={COLLAGE_PALETTE.crimsonBright}
-                    strokeWidth={8}
-                    seedKey={`strike-${idx}-${item.word}`}
-                  />
-                </svg>
-              ) : null}
-            </span>
-          );
-        })}
+                  {item.word}
+                </span>
+
+                {/* Crisp #E53935 animated crimson strike-through bar on negated words */}
+                {isStrike && strikeDraw > 0.01 ? (
+                  <svg
+                    aria-hidden
+                    viewBox="0 0 120 24"
+                    preserveAspectRatio="none"
+                    style={{
+                      position: "absolute",
+                      left: "-4%",
+                      right: "-4%",
+                      top: "44%",
+                      width: "108%",
+                      height: 24,
+                      pointerEvents: "none",
+                      overflow: "visible",
+                    }}
+                  >
+                    <BoilingVectorPath
+                      d="M 2 14 Q 60 6, 118 12"
+                      drawProgress={strikeDraw}
+                      stroke={CRIMSON_BRIGHT}
+                      strokeWidth={10}
+                      seedKey={`strike-${idx}-${item.word}`}
+                    />
+                  </svg>
+                ) : null}
+              </span>
+            );
+          })}
+        </div>
+
+        {/* Bottom luminous architectural bar inside card */}
+        <div
+          aria-hidden
+          style={{
+            width: isLandscape ? 260 : 320,
+            height: 6,
+            borderRadius: 99,
+            backgroundColor: GOLD_BORDER,
+            opacity: 0.9,
+          }}
+        />
       </div>
     </AbsoluteFill>
   );

@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useMemo } from "react";
 import { AbsoluteFill, useCurrentFrame, useVideoConfig } from "remotion";
 import { BoilingVectorPath } from "../motion/PaperElements";
 import { MIN_ENTRANCE_SCALE, softLand } from "../motion/physics";
@@ -12,143 +12,337 @@ import {
 } from "../motion/vectorMath";
 import { ARABIC_FONT_FAMILIES } from "../shared/collage/ArabicKineticText";
 import { SafeImg } from "../shared/collage/SafeImg";
-import { COLLAGE_PALETTE } from "../shared/collage/collage-engine/palette";
 import type { VectorPrismEdgeSpec, VectorPrismNodeSpec } from "../shared/collage/types";
-import { computeVectorNodeScreenRect } from "./layoutContract";
+import { resolveActSafeBounds } from "./layoutContract";
+
+const STAGE_BASE_BG = "#161B24";
+const CARD_BG = "#1F2633";
+const GOLD_PRIMARY = "#D4AF37";
+const GOLD_BRIGHT = "#F2C94C";
+const GOLD_BORDER = "#E5C158";
+const IVORY_HIGH = "#FAF6EE";
+const CRIMSON_BADGE = "#E53935";
+const INK_DARK = "#0E1014";
 
 export interface VectorPrismStageProps {
-  nodes: ReadonlyArray<VectorPrismNodeSpec>;
+  nodes?: ReadonlyArray<VectorPrismNodeSpec>;
   edges?: ReadonlyArray<VectorPrismEdgeSpec>;
   morphFrom?: VectorIconShape;
   morphTo?: VectorIconShape;
   durationFrames: number;
+  fallbackText?: string | null;
+  mediaUrl?: string | null;
   bgBlurUrl?: string | null;
   accent?: "gold" | "crimson";
 }
 
+const SHAPE_CYCLE: ReadonlyArray<VectorIconShape> = ["brain", "barrier", "target", "shield"];
+
+function deriveFallbackNodes(fallbackText: string | null | undefined): VectorPrismNodeSpec[] {
+  const cleaned = String(fallbackText || "")
+    .replace(/[«»"'()[\]{}]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const rawClauses = cleaned
+    .split(/[،؛:.!؟—–]+/)
+    .map((c) => c.trim())
+    .filter((c) => c.length >= 3);
+
+  const labels: string[] = [];
+  if (rawClauses.length >= 2) {
+    for (const cl of rawClauses.slice(0, 3)) {
+      labels.push(cl.split(/\s+/).slice(0, 4).join(" "));
+    }
+  } else {
+    const words = cleaned.split(/\s+/).filter(Boolean);
+    if (words.length >= 4) {
+      const mid = Math.ceil(words.length / 2);
+      labels.push(words.slice(0, Math.min(4, mid)).join(" "));
+      labels.push(words.slice(mid, Math.min(words.length, mid + 4)).join(" "));
+    } else if (words.length >= 2) {
+      labels.push(words.slice(0, 2).join(" "));
+      labels.push(words.slice(2).join(" ") || "النتيجة");
+    } else {
+      labels.push(cleaned || "نقطة البداية");
+      labels.push("الأثر الحاسم");
+    }
+  }
+
+  return labels.slice(0, 4).map((label, idx) => ({
+    id: `fb-n${idx + 1}`,
+    label_ar: label,
+    icon_shape: SHAPE_CYCLE[idx % SHAPE_CYCLE.length],
+    x: idx % 2 === 0 ? 0.34 : 0.66,
+    y: 0.25 + idx * 0.22,
+  }));
+}
+
 /**
- * Structured Semantic SVG Choreography Stage (`vector_prism`).
- * - Consumes `motion_spec.nodes` (max 4), `edges`, and `morph_from -> morph_to` from `visual_director.py`.
- * - Draws curved connecting paths via `@remotion/paths` `evolvePath`.
- * - Animates glowing directional tracer pulses along curves via `getPointAtLength`/`getTangentAtLength`.
- * - Performs true shape morphing via `interpolatePath` inside the central emblem when specified.
- * - Applies quantized `Line Boil` (`BoilingVectorPath`, updates every 3 frames via `noise2D`).
- * - Pins crisp HTML `dir="rtl"` labels directly to exact node screen coordinates (ZERO `<svg><text>`!).
+ * High-Contrast Architectural Vector Prism Stage (`vector_prism`).
+ * - Fixes Tile 5 faint/muddy low-contrast floating UI:
+ *   bold `#1F2633` architectural cards with `3px solid #E5C158`, solid `#D4AF37` icon badges
+ *   carrying crisp dark `#0E1014` icons, massive `#FAF6EE` bold `44px–50px` Arabic labels,
+ *   and thick `5px` `#F2C94C` connecting SVG paths with bold arrowheads.
+ * - Expands generously across `y: 200..1180` on vertical 9:16 (strictly above `y=1280` safe zone).
+ * - Guaranteed non-empty Arabic fallback nodes when `motion_spec.nodes` is omitted or incomplete;
+ *   NEVER returns `null` and hits `opacity >= 0.9` by frame 4.
+ * - ZERO `<svg><text>`, ZERO CSS blur/box-shadow/full-frame gradients.
  */
 export const VectorPrismStage: React.FC<VectorPrismStageProps> = ({
-  nodes,
+  nodes = [],
   edges = [],
   morphFrom,
   morphTo,
   durationFrames,
-  bgBlurUrl,
+  fallbackText = null,
+  mediaUrl = null,
+  bgBlurUrl = null,
   accent = "gold",
 }) => {
   const localFrame = useCurrentFrame();
   const { width, height } = useVideoConfig();
   const isLandscape = width > height;
-  const safeNodes = nodes.slice(0, 4);
-  if (safeNodes.length < 2) return null;
+  const safeBounds = resolveActSafeBounds(width, height);
 
-  const accentHex = accent === "crimson" ? COLLAGE_PALETTE.crimson : COLLAGE_PALETTE.gold;
-  const nodeSize = isLandscape ? 104 : 116;
+  const safeNodes = useMemo<VectorPrismNodeSpec[]>(() => {
+    const fallbackList = deriveFallbackNodes(fallbackText);
+    const cleaned = (Array.isArray(nodes) ? nodes : [])
+      .filter((n) => n && typeof n === "object")
+      .slice(0, 4)
+      .map((n, idx) => ({
+        id: String(n.id || `n${idx + 1}`),
+        label_ar:
+          String(n.label_ar || "").trim() ||
+          fallbackList[idx]?.label_ar ||
+          fallbackList[0]?.label_ar ||
+          "المحطة الأساسية",
+        icon_shape: (n.icon_shape in SEMANTIC_ICON_PATHS
+          ? n.icon_shape
+          : SHAPE_CYCLE[idx % SHAPE_CYCLE.length]) as VectorIconShape,
+        x: Number.isFinite(n.x) ? n.x : 0.5,
+        y: Number.isFinite(n.y) ? n.y : 0.35 + idx * 0.16,
+      }));
+    if (cleaned.length >= 2) return cleaned;
+    if (cleaned.length === 1) {
+      return [
+        cleaned[0],
+        {
+          id: "fb-n2",
+          label_ar: fallbackList[1]?.label_ar || "الأثر الحاسم",
+          icon_shape: "shield",
+          x: 0.68,
+          y: 0.62,
+        },
+      ];
+    }
+    return fallbackList;
+  }, [nodes, fallbackText]);
 
-  const positioned = safeNodes.map((node) => ({
-    node,
-    rect: computeVectorNodeScreenRect(node.x, node.y, width, height, nodeSize),
-  }));
-  const byId = new Map(positioned.map((p) => [p.node.id, p]));
+  const count = safeNodes.length;
+  const stageOpacity = Math.min(1, 0.86 + (Math.max(0, localFrame) / 4) * 0.14);
+  const backdropSrc = mediaUrl || bgBlurUrl || null;
+  const accentHex = accent === "crimson" ? CRIMSON_BADGE : GOLD_PRIMARY;
+
+  // Compute generous architectural card rectangles filling y: 200..1180 on 9:16
+  const cardLayout = useMemo(() => {
+    if (!isLandscape) {
+      const topY = count === 2 ? 250 : 216;
+      const bottomLimit = 1164;
+      const availH = bottomLimit - topY;
+      const cardH = count === 2 ? 286 : count === 3 ? 242 : 194;
+      const gap = count > 1 ? Math.max(46, Math.round((availH - cardH * count) / (count - 1))) : 0;
+      const totalStackH = cardH * count + gap * Math.max(0, count - 1);
+      const startY = topY + Math.max(0, Math.round((availH - totalStackH) * 0.5));
+      const cardW = Math.min(828, safeBounds.stageBox.width - 110);
+      const badgeSize = count === 4 ? 86 : 98;
+
+      return safeNodes.map((node, idx) => {
+        // Alternating slight horizontal stagger creates strong architectural flow for gold SVG connectors
+        const staggerRight = idx % 2 === 1;
+        const x = staggerRight
+          ? safeBounds.stageBox.x + safeBounds.stageBox.width - cardW
+          : safeBounds.stageBox.x;
+        const y = startY + idx * (cardH + gap);
+        return {
+          node,
+          x,
+          y,
+          w: cardW,
+          h: cardH,
+          badgeSize,
+          cx: x + cardW * 0.5,
+          cy: y + cardH * 0.5,
+        };
+      });
+    }
+
+    // Landscape 16:9 horizontal architectural cards inside safe bounds
+    const cardGap = 44;
+    const totalW = safeBounds.stageBox.width;
+    const cardW = Math.floor((totalW - cardGap * Math.max(0, count - 1)) / Math.max(1, count));
+    const cardH = count <= 3 ? 310 : 280;
+    const centerBaseY = safeBounds.stageBox.y + Math.round((safeBounds.stageBox.height - cardH) * 0.5);
+
+    return safeNodes.map((node, idx) => {
+      const x = safeBounds.stageBox.x + idx * (cardW + cardGap);
+      const yOffset = count >= 3 ? (idx % 2 === 0 ? -42 : 42) : 0;
+      const y = Math.max(
+        safeBounds.stageBox.y + 18,
+        Math.min(safeBounds.subtitleSafeTopY - cardH - 22, centerBaseY + yOffset),
+      );
+      return {
+        node,
+        x,
+        y,
+        w: cardW,
+        h: cardH,
+        badgeSize: 90,
+        cx: x + cardW * 0.5,
+        cy: y + cardH * 0.5,
+      };
+    });
+  }, [safeNodes, count, isLandscape, safeBounds]);
+
+  const byId = new Map(cardLayout.map((c) => [c.node.id, c]));
 
   const normEdges =
-    edges.length > 0
-      ? edges
+    edges && edges.length > 0
+      ? edges.filter((e) => byId.has(e.from) && byId.has(e.to))
+      : [];
+  const effectiveEdges =
+    normEdges.length > 0
+      ? normEdges
       : safeNodes.slice(0, -1).map((n, i) => ({
           from: n.id,
           to: safeNodes[i + 1].id,
-          curve: i % 2 === 0 ? 0.24 : -0.24,
+          curve: i % 2 === 0 ? 0.34 : -0.34,
         }));
 
   const morphProgress = Math.max(
     0,
-    Math.min(1, softLand(Math.max(0, Math.min(1, (localFrame - 10) / Math.max(18, durationFrames * 0.6))))),
+    Math.min(1, softLand(Math.max(0, Math.min(1, (localFrame - 4) / Math.max(16, durationFrames * 0.55))))),
   );
+  const labelFontSize = isLandscape ? (count >= 4 ? 28 : 34) : count >= 4 ? 44 : 48;
 
   return (
     <AbsoluteFill
       data-component="VectorPrismStage"
       data-node-count={String(safeNodes.length)}
-      data-edge-count={String(normEdges.length)}
+      data-edge-count={String(effectiveEdges.length)}
       style={{
-        backgroundColor: "#141820",
+        backgroundColor: STAGE_BASE_BG,
         overflow: "hidden",
       }}
     >
-      {bgBlurUrl ? (
-        <AbsoluteFill style={{ opacity: 0.46 }}>
-          <SafeImg src={bgBlurUrl} alt="" fallback={null} style={{ width: "100%", height: "100%", objectFit: "cover" }} />
-        </AbsoluteFill>
+      {backdropSrc ? (
+        <>
+          <AbsoluteFill data-backdrop-src={backdropSrc} style={{ opacity: 0.5 }}>
+            <SafeImg
+              src={backdropSrc}
+              alt=""
+              fallback={null}
+              style={{ width: "100%", height: "100%", objectFit: "cover" }}
+            />
+          </AbsoluteFill>
+          <AbsoluteFill
+            aria-hidden
+            style={{ backgroundColor: "rgba(14, 18, 26, 0.42)", pointerEvents: "none" }}
+          />
+        </>
       ) : null}
 
-      {/* Full-canvas pure vector layer (curves + morph emblem + tracer pulses — ZERO <svg><text>!) */}
+      {/* Architectural bright-gold edge framing (#D4AF37 @ 0.35 opacity) */}
+      <div
+        aria-hidden
+        style={{
+          position: "absolute",
+          left: safeBounds.stageBox.x - 10,
+          top: isLandscape ? safeBounds.stageBox.y - 8 : 178,
+          width: safeBounds.stageBox.width + 20,
+          height: 3,
+          backgroundColor: GOLD_PRIMARY,
+          opacity: 0.35,
+        }}
+      />
+      <div
+        aria-hidden
+        style={{
+          position: "absolute",
+          left: safeBounds.stageBox.x - 10,
+          top: isLandscape ? safeBounds.subtitleSafeTopY - 6 : 1196,
+          width: safeBounds.stageBox.width + 20,
+          height: 3,
+          backgroundColor: GOLD_PRIMARY,
+          opacity: 0.35,
+        }}
+      />
+
+      {/* Full-canvas SVG layer: morph prism emblem + thick 5px #F2C94C curved paths + bold arrowheads */}
       <svg
         width={width}
         height={height}
         viewBox={`0 0 ${width} ${height}`}
         style={{ position: "absolute", inset: 0, pointerEvents: "none" }}
       >
-        {/* Optional central shape-morphing prism emblem via interpolatePath */}
         {morphFrom && morphTo ? (
           <g
-            transform={`translate(${(width * 0.5 - 110).toFixed(1)}, ${(isLandscape ? height * 0.24 : 330).toFixed(1)}) scale(2.2)`}
-            opacity={0.14}
+            transform={`translate(${(width * 0.5 - 150).toFixed(1)}, ${(isLandscape ? height * 0.14 : 460).toFixed(1)}) scale(3.0)`}
+            opacity={0.22}
           >
             <BoilingVectorPath
               d={SEMANTIC_ICON_PATHS[morphFrom]}
               morphTo={morphTo}
               morphProgress={morphProgress}
               stroke={accentHex}
-              strokeWidth={1.6}
+              strokeWidth={1.8}
               seedKey={`vp-morph-${morphFrom}-${morphTo}`}
             />
           </g>
         ) : null}
 
-        {/* Curved connecting edges drawn via evolvePath + tracer pulses via getPointAtLength */}
-        {normEdges.map((edge, idx) => {
+        {effectiveEdges.map((edge, idx) => {
           const src = byId.get(edge.from);
           const dst = byId.get(edge.to);
           if (!src || !dst) return null;
 
-          const d = buildCurvedEdgePath(
-            src.rect.cx,
-            src.rect.cy,
-            dst.rect.cx,
-            dst.rect.cy,
-            edge.curve ?? 0.22,
-          );
-          const edgeStart = 6 + idx * 5;
-          const drawRaw = Math.max(0, Math.min(1, (localFrame - edgeStart) / 16));
-          const drawEased = Math.max(0.01, softLand(drawRaw));
-          const evo = evolvePath(drawEased, d);
+          // Connect outer anchor edges cleanly so thick gold curves & bold arrowheads are fully visible
+          const sx = isLandscape ? src.x + src.w : src.cx;
+          const sy = isLandscape ? src.cy : src.y + src.h;
+          const ex = isLandscape ? dst.x : dst.cx;
+          const ey = isLandscape ? dst.cy : dst.y - 4;
+          const d = buildCurvedEdgePath(sx, sy, ex, ey, edge.curve ?? (idx % 2 === 0 ? 0.32 : -0.32));
 
-          const pulseT = ((localFrame - edgeStart) * 0.022 + idx * 0.31) % 1;
-          const pulse = drawRaw > 0.4 && pulseT >= 0 ? samplePathTracer(d, pulseT) : null;
+          // Always visible from frame 0, finishing draw crisply by frame 10
+          const drawEased = Math.max(0.55, softLand(Math.min(1, (localFrame + 4 - idx * 2) / 10)));
+          const evo = evolvePath(drawEased, d);
+          const endArrow = samplePathTracer(d, 0.99);
+          const pulseT = ((localFrame * 0.025 + idx * 0.35) % 0.85) + 0.08;
+          const pulse = samplePathTracer(d, pulseT);
 
           return (
             <g key={`${edge.from}-${edge.to}-${idx}`}>
               <path
                 d={d}
                 fill="none"
-                stroke={COLLAGE_PALETTE.gold}
-                strokeWidth="3.5"
+                stroke={GOLD_BRIGHT}
+                strokeWidth="5"
                 strokeLinecap="round"
                 strokeDasharray={evo.strokeDasharray}
                 strokeDashoffset={evo.strokeDashoffset}
-                opacity="0.72"
+                opacity="0.96"
               />
+              {endArrow ? (
+                <g
+                  transform={`translate(${endArrow.x.toFixed(1)}, ${endArrow.y.toFixed(1)}) rotate(${endArrow.angleDeg.toFixed(1)})`}
+                >
+                  <polygon points="10,0 -14,-11 -9,0 -14,11" fill={GOLD_BRIGHT} />
+                </g>
+              ) : null}
               {pulse ? (
-                <g transform={`translate(${pulse.x.toFixed(1)}, ${pulse.y.toFixed(1)}) rotate(${pulse.angleDeg.toFixed(1)})`}>
-                  <polygon points="10,0 -7,-6 -4,0 -7,6" fill={COLLAGE_PALETTE.goldBright} />
+                <g
+                  transform={`translate(${pulse.x.toFixed(1)}, ${pulse.y.toFixed(1)}) rotate(${pulse.angleDeg.toFixed(1)})`}
+                >
+                  <polygon points="11,0 -8,-7 -5,0 -8,7" fill={IVORY_HIGH} opacity="0.92" />
                 </g>
               ) : null}
             </g>
@@ -156,91 +350,118 @@ export const VectorPrismStage: React.FC<VectorPrismStageProps> = ({
         })}
       </svg>
 
-      {/* Semantic Nodes: SVG Icon Shape + HTML RTL Label pinned to exact screen coordinates */}
-      {positioned.map(({ node, rect }, idx) => {
-        const staggerStart = idx * 4;
-        const enterRaw = Math.max(0, Math.min(1, (localFrame - staggerStart) / 12));
-        const eased = softLand(enterRaw);
-        const scale = MIN_ENTRANCE_SCALE + (1 - MIN_ENTRANCE_SCALE) * eased;
-        const slideY = (1 - eased) * 26;
+      {/* High-Contrast Architectural Cards (HTML RTL — ZERO <svg><text>!) */}
+      {cardLayout.map((item, idx) => {
+        const { node, x, y, w, h, badgeSize } = item;
+        const enterT = softLand(Math.max(0, Math.min(1, (localFrame + 2 - idx * 2) / 9)));
+        const scale = MIN_ENTRANCE_SCALE + (1 - MIN_ENTRANCE_SCALE) * Math.max(0.58, enterT);
+        const slideY = (1 - enterT) * 16;
         const iconShape: VectorIconShape = node.icon_shape in SEMANTIC_ICON_PATHS ? node.icon_shape : "circle";
         const details = SEMANTIC_ICON_DETAILS[iconShape] ?? [];
-        const nodeColor = idx === 0 ? COLLAGE_PALETTE.crimson : idx === safeNodes.length - 1 ? COLLAGE_PALETTE.gold : COLLAGE_PALETTE.paperLight;
+        const stripColor = idx === 0 && accent === "crimson" ? CRIMSON_BADGE : GOLD_BRIGHT;
 
         return (
-          <React.Fragment key={node.id}>
-            {/* Vector Icon Node */}
+          <div
+            key={node.id}
+            data-prism-node={node.id}
+            data-icon-shape={iconShape}
+            dir="rtl"
+            lang="ar"
+            style={{
+              position: "absolute",
+              left: x,
+              top: y,
+              width: w,
+              height: h,
+              backgroundColor: CARD_BG,
+              border: `3px solid ${GOLD_BORDER}`,
+              borderRight: `10px solid ${stripColor}`,
+              borderRadius: 18,
+              padding: isLandscape ? "24px 26px" : "24px 32px",
+              display: "flex",
+              flexDirection: isLandscape ? "column" : "row",
+              alignItems: "center",
+              justifyContent: isLandscape ? "center" : "flex-start",
+              gap: isLandscape ? 20 : 28,
+              transform: `translate3d(0px, ${slideY.toFixed(1)}px, 0px) scale(${scale.toFixed(4)})`,
+              opacity: stageOpacity,
+              boxSizing: "border-box",
+            }}
+          >
+            {/* Solid #D4AF37 Icon Badge with dark #0E1014 SVG icon */}
             <div
-              data-prism-node={node.id}
-              data-icon-shape={iconShape}
+              aria-hidden
               style={{
-                position: "absolute",
-                left: rect.iconBox.x,
-                top: rect.iconBox.y,
-                width: rect.iconBox.width,
-                height: rect.iconBox.height,
+                width: badgeSize,
+                height: badgeSize,
+                minWidth: badgeSize,
+                minHeight: badgeSize,
+                borderRadius: 16,
+                backgroundColor: GOLD_PRIMARY,
+                border: `2px solid ${GOLD_BRIGHT}`,
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "center",
-                backgroundColor: "rgba(21, 25, 34, 0.92)",
-                border: `2.5px solid ${nodeColor}`,
-                borderRadius: "50%",
-                transform: `translate3d(0px, ${slideY.toFixed(1)}px, 0px) scale(${scale.toFixed(4)})`,
-                opacity: Math.max(0, Math.min(1, enterRaw * 1.6)),
+                flexShrink: 0,
               }}
             >
-              <svg width="64%" height="64%" viewBox="0 0 100 100" style={{ overflow: "visible" }}>
+              <svg width="68%" height="68%" viewBox="0 0 100 100" style={{ overflow: "visible" }}>
                 <BoilingVectorPath
                   d={SEMANTIC_ICON_PATHS[iconShape]}
-                  drawProgress={Math.max(0.05, eased)}
-                  stroke={nodeColor}
-                  strokeWidth={5.2}
+                  drawProgress={Math.max(0.7, enterT)}
+                  stroke={INK_DARK}
+                  strokeWidth={6.5}
                   seedKey={`vp-node-${node.id}`}
                 />
                 {details.map((dd, di) => (
                   <BoilingVectorPath
                     key={di}
                     d={dd}
-                    drawProgress={Math.max(0.05, eased)}
-                    stroke={nodeColor}
-                    strokeWidth={3.8}
+                    drawProgress={Math.max(0.7, enterT)}
+                    stroke={INK_DARK}
+                    strokeWidth={4.8}
                     seedKey={`vp-detail-${node.id}-${di}`}
                   />
                 ))}
               </svg>
             </div>
 
-            {/* HTML RTL Node Label (NEVER <svg><text>!) */}
+            {/* Crisp #FAF6EE Bold 44px–50px Arabic Label (HTML RTL — NEVER <svg><text>!) */}
             <div
               data-prism-label={node.id}
               dir="rtl"
               lang="ar"
               style={{
-                position: "absolute",
-                left: rect.labelBox.x,
-                top: rect.labelBox.y,
-                width: rect.labelBox.width,
-                height: rect.labelBox.height,
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                textAlign: "center",
+                flex: 1,
                 fontFamily: ARABIC_FONT_FAMILIES.display,
-                fontSize: isLandscape ? 24 : 27,
-                fontWeight: 800,
-                color: COLLAGE_PALETTE.textPrimary,
-                lineHeight: 1.25,
-                backgroundColor: "rgba(20, 24, 32, 0.86)",
-                borderBottom: `3px solid ${nodeColor}`,
-                paddingInline: 10,
-                transform: `translate3d(0px, ${(slideY * 0.8).toFixed(1)}px, 0px)`,
-                opacity: Math.max(0, Math.min(1, enterRaw * 1.5)),
+                fontSize: labelFontSize,
+                fontWeight: 900,
+                color: IVORY_HIGH,
+                lineHeight: 1.24,
+                textAlign: isLandscape ? "center" : "right",
                 overflow: "visible",
               }}
             >
               {node.label_ar}
             </div>
-          </React.Fragment>
+
+            {/* Crisp tabular index badge on vertical cards */}
+            {!isLandscape ? (
+              <div
+                dir="ltr"
+                style={{
+                  fontFamily: ARABIC_FONT_FAMILIES.display,
+                  fontSize: 30,
+                  fontWeight: 900,
+                  color: GOLD_BRIGHT,
+                  fontVariantNumeric: "tabular-nums",
+                  alignSelf: "flex-start",
+                }}
+              >
+                {`0${idx + 1}`}
+              </div>
+            ) : null}
+          </div>
         );
       })}
     </AbsoluteFill>

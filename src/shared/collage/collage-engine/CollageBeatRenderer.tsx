@@ -241,9 +241,16 @@ export const CollageBeatRenderer: React.FC<CollageBeatRendererProps> = ({
   const { width, height } = useVideoConfig();
   const isLandscape = width > height;
   const { scene } = slice;
-  const displayText = normalizeArabicDisplayTypos(
-    String(slice.overrideDisplayText || scene.display_text || scene.displayText || scene.narration || "").trim(),
-  );
+  const rawTextCandidate = String(
+    slice.overrideDisplayText ||
+      scene.display_text ||
+      scene.displayText ||
+      scene.narration ||
+      scene.narration_text ||
+      (scene as { text?: string }).text ||
+      "",
+  ).trim();
+  const displayText = normalizeArabicDisplayTypos(rawTextCandidate);
   // Keep prop tag grounded: never freeze an unmentioned book title or scientific-source label on screen!
   const groundedBookTitle =
     scene.bookTitle && isCitationOrBookGrounded(scene.bookTitle, displayText)
@@ -343,10 +350,12 @@ export const CollageBeatRenderer: React.FC<CollageBeatRendererProps> = ({
         return (
           <HeroKineticTypeStage
             displayText={displayText}
+            fallbackText={displayText}
             sceneWords={sceneWords}
             sceneStartFrame={slice.startFrame}
             durationFrames={slice.durationFrames}
             highlightWords={slice.highlightWords}
+            mediaUrl={effectiveMedia}
             bgBlurUrl={slice.bgBlurUrl}
             accent={slice.accent}
             layoutContract={slice.motionSpec?.layout_contract}
@@ -358,10 +367,12 @@ export const CollageBeatRenderer: React.FC<CollageBeatRendererProps> = ({
             initialPct={Number(slice.motionSpec?.initial_pct ?? slice.detectedPercent?.value ?? 0)}
             finalPct={slice.motionSpec?.final_pct}
             barrierLabelAr={slice.motionSpec?.barrier_label_ar}
+            fallbackText={displayText}
             breakOnWord={slice.motionSpec?.break_on_word}
             sceneWords={sceneWords}
             sceneStartFrame={slice.startFrame}
             durationFrames={slice.durationFrames}
+            mediaUrl={effectiveMedia}
             bgBlurUrl={slice.bgBlurUrl}
           />
         );
@@ -373,39 +384,21 @@ export const CollageBeatRenderer: React.FC<CollageBeatRendererProps> = ({
             morphFrom={slice.motionSpec?.morph_from}
             morphTo={slice.motionSpec?.morph_to}
             durationFrames={slice.durationFrames}
+            fallbackText={displayText}
+            mediaUrl={effectiveMedia}
             bgBlurUrl={slice.bgBlurUrl}
             accent={slice.accent}
           />
         );
       case "split_wipe":
-        if (scene.comparisonData?.sideALabel && scene.comparisonData?.sideBLabel) {
+        if (scene.comparisonData?.sideALabel || scene.comparisonData?.sideBLabel || !isLandscape) {
           return (
             <SplitWipeCompareStage
               comparisonData={scene.comparisonData}
+              fallbackText={displayText}
               durationFrames={slice.durationFrames}
+              mediaUrl={effectiveMedia}
               bgBlurUrl={slice.bgBlurUrl}
-            />
-          );
-        }
-        if (!isLandscape) {
-          return (
-            <CutoutPropStage
-              cutoutUrl={null}
-              fallbackMediaUrl={effectiveMedia}
-              fallbackFraming={effectiveFallbackFraming}
-              bgBlurUrl={slice.bgBlurUrl}
-              accent={slice.accent}
-              propLabel={null}
-              durationFrames={slice.durationFrames}
-              seedIndex={beatGlobalIndex}
-              isPowerHook={beatGlobalIndex === 0 || Boolean(slice.isClosingQuestion)}
-              shotSize={slice.shotSize}
-              showHandCircle={false}
-              showHandCrossX={false}
-              isEditorialSceneFull
-              focalX={slice.focalX}
-              focalY={slice.focalY}
-              voiceRms30fps={voiceRms30fps}
             />
           );
         }

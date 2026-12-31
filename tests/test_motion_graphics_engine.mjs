@@ -423,3 +423,160 @@ test("Live-Shape tiktok_viral Wiring: motion_spec mounts 4 new stages, ZERO cuto
   assert.ok(capHtml.includes('data-safe-zone="tiktok-24pct"'));
   assert.ok(capHtml.includes("bottom:24%"), `Expected bottom:24% safe zone, got: ${capHtml.slice(0, 320)}`);
 });
+
+test("Stage contrast & fallback guards: non-empty Arabic text, frame-4 opacity>=0.9, elevated base, no blackout overlays & zero GPU-heavy CSS", async () => {
+  const s = await loadStages();
+  const engine = await loadEngine();
+  const { shouldSuppressCaptionScrim } = await import(pathToFileURL(path.join(REPO_ROOT, "src/shared/collage/UniversalVideo.tsx")).href);
+
+  // 1) All 4 stages render non-empty Arabic text even when optional motion_spec subfields are omitted
+  const hasArabic = (html) => /[\u0600-\u06FF]{2,}/.test(html.replace(/<[^>]+>/g, " "));
+  const fallbackNarration = "أنت تهدر 80% من وقتك لكنك تستطيع بناء النظام";
+
+  const heroEmptyHtml = renderWithRemotionContext(
+    React.createElement(s.HeroKineticTypeStage, {
+      displayText: "",
+      fallbackText: fallbackNarration,
+      sceneStartFrame: 0,
+      durationFrames: 90,
+      mediaUrl: "assets/live/s1.png",
+    }),
+    { frame: 4 },
+  );
+  assert.ok(hasArabic(heroEmptyHtml), "HeroKineticTypeStage must fall back to non-empty Arabic text");
+  assert.ok(heroEmptyHtml.includes("أنت") || heroEmptyHtml.includes("تهدر"), "HeroKineticTypeStage must display fallbackText words");
+  assert.ok(heroEmptyHtml.includes('data-backdrop-src="assets/live/s1.png"'), "HeroKineticTypeStage must prefer mediaUrl backdrop");
+
+  const splitEmptyHtml = renderWithRemotionContext(
+    React.createElement(s.SplitWipeCompareStage, {
+      comparisonData: undefined,
+      fallbackText: fallbackNarration,
+      durationFrames: 90,
+      mediaUrl: "assets/live/s2.png",
+    }),
+    { frame: 4 },
+  );
+  assert.ok(hasArabic(splitEmptyHtml), "SplitWipeCompareStage must fall back to non-empty Arabic text");
+  assert.ok(splitEmptyHtml.includes("#3D1419") && splitEmptyHtml.includes("#332810"), "SplitWipeCompareStage must render crimson vs gold-bronze panels");
+
+  const prismEmptyHtml = renderWithRemotionContext(
+    React.createElement(s.VectorPrismStage, {
+      nodes: [],
+      fallbackText: fallbackNarration,
+      durationFrames: 90,
+      mediaUrl: "assets/live/s3.png",
+    }),
+    { frame: 4 },
+  );
+  assert.ok(prismEmptyHtml.includes('data-component="VectorPrismStage"'), "VectorPrismStage must NEVER return null on empty nodes");
+  assert.ok(hasArabic(prismEmptyHtml), "VectorPrismStage must synthesize non-empty Arabic labels when nodes are missing");
+  assert.ok(prismEmptyHtml.includes("#1F2633") && prismEmptyHtml.includes("#E5C158"), "VectorPrismStage must render bold #1F2633 architectural cards with #E5C158 border");
+
+  const gaugeEmptyHtml = renderWithRemotionContext(
+    React.createElement(s.AnimatedGaugeStage, {
+      initialPct: 0,
+      fallbackText: fallbackNarration,
+      sceneStartFrame: 0,
+      durationFrames: 90,
+      mediaUrl: "assets/live/s4.png",
+    }),
+    { frame: 4 },
+  );
+  assert.ok(gaugeEmptyHtml.includes('data-component="AnimatedGaugeStage"'), "AnimatedGaugeStage must NEVER return null when initialPct is omitted/0");
+  assert.ok(gaugeEmptyHtml.includes('data-initial-pct="80"'), "AnimatedGaugeStage must extract grounded 80% from fallbackText");
+  assert.ok(hasArabic(gaugeEmptyHtml), "AnimatedGaugeStage must render non-empty Arabic context header");
+  assert.ok(gaugeEmptyHtml.includes("height:56px"), "AnimatedGaugeStage progress track must be 56px tall");
+
+  // Also test zero-text absolute fallback on HeroKineticTypeStage & VectorPrismStage
+  const heroTotalBlankHtml = renderWithRemotionContext(
+    React.createElement(s.HeroKineticTypeStage, { displayText: "", sceneStartFrame: 0, durationFrames: 60 }),
+    { frame: 4 },
+  );
+  assert.ok(hasArabic(heroTotalBlankHtml), "HeroKineticTypeStage must never render blank frame even with empty displayText & fallbackText");
+
+  // 2) Verify CollageBeatRenderer wires fallbackText + mediaUrl and handles empty split_wipe comparisonData
+  const splitNoCompSlice = {
+    id: "SceneSplit-empty",
+    scene: { id: "SceneSplit", display_text: "الأغلب يركض بينما القلة تبني", visual_mode: "editorial_scene_full", media_url: "assets/live/s5.png" },
+    sceneIndex: 2,
+    beatIndex: 0,
+    startFrame: 0,
+    endFrame: 90,
+    durationFrames: 90,
+    stageKind: "split_wipe",
+    transitionKind: "cut",
+    shotSize: "medium",
+    accent: "gold",
+    stationLabel: "المحطة 2",
+    highlightWords: [],
+    stampText: null,
+    cutoutUrl: null,
+    bgBlurUrl: null,
+    videoUrl: null,
+    mediaUrl: "assets/live/s5.png",
+  };
+  const routedSplitHtml = renderWithRemotionContext(
+    React.createElement(engine.CollageBeatRenderer, {
+      slice: splitNoCompSlice,
+      beatGlobalIndex: 2,
+      sceneWords: [],
+      fps: 30,
+    }),
+    { frame: 4 },
+  );
+  assert.ok(routedSplitHtml.includes('data-component="SplitWipeCompareStage"'));
+  assert.ok(routedSplitHtml.includes('data-backdrop-src="assets/live/s5.png"'));
+
+  // 3) Frame-4 opacity >= 0.9 on all 4 rendered stages (no slow blank fade-in)
+  for (const [name, html] of [
+    ["HeroKineticTypeStage", heroEmptyHtml],
+    ["SplitWipeCompareStage", splitEmptyHtml],
+    ["VectorPrismStage", prismEmptyHtml],
+    ["AnimatedGaugeStage", gaugeEmptyHtml],
+  ]) {
+    const lowOpacityHits = [...html.matchAll(/opacity:\s*(0?\.\d+|0)(?:[;"\s]|$)/gi)]
+      .map((m) => Number(m[1]))
+      .filter((v) => v < 0.89);
+    // Allow intentional decorative backdrop/accent lines (0.35, 0.42, 0.48, 0.5, 0.78),
+    // but ensure primary text/card zones render at opacity >= 0.9 by frame 4.
+    const actZoneMatch = html.match(/data-act-zone="[^"]+"[^>]*style="([^"]*)"/i);
+    if (actZoneMatch) {
+      const zoneOp = actZoneMatch[1].match(/opacity:\s*([0-9.]+)/i);
+      if (zoneOp) {
+        assert.ok(Number(zoneOp[1]) >= 0.9, `${name} active zone opacity=${zoneOp[1]} must be >= 0.9 by frame 4`);
+      }
+    }
+    const prismNodeMatch = html.match(/data-prism-node="[^"]+"[^>]*style="([^"]*)"/i);
+    if (prismNodeMatch) {
+      const nodeOp = prismNodeMatch[1].match(/opacity:\s*([0-9.]+)/i);
+      if (nodeOp) {
+        assert.ok(Number(nodeOp[1]) >= 0.9, `${name} prism card opacity=${nodeOp[1]} must be >= 0.9 by frame 4`);
+      }
+    }
+    assert.ok(lowOpacityHits.every((v) => v >= 0.2), `${name} contains unexpectedly faint element opacity ${lowOpacityHits}`);
+  }
+
+  // 4) Enforce high-contrast palette tokens, elevated base, no rgba(0,0,0,0.8+) blackout, and zero GPU-heavy CSS in source
+  const stageFiles = [
+    "src/stages/HeroKineticTypeStage.tsx",
+    "src/stages/SplitWipeCompareStage.tsx",
+    "src/stages/VectorPrismStage.tsx",
+    "src/stages/AnimatedGaugeStage.tsx",
+  ];
+  for (const rel of stageFiles) {
+    const src = fs.readFileSync(path.join(REPO_ROOT, rel), "utf8");
+    const codeOnly = src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n\r]*/g, "");
+    assert.ok(codeOnly.includes("#161B24"), `${rel} must use elevated base #161B24`);
+    assert.ok(codeOnly.includes("#FAF6EE"), `${rel} must use crisp ivory foreground #FAF6EE`);
+    assert.ok(codeOnly.includes("#F2C94C") || codeOnly.includes("#D4AF37"), `${rel} must use luminous gold #F2C94C / #D4AF37`);
+    assert.equal(/rgba\(\s*0\s*,\s*0\s*,\s*0\s*,\s*(?:0?\.[89]\d*|1(?:\.0+)?)\s*\)/i.test(codeOnly), false, `${rel} must NOT stack rgba(0,0,0,0.8+) blackout overlays`);
+    assert.equal(/filter:\s*["'`]blur|filter:\s*["'`]drop-shadow|box-?shadow\s*:|boxShadow\s*:|radial-gradient\(|linear-gradient\(|<text\b/i.test(codeOnly), false, `${rel} violated CPU-only / no-<svg><text> invariant`);
+  }
+
+  // 5) static_caption_scrim.png stays strictly OFF HeroKineticTypeStage & ArchivalDocStage
+  assert.equal(shouldSuppressCaptionScrim("hero_kinetic"), true);
+  assert.equal(shouldSuppressCaptionScrim("archival_doc"), true);
+  assert.equal(shouldSuppressCaptionScrim("split_wipe"), false);
+  assert.equal(shouldSuppressCaptionScrim("vector_prism"), false);
+  assert.equal(shouldSuppressCaptionScrim("gauge_barrier"), false);
+});
