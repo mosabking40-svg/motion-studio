@@ -2489,6 +2489,153 @@ class TestSotaDirectorPipeline(unittest.TestCase):
             self.assertTrue(out_raw.is_file())
             self.assertTrue(out_wav.is_file())
 
+    def test_cinema_chunked_audio_only_props_and_timeout_handling(self) -> None:
+        import contextlib
+        import subprocess
+        import render_cinema_chunked as rcc
+
+        # 1) _default_run_cmd catches subprocess.TimeoutExpired cleanly (bytes & str outputs)
+        with mock.patch(
+            "render_cinema_chunked.subprocess.run",
+            side_effect=subprocess.TimeoutExpired(
+                cmd=["npx", "remotion", "render"],
+                timeout=600,
+                output=b"partial stdout",
+                stderr=b"partial stderr",
+            ),
+        ):
+            res = rcc._default_run_cmd(["npx", "remotion", "render"], timeout_sec=600)
+        self.assertEqual(res.returncode, 124)
+        self.assertIn("partial stdout", res.stdout)
+        self.assertIn("partial stderr", res.stderr)
+        self.assertIn("timed out after 600s", res.stderr)
+
+        # 2) Verify audio-props.json vs cinema-props.json isolation, timeouts (600s / 1800s), and live logs
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            props_p = tmp / "props.json"
+            props_p.write_text(
+                json.dumps(
+                    {
+                        "slug": "timeout-test",
+                        "platform": "tiktok",
+                        "fps": 30,
+                        "probedAudioDurationSec": 6.0,
+                        "script": {"slug": "timeout-test", "platform": "tiktok", "scenes": []},
+                        "timings": {"fps": 30, "totalFrames": 180, "scenes": [], "words": []},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            recorded: list[tuple[list[str], int, Optional[str], Optional[dict]]] = []
+
+            def _inspecting_runner(cmd, timeout_sec):
+                c = [str(x) for x in cmd]
+                props_name = None
+                props_data = None
+                for arg in c:
+                    if arg.startswith("--props="):
+                        pp = Path(arg.split("=", 1)[1])
+                        props_name = pp.name
+                        props_data = json.loads(pp.read_text(encoding="utf-8"))
+                        break
+                recorded.append((c, int(timeout_sec), props_name, props_data))
+                if "bundle" in c:
+                    return subprocess.CompletedProcess(c, 0, "ok", "")
+                if "compositions" in c:
+                    return subprocess.CompletedProcess(c, 0, "AtharFactoryVideo    30    1080x1920    186 (6.20 sec)\n", "")
+                if "--codec=wav" in c:
+                    wav_out = Path(c[c.index("AtharFactoryVideo") + 1])
+                    wav_out.write_bytes(b"RIFF" + b"\x00" * 512)
+                    return subprocess.CompletedProcess(c, 0, "wav ok", "")
+                if any(a.startswith("--frames=") for a in c):
+                    out_chunk = Path(c[c.index("AtharFactoryVideo") + 1])
+                    out_chunk.write_bytes(b"mp4chunk" * 80)
+                    return subprocess.CompletedProcess(c, 0, "chunk ok", "")
+                if "concat" in c:
+                    out_v = Path(c[-1])
+                    out_v.write_bytes(b"concatmp4" * 120)
+                    return subprocess.CompletedProcess(c, 0, "concat ok", "")
+                return subprocess.CompletedProcess(c, 0, "", "")
+
+            stdout_buf = io.StringIO()
+            with contextlib.redirect_stdout(stdout_buf):
+                rep_ok = rcc.run_chunked_cinema_render(
+                    props_path=props_p,
+                    out_video=tmp / "raw_ok.mp4",
+                    bundle_dir=tmp / "bundle_ok",
+                    chunks_dir=tmp / "chunks_ok",
+                    audio_out=tmp / "audio_ok.wav",
+                    chunk_frames=150,
+                    motion_blur_samples=6,
+                    runner=_inspecting_runner,
+                )
+            self.assertEqual(rep_ok["audio_mode"], "separate_wav")
+            audio_calls = [r for r in recorded if "--codec=wav" in r[0]]
+            chunk_calls = [r for r in recorded if any(a.startswith("--frames=") for a in r[0])]
+            self.assertEqual(len(audio_calls), 1)
+            self.assertEqual(audio_calls[0][1], 600)
+            self.assertEqual(audio_calls[0][2], "audio-props.json")
+            self.assertIs(audio_calls[0][3]["audio_only_export"], True)
+            self.assertEqual(audio_calls[0][3]["cinema_motion_blur_samples"], 1)
+
+            self.assertEqual(len(chunk_calls), 2)
+            for _, t_out, p_name, p_data in chunk_calls:
+                self.assertEqual(t_out, 1800)
+                self.assertEqual(p_name, "cinema-props.json")
+                self.assertIs(p_data["audio_only_export"], False)
+                self.assertEqual(p_data["cinema_motion_blur_samples"], 6)
+
+            logs = stdout_buf.getvalue()
+            self.assertIn("START at", logs)
+            self.assertIn("END at", logs)
+
+            # 3) Timeout in Step 2/4 triggers clean fallback to embedded PCM-16 MKV chunks
+            fb_recorded: list[tuple[list[str], Optional[dict]]] = []
+
+            def _timeout_wav_runner(cmd, _timeout_sec):
+                c = [str(x) for x in cmd]
+                props_data = None
+                for arg in c:
+                    if arg.startswith("--props="):
+                        props_data = json.loads(Path(arg.split("=", 1)[1]).read_text(encoding="utf-8"))
+                        break
+                fb_recorded.append((c, props_data))
+                if "bundle" in c:
+                    return subprocess.CompletedProcess(c, 0, "ok", "")
+                if "compositions" in c:
+                    return subprocess.CompletedProcess(c, 0, "AtharFactoryVideo    30    1080x1920    186 (6.20 sec)\n", "")
+                if "--codec=wav" in c:
+                    return subprocess.CompletedProcess(c, 124, "", "Command timed out after 600s")
+                if any(a.startswith("--frames=") for a in c):
+                    out_chunk = Path(c[c.index("AtharFactoryVideo") + 1])
+                    out_chunk.write_bytes(b"mkvchunk" * 80)
+                    return subprocess.CompletedProcess(c, 0, "chunk ok", "")
+                if "concat" in c:
+                    out_v = Path(c[-1])
+                    out_v.write_bytes(b"concatmkv" * 120)
+                    return subprocess.CompletedProcess(c, 0, "concat ok", "")
+                return subprocess.CompletedProcess(c, 0, "", "")
+
+            rep_fb = rcc.run_chunked_cinema_render(
+                props_path=props_p,
+                out_video=tmp / "raw_fb.mkv",
+                bundle_dir=tmp / "bundle_fb",
+                chunks_dir=tmp / "chunks_fb",
+                audio_out=tmp / "audio_fb.wav",
+                chunk_frames=150,
+                motion_blur_samples=6,
+                runner=_timeout_wav_runner,
+            )
+            self.assertEqual(rep_fb["audio_mode"], "embedded_pcm_mkv")
+            fb_chunks = [r for r in fb_recorded if any(a.startswith("--frames=") for a in r[0])]
+            self.assertEqual(len(fb_chunks), 2)
+            for c, p_data in fb_chunks:
+                self.assertIn("--audio-codec=pcm-16", c)
+                self.assertNotIn("--muted", c)
+                self.assertIs(p_data["audio_only_export"], False)
+                self.assertEqual(p_data["cinema_motion_blur_samples"], 6)
+
     def test_cinema_postgrade_synthetic_clip_halation_grade_grain_and_luma(self) -> None:
         import subprocess
         import cinema_postgrade as cpg

@@ -31,7 +31,7 @@ import { ChapterTransitionCard } from "./YoutubeChaptersBar";
 import { ATHAR_LOCKS, ATHAR_PALETTE, ATHAR_Z_INDEX } from "../../visual_engine/theme";
 import { enrichTrackAVisualScenes } from "../../visual_engine/verticalRtlAdapter";
 import { normalizeTimingsToFps } from "./timingUtils";
-import type { SceneTiming, UniversalVideoProps, VideoSceneSpec, VideoTimings } from "./types";
+import type { SceneTiming, UniversalVideoProps, VideoSceneSpec, VideoScriptSpec, VideoTimings } from "./types";
 
 /**
  * Determines whether bottom karaoke captions must render for a scene.
@@ -280,7 +280,123 @@ const buildScaledFallbackTimings = (
  * AudioRig, FilmAtmosphere, fixed Word-Pop Pro overlay, and clean outro fade-out
  * for both 9:16 Shorts (30 FPS Cinema-CPU + 180° shutter motion blur) & 16:9 YouTube (parameterized FPS).
  */
-export const UniversalVideo: React.FC<UniversalVideoProps> = ({
+const hydrateScenesWithManifest = (
+  scenes: VideoScriptSpec["scenes"],
+  wordTimingsManifest?: UniversalVideoProps["wordTimingsManifest"],
+): VideoScriptSpec["scenes"] => {
+  const manifestScenes = wordTimingsManifest?.scenes;
+  if (!manifestScenes || manifestScenes.length === 0) return scenes;
+  const byId = new Map(manifestScenes.map((ms) => [ms.scene_id, ms]));
+  return scenes.map((sc) => {
+    const hit = byId.get(sc.id);
+    if (!hit) return sc;
+    return {
+      ...sc,
+      silence_intro: sc.silence_intro ?? hit.silence_intro,
+      re_hook: sc.re_hook ?? hit.re_hook,
+      motion_beats:
+        Array.isArray(hit.motion_beats) && hit.motion_beats.length > 0
+          ? hit.motion_beats
+          : sc.motion_beats,
+    };
+  });
+};
+
+const resolveEffectiveTimings = (
+  props: UniversalVideoProps,
+  durationInFrames: number,
+  fps: number,
+): VideoTimings => {
+  if (props.timings && Array.isArray(props.timings.scenes) && props.timings.scenes.length > 0) {
+    return normalizeTimingsToFps(props.timings, fps, durationInFrames);
+  }
+  return buildScaledFallbackTimings(props, durationInFrames, fps);
+};
+
+const resolveIsSeamlessLoop = (params: {
+  isLandscape: boolean;
+  seamless_loop?: boolean;
+  production_mode?: UniversalVideoProps["production_mode"];
+  script: VideoScriptSpec;
+  effectiveTimings: VideoTimings;
+}): boolean => {
+  const { isLandscape, seamless_loop, production_mode, script, effectiveTimings } = params;
+  return !isLandscape
+    ? (seamless_loop ?? script?.seamless_loop ?? effectiveTimings.seamlessLoop ?? true) !== false
+    : Boolean(
+        seamless_loop ??
+          script?.seamless_loop ??
+          ((production_mode ?? script?.production_mode) === "loop_shock_15s" ||
+            effectiveTimings.seamlessLoop),
+      );
+};
+
+/**
+ * Lightweight Audio-Only Export branch used by `--codec=wav` master mix rendering.
+ * Bypasses `useVoiceEnergy`, `WorldCamera3D` / `CameraMotionBlur`, `InfiniteDeskCamera`,
+ * all visual stages, images, muted B-roll `<Video>` / `<OffthreadVideo>`, captions, scrims,
+ * and `FilmAtmosphere` / `CinemaAtmosphere`, mounting ONLY `<AudioRig />` for bit-identical
+ * timing and volume curves in seconds instead of minutes.
+ */
+const AudioOnlyUniversalVideo: React.FC<UniversalVideoProps> = ({
+  slug,
+  platform,
+  theme,
+  seamless_loop,
+  production_mode,
+  targetDurationSec,
+  music_drop_sec,
+  wordTimingsManifest,
+  script,
+  timings,
+}) => {
+  const { fps, durationInFrames, width, height } = useVideoConfig();
+  const isLandscape = width > height;
+  const voiceSrc = `assets/${slug}/voice.mp3`;
+  const resolvedThemeId = theme ?? script?.theme ?? "power";
+
+  const effectiveTimings = useMemo(
+    () =>
+      resolveEffectiveTimings(
+        { slug, platform, theme: resolvedThemeId, targetDurationSec, script, timings },
+        durationInFrames,
+        fps,
+      ),
+    [slug, platform, resolvedThemeId, targetDurationSec, script, timings, durationInFrames, fps],
+  );
+
+  const effectiveMusicDropSec =
+    music_drop_sec ?? wordTimingsManifest?.music_drop_sec ?? script?.music_drop_sec ?? null;
+
+  const hydratedScenes = useMemo(
+    () => hydrateScenesWithManifest(script.scenes, wordTimingsManifest),
+    [script.scenes, wordTimingsManifest],
+  );
+
+  const isSeamlessLoop = resolveIsSeamlessLoop({
+    isLandscape,
+    seamless_loop,
+    production_mode,
+    script,
+    effectiveTimings,
+  });
+
+  return (
+    <AbsoluteFill data-mode="audio-only-export">
+      <AudioRig
+        voiceSrc={voiceSrc}
+        scenes={hydratedScenes}
+        timings={effectiveTimings}
+        musicDropSec={effectiveMusicDropSec}
+        wordTimingsManifest={wordTimingsManifest}
+        enableAmbientDrone
+        seamlessLoop={isSeamlessLoop}
+      />
+    </AbsoluteFill>
+  );
+};
+
+const FullUniversalVideo: React.FC<UniversalVideoProps> = ({
   slug,
   platform,
   fps: _propFps,
@@ -311,16 +427,15 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
   const resolvedTheme = resolveTheme(resolvedThemeId);
   const resolvedHandle = channel_handle ?? script?.channel_handle ?? BRAND_CONFIG.channelHandle;
 
-  const effectiveTimings = useMemo(() => {
-    if (timings && Array.isArray(timings.scenes) && timings.scenes.length > 0) {
-      return normalizeTimingsToFps(timings, fps, durationInFrames);
-    }
-    return buildScaledFallbackTimings(
-      { slug, platform, theme: resolvedThemeId, targetDurationSec, script, timings },
-      durationInFrames,
-      fps,
-    );
-  }, [slug, platform, resolvedThemeId, targetDurationSec, script, timings, durationInFrames, fps]);
+  const effectiveTimings = useMemo(
+    () =>
+      resolveEffectiveTimings(
+        { slug, platform, theme: resolvedThemeId, targetDurationSec, script, timings },
+        durationInFrames,
+        fps,
+      ),
+    [slug, platform, resolvedThemeId, targetDurationSec, script, timings, durationInFrames, fps],
+  );
 
   const effectiveMusicDropSec =
     music_drop_sec ??
@@ -332,24 +447,10 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
     wordTimingsManifest?.viral_spinoffs ?? script?.viral_spinoffs;
 
   // Hydrate Prompt 1 `motion_beats` trigger_sec timestamps from wordTimingsManifest if provided
-  const hydratedScenes = useMemo(() => {
-    const manifestScenes = wordTimingsManifest?.scenes;
-    if (!manifestScenes || manifestScenes.length === 0) return script.scenes;
-    const byId = new Map(manifestScenes.map((ms) => [ms.scene_id, ms]));
-    return script.scenes.map((sc) => {
-      const hit = byId.get(sc.id);
-      if (!hit) return sc;
-      return {
-        ...sc,
-        silence_intro: sc.silence_intro ?? hit.silence_intro,
-        re_hook: sc.re_hook ?? hit.re_hook,
-        motion_beats:
-          Array.isArray(hit.motion_beats) && hit.motion_beats.length > 0
-            ? hit.motion_beats
-            : sc.motion_beats,
-      };
-    });
-  }, [script.scenes, wordTimingsManifest]);
+  const hydratedScenes = useMemo(
+    () => hydrateScenesWithManifest(script.scenes, wordTimingsManifest),
+    [script.scenes, wordTimingsManifest],
+  );
 
   const retentionEnabled = isTrackARetentionEnabled({
     use_retention_engine,
@@ -381,13 +482,13 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
     slug,
   ]);
 
-  const isSeamlessLoop = !isLandscape
-    ? (seamless_loop ?? script?.seamless_loop ?? effectiveTimings.seamlessLoop ?? true) !== false
-    : Boolean(
-        seamless_loop ??
-          script?.seamless_loop ??
-          ((production_mode ?? script?.production_mode) === "loop_shock_15s" || effectiveTimings.seamlessLoop),
-      );
+  const isSeamlessLoop = resolveIsSeamlessLoop({
+    isLandscape,
+    seamless_loop,
+    production_mode,
+    script,
+    effectiveTimings,
+  });
 
   const outroFadeFrames = isSeamlessLoop
     ? 0
@@ -757,4 +858,11 @@ export const UniversalVideo: React.FC<UniversalVideoProps> = ({
       </AbsoluteFill>
     </ThemeProvider>
   );
+};
+
+export const UniversalVideo: React.FC<UniversalVideoProps> = (props) => {
+  if (props.audio_only_export === true) {
+    return <AudioOnlyUniversalVideo {...props} />;
+  }
+  return <FullUniversalVideo {...props} />;
 };

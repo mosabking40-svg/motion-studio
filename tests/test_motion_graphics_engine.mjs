@@ -749,3 +749,97 @@ test("Cinema-CPU Phase 1: 30fps timing parity (no 2x drift), CameraMotionBlur 18
   assert.ok(heroDepthHtml.includes("text-shadow:"), "HeroKineticTypeStage must include multi-layered editorial text-shadow");
   assert.ok(heroDepthHtml.includes('data-layer="studio-rim-glow"'), "HeroKineticTypeStage must render studio rim glow");
 });
+
+test("audio_only_export fast path mounts AudioRig cleanly without visual stages or CameraMotionBlur", async () => {
+  const { UniversalVideo } = await import(
+    pathToFileURL(path.join(REPO_ROOT, "src/shared/collage/UniversalVideo.tsx")).href
+  );
+  const PlaybackRateProvider = remotion?.Internals?.PlaybackRateContext?.Provider;
+  assert.ok(PlaybackRateProvider, "PlaybackRateContext.Provider required");
+
+  const wrapWithAudioContext = (element) =>
+    React.createElement(
+      PlaybackRateProvider,
+      { value: { playbackRate: 1, setPlaybackRate: () => {} } },
+      element,
+    );
+
+  const propsBase = {
+    slug: "audio-fast-path-test",
+    platform: "tiktok",
+    fps: 30,
+    cinema_motion_blur_samples: 6,
+    script: {
+      slug: "audio-fast-path-test",
+      platform: "tiktok",
+      title: "اختبار الصوت السريع",
+      scenes: [
+        {
+          id: "Scene01",
+          display_text: "حقيقة واضحة في ثلاثين إطاراً",
+          displayText: "حقيقة واضحة في ثلاثين إطاراً",
+          spokenText: "حقيقة واضحة في ثلاثين إطاراً",
+          visual_mode: "editorial_scene_full",
+          media_url: "assets/demo/s1.png",
+          motion_spec: { stage_type: "hero_kinetic", carry_transition: "whip_rtl" },
+        },
+      ],
+    },
+    timings: {
+      slug: "audio-fast-path-test",
+      voice: "Orus",
+      fps: 30,
+      totalMs: 4000,
+      audioDurationMs: 4000,
+      loopTailFrames: 0,
+      totalFrames: 120,
+      usedFallbackTimings: false,
+      seamlessLoop: true,
+      scenes: [
+        {
+          sceneId: "Scene01",
+          startMs: 0,
+          endMs: 4000,
+          startFrame: 0,
+          endFrame: 120,
+          durationFrames: 120,
+          wordCount: 5,
+        },
+      ],
+      words: [],
+    },
+  };
+
+  const audioOnlyHtml = renderWithRemotionContext(
+    wrapWithAudioContext(React.createElement(UniversalVideo, { ...propsBase, audio_only_export: true })),
+    { width: 1080, height: 1920, fps: 30, durationInFrames: 120, frame: 18 },
+  );
+  assert.ok(audioOnlyHtml.includes('data-mode="audio-only-export"'));
+  // @remotion/media <Audio> returns null in Node SSR, while AudioRig's <Sequence> mounts cleanly inside AbsoluteFill
+  assert.ok(
+    audioOnlyHtml.includes("position:absolute"),
+    "AudioRig must mount its audio <Sequence> layers cleanly inside bare AbsoluteFill",
+  );
+  assert.equal(audioOnlyHtml.includes('data-component="WorldCamera3D"'), false);
+  assert.equal(audioOnlyHtml.includes('data-motion-blur-active="true"'), false);
+  assert.equal(audioOnlyHtml.includes("plus-lighter"), false);
+  assert.equal(audioOnlyHtml.includes('data-component="CinemaAtmosphere"'), false);
+  assert.equal(audioOnlyHtml.includes('data-component="HeroKineticTypeStage"'), false);
+  assert.equal(audioOnlyHtml.includes('data-layer="bottom-captions"'), false);
+  assert.equal(audioOnlyHtml.includes("static_caption_scrim"), false);
+
+  const uvSrc = fs.readFileSync(path.join(REPO_ROOT, "src/shared/collage/UniversalVideo.tsx"), "utf8");
+  const audioOnlySection = uvSrc.match(/const AudioOnlyUniversalVideo[\s\S]*?\n\};/);
+  assert.ok(audioOnlySection && audioOnlySection[0].includes("<AudioRig"), "AudioOnlyUniversalVideo must mount <AudioRig");
+
+  const fullVisualHtml = renderWithRemotionContext(
+    wrapWithAudioContext(React.createElement(UniversalVideo, { ...propsBase, audio_only_export: false })),
+    { width: 1080, height: 1920, fps: 30, durationInFrames: 120, frame: 18 },
+  );
+  assert.equal(fullVisualHtml.includes('data-mode="audio-only-export"'), false);
+  assert.ok(fullVisualHtml.includes('data-component="WorldCamera3D"'));
+  assert.ok(fullVisualHtml.includes('data-motion-blur-active="true"'));
+  assert.ok(fullVisualHtml.includes('data-motion-blur-samples="6"'));
+  assert.ok(fullVisualHtml.includes('data-component="CinemaAtmosphere"'));
+  assert.ok(fullVisualHtml.includes('data-component="HeroKineticTypeStage"'));
+});

@@ -739,6 +739,7 @@ export type UniversalVideoProps = {
   probedAudioDurationSec?: number;
   music_drop_sec?: number;
   cinema_motion_blur_samples?: number;
+  audio_only_export?: boolean;
   wordTimingsManifest?: WordTimingsManifest;
   script: VideoScriptSpec;
   timings: VideoTimings;

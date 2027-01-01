@@ -166,6 +166,7 @@ export const RemotionRoot: React.FC = () => {
           platform: "tiktok",
           fps: BRAND_CONFIG.canvas.fps,
           targetDurationSec: 30,
+          audio_only_export: false,
           script: benFranklinScript as VideoScriptSpec,
           timings: benFranklinTimings as VideoTimings,
         }}

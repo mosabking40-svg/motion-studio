@@ -38,6 +38,8 @@ DEFAULT_BUNDLE_DIR = "/tmp/remotion-bundle"
 DEFAULT_CHUNKS_DIR = "/tmp/chunks"
 DEFAULT_AUDIO_OUT = "/tmp/cinema_audio.wav"
 DEFAULT_RAW_VIDEO_OUT = "/tmp/cinema_raw_video.mp4"
+DEFAULT_AUDIO_TIMEOUT_SEC = 600
+DEFAULT_CHUNK_TIMEOUT_SEC = 1800
 
 CommandRunnerFn = Callable[[Sequence[str], int], subprocess.CompletedProcess[str]]
 
@@ -89,13 +91,35 @@ def _resolve_ffmpeg_bin() -> str:
 
 
 def _default_run_cmd(cmd: Sequence[str], timeout_sec: int = 900) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        list(cmd),
-        capture_output=True,
-        text=True,
-        timeout=max(10, int(timeout_sec)),
-        check=False,
-    )
+    eff_timeout = max(10, int(timeout_sec))
+    cmd_list = list(cmd)
+    try:
+        return subprocess.run(
+            cmd_list,
+            capture_output=True,
+            text=True,
+            timeout=eff_timeout,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        stdout = (
+            exc.stdout.decode("utf-8", errors="replace")
+            if isinstance(exc.stdout, (bytes, bytearray))
+            else (exc.stdout or "")
+        )
+        stderr = (
+            exc.stderr.decode("utf-8", errors="replace")
+            if isinstance(exc.stderr, (bytes, bytearray))
+            else (exc.stderr or "")
+        )
+        note = f"Command timed out after {eff_timeout}s"
+        merged_stderr = f"{stderr.rstrip()}\n{note}".strip() if stderr else note
+        return subprocess.CompletedProcess(
+            args=cmd_list,
+            returncode=124,
+            stdout=stdout,
+            stderr=merged_stderr,
+        )
 
 
 def compute_tail_hold_frames(fps: int) -> int:
@@ -155,10 +179,12 @@ def prepare_cinema_props(
     *,
     motion_blur_samples: int = DEFAULT_MOTION_BLUR_SAMPLES,
     force_fps: int = DEFAULT_FPS,
+    audio_only_export: bool = False,
 ) -> Tuple[Dict[str, Any], int, int]:
     """
-    Write effective cinema props JSON injecting `cinema_motion_blur_samples` and clean target FPS
-    without mutating the caller's original draft props file.
+    Write effective cinema props JSON injecting `cinema_motion_blur_samples`,
+    `audio_only_export`, and clean target FPS without mutating the caller's original
+    draft props file.
     """
     props = json.loads(props_path.read_text(encoding="utf-8"))
     if not isinstance(props, dict):
@@ -167,10 +193,11 @@ def prepare_cinema_props(
     script = props.get("script") if isinstance(props.get("script"), dict) else {}
     platform = str(props.get("platform") or script.get("platform") or "tiktok").strip().lower()
     is_youtube = platform == "youtube"
-    safe_samples = 1 if is_youtube else max(1, min(12, int(motion_blur_samples)))
+    safe_samples = 1 if (is_youtube or audio_only_export) else max(1, min(12, int(motion_blur_samples)))
 
     effective = json.loads(json.dumps(props))
     effective["cinema_motion_blur_samples"] = safe_samples
+    effective["audio_only_export"] = bool(audio_only_export)
     if not is_youtube and force_fps in (30, 60):
         effective["fps"] = int(force_fps)
         if isinstance(effective.get("script"), dict):
@@ -248,7 +275,8 @@ def run_chunked_cinema_render(
     total_frames_override: Optional[int] = None,
     keep_chunks: bool = False,
     skip_audio_export: bool = False,
-    chunk_timeout_sec: int = 900,
+    audio_timeout_sec: int = DEFAULT_AUDIO_TIMEOUT_SEC,
+    chunk_timeout_sec: int = DEFAULT_CHUNK_TIMEOUT_SEC,
     runner: Optional[CommandRunnerFn] = None,
 ) -> Dict[str, Any]:
     """Execute the complete single-bundle, master-audio, OOM-proof chunked render pipeline."""
@@ -271,6 +299,7 @@ def run_chunked_cinema_render(
             effective_props_path,
             motion_blur_samples=motion_blur_samples,
             force_fps=target_fps,
+            audio_only_export=False,
         )
 
         # 1) Single Pre-Bundle (reused across audio export + every chunk)
@@ -314,12 +343,27 @@ def run_chunked_cinema_render(
                     flush=True,
                 )
 
-        # 2) Master Audio Export (separate click-free WAV, fallback to embedded PCM-16 MKV)
+        # 2) Master Audio Export (separate click-free WAV via lightweight audio_only_export props,
+        # fallback to embedded PCM-16 MKV if audio-only export fails or times out)
         audio_mode = "separate_wav"
         exported_audio_path: Optional[Path] = None
         if not skip_audio_export:
+            audio_props_path = Path(tmp_str) / "audio-props.json"
+            prepare_cinema_props(
+                props_path,
+                audio_props_path,
+                motion_blur_samples=1,
+                force_fps=target_fps,
+                audio_only_export=True,
+            )
             t_aud = time.monotonic()
-            print(f"[cinema-chunked] 2/4 Exporting master AudioRig mix -> {audio_out} (--codec=wav)", flush=True)
+            aud_start_ts = time.strftime("%H:%M:%S UTC", time.gmtime())
+            print(
+                f"[cinema-chunked] 2/4 Exporting master AudioRig mix -> {audio_out} "
+                f"(--codec=wav, audio_only_export=true, samples=1, timeout={audio_timeout_sec}s) "
+                f"START at {aud_start_ts}",
+                flush=True,
+            )
             audio_cmd = [
                 npx_bin,
                 "remotion",
@@ -327,16 +371,17 @@ def run_chunked_cinema_render(
                 str(bundle_dir),
                 composition_id,
                 str(audio_out),
-                f"--props={effective_props_path}",
+                f"--props={audio_props_path}",
                 "--codec=wav",
                 "--gl=angle",
                 "--disable-shared-memory",
             ]
-            a_res = exec_cmd(audio_cmd, 300)
+            a_res = exec_cmd(audio_cmd, audio_timeout_sec)
             if a_res.returncode == 0 and audio_out.is_file() and audio_out.stat().st_size > 256:
                 exported_audio_path = audio_out
+                aud_end_ts = time.strftime("%H:%M:%S UTC", time.gmtime())
                 print(
-                    f"[cinema-chunked] Master WAV ready in {time.monotonic() - t_aud:.1f}s "
+                    f"[cinema-chunked] Master WAV ready at {aud_end_ts} in {time.monotonic() - t_aud:.1f}s "
                     f"({audio_out.stat().st_size / (1024 * 1024):.2f} MB)",
                     flush=True,
                 )
@@ -388,11 +433,24 @@ def run_chunked_cinema_render(
                 cmd.append("--audio-codec=pcm-16")
 
             t_chunk = time.monotonic()
+            chunk_start_ts = time.strftime("%H:%M:%S UTC", time.gmtime())
+            print(
+                f"[cinema-chunked] chunk {idx + 1}/{len(ranges)} frames={start_f}-{end_f} "
+                f"({end_f - start_f + 1}f) START at {chunk_start_ts} (timeout={chunk_timeout_sec}s)",
+                flush=True,
+            )
             succeeded = False
             last_err = ""
             for attempt in (1, 2):
                 if chunk_path.exists():
                     chunk_path.unlink()
+                if attempt == 2:
+                    retry_ts = time.strftime("%H:%M:%S UTC", time.gmtime())
+                    print(
+                        f"[cinema-chunked] chunk {idx + 1}/{len(ranges)} frames={start_f}-{end_f} "
+                        f"RETRY (attempt 2) at {retry_ts}",
+                        flush=True,
+                    )
                 c_res = exec_cmd(cmd, chunk_timeout_sec)
                 if c_res.returncode == 0 and chunk_path.is_file() and chunk_path.stat().st_size > 256:
                     succeeded = True
@@ -410,6 +468,7 @@ def run_chunked_cinema_render(
                 )
 
             dt = time.monotonic() - t_chunk
+            chunk_end_ts = time.strftime("%H:%M:%S UTC", time.gmtime())
             chunk_elapsed_list.append(dt)
             avg_dt = sum(chunk_elapsed_list) / len(chunk_elapsed_list)
             remaining = len(ranges) - (idx + 1)
@@ -417,7 +476,8 @@ def run_chunked_cinema_render(
             chunk_paths.append(chunk_path)
             print(
                 f"[cinema-chunked] chunk {idx + 1}/{len(ranges)} frames={start_f}-{end_f} "
-                f"({end_f - start_f + 1}f) size={chunk_path.stat().st_size / (1024 * 1024):.2f}MB "
+                f"({end_f - start_f + 1}f) END at {chunk_end_ts} "
+                f"size={chunk_path.stat().st_size / (1024 * 1024):.2f}MB "
                 f"elapsed={dt:.1f}s eta={eta:.1f}s",
                 flush=True,
             )
