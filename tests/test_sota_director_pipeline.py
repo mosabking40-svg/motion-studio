@@ -2940,6 +2940,267 @@ class TestSotaDirectorPipeline(unittest.TestCase):
             self.assertEqual(broll_scenes[0]["visual_mode"], "broll_video")
             self.assertEqual(res_broll.beat_verdicts[0].repair_action, "keep")
 
+    def test_p2_resilience_black_video_rejection_4006_photo_fallback_duration_lock_and_prism(self) -> None:
+        import verify_render_assets
+        import prerender_visual_heal
+        from engine.visual.depth_parallax_engine import _is_scene_depth_candidate
+
+        # 1) verify_render_assets HARD-REJECTS a pitch-black video (mean=0.5, std=0.4)
+        #    and auto-repair replaces it cleanly with a verified local dark-editorial photo!
+        with tempfile.TemporaryDirectory() as td:
+            pub = Path(td) / "public"
+            ep_dir = pub / "assets" / "dark-vid-ep"
+            ep_dir.mkdir(parents=True)
+            black_mp4 = ep_dir / "Scene10_fb_pix_t2_pixabay_88492.mp4"
+            black_mp4.write_bytes(b"\x00" * 4096)
+            good_photo = ep_dir / "Scene10_editorial_backup.png"
+            im = Image.new("RGB", (320, 480), (42, 46, 56))
+            ImageDraw.Draw(im).ellipse((60, 120, 260, 360), fill=(212, 175, 55))
+            im.save(good_photo, format="PNG")
+
+            dark_stats = {
+                "mean_luminance": 0.5,
+                "min_mean_luminance": 0.1,
+                "std_dev": 0.4,
+                "min_std_dev": 0.3,
+                "chroma_green_ratio": 0.0,
+                "chroma_blue_ratio": 0.0,
+                "samples_checked": 3.0,
+                "dark_sample_count": 3.0,
+            }
+            with mock.patch("engine.media.asset_guard.inspect_video_sampled_frames", return_value=(dark_stats, None)):
+                res_strict = verify_render_assets.inspect_asset_file(
+                    "assets/dark-vid-ep/Scene10_fb_pix_t2_pixabay_88492.mp4",
+                    scene_id="Scene10",
+                    field="video_url",
+                    public_dir=pub,
+                )
+                self.assertFalse(res_strict.passed)
+                self.assertIn("dark_black_video", res_strict.reason)
+
+                script_fix = {
+                    "slug": "dark-vid-ep",
+                    "platform": "tiktok",
+                    "scenes": [
+                        {
+                            "id": "Scene10",
+                            "visual_mode": "broll_video",
+                            "video_url": "assets/dark-vid-ep/Scene10_fb_pix_t2_pixabay_88492.mp4",
+                            "display_text": "مشهد اختباري",
+                        }
+                    ],
+                }
+                ok_repaired, _checks, errs_repaired = verify_render_assets.verify_script_assets(
+                    script_fix,
+                    public_dir=pub,
+                    auto_repair=True,
+                    strict=True,
+                )
+                self.assertTrue(ok_repaired, f"Expected clean photo replacement, got errors: {errs_repaired}")
+                self.assertEqual(script_fix["scenes"][0].get("video_url", ""), "")
+                self.assertEqual(script_fix["scenes"][0]["media_url"], "assets/dark-vid-ep/Scene10_editorial_backup.png")
+                self.assertEqual(script_fix["scenes"][0]["visual_mode"], "editorial_scene_full")
+
+        # 2) Cloudflare 4006 fallback on Shorts downloads local photos (NOT 15 Pixabay MP4s)
+        #    so Phase 2 depth_parallax_engine.py receives eligible local editorial images!
+        with tempfile.TemporaryDirectory() as td:
+            out_dir = Path(td) / "public" / "assets" / "ep4006"
+            photo_bytes = _make_png_bytes(width=512, height=768, rgb=(48, 52, 64))
+            # Make each fake photo visually distinct so dHash uniqueness accepts all 4
+            def _distinct_photo(idx: int) -> bytes:
+                img = Image.new("RGB", (512, 768), (38 + idx * 18, 42 + idx * 12, 54 + idx * 8))
+                dr = ImageDraw.Draw(img)
+                dr.rectangle((40 + idx * 40, 80, 220 + idx * 40, 320 + idx * 60), fill=(212, 175, 55))
+                dr.ellipse((60, 420 - idx * 35, 320, 680 - idx * 35), fill=(198, 48, 48))
+                b = io.BytesIO()
+                img.save(b, format="JPEG")
+                return b.getvalue()
+
+            photo_map = {f"https://images.unsplash.test/p{i}.jpg": _distinct_photo(i) for i in range(4)}
+            calls_seen: list[str] = []
+
+            def fake_json(url: str, _headers: dict, _timeout: float) -> dict:
+                calls_seen.append(url)
+                if "api.unsplash.com" in url:
+                    return {
+                        "results": [
+                            {
+                                "id": f"u{i}",
+                                "width": 1080,
+                                "height": 1920,
+                                "alt_description": f"dark office psychology architecture {i}",
+                                "urls": {"regular": f"https://images.unsplash.test/p{i}.jpg"},
+                            }
+                            for i in range(4)
+                        ]
+                    }
+                if "pixabay.com/api/videos" in url:
+                    return {
+                        "hits": [
+                            {
+                                "id": 999,
+                                "tags": "dark room shadow night city",
+                                "duration": 8,
+                                "videos": {"large": {"url": "https://pixabay.test/v999.mp4", "width": 1920, "height": 1080, "size": 1_000_000}},
+                            }
+                        ]
+                    }
+                return {"hits": []}
+
+            def fake_post(*_args, **_kwargs):
+                return 429, {"content-type": "application/json"}, b'{"errors":[{"code":4006,"message":"Daily free limit of 10,000 neurons exceeded"}]}'
+
+            ep4006 = {
+                "slug": "ep4006",
+                "platform": "tiktok",
+                "title": "لماذا يعشق عقلك الألم الذي يعرفه",
+                "scenes": [
+                    {
+                        "id": f"Scene0{i + 1}",
+                        "visual_mode": "editorial_scene_full",
+                        "display_text": f"مشهد رقم {i + 1} عن العقل البشري",
+                        "literal_prop_prompt": f"dark quiet hallway shadow architecture angle {i + 1}",
+                        "estimatedDurationSec": 3.0,
+                    }
+                    for i in range(4)
+                ],
+            }
+            audit = asset_guard.source_episode_visual_assets(
+                ep4006,
+                output_dir=out_dir,
+                cloudflare_account_id="acct",
+                cloudflare_api_token="tok",
+                pixabay_api_key="pix-key",
+                unsplash_access_key="un-key",
+                http_post=fake_post,
+                http_get_json=fake_json,
+                http_get_bytes=lambda u, _t: photo_map.get(u, photo_bytes),
+            )
+            self.assertTrue(audit["cf_quota_exhausted"])
+            self.assertEqual(audit["pixabay_videos"], 0, "4006 fallback on Shorts MUST prefer local photos over Pixabay MP4s!")
+            self.assertGreaterEqual(audit["unsplash"], 3)
+            for sc in ep4006["scenes"]:
+                self.assertEqual(sc["visual_mode"], "editorial_scene_full")
+                self.assertFalse(sc.get("video_url"))
+                self.assertTrue(str(sc.get("media_url") or "").endswith(".jpg"))
+                self.assertTrue(_is_scene_depth_candidate(sc, is_short=True))
+
+        # 3) Hard audio-video duration lock: stale 1066f (35.53s) clamped strictly to 31.425s + 6f = 949f (<=0.3s drift)
+        stale_timings = {
+            "fps": 30,
+            "totalFrames": 1066,
+            "totalMs": 35533,
+            "audioDurationMs": 35533,
+            "scenes": [
+                {"sceneId": "Scene01", "startFrame": 0, "endFrame": 533, "durationFrames": 533, "startMs": 0, "endMs": 17767},
+                {"sceneId": "Scene02", "startFrame": 533, "endFrame": 1066, "durationFrames": 533, "startMs": 17767, "endMs": 35533},
+            ],
+            "words": [
+                {"word": "آخر", "sceneId": "Scene02", "startMs": 34000, "endMs": 35200, "startFrame": 1020, "endFrame": 1056},
+            ],
+        }
+        locked_frames, changed = cloud_director.lock_timings_to_audio_duration(
+            stale_timings,
+            31.425,
+            30,
+            tail_hold_frames=6,
+        )
+        self.assertTrue(changed)
+        self.assertEqual(locked_frames, 949)
+        self.assertEqual(stale_timings["totalFrames"], 949)
+        self.assertEqual(stale_timings["scenes"][-1]["endFrame"], 949)
+        self.assertLessEqual(stale_timings["words"][0]["endMs"], 31425)
+        self.assertLessEqual(abs((locked_frames / 30.0) - 31.425), 0.3)
+
+        # 4) Short Vision Critic neuron cap: max 1 pass x 2 worst beats, ONLY severe (semantic<=4 or artifact<=4)
+        asset_guard.reset_cf_quota_circuit_breaker()
+        with tempfile.TemporaryDirectory() as td:
+            pub = Path(td) / "public"
+            out = Path(td) / "out"
+            img_dir = pub / "assets" / "capshort"
+            img_dir.mkdir(parents=True)
+            s_scenes = []
+            for idx in range(5):
+                p = img_dir / f"s{idx + 1}.png"
+                p.write_bytes(_make_png_bytes(rgb=(36 + idx * 8, 38, 46)))
+                s_scenes.append({"id": f"Scene0{idx + 1}", "visual_mode": "editorial_scene_full", "media_url": f"assets/capshort/{p.name}", "display_text": "اختبار"})
+            rep_short: list[str] = []
+
+            def fake_vision_short(_b, _p):
+                return {
+                    "global_audit": {"global_cohesion_score": 5.0, "hook_impact_score": 5.0, "flagged_beats": []},
+                    "beats": [
+                        {"beat_index": 1, "beat_id": "Scene01", "semantic_alignment": 6, "aesthetic_integration": 5, "artifact_free": 7, "is_duplicate": False, "repair_action": "regenerate_editorial_scene"},
+                        {"beat_index": 2, "beat_id": "Scene02", "semantic_alignment": 2, "aesthetic_integration": 5, "artifact_free": 8, "is_duplicate": False, "repair_action": "regenerate_editorial_scene"},
+                        {"beat_index": 3, "beat_id": "Scene03", "semantic_alignment": 5, "aesthetic_integration": 5, "artifact_free": 3, "is_duplicate": False, "repair_action": "regenerate_editorial_scene"},
+                        {"beat_index": 4, "beat_id": "Scene04", "semantic_alignment": 4, "aesthetic_integration": 4, "artifact_free": 4, "is_duplicate": False, "repair_action": "regenerate_editorial_scene"},
+                        {"beat_index": 5, "beat_id": "Scene05", "semantic_alignment": 9, "aesthetic_integration": 9, "artifact_free": 9, "is_duplicate": False, "repair_action": "keep"},
+                    ],
+                }
+
+            vc_short = run_global_local_vision_critic(
+                s_scenes,
+                slug="capshort",
+                public_dir=pub,
+                out_dir=out,
+                max_repair_passes=2,
+                max_repairs_per_pass=4,
+                strict_short_broll=True,
+                vision_caller=fake_vision_short,
+                regenerate_fn=lambda sc, _a, _pr: (rep_short.append(str(sc["id"])), {**sc})[1],
+            )
+            self.assertEqual(vc_short.repair_passes_used, 1)
+            self.assertEqual(rep_short, ["Scene02", "Scene03"])
+
+        # 5) assign_shorts_motion_specs matches vector_prism nodes strictly to consecutive beat count (2 beats -> 2 cards!)
+        vp_scenes = [
+            {
+                "id": "Scene04",
+                "display_text": "أولاً العقل يألف الألم القديم",
+                "estimatedDurationSec": 2.4,
+                "motion_spec": {
+                    "stage_type": "vector_prism",
+                    "nodes": [
+                        {"id": "n1", "label_ar": "ألفة الألم", "icon_shape": "brain", "x": 0.3, "y": 0.25},
+                        {"id": "n2", "label_ar": "الخوف المجهول", "icon_shape": "barrier", "x": 0.7, "y": 0.50},
+                        {"id": "n3", "label_ar": "تكسير الحلقة", "icon_shape": "shield", "x": 0.3, "y": 0.75},
+                    ],
+                },
+            },
+            {
+                "id": "Scene05",
+                "display_text": "ثانياً يرفض التغيير المجهول",
+                "estimatedDurationSec": 2.4,
+                "motion_spec": {
+                    "stage_type": "vector_prism",
+                    "nodes": [
+                        {"id": "n1", "label_ar": "ألفة الألم", "icon_shape": "brain", "x": 0.3, "y": 0.25},
+                        {"id": "n2", "label_ar": "الخوف المجهول", "icon_shape": "barrier", "x": 0.7, "y": 0.50},
+                    ],
+                },
+            },
+        ]
+        cloud_director.assign_shorts_motion_specs(vp_scenes, is_short_or_fast_test=True)
+        vp_run = [s for s in vp_scenes if (s.get("motion_spec") or {}).get("stage_type") == "vector_prism"]
+        self.assertEqual(len(vp_run), 2)
+        self.assertEqual(len(vp_run[0]["motion_spec"]["nodes"]), 2)
+        self.assertEqual(len(vp_run[1]["motion_spec"]["nodes"]), 2)
+        self.assertEqual([s["motion_spec"]["active_index"] for s in vp_run], [0, 1])
+
+        # 6) prerender_visual_heal inspects split `_cut1` video beats for `border_letterbox_leak`
+        cut_targets = prerender_visual_heal.find_programmatic_beats(
+            {
+                "platform": "tiktok",
+                "fps": 30,
+                "script": {
+                    "scenes": [
+                        {"id": "Scene02_cut1", "visual_mode": "broll_video", "video_url": "assets/demo/c1.mp4", "estimatedDurationSec": 3.0},
+                    ]
+                },
+            }
+        )
+        self.assertTrue(any(t["scene_id"] == "Scene02_cut1" and t["stage_type"] == "split_video" for t in cut_targets))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2155,12 +2155,44 @@ export function buildCollageBeatTimeline(
     };
   });
 
+  // Ensure consecutive `vector_prism` runs NEVER exit before spotlighting the final displayed card (e.g. `03` of 3!)
+  const sweepAligned = (() => {
+    const out = enrichedWithGuards.slice();
+    let ri = 0;
+    while (ri < out.length) {
+      if (out[ri].stageKind !== "vector_prism") {
+        ri += 1;
+        continue;
+      }
+      let rj = ri;
+      while (rj < out.length && out[rj].stageKind === "vector_prism") {
+        rj += 1;
+      }
+      const lastSlice = out[rj - 1];
+      const nodesLen = Array.isArray(lastSlice.motionSpec?.nodes)
+        ? Math.min(4, lastSlice.motionSpec!.nodes!.length)
+        : 0;
+      const lastAct = lastSlice.motionSpec?.active_index;
+      if (nodesLen >= 2 && typeof lastAct === "number" && lastAct < nodesLen - 1) {
+        out[rj - 1] = {
+          ...lastSlice,
+          motionSpec: {
+            ...lastSlice.motionSpec!,
+            active_index_end: nodesLen - 1,
+          },
+        };
+      }
+      ri = rj;
+    }
+    return out;
+  })();
+
   // Always re-index Short station labels sequentially (1, 2, 3...) and carry forward the last valid label
   if (options.isVertical) {
-    return reindexShortStationLabels(enrichedWithGuards);
+    return reindexShortStationLabels(sweepAligned);
   }
   let carryStation = "المحطة 1: الفخ";
-  return enrichedWithGuards.map((sl) => {
+  return sweepAligned.map((sl) => {
     const clean = String(sl.stationLabel || "").trim();
     if (clean) {
       carryStation = clean;

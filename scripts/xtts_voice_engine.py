@@ -1322,47 +1322,86 @@ def master_external_voice_to_mp3(ffmpeg_bin: str, in_audio: str, out_mp3: str) -
         encode_final_mp3(ffmpeg_bin, in_audio, out_mp3)
 
 
-def transcribe_whisper_words(audio_path: str, initial_prompt: str) -> Optional[List[Dict[str, Any]]]:
+def transcribe_whisper_words(
+    audio_path: str,
+    initial_prompt: str,
+    *,
+    ffmpeg_bin: Optional[str] = None,
+) -> Optional[List[Dict[str, Any]]]:
+    """Align spoken Arabic words using `faster-whisper` fed a 16kHz mono float32 NumPy waveform.
+
+    Decodes via FFmpeg subprocess to completely bypass PyAV `av.open(metadata_errors=...)` crashes,
+    and catches ALL alignment exceptions so cleanly synthesized TTS audio is NEVER discarded.
+    """
     try:
         from faster_whisper import WhisperModel
-    except Exception:
+    except Exception as exc:
+        print(
+            f"[voice-align] WARNING: faster-whisper unavailable ({type(exc).__name__}: {exc}); preserving clean audio.",
+            flush=True,
+        )
         return None
 
-    cpu_threads = os.cpu_count() or 2
-    print(
-        f"[voice-align] Running faster-whisper (small, int8, cpu_threads={cpu_threads}, beam_size=1, ar) word alignment...",
-        flush=True,
-    )
-    model = WhisperModel("small", device="cpu", compute_type="int8", cpu_threads=cpu_threads)
-    segments, _ = model.transcribe(
-        audio_path,
-        language="ar",
-        word_timestamps=True,
-        vad_filter=False,
-        beam_size=1,
-        condition_on_previous_text=False,
-        initial_prompt=initial_prompt,
-    )
+    try:
+        repo_root = str(Path(__file__).resolve().parent.parent)
+        if repo_root not in sys.path:
+            sys.path.insert(0, repo_root)
+        from engine.audio.word_aligner import decode_audio_to_float32_pcm
 
-    words: List[Dict[str, Any]] = []
-    for seg in segments:
-        if not getattr(seg, "words", None):
-            continue
-        for w in seg.words:
-            text = (w.word or "").strip()
-            if not text:
+        resolved_ffmpeg = ffmpeg_bin
+        if not resolved_ffmpeg:
+            try:
+                resolved_ffmpeg = find_binary("ffmpeg", "FFMPEG_BIN")
+            except Exception:
+                resolved_ffmpeg = None
+        audio_np = decode_audio_to_float32_pcm(
+            audio_path,
+            sample_rate=16000,
+            ffmpeg_bin=resolved_ffmpeg,
+        )
+
+        cpu_threads = os.cpu_count() or 2
+        print(
+            f"[voice-align] Running faster-whisper (small, int8, cpu_threads={cpu_threads}, beam_size=1, ar, samples={int(audio_np.size)}) word alignment...",
+            flush=True,
+        )
+        model = WhisperModel("small", device="cpu", compute_type="int8", cpu_threads=cpu_threads)
+        segments, _ = model.transcribe(
+            audio_np,
+            language="ar",
+            word_timestamps=True,
+            vad_filter=False,
+            beam_size=1,
+            condition_on_previous_text=False,
+            initial_prompt=initial_prompt,
+        )
+
+        words: List[Dict[str, Any]] = []
+        for seg in segments:
+            if not getattr(seg, "words", None):
                 continue
-            start_ms = max(0, int(round(float(w.start) * 1000)))
-            end_ms = max(start_ms + 50, int(round(float(w.end) * 1000)))
-            words.append(
-                {
-                    "word": text,
-                    "norm": normalize_arabic_token(text),
-                    "startMs": start_ms,
-                    "endMs": end_ms,
-                }
-            )
-    return words
+            for w in seg.words:
+                text = (w.word or "").strip()
+                if not text:
+                    continue
+                start_ms = max(0, int(round(float(w.start) * 1000)))
+                end_ms = max(start_ms + 50, int(round(float(w.end) * 1000)))
+                words.append(
+                    {
+                        "word": text,
+                        "norm": normalize_arabic_token(text),
+                        "startMs": start_ms,
+                        "endMs": end_ms,
+                    }
+                )
+        return words
+    except Exception as exc:
+        print(
+            f"[voice-align] WARNING: faster-whisper alignment failed ({type(exc).__name__}: {exc}); "
+            "preserving synthesized audio and falling back to proportional/raw timings.",
+            flush=True,
+        )
+        return None
 
 
 def token_similarity(a: str, b: str) -> float:
@@ -1817,7 +1856,15 @@ def main() -> None:
             strip_ssml(str(s.get("display_text") or s.get("displayText") or s.get("narration") or s.get("spokenText") or ""))
             for s in scenes
         ).strip()
-        whisper_words = transcribe_whisper_words(args.out_audio, full_display_prompt)
+        try:
+            whisper_words = transcribe_whisper_words(args.out_audio, full_display_prompt, ffmpeg_bin=ffmpeg_bin)
+        except Exception as exc:
+            print(
+                f"[voice-align] WARNING: unexpected aligner error ({type(exc).__name__}: {exc}); "
+                "preserving clean synthesized audio.",
+                flush=True,
+            )
+            whisper_words = None
         aligned_source_words = whisper_words if whisper_words is not None else raw_word_events
 
         viral_mode = str(script.get("viral_mode") or script.get("production_mode") or "").strip().lower()

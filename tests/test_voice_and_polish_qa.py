@@ -309,6 +309,67 @@ class TestVoiceAndPolishQA(unittest.TestCase):
         self.assertFalse(ok)
         self.assertTrue(any("no valid visible hero asset" in e for e in errs))
 
+    def test_11_word_aligner_and_voice_engine_bypass_pyav_with_ffmpeg_numpy(self) -> None:
+        from types import ModuleType, SimpleNamespace
+        from unittest import mock
+        import numpy as np
+        from engine.audio import word_aligner
+
+        received_inputs: list[object] = []
+
+        class _FakeWhisperModel:
+            def __init__(self, *_args: object, **_kwargs: object) -> None:
+                pass
+
+            def transcribe(self, audio_input: object, **_kwargs: object) -> tuple[list[object], object]:
+                received_inputs.append(audio_input)
+                if isinstance(audio_input, (str, Path)):
+                    raise TypeError("open() got an unexpected keyword argument 'metadata_errors'")
+                seg = SimpleNamespace(
+                    words=[
+                        SimpleNamespace(word="لماذا", start=0.0, end=0.28, probability=0.98),
+                        SimpleNamespace(word="يعشق", start=0.30, end=0.58, probability=0.97),
+                    ]
+                )
+                return [seg], SimpleNamespace(language="ar")
+
+        fake_fw = ModuleType("faster_whisper")
+        fake_fw.WhisperModel = _FakeWhisperModel  # type: ignore[attr-defined]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            wav_p = Path(tmp) / "voice.wav"
+            _make_sine_wav(wav_p, duration_sec=0.65, sr=24000)
+
+            with mock.patch.dict(sys.modules, {"faster_whisper": fake_fw}):
+                # 1) word_aligner decodes via FFmpeg to float32 ndarray in [-1, 1] and passes ndarray
+                wa_words = word_aligner.transcribe_with_faster_whisper(wav_p, model_size="small")
+                self.assertEqual(len(wa_words), 2)
+                self.assertIsInstance(received_inputs[0], np.ndarray)
+                self.assertEqual(received_inputs[0].dtype, np.float32)
+                self.assertLessEqual(float(np.max(np.abs(received_inputs[0]))), 1.0)
+
+                # 2) xtts_voice_engine also passes float32 ndarray (never file path triggering PyAV crash)
+                xe_words = xtts_voice_engine.transcribe_whisper_words(str(wav_p), "لماذا يعشق")
+                self.assertIsNotNone(xe_words)
+                self.assertEqual(len(xe_words or []), 2)
+                self.assertIsInstance(received_inputs[1], np.ndarray)
+                self.assertEqual(received_inputs[1].dtype, np.float32)
+
+            # 3) When alignment crashes unexpectedly, xtts_voice_engine preserves audio & returns None (never aborts!)
+            class _CrashingWhisperModel:
+                def __init__(self, *_args: object, **_kwargs: object) -> None:
+                    pass
+
+                def transcribe(self, *_args: object, **_kwargs: object) -> tuple[list[object], object]:
+                    raise RuntimeError("simulated aligner crash")
+
+            fake_fw_crash = ModuleType("faster_whisper")
+            fake_fw_crash.WhisperModel = _CrashingWhisperModel  # type: ignore[attr-defined]
+            with mock.patch.dict(sys.modules, {"faster_whisper": fake_fw_crash}):
+                res_crash = xtts_voice_engine.transcribe_whisper_words(str(wav_p), "لماذا يعشق")
+                self.assertIsNone(res_crash)
+                self.assertTrue(wav_p.is_file() and wav_p.stat().st_size > 1000)
+
 
 if __name__ == "__main__":
     unittest.main()

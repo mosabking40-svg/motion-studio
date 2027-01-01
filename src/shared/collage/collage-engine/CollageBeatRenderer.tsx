@@ -400,6 +400,7 @@ export const CollageBeatRenderer: React.FC<CollageBeatRendererProps> = ({
             morphFrom={slice.motionSpec?.morph_from}
             morphTo={slice.motionSpec?.morph_to}
             activeIndex={slice.motionSpec?.active_index}
+            activeIndexEnd={slice.motionSpec?.active_index_end}
             durationFrames={slice.durationFrames}
             fallbackText={displayText}
             mediaUrl={effectiveMedia}

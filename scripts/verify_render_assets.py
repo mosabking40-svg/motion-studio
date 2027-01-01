@@ -51,6 +51,9 @@ from engine.media.cutout_processor import (  # noqa: E402
 MIN_ASSET_FILE_BYTES = 2048
 MIN_IMAGE_DIM_PX = 64
 MIN_MEAN_LUMINANCE = 24.0
+MIN_VIDEO_MEAN_LUMINANCE = 18.0
+MIN_VIDEO_STD_DEV = 14.0
+VIDEO_SAMPLE_FRACTIONS: Tuple[float, ...] = (0.25, 0.50, 0.75)
 MAX_MEAN_LUMINANCE = 235.0
 MIN_STD_DEV = 12.0
 MIN_VISIBLE_RATIO = 0.06
@@ -105,30 +108,20 @@ def resolve_local_asset_path(ref: str, public_dir: Path) -> Path:
     return public_dir / rel
 
 
+def _inspect_video_sampled_frames(
+    path: Path,
+    *,
+    sample_fractions: Tuple[float, ...] = VIDEO_SAMPLE_FRACTIONS,
+) -> Tuple[Optional[Dict[str, float]], Optional[str]]:
+    """Sample video frames at 25%, 50%, 75% duration to detect pitch-black, flat, or chroma-key clips."""
+    from engine.media.asset_guard import inspect_video_sampled_frames
+
+    return inspect_video_sampled_frames(path, sample_fractions=sample_fractions)
+
+
 def _inspect_video_first_frame(path: Path) -> Tuple[Optional[Dict[str, float]], Optional[str]]:
-    try:
-        import cv2  # type: ignore
-    except Exception:
-        return None, None
-    cap = None
-    try:
-        cap = cv2.VideoCapture(str(path))
-        ok, frame = cap.read()
-        if not ok or frame is None:
-            return None, "unreadable_first_frame"
-        rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-        pil_im = Image.fromarray(rgb, mode="RGB")
-        stats = compute_image_luminance_stats(pil_im)
-        chroma = compute_chroma_key_ratios(pil_im)
-        return {**stats, **chroma}, None
-    except Exception as exc:
-        return None, f"video_probe_err:{type(exc).__name__}"
-    finally:
-        if cap is not None:
-            try:
-                cap.release()
-            except Exception:
-                pass
+    """Backward-compatible wrapper delegating to multi-point (25%, 50%, 75%) video frame inspection."""
+    return _inspect_video_sampled_frames(path)
 
 
 def inspect_asset_file(
@@ -139,6 +132,8 @@ def inspect_asset_file(
     public_dir: Path,
     min_bytes: int = MIN_ASSET_FILE_BYTES,
     min_mean: float = MIN_MEAN_LUMINANCE,
+    min_video_mean: float = MIN_VIDEO_MEAN_LUMINANCE,
+    min_video_std: float = MIN_VIDEO_STD_DEV,
     max_mean: float = MAX_MEAN_LUMINANCE,
     min_std: float = MIN_STD_DEV,
     min_visible_ratio: float = MIN_VISIBLE_RATIO,
@@ -205,7 +200,7 @@ def inspect_asset_file(
 
     ext = fpath.suffix.lower()
     if ext in VIDEO_EXTS:
-        v_stats, v_err = _inspect_video_first_frame(fpath)
+        v_stats, v_err = _inspect_video_sampled_frames(fpath)
         if v_stats is not None:
             cg = float(v_stats.get("chroma_green_ratio") or 0.0)
             cb = float(v_stats.get("chroma_blue_ratio") or 0.0)
@@ -228,6 +223,40 @@ def inspect_asset_file(
                     passed=False,
                     reason=f"chroma_key_video(g={cg:.3f},b={cb:.3f})",
                 )
+            if mean_l < min_video_mean:
+                return AssetCheckResult(
+                    scene_id=scene_id,
+                    field=field,
+                    ref_path=ref_str,
+                    resolved_path=str(fpath),
+                    is_remote=False,
+                    exists=True,
+                    size_bytes=size_bytes,
+                    mean_luminance=mean_l,
+                    std_dev=std_d,
+                    visible_ratio=1.0,
+                    chroma_green_ratio=cg,
+                    chroma_blue_ratio=cb,
+                    passed=False,
+                    reason=f"dark_black_video(mean={mean_l:.1f}<{min_video_mean:.1f})",
+                )
+            if std_d < min_video_std:
+                return AssetCheckResult(
+                    scene_id=scene_id,
+                    field=field,
+                    ref_path=ref_str,
+                    resolved_path=str(fpath),
+                    is_remote=False,
+                    exists=True,
+                    size_bytes=size_bytes,
+                    mean_luminance=mean_l,
+                    std_dev=std_d,
+                    visible_ratio=1.0,
+                    chroma_green_ratio=cg,
+                    chroma_blue_ratio=cb,
+                    passed=False,
+                    reason=f"low_contrast_video(std={std_d:.1f}<{min_video_std:.1f})",
+                )
             return AssetCheckResult(
                 scene_id=scene_id,
                 field=field,
@@ -244,6 +273,23 @@ def inspect_asset_file(
                 passed=True,
                 reason="ok",
             )
+        if v_err:
+            return AssetCheckResult(
+                scene_id=scene_id,
+                field=field,
+                ref_path=ref_str,
+                resolved_path=str(fpath),
+                is_remote=False,
+                exists=True,
+                size_bytes=size_bytes,
+                mean_luminance=0.0,
+                std_dev=0.0,
+                visible_ratio=0.0,
+                chroma_green_ratio=0.0,
+                chroma_blue_ratio=0.0,
+                passed=False,
+                reason=f"corrupt_or_unreadable_video({v_err})",
+            )
         return AssetCheckResult(
             scene_id=scene_id,
             field=field,
@@ -258,7 +304,7 @@ def inspect_asset_file(
             chroma_green_ratio=0.0,
             chroma_blue_ratio=0.0,
             passed=True,
-            reason=f"video_size_ok({v_err or 'no_cv2'})",
+            reason="video_size_ok(no_cv2)",
         )
 
     if ext not in IMAGE_EXTS:
@@ -476,6 +522,40 @@ def verify_script_assets(
         except Exception as exc:
             print(f"[verify-assets] Network auto-repair failed for {sid}: {exc}", flush=True)
 
+    def _find_unused_local_editorial_photo(exclude_scene: Dict[str, Any], sid: str) -> Optional[str]:
+        slug_dir = public_dir / "assets" / slug
+        if not slug_dir.is_dir():
+            return None
+        used_rels: set[str] = set()
+        for other in scenes:
+            if not isinstance(other, dict) or other is exclude_scene:
+                continue
+            for uk in ("media_url", "mediaPath", "imageUrl", "mediaUrl", "photoUrl", "cutout_url"):
+                u_val = str(other.get(uk) or "").strip()
+                if u_val:
+                    used_rels.add(normalize_public_rel(u_val).lower())
+        skip_tokens = ("_cutout", "_bg_blur", "_fg.", "_bg_inpaint", "cover", "scrim", "vignette", "qa-", "qa_", "thumb")
+        for fp in sorted(slug_dir.iterdir()):
+            if not fp.is_file() or fp.suffix.lower() not in IMAGE_EXTS:
+                continue
+            low_name = fp.name.lower()
+            if any(tok in low_name for tok in skip_tokens):
+                continue
+            rel = normalize_public_rel(f"assets/{slug}/{fp.name}")
+            if rel.lower() in used_rels:
+                continue
+            chk = inspect_asset_file(
+                rel,
+                scene_id=sid,
+                field="media_url",
+                public_dir=public_dir,
+                min_mean=MIN_VIDEO_MEAN_LUMINANCE,
+                min_std=MIN_VIDEO_STD_DEV,
+            )
+            if chk.passed:
+                return rel
+        return None
+
     def _check_and_repair_scene(sc: Dict[str, Any], sc_idx: int) -> None:
         nonlocal modified
         sid = str(sc.get("id") or f"Scene{sc_idx + 1:02d}")
@@ -521,11 +601,30 @@ def verify_script_assets(
                 _clear_scene_field(sc, "cutout_url")
                 sc_results["cutout_url"].repaired = True
                 modified = True
-            # 2) Bad video_url -> drop broken/green-screen video_url so BrollCollageStage uses valid fallback image
+            # 2) Bad video_url -> drop dark/black/green-screen video_url & replace cleanly with verified local editorial photo
             if "video_url" in sc_results and not sc_results["video_url"].passed:
                 _clear_scene_field(sc, "video_url")
                 sc_results["video_url"].repaired = True
                 modified = True
+                cur_media_ok = sc_results.get("media_url") is not None and sc_results["media_url"].passed and not sc_results["media_url"].is_remote
+                if not cur_media_ok:
+                    replacement_rel = _find_unused_local_editorial_photo(sc, sid)
+                    if replacement_rel:
+                        sc["media_url"] = replacement_rel
+                        sc["mediaPath"] = replacement_rel
+                        sc["imageUrl"] = replacement_rel
+                        sc["visual_mode"] = "editorial_scene_full"
+                        sc["collage_visual_mode"] = "editorial_scene_full"
+                        rep_res = inspect_asset_file(replacement_rel, scene_id=sid, field="media_url", public_dir=public_dir)
+                        rep_res.repaired = True
+                        results.append(rep_res)
+                        sc_results["media_url"] = rep_res
+                    else:
+                        sc["visual_mode"] = "editorial_scene_full"
+                        sc["collage_visual_mode"] = "editorial_scene_full"
+                else:
+                    sc["visual_mode"] = "editorial_scene_full"
+                    sc["collage_visual_mode"] = "editorial_scene_full"
             # 3) Bad media_url -> drop broken/blank media_url
             if "media_url" in sc_results and not sc_results["media_url"].passed:
                 _clear_scene_field(sc, "media_url")

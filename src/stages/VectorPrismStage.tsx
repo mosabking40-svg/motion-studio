@@ -31,6 +31,8 @@ export interface VectorPrismStageProps {
   morphTo?: VectorIconShape;
   /** Optional progressive spotlight index (`0, 1, 2`); when omitted, staggers progressively across the beat. */
   activeIndex?: number | null;
+  /** Optional ending spotlight index so a final beat smoothly sweeps through remaining cards (e.g. `02 -> 03`). */
+  activeIndexEnd?: number | null;
   durationFrames: number;
   fallbackText?: string | null;
   mediaUrl?: string | null;
@@ -97,6 +99,7 @@ export const VectorPrismStage: React.FC<VectorPrismStageProps> = ({
   morphFrom,
   morphTo,
   activeIndex = null,
+  activeIndexEnd = null,
   durationFrames,
   fallbackText = null,
   mediaUrl = null,
@@ -146,13 +149,22 @@ export const VectorPrismStage: React.FC<VectorPrismStageProps> = ({
   }, [nodes, fallbackText]);
 
   const count = safeNodes.length;
-  const effectiveActiveIndex =
-    typeof activeIndex === "number" && Number.isFinite(activeIndex)
-      ? Math.max(0, Math.min(count - 1, Math.floor(activeIndex)))
-      : Math.max(
-          0,
-          Math.min(count - 1, Math.floor((Math.max(0, localFrame) / Math.max(1, durationFrames)) * count)),
-        );
+  const effectiveActiveIndex = (() => {
+    const safeDur = Math.max(1, durationFrames);
+    const ratio = Math.max(0, Math.min(0.9999, Math.max(0, localFrame) / safeDur));
+    if (typeof activeIndex === "number" && Number.isFinite(activeIndex)) {
+      const startIdx = Math.max(0, Math.min(count - 1, Math.floor(activeIndex)));
+      if (typeof activeIndexEnd === "number" && Number.isFinite(activeIndexEnd)) {
+        const endIdx = Math.max(startIdx, Math.min(count - 1, Math.floor(activeIndexEnd)));
+        if (endIdx > startIdx) {
+          const span = endIdx - startIdx + 1;
+          return Math.min(endIdx, startIdx + Math.floor(ratio * span));
+        }
+      }
+      return startIdx;
+    }
+    return Math.max(0, Math.min(count - 1, Math.floor(ratio * count)));
+  })();
   const backdropSrc = mediaUrl || bgBlurUrl || null;
   const accentHex = accent === "crimson" ? CRIMSON_BADGE : GOLD_PRIMARY;
   const frameMaxWidth = isLandscape ? safeBounds.stageBox.width : 940;

@@ -165,12 +165,11 @@ export const calculateUniversalMetadata: CalculateMetadataFunction<
     const audioSeconds = await getAudioDurationInSeconds(audioUrl);
     if (Number.isFinite(audioSeconds) && audioSeconds > 0) {
       realAudioSec = audioSeconds;
-      const actualMasteredAudioMs = audioSeconds * 1000;
       const audioDerivedFrames = isYoutube
         ? Math.ceil((audioSeconds + 2.5) * fps)
-        : Math.ceil(((actualMasteredAudioMs + (isSeamlessVertical ? 0 : tailBufferMs)) / 1000) * fps);
-      // YouTube hard duration lock: NEVER stretch longer than audioDurationSec + 2.5s
-      durationInFrames = isYoutube ? audioDerivedFrames : Math.max(durationInFrames, audioDerivedFrames);
+        : Math.ceil(audioSeconds * fps);
+      // Hard audio-video duration lock on BOTH YouTube and Shorts (zero stale 4+s silent tail!)
+      durationInFrames = audioDerivedFrames;
       hasRealAudio = true;
     }
   } catch {
@@ -187,6 +186,22 @@ export const calculateUniversalMetadata: CalculateMetadataFunction<
     };
   }
 
+  const tailHoldFrames = computeTrackATailHoldFrames(fps);
+  // Hard Short audio-video duration lock: whenever actual voice duration is known (from voice.mp3,
+  // probedAudioDurationSec, or timings.audioDurationMs), lock strictly to ceil(audioSec * fps) + tailHoldFrames.
+  if (typeof realAudioSec === "number" && Number.isFinite(realAudioSec) && realAudioSec > 0) {
+    return {
+      durationInFrames: computeTrackADurationWithVisualTail(
+        Math.ceil(realAudioSec * fps),
+        tailHoldFrames,
+      ),
+      fps,
+      width,
+      height,
+      defaultOutName: props.slug,
+    };
+  }
+
   if (!hasRealAudio && (!durationInFrames || durationInFrames < Math.round(2 * fps))) {
     const estimatedSec = (props.script?.scenes ?? []).reduce(
       (sum, s) => sum + (s.estimatedDurationSec ?? 8),
@@ -196,23 +211,12 @@ export const calculateUniversalMetadata: CalculateMetadataFunction<
     durationInFrames = Math.max(Math.round(8 * fps), Math.ceil(desiredSec * fps) + outroTailFrames);
   }
 
-  const tailHoldFrames = computeTrackATailHoldFrames(fps);
   let finalFrames = isYoutube
     ? Math.max(Math.round(5 * fps), durationInFrames)
     : computeTrackADurationWithVisualTail(durationInFrames, tailHoldFrames);
-  const probedAudioSec =
-    props.probedAudioDurationSec ?? props.script?.probedAudioDurationSec;
-  if (typeof probedAudioSec === "number" && Number.isFinite(probedAudioSec) && probedAudioSec > 0) {
-    finalFrames = isYoutube
-      ? Math.ceil((probedAudioSec + 2.5) * fps)
-      : Math.max(
-          finalFrames,
-          Math.ceil(probedAudioSec * fps) + tailHoldFrames,
-        );
-  }
   const lockedExplicit = props.lockedTotalFrames ?? props.script?.lockedTotalFrames;
   if (typeof lockedExplicit === "number" && Number.isFinite(lockedExplicit) && lockedExplicit > 0) {
-    finalFrames = isYoutube ? Math.ceil(lockedExplicit) : Math.max(finalFrames, Math.ceil(lockedExplicit));
+    finalFrames = Math.ceil(lockedExplicit);
   }
 
   return {

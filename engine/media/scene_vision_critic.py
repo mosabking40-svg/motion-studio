@@ -63,6 +63,9 @@ VALID_REPAIR_ACTIONS: frozenset[str] = frozenset(
 MIN_BEAT_SCORE = 7.0
 MIN_BROLL_SEMANTIC_SCORE = 4.0
 MIN_SHORT_BROLL_SEMANTIC_SCORE = 7.0
+SHORT_MAX_REPAIR_PASSES = 1
+SHORT_MAX_REPAIRS_PER_PASS = 2
+SHORT_REPAIR_SEVERE_SCORE_CEIL = 4.0
 VISION_CRITIC_TIMEOUT_SEC = 35.0
 VISION_CRITIC_MAX_OUTPUT_TOKENS = 8192
 DEFAULT_MAX_REPAIRS_PER_PASS = 4
@@ -540,7 +543,17 @@ def run_global_local_vision_critic(
     passes_used = 0
     fallback_used = False
     fallback_reason = ""
-    total_attempts = max(1, int(max_repair_passes) + 1)
+    eff_max_repair_passes = (
+        min(max(0, int(max_repair_passes)), SHORT_MAX_REPAIR_PASSES)
+        if strict_short_broll
+        else max(0, int(max_repair_passes))
+    )
+    eff_max_repairs_per_pass = (
+        min(max(1, int(max_repairs_per_pass)), SHORT_MAX_REPAIRS_PER_PASS)
+        if strict_short_broll
+        else max(1, int(max_repairs_per_pass))
+    )
+    total_attempts = max(1, eff_max_repair_passes + 1)
 
     for pass_idx in range(total_attempts):
         if pass_idx > 0:
@@ -622,7 +635,7 @@ def run_global_local_vision_critic(
                 )
             break
 
-        if pass_idx >= int(max_repair_passes):
+        if pass_idx >= eff_max_repair_passes:
             for fv in failing:
                 print(
                     f"[vision-critic] Global={global_v.global_cohesion_score:.1f} | "
@@ -633,12 +646,32 @@ def run_global_local_vision_critic(
                 )
             break
 
+        # On Shorts (`strict_short_broll=True`), cut Flux neuron waste by regenerating ONLY severe failures
+        # (`semantic <= 4.0` or `artifact <= 4.0`), max 1 pass x 2 worst beats!
+        repair_candidates = failing
+        if strict_short_broll:
+            severe_only = [
+                fv for fv in failing
+                if fv.semantic_alignment <= SHORT_REPAIR_SEVERE_SCORE_CEIL
+                or fv.artifact_free <= SHORT_REPAIR_SEVERE_SCORE_CEIL
+            ]
+            skipped_non_severe = [fv for fv in failing if fv not in severe_only]
+            if skipped_non_severe:
+                print(
+                    f"[vision-critic] Short neuron-budget guard: skipping {len(skipped_non_severe)} non-severe beat(s) "
+                    f"{[d.beat_index for d in skipped_non_severe]} (only regenerating semantic<=4 or artifact<=4).",
+                    flush=True,
+                )
+            repair_candidates = severe_only
+            if not repair_candidates:
+                break
+
         passes_used += 1
         ranked_failing = sorted(
-            failing,
+            repair_candidates,
             key=lambda fv: (fv.min_score, 0 if fv.is_duplicate else 1, fv.beat_index),
         )
-        cap_per_pass = max(1, int(max_repairs_per_pass))
+        cap_per_pass = eff_max_repairs_per_pass
         to_repair = ranked_failing[:cap_per_pass]
         deferred = ranked_failing[cap_per_pass:]
         if deferred:
@@ -792,6 +825,9 @@ __all__ = [
     "GlobalAuditVerdict",
     "MIN_BEAT_SCORE",
     "MIN_BROLL_SEMANTIC_SCORE",
+    "SHORT_MAX_REPAIR_PASSES",
+    "SHORT_MAX_REPAIRS_PER_PASS",
+    "SHORT_REPAIR_SEVERE_SCORE_CEIL",
     "VALID_REPAIR_ACTIONS",
     "VISION_CRITIC_TIMEOUT_SEC",
     "VisionCriticResult",

@@ -27,6 +27,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -39,7 +40,11 @@ from PIL import Image
 MAX_PASSES = 1
 PROGRAMMATIC_STAGES = frozenset({"hero_kinetic", "gauge_barrier", "vector_prism", "split_wipe"})
 DEPTH_3D_STAGE_LABEL = "depth_3d"
+SPLIT_VIDEO_STAGE_LABEL = "split_video"
+SPLIT_EDITORIAL_STAGE_LABEL = "split_editorial"
 DEFAULT_MAX_DEPTH_3D_STILLS = 4
+DEFAULT_MAX_SPLIT_CUT_STILLS = 3
+_SPLIT_CUT_ID_RE = re.compile(r"_cut\d+$", re.IGNORECASE)
 BORDER_STRIP_PX = 12
 BORDER_BLACK_MAX_LUMA = 4.0
 BORDER_CENTER_MIN_LUMA = 20.0
@@ -287,10 +292,12 @@ def find_programmatic_beats(
     targets: List[Dict[str, Any]] = []
     cap = max(1, int(max_stills))
     depth_3d_added = 0
+    split_cut_added = 0
 
     for idx, sc in enumerate(scenes):
         if not isinstance(sc, dict):
             continue
+        sid = str(sc.get("id") or f"Scene{idx + 1:02d}")
         stage = _detect_programmatic_stage(sc, is_vertical=is_vertical)
         d3 = sc.get("depth_3d") if isinstance(sc.get("depth_3d"), dict) else None
         is_d3_ready = bool(
@@ -300,8 +307,15 @@ def find_programmatic_beats(
             and d3.get("fg_url")
             and d3.get("bg_inpaint_url")
         )
+        has_video_ref = any(str(sc.get(k) or "").strip() for k in VIDEO_ASSET_KEYS)
+        has_img_ref = any(str(sc.get(k) or "").strip() for k in IMAGE_ASSET_KEYS)
+        is_split_cut = bool(_SPLIT_CUT_ID_RE.search(sid) or sc.get("cut_in_reframe") is True)
         if not stage:
-            if is_d3_ready and depth_3d_added < DEFAULT_MAX_DEPTH_3D_STILLS:
+            if is_split_cut and (has_video_ref or has_img_ref) and split_cut_added < DEFAULT_MAX_SPLIT_CUT_STILLS:
+                # Always inspect split `_cut1` video/editorial beats for `border_letterbox_leak`!
+                stage = SPLIT_VIDEO_STAGE_LABEL if has_video_ref else SPLIT_EDITORIAL_STAGE_LABEL
+                split_cut_added += 1
+            elif is_d3_ready and depth_3d_added < DEFAULT_MAX_DEPTH_3D_STILLS:
                 stage = DEPTH_3D_STAGE_LABEL
                 depth_3d_added += 1
             else:
@@ -315,7 +329,7 @@ def find_programmatic_beats(
         targets.append(
             {
                 "scene_index": idx,
-                "scene_id": str(sc.get("id") or f"Scene{idx + 1:02d}"),
+                "scene_id": sid,
                 "stage_type": stage,
                 "start_frame": start_f,
                 "end_frame": end_f,
@@ -805,6 +819,9 @@ def run_prerender_visual_heal(
                             d3_obj["prerender_heal_reason"] = reason
                         row["status"] = "HEALED -> depth_3d_disabled"
                     else:
+                        if row.get("stage_type") == SPLIT_VIDEO_STAGE_LABEL:
+                            for vk in VIDEO_ASSET_KEYS:
+                                scenes[s_idx].pop(vk, None)
                         patch_info = heal_scene_to_editorial_full(
                             scenes[s_idx],
                             all_scenes=scenes,

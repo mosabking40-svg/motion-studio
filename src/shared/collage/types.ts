@@ -371,6 +371,8 @@ export interface MotionSpec {
   morph_to?: VectorPrismIconShape;
   /** Progressive reveal spotlight index across consecutive vector_prism beats (`0, 1, 2`) */
   active_index?: number;
+  /** Optional ending spotlight index so the final vector_prism beat sweeps through any remaining cards */
+  active_index_end?: number;
   // AnimatedGaugeStage grounded numeric threshold barrier
   initial_pct?: number;
   barrier_label_ar?: string;

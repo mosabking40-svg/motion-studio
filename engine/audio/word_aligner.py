@@ -17,8 +17,12 @@ import logging
 import os
 from pathlib import Path
 import re
+import shutil
+import subprocess
 import sys
 from typing import Any, Callable, Sequence
+
+import numpy as np
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 if str(_REPO_ROOT) not in sys.path:
@@ -362,6 +366,67 @@ def _tokenize_display_text(text: str) -> list[str]:
     return [tok for tok in clean.split() if normalize_align_token(tok)]
 
 
+def _find_ffmpeg_bin() -> str:
+    env_bin = os.environ.get("FFMPEG_BIN", "").strip()
+    if env_bin and os.path.isfile(env_bin):
+        return env_bin
+    found = shutil.which("ffmpeg")
+    if found:
+        return found
+    for cand in (
+        _REPO_ROOT / "node_modules" / "ffmpeg-static" / "ffmpeg.exe",
+        _REPO_ROOT / "node_modules" / "ffmpeg-static" / "ffmpeg",
+    ):
+        if cand.is_file():
+            return str(cand)
+    raise FileNotFoundError("FFmpeg binary not found (checked FFMPEG_BIN, PATH, node_modules/ffmpeg-static).")
+
+
+def decode_audio_to_float32_pcm(
+    audio_path: str | Path,
+    *,
+    sample_rate: int = 16000,
+    ffmpeg_bin: str | None = None,
+) -> np.ndarray:
+    """Decode any audio file via FFmpeg subprocess into a 16kHz mono float32 NumPy waveform in [-1, 1].
+
+    Completely bypasses PyAV (`av.open(..., metadata_errors="ignore")`) inside `faster-whisper`.
+    """
+    src = Path(audio_path)
+    if not src.is_file():
+        raise FileNotFoundError(f"Audio file not found for FFmpeg PCM decode: {src}")
+    exe = ffmpeg_bin or _find_ffmpeg_bin()
+    sr = max(8000, int(sample_rate))
+    cmd = [
+        exe,
+        "-y",
+        "-i",
+        str(src),
+        "-ar",
+        str(sr),
+        "-ac",
+        "1",
+        "-f",
+        "f32le",
+        "pipe:1",
+    ]
+    proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if proc.returncode != 0:
+        err_tail = (proc.stderr or b"").decode("utf-8", errors="replace")[-600:]
+        raise RuntimeError(f"FFmpeg PCM decode failed ({proc.returncode}) for {src}: {err_tail}")
+    if not proc.stdout or len(proc.stdout) < 4:
+        raise RuntimeError(f"FFmpeg PCM decode returned empty waveform for {src}.")
+    # Ensure buffer length is an exact multiple of 4 bytes (float32)
+    usable_len = (len(proc.stdout) // 4) * 4
+    audio = np.frombuffer(proc.stdout[:usable_len], dtype=np.float32).copy()
+    if audio.size == 0 or not np.all(np.isfinite(audio)):
+        audio = np.nan_to_num(audio, nan=0.0, posinf=1.0, neginf=-1.0).astype(np.float32, copy=False)
+    peak = float(np.max(np.abs(audio))) if audio.size > 0 else 0.0
+    if peak > 1.0:
+        audio = (audio / peak).astype(np.float32, copy=False)
+    return np.clip(audio, -1.0, 1.0).astype(np.float32, copy=False)
+
+
 def transcribe_with_faster_whisper(
     audio_path: str | Path,
     model_size: str = "small",
@@ -369,20 +434,23 @@ def transcribe_with_faster_whisper(
 ) -> list[dict[str, Any]]:
     """
     Run free, open-source `faster-whisper` on CPU (`word_timestamps=True`, `language="ar"`).
-    Raises cleanly if `faster-whisper` is unavailable or fails so caller can log fallback mode.
+    Decodes audio via FFmpeg to a 16kHz mono `float32` NumPy waveform so `PyAV` `av.open(metadata_errors=...)`
+    is NEVER invoked. Raises cleanly on failure so caller can log fallback mode.
     """
     resolved_model = model_size if model_size in ("tiny", "base", "small", "medium") else "small"
     from faster_whisper import WhisperModel  # type: ignore[import-not-found]
 
+    audio_np = decode_audio_to_float32_pcm(audio_path, sample_rate=16000)
     cpu_threads = os.cpu_count() or 2
     _LOGGER.info(
-        "[word-aligner] Loading faster-whisper model=%s device=cpu compute_type=int8 cpu_threads=%d beam_size=1 language=ar",
+        "[word-aligner] Loading faster-whisper model=%s device=cpu compute_type=int8 cpu_threads=%d beam_size=1 language=ar samples=%d",
         resolved_model,
         cpu_threads,
+        int(audio_np.size),
     )
     model = WhisperModel(resolved_model, device="cpu", compute_type="int8", cpu_threads=cpu_threads)
     segments, _info = model.transcribe(
-        str(audio_path),
+        audio_np,
         language="ar",
         word_timestamps=True,
         vad_filter=True,

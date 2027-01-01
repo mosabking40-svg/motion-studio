@@ -32,16 +32,17 @@ import benFranklinTimings from "./videos/ben-franklin-effect/timings.json";
 const scaleTimingsInitialFrames = (timings: VideoTimings, platform = "tiktok"): number => {
   const targetFps = resolvePlatformFps(platform);
   const srcFps = Math.max(1, timings.fps || targetFps);
-  const baseFrames = Math.max(1, Math.ceil((timings.totalFrames / srcFps) * targetFps));
+  const tailHold = computeTrackATailHoldFrames(targetFps);
   const audioFrames =
     typeof timings.audioDurationMs === "number" && timings.audioDurationMs > 0
       ? Math.ceil((timings.audioDurationMs / 1000) * targetFps)
       : 0;
-  const tailHold = computeTrackATailHoldFrames(targetFps);
-  return Math.max(
-    computeTrackADurationWithVisualTail(baseFrames, tailHold),
-    computeTrackADurationWithVisualTail(audioFrames, tailHold),
-  );
+  // Hard audio-video duration lock: never allow stale totalFrames to extend past actual audio duration
+  if (audioFrames > 0) {
+    return computeTrackADurationWithVisualTail(audioFrames, tailHold);
+  }
+  const baseFrames = Math.max(1, Math.ceil((timings.totalFrames / srcFps) * targetFps));
+  return computeTrackADurationWithVisualTail(baseFrames, tailHold);
 };
 
 export const RemotionRoot: React.FC = () => {

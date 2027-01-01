@@ -113,7 +113,8 @@ export const BrollCollageStage: React.FC<BrollCollageStageProps> = ({
           {/* Inner video viewport */}
           <div
             style={{
-              position: "relative",
+              position: effectiveFramed ? "relative" : "absolute",
+              ...(effectiveFramed ? {} : { inset: 0 }),
               width: "100%",
               height: "100%",
               overflow: "hidden",
@@ -143,12 +144,13 @@ export const BrollCollageStage: React.FC<BrollCollageStageProps> = ({
                   <Video
                     src={resolvedVideo}
                     muted
+                    objectFit="cover"
                     style={{
-                      position: "relative",
+                      position: "absolute",
+                      inset: 0,
                       zIndex: 1,
                       width: "100%",
                       height: "100%",
-                      objectFit: "cover",
                       objectPosition: focalOrigin,
                       transform: `scale(${driftScale.toFixed(4)}) translate3d(${driftX.toFixed(1)}px, 0px, 0px)`,
                       transformOrigin: focalOrigin,
@@ -161,6 +163,8 @@ export const BrollCollageStage: React.FC<BrollCollageStageProps> = ({
                 src={fallbackImg}
                 alt={plateLabel || "broll fallback"}
                 style={{
+                  position: "absolute",
+                  inset: 0,
                   width: "100%",
                   height: "100%",
                   objectFit: "cover",

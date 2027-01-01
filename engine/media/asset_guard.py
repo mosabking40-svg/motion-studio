@@ -379,6 +379,10 @@ PIXABAY_MIN_HD_WIDTH_PX = 1280
 BROLL_RERANK_MIN_SCORE = 3.0
 BROLL_RERANK_MAX_CANDIDATES = 5
 MAX_SHORT_BROLL_BEATS = 1
+MAX_SHORT_STOCK_VIDEO_FALLBACKS = 2
+MIN_VIDEO_MEAN_LUMINANCE = 18.0
+MIN_VIDEO_STD_DEV = 14.0
+VIDEO_SAMPLE_FRACTIONS: tuple[float, ...] = (0.25, 0.50, 0.75)
 SHORT_BROLL_MIN_5D_SCORE = 7.0
 MAX_SHORT_BROLL_MEAN_LUMA = 125.0
 _SHORT_BROLL_CLICHE_RE = re.compile(
@@ -2795,6 +2799,7 @@ def generate_cloudflare_flux_with_ladder(
     account_id: str = "",
     api_token: str = "",
     remaining_neurons_budget: int | None = None,
+    prefer_fast_model: bool = False,
     style_reference_b64: str | None = None,
     max_retries: int = 1,
     timeout_sec: float = 45.0,
@@ -2862,8 +2867,10 @@ def generate_cloudflare_flux_with_ladder(
     safe_steps = max(4, min(8, int(steps)))
     poster = http_post or _default_http_post_raw
 
-    # Choose model ladder based on neuron budget (never fail a render!)
-    if remaining_neurons_budget is not None and remaining_neurons_budget < (CLOUDFLARE_FLUX_PRIMARY_NEURONS * 2):
+    # Choose model ladder based on neuron budget or repair fast-path (never fail a render!)
+    if prefer_fast_model or (
+        remaining_neurons_budget is not None and remaining_neurons_budget < (CLOUDFLARE_FLUX_PRIMARY_NEURONS * 2)
+    ):
         ladder = [CLOUDFLARE_FLUX_FALLBACK_MODEL]
     else:
         ladder = [CLOUDFLARE_FLUX_PRIMARY_MODEL, CLOUDFLARE_FLUX_FALLBACK_MODEL]
@@ -3535,34 +3542,143 @@ def search_pixabay_photos(
     return out
 
 
-def _is_video_first_frame_chroma_key(video_path: Path, threshold: float = MAX_CHROMA_KEY_RATIO) -> bool:
-    """Decode first frame of a local video via OpenCV (when available) to reject chroma-key green/blue screens."""
+def inspect_video_sampled_frames(
+    video_path: Path,
+    *,
+    sample_fractions: Sequence[float] = VIDEO_SAMPLE_FRACTIONS,
+) -> tuple[dict[str, float] | None, str | None]:
+    """Sample video frames at 25%, 50%, 75% duration via OpenCV and compute luminance/contrast/chroma stats."""
     try:
         import cv2  # type: ignore
     except Exception:
-        return False
+        return None, None
     cap = None
     try:
         cap = cv2.VideoCapture(str(video_path))
-        ok, frame = cap.read()
-        if not ok or frame is None:
-            return False
-        rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-        if HAS_PIL and Image is not None:
-            chroma = compute_chroma_key_ratios(Image.fromarray(rgb, mode="RGB"))
-            return (
-                float(chroma["chroma_green_ratio"]) > threshold
-                or float(chroma["chroma_blue_ratio"]) > threshold
-            )
-    except Exception:
-        return False
+        if not cap.isOpened():
+            return None, "unreadable_video"
+        frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+        targets: list[int] = []
+        if frame_count > 1:
+            for frac in sample_fractions:
+                idx = max(0, min(frame_count - 1, int(round((frame_count - 1) * float(frac)))))
+                if idx not in targets:
+                    targets.append(idx)
+        else:
+            targets = [0]
+
+        means: list[float] = []
+        stds: list[float] = []
+        cgs: list[float] = []
+        cbs: list[float] = []
+        for f_idx in targets:
+            if frame_count > 1:
+                cap.set(cv2.CAP_PROP_POS_FRAMES, f_idx)
+            ok, frame = cap.read()
+            if not ok or frame is None:
+                continue
+            rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+            if HAS_PIL and Image is not None:
+                pil_im = Image.fromarray(rgb, mode="RGB")
+                stats = compute_image_luminance_stats(pil_im)
+                chroma = compute_chroma_key_ratios(pil_im)
+                means.append(float(stats.get("mean_luminance") or 0.0))
+                stds.append(float(stats.get("std_dev") or 0.0))
+                cgs.append(float(chroma.get("chroma_green_ratio") or 0.0))
+                cbs.append(float(chroma.get("chroma_blue_ratio") or 0.0))
+            else:
+                arr = rgb.astype("float32")
+                luma = 0.2126 * arr[..., 0] + 0.7152 * arr[..., 1] + 0.0722 * arr[..., 2]
+                means.append(float(luma.mean()))
+                stds.append(float(luma.std()))
+                cgs.append(0.0)
+                cbs.append(0.0)
+
+        if not means:
+            # Final fallback: try reading sequential frame 0
+            cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+            ok, frame = cap.read()
+            if not ok or frame is None:
+                return None, "unreadable_video_frames"
+            rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+            if HAS_PIL and Image is not None:
+                pil_im = Image.fromarray(rgb, mode="RGB")
+                stats = compute_image_luminance_stats(pil_im)
+                chroma = compute_chroma_key_ratios(pil_im)
+                means.append(float(stats.get("mean_luminance") or 0.0))
+                stds.append(float(stats.get("std_dev") or 0.0))
+                cgs.append(float(chroma.get("chroma_green_ratio") or 0.0))
+                cbs.append(float(chroma.get("chroma_blue_ratio") or 0.0))
+            else:
+                arr = rgb.astype("float32")
+                luma = 0.2126 * arr[..., 0] + 0.7152 * arr[..., 1] + 0.0722 * arr[..., 2]
+                means.append(float(luma.mean()))
+                stds.append(float(luma.std()))
+                cgs.append(0.0)
+                cbs.append(0.0)
+
+        return (
+            {
+                "mean_luminance": round(sum(means) / len(means), 2),
+                "min_mean_luminance": round(min(means), 2),
+                "std_dev": round(sum(stds) / len(stds), 2),
+                "min_std_dev": round(min(stds), 2),
+                "chroma_green_ratio": round(max(cgs), 4),
+                "chroma_blue_ratio": round(max(cbs), 4),
+                "samples_checked": float(len(means)),
+                "dark_sample_count": float(sum(1 for m in means if m < MIN_VIDEO_MEAN_LUMINANCE)),
+            },
+            None,
+        )
+    except Exception as exc:
+        return None, f"video_probe_err:{type(exc).__name__}"
     finally:
         if cap is not None:
             try:
                 cap.release()
             except Exception:
                 pass
-    return False
+
+
+def validate_video_file_quality(
+    video_path: Path,
+    *,
+    min_mean: float = MIN_VIDEO_MEAN_LUMINANCE,
+    min_std: float = MIN_VIDEO_STD_DEV,
+    max_chroma_ratio: float = MAX_CHROMA_KEY_RATIO,
+    sample_fractions: Sequence[float] = VIDEO_SAMPLE_FRACTIONS,
+) -> tuple[bool, dict[str, float], str]:
+    """Hard quality gate for local video clips sampling frames at 25%, 50%, 75% duration.
+
+    Rejects chroma-key green/blue screens AND pitch-black / low-contrast videos (`mean < 18.0` or `std < 14.0`).
+    """
+    stats, err = inspect_video_sampled_frames(video_path, sample_fractions=sample_fractions)
+    if stats is None:
+        if err is None:
+            return True, {}, "no_cv2"
+        return False, {}, err
+    cg = float(stats.get("chroma_green_ratio") or 0.0)
+    cb = float(stats.get("chroma_blue_ratio") or 0.0)
+    mean_l = float(stats.get("mean_luminance") or 0.0)
+    std_d = float(stats.get("std_dev") or 0.0)
+    if cg > max_chroma_ratio or cb > max_chroma_ratio:
+        return False, stats, f"chroma_key_video(g={cg:.3f},b={cb:.3f})"
+    if mean_l < min_mean:
+        return False, stats, f"dark_black_video(mean={mean_l:.1f}<{min_mean:.1f})"
+    if std_d < min_std:
+        return False, stats, f"low_contrast_video(std={std_d:.1f}<{min_std:.1f})"
+    return True, stats, "ok"
+
+
+def _is_video_first_frame_chroma_key(video_path: Path, threshold: float = MAX_CHROMA_KEY_RATIO) -> bool:
+    """Backward-compatible wrapper checking sampled frames (25%/50%/75%) for chroma-key screens."""
+    stats, _err = inspect_video_sampled_frames(video_path)
+    if stats is None:
+        return False
+    return (
+        float(stats.get("chroma_green_ratio") or 0.0) > threshold
+        or float(stats.get("chroma_blue_ratio") or 0.0) > threshold
+    )
 
 
 def _to_asset_rel_or_str(path: Path) -> str:
@@ -3694,6 +3810,7 @@ def source_episode_visual_assets(
     is_fast_test = bool(script.get("fast_test_45s"))
     is_short_episode = (platform != "youtube") or is_fast_test
     short_broll_used = 0
+    stock_video_fallback_used = 0
     short_seen_stems: set[str] = set()
     short_seen_urls: set[str] = set()
     short_seen_dhashes: list[int] = []
@@ -4154,10 +4271,20 @@ def source_episode_visual_assets(
             short_id = winner.asset_id.split(":", 1)[-1]
             mp4_path = assets_dir / f"{sid}_{label}_pixabay_{short_id}.mp4"
             mp4_path.write_bytes(vid_bytes)
-            if _is_video_first_frame_chroma_key(mp4_path):
+            ok_vid, v_stats, v_reason = validate_video_file_quality(
+                mp4_path,
+                min_mean=MIN_VIDEO_MEAN_LUMINANCE,
+                min_std=MIN_VIDEO_STD_DEV,
+                max_chroma_ratio=MAX_CHROMA_KEY_RATIO,
+            )
+            if not ok_vid:
                 mp4_path.unlink(missing_ok=True)
                 rejected_count += 1
-                rejection_reasons.append({"asset_id": winner.asset_id, "tier": "pixabay_video", "reason": "chroma_key_first_frame"})
+                rejection_reasons.append({"asset_id": winner.asset_id, "tier": "pixabay_video", "reason": v_reason})
+                print(
+                    f"[asset-guard][video-guard] REJECT {sid} {winner.asset_id}: {v_reason} stats={v_stats}",
+                    flush=True,
+                )
                 return None
             vid_ref = _to_asset_rel_or_str(mp4_path)
         pixabay_videos += 1
@@ -4173,11 +4300,15 @@ def source_episode_visual_assets(
         *,
         skip_primary_pixabay_video: bool = False,
     ) -> str:
-        """Guaranteed stock fallback: Pixabay videos -> Unsplash photos -> Pixabay photos.
+        """Stock fallback routing optimized for Phase 2 3D Parallax on Shorts:
 
-        Uses progressive query broadening (5D keywords -> 2-word topic keywords -> Visual Bible
-        dark editorial atmospheric query) while respecting URL/dHash uniqueness and lum/chroma guards.
+        - On Shorts (`is_short_episode`, especially when Cloudflare 4006 quota is tripped):
+          1) Unsplash dark editorial PHOTOS (downloaded locally to `assets/<slug>/*.jpg`)
+          2) Pixabay dark editorial PHOTOS (downloaded locally to `assets/<slug>/*.jpg`)
+          3) Strict Pixabay HD videos ONLY as last-resort fallback, capped at `MAX_SHORT_STOCK_VIDEO_FALLBACKS = 2`.
+        - On 16:9 YouTube: Pixabay videos -> Unsplash photos -> Pixabay photos.
         """
+        nonlocal tier1_count, tier2_count, stock_video_fallback_used
         prog_queries = build_progressive_stock_queries(
             scene=sc_obj,
             tags_5d=tags_5d_val,
@@ -4187,20 +4318,79 @@ def source_episode_visual_assets(
             visual_bible=visual_bible,
             scene_index=sc_idx_val,
         )
-        nonlocal tier1_count, tier2_count
-        # 1) Pixabay videos (progressive broadening)
-        if eff_pixabay:
+
+        def _apply_local_photo(m_ref: str, b_ref: str, provider_lbl: str, tier_lbl: str) -> str:
+            for stale_vk in ("video_url", "videoUrl", "brollUrl", "backgroundVideo"):
+                sc_obj.pop(stale_vk, None)
+            sc_obj["media_url"] = m_ref
+            sc_obj["mediaPath"] = m_ref
+            sc_obj["imageUrl"] = m_ref
+            sc_obj["visual_mode"] = "editorial_scene_full"
+            sc_obj["collage_visual_mode"] = "editorial_scene_full"
+            if b_ref:
+                sc_obj["bg_blur_url"] = b_ref
+            sc_obj["stock_fallback_tier"] = f"{provider_lbl}:{tier_lbl}"
+            return provider_lbl
+
+        def _try_unsplash_photos() -> str:
+            nonlocal tier2_count
+            if not eff_unsplash:
+                return ""
+            for t_idx, (tier_label, q_str) in enumerate(prog_queries):
+                un_res = _run_unsplash_fallback(
+                    sid,
+                    f"fb_unsplash_t{t_idx}",
+                    q_str,
+                    scene_ref=sc_obj,
+                )
+                if un_res is not None:
+                    m_ref, b_ref = un_res
+                    tier2_count += 1
+                    return _apply_local_photo(m_ref, b_ref, "unsplash", tier_label)
+            return ""
+
+        def _try_pixabay_photos() -> str:
+            nonlocal tier2_count
+            if not eff_pixabay:
+                return ""
+            for t_idx, (tier_label, q_str) in enumerate(prog_queries):
+                pxp_res = _run_pixabay_photo_fallback(
+                    sid,
+                    f"fb_pxphoto_t{t_idx}",
+                    q_str,
+                    orientation_override=("all" if t_idx >= 1 else resolved_orient),
+                    scene_ref=sc_obj,
+                )
+                if pxp_res is not None:
+                    m_ref, b_ref = pxp_res
+                    tier2_count += 1
+                    return _apply_local_photo(m_ref, b_ref, "pixabay_photo", tier_label)
+            return ""
+
+        def _try_pixabay_videos() -> str:
+            nonlocal tier1_count, stock_video_fallback_used
+            if not eff_pixabay:
+                return ""
+            if is_short_episode and stock_video_fallback_used >= MAX_SHORT_STOCK_VIDEO_FALLBACKS:
+                return ""
             for t_idx, (tier_label, q_str) in enumerate(prog_queries):
                 if skip_primary_pixabay_video and t_idx == 0:
                     continue
                 eff_tags = tags_5d_val if tier_label == "5d_keywords" else None
-                eff_min_score = BROLL_RERANK_MIN_SCORE if tier_label == "5d_keywords" else 0.5
+                eff_min_score = (
+                    max(SHORT_BROLL_MIN_5D_SCORE if tier_label == "5d_keywords" else 4.0, 4.0)
+                    if is_short_episode
+                    else (BROLL_RERANK_MIN_SCORE if tier_label == "5d_keywords" else 0.5)
+                )
                 pix_res = _run_pixabay_broll(
                     sid,
                     f"fb_pix_t{t_idx}",
                     q_str,
                     tags_5d=eff_tags,
                     min_relevance_score=eff_min_score,
+                    max_mean_luma=(MAX_SHORT_BROLL_MEAN_LUMA if is_short_episode else None),
+                    reject_short_cliches=is_short_episode,
+                    reject_extreme_landscape_crop=is_short_episode,
                 )
                 if pix_res is not None:
                     v_ref, thumb_ref = pix_res
@@ -4214,50 +4404,16 @@ def source_episode_visual_assets(
                         sc_obj["imageUrl"] = thumb_ref
                     sc_obj["stock_fallback_tier"] = f"pixabay_video:{tier_label}"
                     tier1_count += 1
+                    if is_short_episode:
+                        stock_video_fallback_used += 1
                     return "pixabay_video"
+            return ""
 
-        # 2) Unsplash photos (progressive broadening)
-        if eff_unsplash:
-            for t_idx, (tier_label, q_str) in enumerate(prog_queries):
-                un_res = _run_unsplash_fallback(
-                    sid,
-                    f"fb_unsplash_t{t_idx}",
-                    q_str,
-                    scene_ref=sc_obj,
-                )
-                if un_res is not None:
-                    m_ref, b_ref = un_res
-                    sc_obj["media_url"] = m_ref
-                    sc_obj["mediaPath"] = m_ref
-                    sc_obj["imageUrl"] = m_ref
-                    if b_ref:
-                        sc_obj["bg_blur_url"] = b_ref
-                    sc_obj["stock_fallback_tier"] = f"unsplash:{tier_label}"
-                    tier2_count += 1
-                    return "unsplash"
+        if is_short_episode:
+            # Photos FIRST so Phase 2 Depth-Anything-V2 + LaMa 3D runs on every fallback Short beat!
+            return _try_unsplash_photos() or _try_pixabay_photos() or _try_pixabay_videos()
 
-        # 3) Pixabay photos (progressive broadening; orient='all' on broadened tiers for max dark-mood recall)
-        if eff_pixabay:
-            for t_idx, (tier_label, q_str) in enumerate(prog_queries):
-                pxp_res = _run_pixabay_photo_fallback(
-                    sid,
-                    f"fb_pxphoto_t{t_idx}",
-                    q_str,
-                    orientation_override=("all" if t_idx >= 1 else resolved_orient),
-                    scene_ref=sc_obj,
-                )
-                if pxp_res is not None:
-                    m_ref, b_ref = pxp_res
-                    sc_obj["media_url"] = m_ref
-                    sc_obj["mediaPath"] = m_ref
-                    sc_obj["imageUrl"] = m_ref
-                    if b_ref:
-                        sc_obj["bg_blur_url"] = b_ref
-                    sc_obj["stock_fallback_tier"] = f"pixabay_photo:{tier_label}"
-                    tier2_count += 1
-                    return "pixabay_photo"
-
-        return ""
+        return _try_pixabay_videos() or _try_unsplash_photos() or _try_pixabay_photos()
 
     for sc_idx, sc in enumerate(scenes):
         if not isinstance(sc, dict):
@@ -4372,7 +4528,11 @@ def source_episode_visual_assets(
                 sc["collage_visual_mode"] = "editorial_scene_full"
             if sc_visual_mode in ("cutout_prop", "integrated_cutout", "editorial_scene", "editorial_scene_full") and (cf_quota_exhausted or not _flux_budget_remaining()):
                 sc["flux_budget_rerouted"] = True
-                if eff_pixabay:
+                if is_short_episode:
+                    # On Shorts, NEVER dump 15 Pixabay MP4s when CF 4006 trips: keep editorial_scene_full
+                    # so _run_stock_fallback_chain downloads high-res Unsplash/Pixabay PHOTOS for Phase 2 3D!
+                    effective_mode = "editorial_scene_full"
+                elif eff_pixabay:
                     effective_mode = "broll_video"
 
             if effective_mode == "broll_video":
@@ -4977,6 +5137,12 @@ __all__ = [
     "TIER1_MIN_VIDEO_DURATION_SEC",
     "TIER1_MIN_VIDEO_HEIGHT_PX",
     "TIER1_POST_DROP_BROLL_WINDOW_SEC",
+    "MAX_SHORT_STOCK_VIDEO_FALLBACKS",
+    "MIN_VIDEO_MEAN_LUMINANCE",
+    "MIN_VIDEO_STD_DEV",
+    "VIDEO_SAMPLE_FRACTIONS",
+    "inspect_video_sampled_frames",
+    "validate_video_file_quality",
     "MAX_YOUTUBE_FLUX_IMAGES",
     "SHORTS_MAX_FLUX_BEATS",
     "TIER2_MIN_ARCHIVAL_HEIGHT_PX",

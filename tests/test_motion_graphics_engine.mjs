@@ -1219,4 +1219,102 @@ test("Phase 2 DepthParallaxStage: overscan border-lock, edge-contact clamping, 4
   assert.ok(brollVerticalHtml.includes('data-full-bleed="true"'));
   assert.equal(brollVerticalHtml.includes("rotate(-0.9deg)"), false, "BrollCollageStage must NEVER tilt 16:9 box on Shorts");
   assert.ok(brollVerticalHtml.includes("object-fit:cover"));
+
+  // Verify ALL Short <Video> / <OffthreadVideo> source paths enforce full-bleed absolute cover (no 16:9 letterbox shrink on _cut1)
+  const brollSrc = fs.readFileSync(
+    path.join(REPO_ROOT, "src/shared/collage/collage-engine/stages/BrollCollageStage.tsx"),
+    "utf8",
+  );
+  assert.ok(brollSrc.includes('objectFit="cover"'), "BrollCollageStage <Video> MUST pass top-level objectFit='cover' prop (Remotion overrides style.objectFit!)");
+  assert.ok(/<Video[\s\S]*?position:\s*"absolute"[\s\S]*?inset:\s*0/.test(brollSrc), "BrollCollageStage <Video> must use position:absolute inset:0");
+  const livingSrc = fs.readFileSync(path.join(REPO_ROOT, "src/motion/LivingCanvas.tsx"), "utf8");
+  assert.ok(/<OffthreadVideo[\s\S]*?position:\s*"absolute"[\s\S]*?inset:\s*0[\s\S]*?objectFit:\s*"cover"/.test(livingSrc));
+
+  // Verify VectorPrismStage highlights ALL displayed nodes (including node 03 on standalone & legacy 2-beat/3-node runs!)
+  const prismEndHtml = renderWithRemotionContext(
+    React.createElement(s.VectorPrismStage, {
+      nodes: [
+        { id: "n1", label_ar: "الأولى", icon_shape: "brain", x: 0.3, y: 0.25 },
+        { id: "n2", label_ar: "الثانية", icon_shape: "barrier", x: 0.7, y: 0.5 },
+        { id: "n3", label_ar: "الثالثة", icon_shape: "shield", x: 0.3, y: 0.75 },
+      ],
+      activeIndex: 1,
+      activeIndexEnd: 2,
+      durationFrames: 90,
+    }),
+    { width: 1080, height: 1920, fps: 30, durationInFrames: 90, frame: 75 },
+  );
+  assert.ok(prismEndHtml.includes('data-active-index="2"'), "VectorPrismStage must spotlight final card 03 before exit");
+  const legacyShortVp = engine.buildCollageBeatTimeline(
+    [
+      {
+        id: "Scene04",
+        displayText: "الخطوة الأولى",
+        spokenText: "الخطوة الأولى",
+        motion_spec: {
+          stage_type: "vector_prism",
+          active_index: 0,
+          nodes: [
+            { id: "n1", label_ar: "الأولى", icon_shape: "brain", x: 0.3, y: 0.25 },
+            { id: "n2", label_ar: "الثانية", icon_shape: "barrier", x: 0.7, y: 0.5 },
+            { id: "n3", label_ar: "الثالثة", icon_shape: "shield", x: 0.3, y: 0.75 },
+          ],
+        },
+      },
+      {
+        id: "Scene05",
+        displayText: "الخطوة الثانية",
+        spokenText: "الخطوة الثانية",
+        motion_spec: {
+          stage_type: "vector_prism",
+          active_index: 1,
+          nodes: [
+            { id: "n1", label_ar: "الأولى", icon_shape: "brain", x: 0.3, y: 0.25 },
+            { id: "n2", label_ar: "الثانية", icon_shape: "barrier", x: 0.7, y: 0.5 },
+            { id: "n3", label_ar: "الثالثة", icon_shape: "shield", x: 0.3, y: 0.75 },
+          ],
+        },
+      },
+    ],
+    {
+      scenes: [
+        { sceneId: "Scene04", startMs: 0, endMs: 2500, startFrame: 0, endFrame: 75, durationFrames: 75, wordCount: 2 },
+        { sceneId: "Scene05", startMs: 2500, endMs: 5000, startFrame: 75, endFrame: 150, durationFrames: 75, wordCount: 2 },
+      ],
+    },
+    30,
+    150,
+    { isVertical: true },
+  );
+  assert.equal(legacyShortVp[1].motionSpec?.active_index_end, 2, "Legacy 2-beat/3-node VectorPrism run must sweep to node 03");
+
+  // Verify calculateUniversalMetadata hard-locks stale 1066f timings down to actual 31.425s voice + 6f hold = 949f
+  const { calculateUniversalMetadata } = await import(pathToFileURL(path.join(REPO_ROOT, "src/shared/collage/UniversalVideo.tsx")).href);
+  const lockedMeta = await calculateUniversalMetadata({
+    props: {
+      slug: "nonexistent-stale-tail-slug",
+      platform: "tiktok",
+      fps: 30,
+      seamless_loop: true,
+      script: { slug: "stale", platform: "tiktok", title: "اختبار", scenes: [{ id: "Scene01", displayText: "اختبار", spokenText: "اختبار" }] },
+      timings: {
+        slug: "stale",
+        voice: "Orus",
+        fps: 30,
+        totalMs: 35533,
+        audioDurationMs: 31425,
+        loopTailFrames: 0,
+        totalFrames: 1066,
+        usedFallbackTimings: false,
+        seamlessLoop: true,
+        scenes: [],
+        words: [],
+      },
+    },
+    defaultProps: {},
+    abortSignal: new AbortController().signal,
+    compositionId: "AtharFactoryVideo",
+    isRendering: false,
+  });
+  assert.equal(lockedMeta.durationInFrames, 949, "Stale 1066f timings MUST lock strictly to ceil(31.425 * 30) + 6 = 949f");
 });

@@ -1286,7 +1286,8 @@ def assign_shorts_motion_specs(
         }
     broll_indices = broll_indices[:max_short_broll]
 
-    # 4b) Pass D: Progressive VectorPrism reveal (cap consecutive runs <= 3 and <= len(nodes), assign active_index 0, 1, 2)
+    # 4b) Pass D: Progressive VectorPrism reveal (strictly match nodes.length to consecutive beat count:
+    # 2 beats -> 2 crisp cards 01/02; 3 beats -> 3 cards 01/02/03; standalone 1 beat sweeps all cards cleanly!)
     vp_i = 0
     while vp_i < len(scenes):
         sc_vp = scenes[vp_i]
@@ -1297,9 +1298,14 @@ def assign_shorts_motion_specs(
         while vp_j < len(scenes) and isinstance(scenes[vp_j], dict) and _current_stage(scenes[vp_j]) == "vector_prism":
             vp_j += 1
         run_len = vp_j - vp_i
-        if run_len >= 2:
-            # Share the richest node list across consecutive vector_prism beats (max 3 items)
-            # so every beat advances visibly 01 -> 02 -> 03 instead of repeating the same static list.
+        if run_len == 1:
+            # Never pin a single standalone vector_prism beat on active_index=0; let VectorPrismStage sweep 0..N-1!
+            ms_single = dict(sc_vp.get("motion_spec") or {})
+            ms_single.pop("active_index", None)
+            sc_vp["motion_spec"] = ms_single
+        elif run_len >= 2:
+            # Share the richest node list truncated strictly to min(3, run_len) so EVERY displayed card
+            # receives full spotlight before exiting (never showing card 03 across only 2 beats!).
             best_nodes = max(
                 (
                     (scenes[k].get("motion_spec") or {}).get("nodes") or []
@@ -1307,8 +1313,13 @@ def assign_shorts_motion_specs(
                 ),
                 key=lambda nl: len(nl) if isinstance(nl, list) else 0,
             )
-            shared_nodes = list(best_nodes)[:3] if isinstance(best_nodes, list) and len(best_nodes) >= 2 else []
-            max_vp_beats = min(3, max(1, len(shared_nodes))) if shared_nodes else 3
+            target_card_count = min(3, run_len)
+            shared_nodes = (
+                list(best_nodes)[:target_card_count]
+                if isinstance(best_nodes, list) and len(best_nodes) >= 2
+                else []
+            )
+            max_vp_beats = min(3, max(1, len(shared_nodes))) if shared_nodes else min(3, run_len)
             shared_edges = [
                 {"from": shared_nodes[ni]["id"], "to": shared_nodes[ni + 1]["id"], "curve": 0.22 if ni % 2 == 0 else -0.22}
                 for ni in range(len(shared_nodes) - 1)
@@ -1322,6 +1333,7 @@ def assign_shorts_motion_specs(
                         ms_cur["nodes"] = copy.deepcopy(shared_nodes)
                         ms_cur["edges"] = copy.deepcopy(shared_edges)
                     ms_cur["active_index"] = offset
+                    ms_cur.pop("active_index_end", None)
                     cur_sc["motion_spec"] = ms_cur
                 else:
                     # Cap consecutive vector_prism beats strictly at <= 3 / len(nodes)
@@ -4665,7 +4677,7 @@ def postprocess_director_output(
         audio_duration_sec=probed_audio_sec,
         fps=resolved_fps,
         tail_frames=tail_frames_lock,
-        hard_lock_to_audio=(platform == "youtube"),
+        hard_lock_to_audio=(probed_audio_sec is not None and probed_audio_sec > 0),
     )
 
     resolved_handle = normalize_channel_handle(channel_handle or raw.get("channel_handle"))
@@ -6101,6 +6113,93 @@ def _build_word_timings_fallback_from_timings(
     }
 
 
+def lock_timings_to_audio_duration(
+    timings: Dict[str, Any],
+    audio_duration_sec: float,
+    fps: int,
+    *,
+    tail_hold_frames: int = 6,
+) -> Tuple[int, bool]:
+    """Strictly lock `timings` (totalFrames, scene spans, and word bounds) to actual voice audio + tail hold.
+
+    Prevents stale/reused draft scene timings from extending videos 4+ seconds past the end of `voice.mp3`.
+    Returns `(locked_total_frames, was_modified)`.
+    """
+    safe_fps = max(1, int(fps))
+    safe_tail = max(0, int(tail_hold_frames))
+    audio_ms = max(1, int(round(float(audio_duration_sec) * 1000.0)))
+    audio_frames = max(1, int(math.ceil(float(audio_duration_sec) * safe_fps)))
+    locked_total_frames = audio_frames + safe_tail
+    locked_total_ms = int(round((locked_total_frames / float(safe_fps)) * 1000.0))
+
+    old_total = int(timings.get("totalFrames") or 0)
+    src_fps = max(1, int(timings.get("fps") or safe_fps))
+    was_modified = old_total != locked_total_frames or src_fps != safe_fps
+
+    timings["fps"] = safe_fps
+    timings["audioDurationMs"] = audio_ms
+    timings["tailBufferMs"] = int(round((safe_tail / float(safe_fps)) * 1000.0))
+    timings["loopTailFrames"] = safe_tail
+    timings["totalFrames"] = locked_total_frames
+    timings["totalMs"] = locked_total_ms
+
+    t_scenes = timings.get("scenes")
+    if isinstance(t_scenes, list) and t_scenes:
+        fps_ratio = float(safe_fps) / float(src_fps)
+        scaled_ends = [
+            int(round(int(ts.get("endFrame") or 0) * fps_ratio))
+            for ts in t_scenes
+            if isinstance(ts, dict)
+        ]
+        last_end = max(scaled_ends, default=0)
+        needs_rescale = last_end > locked_total_frames or (last_end > 0 and abs(last_end - locked_total_frames) > safe_tail)
+        if needs_rescale and last_end > 0:
+            scale = float(audio_frames) / float(last_end)
+            cursor = 0
+            for idx, ts in enumerate(t_scenes):
+                if not isinstance(ts, dict):
+                    continue
+                is_last = idx == len(t_scenes) - 1
+                sf = 0 if idx == 0 else cursor
+                raw_ef = int(round(int(ts.get("endFrame") or 0) * fps_ratio))
+                ef = locked_total_frames if is_last else max(sf + 1, min(locked_total_frames - max(0, len(t_scenes) - 1 - idx), int(round(raw_ef * scale))))
+                ts["startFrame"] = sf
+                ts["endFrame"] = ef
+                ts["durationFrames"] = max(1, ef - sf)
+                ts["startMs"] = int(round((sf / float(safe_fps)) * 1000.0))
+                ts["endMs"] = locked_total_ms if is_last else min(audio_ms, int(round((ef / float(safe_fps)) * 1000.0)))
+                cursor = ef
+            was_modified = True
+        else:
+            # Ensure final scene closes cleanly at locked_total_frames without overflowing
+            last_ts = t_scenes[-1]
+            if isinstance(last_ts, dict) and int(last_ts.get("endFrame") or 0) != locked_total_frames:
+                sf_last = min(locked_total_frames - 1, max(0, int(last_ts.get("startFrame") or 0)))
+                last_ts["startFrame"] = sf_last
+                last_ts["endFrame"] = locked_total_frames
+                last_ts["durationFrames"] = max(1, locked_total_frames - sf_last)
+                last_ts["endMs"] = locked_total_ms
+                was_modified = True
+
+    t_words = timings.get("words")
+    if isinstance(t_words, list):
+        for w in t_words:
+            if not isinstance(w, dict):
+                continue
+            ws_ms = max(0, min(audio_ms, int(w.get("startMs") or 0)))
+            we_ms = max(ws_ms, min(audio_ms, int(w.get("endMs") or ws_ms)))
+            sf_w = max(0, min(locked_total_frames - 1, int(round((ws_ms / 1000.0) * safe_fps))))
+            ef_w = max(sf_w + 1, min(locked_total_frames, int(round((we_ms / 1000.0) * safe_fps))))
+            if w.get("startMs") != ws_ms or w.get("endMs") != we_ms or w.get("endFrame") != ef_w:
+                w["startMs"] = ws_ms
+                w["endMs"] = we_ms
+                w["startFrame"] = sf_w
+                w["endFrame"] = ef_w
+                was_modified = True
+
+    return locked_total_frames, was_modified
+
+
 def write_remotion_props(
     slug: str,
     script_path: Path,
@@ -6150,8 +6249,25 @@ def write_remotion_props(
         audio_duration_sec=probed_audio_sec,
         fps=resolved_fps,
         tail_frames=tail_frames_sync,
-        hard_lock_to_audio=(platform_val == "youtube"),
+        hard_lock_to_audio=(probed_audio_sec is not None and probed_audio_sec > 0),
     )
+    if probed_audio_sec is not None and probed_audio_sec > 0 and isinstance(timings, dict) and timings:
+        locked_total_frames, timings_clamped = lock_timings_to_audio_duration(
+            timings,
+            probed_audio_sec,
+            resolved_fps,
+            tail_hold_frames=tail_frames_sync,
+        )
+        if timings_clamped and timings_path.is_file():
+            timings_path.write_text(
+                json.dumps(timings, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            print(
+                f"[cloud-director] Hard-locked stale timings.json -> {locked_total_frames} frames "
+                f"(audio={probed_audio_sec:.3f}s + tail={tail_frames_sync}f @ {resolved_fps}fps)",
+                flush=True,
+            )
     script["lockedTotalFrames"] = locked_total_frames
     if probed_audio_sec is not None:
         script["probedAudioDurationSec"] = round(probed_audio_sec, 4)
@@ -6427,6 +6543,7 @@ def write_remotion_props(
                     gemini_api_key=gemini_key_vc,
                     account_id=cf_acct_vc,
                     api_token=cf_token_vc,
+                    prefer_fast_model=True,
                 )
                 if not img_bytes:
                     return None
@@ -6526,8 +6643,8 @@ def write_remotion_props(
                 out_dir=Path("out"),
                 gemini_api_key=gemini_key_vc,
                 trace_path=trace_out_file,
-                max_repair_passes=2,
-                max_repairs_per_pass=4,
+                max_repair_passes=(1 if is_short_props else 2),
+                max_repairs_per_pass=(2 if is_short_props else 4),
                 strict_short_broll=is_short_props,
                 regenerate_fn=(
                     _regenerate_beat_for_vision_critic
@@ -6567,6 +6684,21 @@ def write_remotion_props(
             flush=True,
         )
 
+    # Final hard audio-video duration lock before serializing props
+    if probed_audio_sec is not None and probed_audio_sec > 0 and isinstance(timings, dict) and timings:
+        locked_total_frames, timings_clamped_final = lock_timings_to_audio_duration(
+            timings,
+            probed_audio_sec,
+            resolved_fps,
+            tail_hold_frames=tail_frames_sync,
+        )
+        script["lockedTotalFrames"] = locked_total_frames
+        if timings_clamped_final and timings_path.is_file():
+            timings_path.write_text(
+                json.dumps(timings, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+
     # Final invariant right before serializing /tmp/draft-props.json: enforce uniqueness on Shorts
     if is_short_props and isinstance(script.get("scenes"), list):
         enforce_episode_wide_asset_uniqueness(script["scenes"])
@@ -6582,6 +6714,7 @@ def write_remotion_props(
         "platform": platform_val,
         "fps": resolved_fps,
         "cinema_motion_blur_samples": 1 if platform_val == "youtube" else 6,
+        "durationInFrames": locked_total_frames,
         "lockedTotalFrames": locked_total_frames,
         **({"probedAudioDurationSec": round(probed_audio_sec, 4)} if probed_audio_sec is not None else {}),
         "music_drop_sec": round(music_drop_sec, 3),
