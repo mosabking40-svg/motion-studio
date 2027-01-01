@@ -6,6 +6,7 @@ import { WorldCamera3D } from "../../../motion/WorldCamera3D";
 import { PaperPeelTransition, TearApartTransition } from "../../../motion/PaperElements";
 import {
   AnimatedGaugeStage,
+  BlenderHeroStage,
   DepthParallaxStage,
   EditorialSceneStage,
   EvidenceHighlighterStage,
@@ -314,8 +315,14 @@ export const CollageBeatRenderer: React.FC<CollageBeatRendererProps> = ({
             ? "broll_video"
             : "cutout_prop"
           : slice.stageKind;
+  const isBlender3DReady = Boolean(
+    !isLandscape &&
+      slice.blender3d?.ready === true &&
+      slice.blender3d.video_url,
+  );
   const isDepth3DReady = Boolean(
     !isLandscape &&
+      !isBlender3DReady &&
       effectiveStageKind === "cutout_prop" &&
       slice.isEditorialSceneFull &&
       slice.depth3d?.ready === true &&
@@ -323,7 +330,7 @@ export const CollageBeatRenderer: React.FC<CollageBeatRendererProps> = ({
       slice.depth3d.bg_inpaint_url,
   );
   const isFullBleedShortMedia =
-    !isLandscape && (isDepth3DReady || effectiveStageKind === "broll_video" || (effectiveStageKind === "cutout_prop" && slice.isEditorialSceneFull));
+    !isLandscape && (isBlender3DReady || isDepth3DReady || effectiveStageKind === "broll_video" || (effectiveStageKind === "cutout_prop" && slice.isEditorialSceneFull));
   const isProgrammaticCleanStage =
     effectiveStageKind === "hero_kinetic" ||
     effectiveStageKind === "gauge_barrier" ||
@@ -366,6 +373,23 @@ export const CollageBeatRenderer: React.FC<CollageBeatRendererProps> = ({
 
   const renderStage = () => {
     switch (effectiveStageKind) {
+      case "blender_hero":
+        return (
+          <BlenderHeroStage
+            blenderMeta={slice.blender3d}
+            depthMeta={slice.depth3d}
+            fallbackMediaUrl={effectiveMedia}
+            durationFrames={slice.durationFrames}
+            sceneStartFrame={slice.startFrame}
+            accent={slice.accent}
+            seedKey={`${slice.id}-${beatGlobalIndex}`}
+            focalX={slice.focalX}
+            focalY={slice.focalY}
+            entryMomentum={slice.entryMomentum}
+            wordImpulses={slice.wordImpulses}
+            textBehindSubject={slice.textBehindSubject}
+          />
+        );
       case "hero_kinetic":
         return (
           <HeroKineticTypeStage
@@ -465,6 +489,24 @@ export const CollageBeatRenderer: React.FC<CollageBeatRendererProps> = ({
           />
         );
       case "cutout_prop":
+        if (isBlender3DReady && slice.blender3d) {
+          return (
+            <BlenderHeroStage
+              blenderMeta={slice.blender3d}
+              depthMeta={slice.depth3d}
+              fallbackMediaUrl={effectiveMedia}
+              durationFrames={slice.durationFrames}
+              sceneStartFrame={slice.startFrame}
+              accent={slice.accent}
+              seedKey={`${slice.id}-${beatGlobalIndex}`}
+              focalX={slice.focalX}
+              focalY={slice.focalY}
+              entryMomentum={slice.entryMomentum}
+              wordImpulses={slice.wordImpulses}
+              textBehindSubject={slice.textBehindSubject}
+            />
+          );
+        }
         if (isDepth3DReady && slice.depth3d) {
           return (
             <DepthParallaxStage
@@ -622,7 +664,8 @@ export const CollageBeatRenderer: React.FC<CollageBeatRendererProps> = ({
   return (
     <AbsoluteFill
       data-collage-beat-id={slice.id}
-      data-stage-kind={effectiveStageKind}
+      data-stage-kind={isBlender3DReady ? "blender_hero" : effectiveStageKind}
+      data-blender-3d={isBlender3DReady ? "true" : "false"}
       data-depth-3d={isDepth3DReady ? "true" : "false"}
       data-active-micro-accent={microAccent.kind}
       data-shot-size={slice.shotSize}
@@ -653,7 +696,7 @@ export const CollageBeatRenderer: React.FC<CollageBeatRendererProps> = ({
           focalY={slice.focalY}
           lockHorizontalCenter={isProgrammaticCleanStage}
           lockFullBleed={isFullBleedShortMedia}
-          lockNeutralForDepth3D={isDepth3DReady}
+          lockNeutralForDepth3D={isDepth3DReady || isBlender3DReady}
         >
           {stageContent}
         </CameraChoreography>

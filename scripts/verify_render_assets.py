@@ -720,6 +720,45 @@ def verify_script_assets(
                     flush=True,
                 )
 
+        # Phase 3 blender_3d verification: verify hero MP4 exists, is non-empty, and passes 25/50/75%
+        # dark-luxury luminance/contrast checks (18.0 <= mean <= 145.0, std >= 12.0). Cleanly downgrade ONLY
+        # blender_3d.ready on failure so Phase 2 DepthParallaxStage / Flux media_url takes over seamlessly.
+        b3 = sc.get("blender_3d") if isinstance(sc.get("blender_3d"), dict) else None
+        if b3 and b3.get("ready") is True:
+            b3_ref = str(b3.get("video_url") or "").strip()
+            b3_res = (
+                inspect_asset_file(
+                    b3_ref,
+                    scene_id=sid,
+                    field="blender_3d.video_url",
+                    public_dir=public_dir,
+                    min_video_mean=18.0,
+                    min_video_std=12.0,
+                )
+                if b3_ref
+                else None
+            )
+            if b3_res is not None:
+                results.append(b3_res)
+            overexposed = b3_res is not None and b3_res.passed and float(b3_res.mean_luminance) > 145.0
+            if b3_res is None or not b3_res.passed or overexposed:
+                bad_b3 = (
+                    f"overexposed(mean={b3_res.mean_luminance:.1f}>145.0)"
+                    if overexposed and b3_res is not None
+                    else (b3_res.reason if b3_res is not None else "missing_video_url")
+                )
+                b3["ready"] = False
+                b3["downgrade_reason"] = bad_b3
+                if b3_res is not None:
+                    b3_res.passed = False
+                    b3_res.reason = bad_b3
+                    b3_res.repaired = True
+                modified = True
+                print(
+                    f"[verify-assets] Downgraded {sid}.blender_3d -> ready=False ({bad_b3}); falling back to Phase 2 3D/Flux.",
+                    flush=True,
+                )
+
         # Evaluate failures
         for field_name, res in sc_results.items():
             if not res.passed and not (auto_repair and res.repaired):

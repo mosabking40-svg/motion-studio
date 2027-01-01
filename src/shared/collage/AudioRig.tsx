@@ -1193,7 +1193,7 @@ export const AudioRig: React.FC<AudioRigProps> = ({
     if (!isVertical) return [];
     const list: FoleyCue[] = [];
     const timingMap = new Map(timings.scenes.map((s) => [s.sceneId, s]));
-    // 1) Sub boom: frame 0 + max 1 hero stat / gauge_barrier
+    // 1) Sub boom: frame 0 + max 1 extra hit (FIRST blender_hero entrance OR gauge_barrier; total <= 2!)
     list.push({
       key: "cinema-sub-boom-0",
       cue: "cinema_sub_boom",
@@ -1202,14 +1202,27 @@ export const AudioRig: React.FC<AudioRigProps> = ({
       volume: 0.28,
       reason: "cinema_hook_boom",
     });
-    let statBoomUsed = 0;
+    let extraBoomUsed = 0;
+    let blenderBoomUsed = 0;
     let whooshUsed = 0;
     let penUsed = 0;
     scenes.forEach((sc, idx) => {
       const st = timingMap.get(sc.id);
       if (!st) return;
       const stage = String(sc.motion_spec?.stage_type || "").toLowerCase();
-      if (stage === "gauge_barrier" && statBoomUsed < 1 && st.startFrame > Math.round(2.5 * safeFps)) {
+      const isReadyBlenderHero = Boolean(sc.blender_3d?.ready === true && sc.blender_3d.video_url);
+      if (isReadyBlenderHero && blenderBoomUsed < 1 && extraBoomUsed < 1 && st.startFrame > Math.round(1.2 * safeFps)) {
+        list.push({
+          key: `cinema-sub-boom-blender-${sc.id}`,
+          cue: "cinema_sub_boom",
+          from: st.startFrame,
+          durationFrames: Math.round(1.2 * safeFps),
+          volume: 0.24,
+          reason: "cinema_blender_hero_boom",
+        });
+        blenderBoomUsed += 1;
+        extraBoomUsed += 1;
+      } else if (stage === "gauge_barrier" && extraBoomUsed < 1 && st.startFrame > Math.round(2.5 * safeFps)) {
         list.push({
           key: `cinema-sub-boom-stat-${sc.id}`,
           cue: "cinema_sub_boom",
@@ -1218,7 +1231,7 @@ export const AudioRig: React.FC<AudioRigProps> = ({
           volume: 0.28,
           reason: "cinema_hero_stat_boom",
         });
-        statBoomUsed += 1;
+        extraBoomUsed += 1;
       }
       if (stage === "evidence_highlighter" && penUsed < 1) {
         list.push({

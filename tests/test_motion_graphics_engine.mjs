@@ -1622,3 +1622,162 @@ test("Phase 2.5 Master Edit: Text-Behind-Subject, Micro-Impulse, Steadicam, Bord
   assert.ok(volPause >= 0.19, `Expected breathing pause gain >= 0.19, got ${volPause}`);
   assert.equal(volDrop, 0, "Silence Drop MUST mute music to exact 0.00");
 });
+
+test("Phase 3 BlenderHeroStage: full-bleed cover muted, zero WebGL, upper safe zone & DepthParallaxStage fallback", async () => {
+  const s = await loadStages();
+  const engine = await loadEngine();
+  const PlaybackRateProvider = remotion?.Internals?.PlaybackRateContext?.Provider;
+  assert.ok(PlaybackRateProvider, "PlaybackRateContext.Provider required");
+  const wrapVideoCtx = (el) =>
+    React.createElement(
+      PlaybackRateProvider,
+      { value: { playbackRate: 1, setPlaybackRate: () => {} } },
+      el,
+    );
+
+  // 1) Ready blender_3d renders full-bleed <Video muted objectFit="cover"> with upper safe super-tag
+  const readyHtml = renderWithRemotionContext(
+    wrapVideoCtx(
+      React.createElement(s.BlenderHeroStage, {
+        blenderMeta: {
+          enabled: true,
+          ready: true,
+          archetype: "obsidian_hourglass",
+          video_url: "assets/demo/Scene03_blender3d.mp4",
+        },
+        depthMeta: {
+          ready: true,
+          mode: "multiplane_3d",
+          fg_url: "assets/demo/s3_fg.png",
+          bg_inpaint_url: "assets/demo/s3_bg.jpg",
+        },
+        fallbackMediaUrl: "assets/demo/s3.png",
+        durationFrames: 90,
+        superTag: "فخ الوقت",
+      }),
+    ),
+    { width: 1080, height: 1920, fps: 30, durationInFrames: 90, frame: 20 },
+  );
+  assert.ok(readyHtml.includes('data-component="BlenderHeroStage"'));
+  assert.ok(readyHtml.includes('data-archetype="obsidian_hourglass"'));
+  assert.ok(readyHtml.includes('data-full-bleed="true"'));
+  assert.ok(readyHtml.includes('data-object-fit="cover"'));
+  assert.ok(readyHtml.includes('object-fit:cover'));
+  assert.ok(readyHtml.includes('data-safe-zone="upper-12-22pct"'));
+  assert.equal(/bottom:24%/.test(readyHtml), false, "Upper super-tag must stay clear of bottom:24% captions");
+  assert.equal(/\bwebgl2?\b|from\s+["']three["']|@remotion\/three|\bthree\.js\b|<text\b/i.test(readyHtml), false);
+
+  // 2) Fallback when blender_3d.ready === false -> DepthParallaxStage automatically!
+  const fallbackHtml = renderWithRemotionContext(
+    React.createElement(s.BlenderHeroStage, {
+      blenderMeta: { enabled: true, ready: false, archetype: "obsidian_hourglass", video_url: null },
+      depthMeta: {
+        ready: true,
+        mode: "multiplane_3d",
+        fg_url: "assets/demo/s3_fg.png",
+        bg_inpaint_url: "assets/demo/s3_bg.jpg",
+      },
+      fallbackMediaUrl: "assets/demo/s3.png",
+      durationFrames: 90,
+    }),
+    { width: 1080, height: 1920, fps: 30, durationInFrames: 90, frame: 20 },
+  );
+  assert.ok(fallbackHtml.includes('data-component="DepthParallaxStage"'));
+  assert.equal(fallbackHtml.includes('data-component="BlenderHeroStage"'), false);
+
+  // 3) CollageBeatRenderer routes blender_3d.ready === true to BlenderHeroStage (priority over DepthParallaxStage!)
+  const readySlice = {
+    id: "Scene03-b0",
+    scene: {
+      id: "Scene03",
+      display_text: "الوقت ينفد سريعاً",
+      visual_mode: "editorial_scene_full",
+      media_url: "assets/demo/s3.png",
+      blender_3d: {
+        enabled: true,
+        ready: true,
+        archetype: "labyrinth_vault_door",
+        seed: 12,
+        accent_palette: "obsidian_gold",
+        camera_style: "portal_advance",
+        duration_frames: 90,
+        video_url: "assets/demo/Scene03_blender3d.mp4",
+      },
+      depth_3d: {
+        ready: true,
+        mode: "multiplane_3d",
+        fg_url: "assets/demo/s3_fg.png",
+        bg_inpaint_url: "assets/demo/s3_bg.jpg",
+      },
+    },
+    sceneIndex: 2,
+    beatIndex: 0,
+    startFrame: 0,
+    endFrame: 90,
+    durationFrames: 90,
+    stageKind: "blender_hero",
+    transitionKind: "cut",
+    shotSize: "medium",
+    accent: "gold",
+    stationLabel: "المحطة 2",
+    highlightWords: [],
+    stampText: null,
+    cutoutUrl: null,
+    bgBlurUrl: null,
+    videoUrl: null,
+    mediaUrl: "assets/demo/s3.png",
+    isEditorialSceneFull: true,
+    blender3d: {
+      enabled: true,
+      ready: true,
+      archetype: "labyrinth_vault_door",
+      seed: 12,
+      accent_palette: "obsidian_gold",
+      camera_style: "portal_advance",
+      duration_frames: 90,
+      video_url: "assets/demo/Scene03_blender3d.mp4",
+    },
+    depth3d: {
+      ready: true,
+      mode: "multiplane_3d",
+      fg_url: "assets/demo/s3_fg.png",
+      bg_inpaint_url: "assets/demo/s3_bg.jpg",
+    },
+  };
+  const routedReadyHtml = renderWithRemotionContext(
+    wrapVideoCtx(
+      React.createElement(engine.CollageBeatRenderer, {
+        slice: readySlice,
+        beatGlobalIndex: 2,
+        sceneWords: [],
+        fps: 30,
+      }),
+    ),
+    { width: 1080, height: 1920, fps: 30, durationInFrames: 90, frame: 18 },
+  );
+  assert.ok(routedReadyHtml.includes('data-component="BlenderHeroStage"'));
+  assert.ok(routedReadyHtml.includes('data-blender-3d="true"'));
+
+  // 4) CollageBeatRenderer routes blender_3d.ready === false cleanly to DepthParallaxStage
+  const fallbackSlice = {
+    ...readySlice,
+    stageKind: "cutout_prop",
+    blender3d: undefined,
+  };
+  const routedFallbackHtml = renderWithRemotionContext(
+    React.createElement(engine.CollageBeatRenderer, {
+      slice: fallbackSlice,
+      beatGlobalIndex: 2,
+      sceneWords: [],
+      fps: 30,
+    }),
+    { width: 1080, height: 1920, fps: 30, durationInFrames: 90, frame: 18 },
+  );
+  assert.ok(routedFallbackHtml.includes('data-component="DepthParallaxStage"'));
+  assert.equal(routedFallbackHtml.includes('data-blender-3d="true"'), false);
+
+  // 5) palette.selectCollageStageKind respects blender_3d.ready === true priority
+  assert.equal(engine.selectCollageStageKind(readySlice.scene, 2, 0), "blender_hero");
+  const notReadyScene = { ...readySlice.scene, blender_3d: { ...readySlice.scene.blender_3d, ready: false, video_url: null } };
+  assert.equal(engine.selectCollageStageKind(notReadyScene, 2, 0), "cutout_prop");
+});

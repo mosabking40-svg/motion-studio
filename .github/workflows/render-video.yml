@@ -659,6 +659,14 @@ jobs:
           restore-keys: |
             athar-3d-onnx-
 
+      - name: Cache Phase 3 Blender 4.2 LTS CPU binary
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/athar-blender-4.2
+          key: athar-blender-4.2-lts-v1
+          restore-keys: |
+            athar-blender-4.2-lts-
+
       - name: Cache deduplicated media hash history across episodes
         uses: actions/cache@v4
         with:
@@ -866,6 +874,28 @@ jobs:
                 --force-short \
                 --report-json "out/${SLUG}-depth-3d.json"
               echo "[timing] END 0a/3 Phase 2 ONNX 3D parallax elapsed=$(( $(date +%s) - T_DEPTH ))s"
+
+              # Phase 3: Bespoke Headless Blender 4.2 LTS Cycles CPU Hero 3D Scenes (RENDER JOB ONLY — NEVER DRAFT!)
+              T_BLENDER=$(date +%s)
+              echo "[timing] START 0b/3 Phase 3 Blender 4.2 LTS Cycles CPU 3D hero scenes"
+              NEED_BLENDER_LIBS=0
+              for lib in libX11.so.6 libXxf86vm.so.1 libXfixes.so.3 libXi.so.6 libXrender.so.1 libGL.so.1 libGLU.so.1 libSM.so.6 libxkbcommon.so.0; do
+                if ! ldconfig -p 2>/dev/null | grep -q "$lib"; then
+                  NEED_BLENDER_LIBS=1
+                  break
+                fi
+              done
+              if [ "$NEED_BLENDER_LIBS" = "1" ]; then
+                sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends \
+                  libx11-6 libxxf86vm1 libxfixes3 libxi6 libxrender1 libgl1 libglu1-mesa libsm6 libxkbcommon0
+              fi
+              python3 engine/visual/blender_hero_engine.py \
+                --props /tmp/remotion-props.json \
+                --assets-dir public \
+                --slug "${SLUG}" \
+                --script "src/videos/${SLUG}/script.json" \
+                --report-json "out/${SLUG}-blender-3d.json"
+              echo "[timing] END 0b/3 Phase 3 Blender 4.2 LTS Cycles CPU elapsed=$(( $(date +%s) - T_BLENDER ))s"
             fi
 
             # MANDATORY pre-render CI asset verification gate right before npx remotion render

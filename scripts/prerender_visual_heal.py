@@ -42,9 +42,11 @@ PROGRAMMATIC_STAGES = frozenset(
     {"hero_kinetic", "gauge_barrier", "vector_prism", "split_wipe", "evidence_highlighter"}
 )
 DEPTH_3D_STAGE_LABEL = "depth_3d"
+BLENDER_HERO_STAGE_LABEL = "blender_hero"
 SPLIT_VIDEO_STAGE_LABEL = "split_video"
 SPLIT_EDITORIAL_STAGE_LABEL = "split_editorial"
 DEFAULT_MAX_DEPTH_3D_STILLS = 4
+DEFAULT_MAX_BLENDER_STILLS = 2
 DEFAULT_MAX_SPLIT_CUT_STILLS = 3
 _SPLIT_CUT_ID_RE = re.compile(r"_cut\d+$", re.IGNORECASE)
 BORDER_STRIP_PX = 12
@@ -329,11 +331,20 @@ def find_programmatic_beats(
             and d3.get("fg_url")
             and d3.get("bg_inpaint_url")
         )
+        b3 = sc.get("blender_3d") if isinstance(sc.get("blender_3d"), dict) else None
+        is_b3_ready = bool(
+            is_vertical
+            and b3
+            and b3.get("ready") is True
+            and b3.get("video_url")
+        )
         has_video_ref = any(str(sc.get(k) or "").strip() for k in VIDEO_ASSET_KEYS)
         has_img_ref = any(str(sc.get(k) or "").strip() for k in IMAGE_ASSET_KEYS)
         is_split_cut = bool(_SPLIT_CUT_ID_RE.search(sid) or sc.get("cut_in_reframe") is True)
         if stage:
             primary_targets.append(_build_entry(idx, sid, stage))
+        elif is_b3_ready and sum(1 for t in primary_targets if t.get("stage_type") == BLENDER_HERO_STAGE_LABEL) < DEFAULT_MAX_BLENDER_STILLS:
+            primary_targets.append(_build_entry(idx, sid, BLENDER_HERO_STAGE_LABEL))
         elif is_split_cut and (has_video_ref or has_img_ref) and split_cut_added < DEFAULT_MAX_SPLIT_CUT_STILLS:
             # Always inspect split `_cut1` video/editorial beats for `border_letterbox_leak`!
             primary_targets.append(
@@ -374,7 +385,7 @@ def evaluate_beat_health(
 
     for pos, (target, metrics) in enumerate(entries):
         stage_type = str(target.get("stage_type") or "")
-        is_depth_3d = stage_type == DEPTH_3D_STAGE_LABEL
+        is_depth_3d = stage_type in (DEPTH_3D_STAGE_LABEL, BLENDER_HERO_STAGE_LABEL)
         mean_luma = float(metrics.get("mean", 0.0))
         std_luma = float(metrics.get("std", 0.0))
         bright_pct = float(metrics.get("bright_pct", 0.0))
@@ -848,7 +859,13 @@ def run_prerender_visual_heal(
             if not dry_run:
                 s_idx = int(row["scene_index"])
                 if 0 <= s_idx < len(scenes) and isinstance(scenes[s_idx], dict):
-                    if row.get("stage_type") == DEPTH_3D_STAGE_LABEL:
+                    if row.get("stage_type") == BLENDER_HERO_STAGE_LABEL:
+                        b3_obj = scenes[s_idx].get("blender_3d")
+                        if isinstance(b3_obj, dict):
+                            b3_obj["ready"] = False
+                            b3_obj["prerender_heal_reason"] = reason
+                        row["status"] = "HEALED -> blender_3d_disabled"
+                    elif row.get("stage_type") == DEPTH_3D_STAGE_LABEL:
                         d3_obj = scenes[s_idx].get("depth_3d")
                         if isinstance(d3_obj, dict):
                             d3_obj["ready"] = False

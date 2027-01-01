@@ -4,5 +4,6 @@ export * from "./AnimatedGaugeStage";
 export * from "./VectorPrismStage";
 export * from "./SplitWipeCompareStage";
 export * from "./DepthParallaxStage";
+export * from "./BlenderHeroStage";
 export * from "./EditorialSceneStage";
 export * from "./EvidenceHighlighterStage";

@@ -545,6 +545,26 @@ export interface VideoSceneSpec {
     inpaint_backend?: string;
     inpaint_dilate_px?: number;
   };
+  /** Phase 3 headless Blender 4.2 LTS Cycles CPU bespoke ray-traced 3D hero scene metadata */
+  blender_3d?: {
+    enabled: boolean;
+    ready: boolean;
+    archetype:
+      | "obsidian_hourglass"
+      | "neural_synapse_core"
+      | "domino_chain_reaction"
+      | "golden_scale_balance"
+      | "monolith_data_pillars"
+      | "labyrinth_vault_door"
+      | string;
+    seed: number;
+    accent_palette: string;
+    hero_metric?: string | null;
+    camera_style: string;
+    duration_frames: number;
+    video_url?: string | null;
+    fallback_reason?: string;
+  };
   source_provider?: string | null;
   entry_momentum?: MomentumDirection;
   exit_momentum?: MomentumDirection;

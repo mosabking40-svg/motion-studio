@@ -37,7 +37,8 @@ export type CollageStageKind =
   | "gauge_barrier"
   | "vector_prism"
   | "split_wipe"
-  | "evidence_highlighter";
+  | "evidence_highlighter"
+  | "blender_hero";
 
 export interface DetectedSpokenPercent {
   value: number;
@@ -273,6 +274,8 @@ export interface CollageBeatSlice {
   isEditorialSceneFull?: boolean;
   /** Optional Phase 2 3D multi-plane parallax metadata from `depth_parallax_engine.py` */
   depth3d?: VideoSceneSpec["depth_3d"];
+  /** Optional Phase 3 headless Blender 4.2 LTS Cycles CPU hero 3D metadata */
+  blender3d?: VideoSceneSpec["blender_3d"];
   /** Optional semantic MotionSpec emitted by Pass 2 Visual Director */
   motionSpec?: VideoSceneSpec["motion_spec"];
   /** Continuous 3D world carry transition handoff for this beat */
@@ -1149,6 +1152,11 @@ export function selectCollageStageKind(
   const tpl = String(scene.template || "").trim().toLowerCase();
   const boardValid = hasValidInvestigationBoardCards(scene);
 
+  // 0a) Priority route for ready Phase 3 bespoke Blender 4.2 LTS Cycles CPU hero 3D shots
+  if (scene.blender_3d?.ready === true && scene.blender_3d.video_url) {
+    return "blender_hero";
+  }
+
   // 0) Honor explicit semantic `motion_spec.stage_type` from Pass 2 Visual Director first
   if (beatIndex === 0 && rawMotionStage) {
     if (rawMotionStage === "hero_kinetic") {
@@ -2024,7 +2032,7 @@ export function buildCollageBeatTimeline(
     "pan_right",
   ];
   const withRealVisualFallback = contiguous.map((sl, idx) => {
-    if (sl.stageKind === "archival_doc" || sl.stageKind === "checklist_beat") {
+    if (sl.stageKind === "archival_doc" || sl.stageKind === "checklist_beat" || sl.stageKind === "blender_hero") {
       return sl;
     }
     if (sl.cutoutUrl || sl.mediaUrl || sl.videoUrl) {
@@ -2160,6 +2168,12 @@ export function buildCollageBeatTimeline(
         sc.depth_3d.fg_url &&
         sc.depth_3d.bg_inpaint_url
           ? sc.depth_3d
+          : undefined,
+      blender3d:
+        sc.blender_3d &&
+        sc.blender_3d.ready === true &&
+        sc.blender_3d.video_url
+          ? sc.blender_3d
           : undefined,
       motionSpec: sl.motionSpec ?? sc.motion_spec,
       carryTransition,

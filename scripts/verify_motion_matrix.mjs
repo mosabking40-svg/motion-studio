@@ -394,6 +394,7 @@ export async function runMotionMatrixVerification() {
     "src/stages/VectorPrismStage.tsx",
     "src/stages/SplitWipeCompareStage.tsx",
     "src/stages/DepthParallaxStage.tsx",
+    "src/stages/BlenderHeroStage.tsx",
     "src/stages/EditorialSceneStage.tsx",
     "src/stages/EvidenceHighlighterStage.tsx",
     "src/components/WordSyncedCaptions.tsx",

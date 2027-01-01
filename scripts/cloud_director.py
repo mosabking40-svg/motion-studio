@@ -1865,7 +1865,228 @@ def assign_shorts_motion_specs(
             _demote_to_editorial_full(sc)
     assign_momentum_chain(scenes)
     assign_text_behind_subject(scenes, max_beats=2)
+    assign_blender_hero_specs(scenes, is_short=is_short_or_fast_test)
     return stats
+
+
+_BLENDER_ARCHETYPE_CAMERA_MAP: Dict[str, str] = {
+    "obsidian_hourglass": "crane_orbit",
+    "neural_synapse_core": "crane_orbit",
+    "domino_chain_reaction": "low_tracking",
+    "golden_scale_balance": "rack_focus_dolly",
+    "monolith_data_pillars": "dolly_push",
+    "labyrinth_vault_door": "portal_advance",
+}
+
+_BLENDER_ARCHETYPE_KEYWORDS: Dict[str, Tuple[str, ...]] = {
+    "obsidian_hourglass": (
+        "وقت", "الوقت", "تأجيل", "التأجيل", "تسويف", "التسويف", "دقيقة", "دقائق",
+        "ثانية", "ثوان", "ساعة", "ساعات", "غدا", "غداً", "موعد", "أجل", "عمر",
+        "مهلة", "فوات", "انتظار", "time", "clock", "hourglass", "procrastinat",
+        "deadline", "urgent", "second", "minute", "delay",
+    ),
+    "neural_synapse_core": (
+        "دماغ", "الدماغ", "عقل", "العقل", "مخ", "المخ", "دوبامين", "الدوبامين",
+        "عادة", "العادة", "عادات", "تركيز", "التركيز", "نفسي", "نفسية", "تفكير",
+        "التفكير", "قلق", "خلايا", "عصبي", "إدمان", "تشتت", "وعي", "ذاكرة",
+        "brain", "dopamine", "neural", "synapse", "habit", "focus", "mind", "overthink",
+    ),
+    "domino_chain_reaction": (
+        "تراكم", "التراكم", "سلسلة", "السلسلة", "دومينو", "زخم", "الزخم",
+        "خطوة", "خطوات", "متتالية", "مضاعف", "استمرار", "الاستمرار", "تتابع",
+        "يوميا", "يومياً", "انهيار", "انتشار", "عدوى", "compound", "chain",
+        "domino", "momentum", "cascade", "effect", "snowball",
+    ),
+    "golden_scale_balance": (
+        "قرار", "القرار", "اختيار", "الاختيار", "ميزان", "الميزان", "تحيز", "التحيز",
+        "انحياز", "مال", "المال", "فلوس", "مخاطرة", "خسارة", "مكسب", "ربح",
+        "تكلفة", "مقابل", "مقارنة", "ثمن", "وازن", "تضحية", "فرصة", "قيمة",
+        "choice", "decision", "bias", "money", "risk", "reward", "balance", "scale", "cost",
+    ),
+    "monolith_data_pillars": (
+        "%", "٪", "نسبة", "النسبة", "معدل", "إحصاء", "إحصائية", "رقم", "أرقام",
+        "نمو", "النمو", "قفزة", "ضعف", "أضعاف", "مليون", "بالمئة", "بالمائة",
+        "ارتفاع", "تراجع", "نتائج", "بيانات", "مقياس", "دراسة", "تحليل",
+        "percent", "stat", "growth", "number", "metric", "data", "chart", "multiplier",
+    ),
+    "labyrinth_vault_door": (
+        "فخ", "الفخ", "راحة", "الراحة", "منطقة الراحة", "خزنة", "باب", "الباب",
+        "هروب", "سر", "السر", "خفي", "وهم", "الوهم", "سجن", "السجن", "قيد",
+        "تحرر", "انفراج", "اختراق", "عزلة", "ظلام", "حقيقة", "اكتشاف",
+        "vault", "trap", "comfort", "escape", "secret", "door", "breakthrough", "prison", "hidden",
+    ),
+}
+
+_BLENDER_STAT_ASCII_RE = re.compile(r"^[0-9%xX+.,\-]{1,6}$")
+_AR_INDIC_TO_ASCII = str.maketrans("٠١٢٣٤٥٦٧٨٩٪×", "0123456789%X")
+_SPOKEN_STAT_MAP: Tuple[Tuple[str, str], ...] = (
+    ("تسعين بالمئة", "90%"), ("تسعين بالمائة", "90%"),
+    ("ثمانين بالمئة", "80%"), ("ثمانين بالمائة", "80%"),
+    ("سبعين بالمئة", "70%"), ("سبعين بالمائة", "70%"),
+    ("ستين بالمئة", "60%"), ("ستين بالمائة", "60%"),
+    ("خمسين بالمئة", "50%"), ("خمسين بالمائة", "50%"),
+    ("اربعين بالمئة", "40%"), ("أربعين بالمئة", "40%"),
+    ("اربعين بالمائة", "40%"), ("أربعين بالمائة", "40%"),
+    ("ثلاثين بالمئة", "30%"), ("ثلاثين بالمائة", "30%"),
+    ("عشرين بالمئة", "20%"), ("عشرين بالمائة", "20%"),
+    ("عشرة بالمئة", "10%"), ("عشرة بالمائة", "10%"),
+    ("واحد بالمئة", "1%"), ("واحد بالمائة", "1%"),
+    ("خمس ثوان", "5"), ("ثلاث أضعاف", "3X"), ("ثلاث اضعاف", "3X"),
+    ("عشرة أضعاف", "10X"), ("عشرة اضعاف", "10X"),
+)
+
+
+def _extract_blender_ascii_hero_metric(text: str) -> Optional[str]:
+    """Extract strictly ASCII numeric metric (`^[0-9%xX+.,\\-]{1,6}$`) for Blender 3D stat monument."""
+    raw = str(text or "").strip()
+    if not raw:
+        return None
+    norm = raw.translate(_AR_INDIC_TO_ASCII)
+    # Prefer explicit percentage / multiplier tokens first
+    for pat in (r"\b(\d{1,3}%)", r"\b(\d{1,2}[xX])\b", r"([+\-]?\d{1,3}(?:\.\d+)?%?)"):
+        m = re.search(pat, norm)
+        if m:
+            cand = m.group(1).strip().upper() if "x" in m.group(1).lower() else m.group(1).strip()
+            if _BLENDER_STAT_ASCII_RE.fullmatch(cand):
+                return cand
+    low = raw.lower()
+    for phrase, token in _SPOKEN_STAT_MAP:
+        if phrase in low and _BLENDER_STAT_ASCII_RE.fullmatch(token):
+            return token
+    return None
+
+
+def _score_blender_archetypes(text: str, *, scene_idx: int) -> List[Tuple[int, str]]:
+    """Rank all 6 Phase 3 documentary 3D archetypes semantically for a narration beat."""
+    low = str(text or "").translate(_AR_INDIC_TO_ASCII).lower()
+    archetype_order = list(_BLENDER_ARCHETYPE_KEYWORDS.keys())
+    scored: List[Tuple[int, int, str]] = []
+    for order_idx, arch in enumerate(archetype_order):
+        score = 0
+        for kw in _BLENDER_ARCHETYPE_KEYWORDS[arch]:
+            kw_low = kw.lower()
+            if kw_low in low:
+                # Longer phrases & exact % markers carry stronger semantic weight
+                score += 3 if (len(kw_low) >= 6 or kw_low in ("%", "٪")) else 2
+        # Deterministic rotation tie-breaker so distinct beats diversify naturally
+        tie = (order_idx + scene_idx) % len(archetype_order)
+        scored.append((score, -tie, arch))
+    scored.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    return [(s, a) for s, _t, a in scored]
+
+
+def assign_blender_hero_specs(
+    scenes: List[Dict[str, Any]],
+    script: Optional[Dict[str, Any]] = None,
+    *,
+    is_short: bool = True,
+    max_shots: int = 2,
+) -> Dict[str, Any]:
+    """Plan 1–2 bespoke headless Blender 4.2 LTS Cycles CPU hero 3D shots per vertical Short.
+
+    Runs in `0ms` during `Stage Draft` (ZERO rendering inside Draft!). Actual Cycles CPU
+    rendering executes exclusively inside the CI `Render` job with automatic fallback to
+    Phase 2 `DepthParallaxStage`.
+    """
+    if not scenes or not is_short or os.environ.get("ATHAR_ENABLE_BLENDER_3D", "1") == "0":
+        return {"assigned": 0, "archetypes": []}
+
+    prog_blocked = frozenset(
+        {"hero_kinetic", "split_wipe", "gauge_barrier", "vector_prism", "evidence_highlighter", "archival_doc"}
+    )
+    total = len(scenes)
+    cap = max(0, min(2, int(max_shots)))
+    if cap == 0 or total < 4:
+        return {"assigned": 0, "archetypes": []}
+
+    # Clear stale planned specs cleanly so re-runs stay 100% deterministic
+    for sc in scenes:
+        if isinstance(sc, dict):
+            ex_b3 = sc.get("blender_3d")
+            if isinstance(ex_b3, dict) and ex_b3.get("ready") is True and ex_b3.get("video_url"):
+                continue
+            sc.pop("blender_3d", None)
+
+    def _is_eligible_hero_slot(idx: int) -> bool:
+        if idx <= 0 or idx >= total:
+            return False
+        sc = scenes[idx]
+        if not isinstance(sc, dict):
+            return False
+        vm = str(sc.get("visual_mode") or sc.get("collage_visual_mode") or "").strip().lower()
+        ms = sc.get("motion_spec") if isinstance(sc.get("motion_spec"), dict) else {}
+        st = str(ms.get("stage_type") or sc.get("stage_type") or "").strip().lower()
+        if st in prog_blocked or vm in ("broll_video", "archival_doc"):
+            return False
+        if vm and vm not in ("editorial_scene_full", "editorial_scene"):
+            return False
+        return True
+
+    def _scene_text(sc: Dict[str, Any]) -> str:
+        parts = [
+            str(sc.get("display_text") or sc.get("displayText") or ""),
+            str(sc.get("narration") or ""),
+            str(sc.get("literal_prop_prompt") or ""),
+            str(sc.get("visualPrompt") or ""),
+            str(sc.get("visual_search_query_en") or ""),
+        ]
+        return " ".join(p for p in parts if p.strip())
+
+    # Slot 1: first prime visual metaphor beat in index range 2..6
+    chosen_indices: List[int] = []
+    for idx in range(2, min(7, total)):
+        if _is_eligible_hero_slot(idx):
+            chosen_indices.append(idx)
+            break
+
+    # Slot 2 (optional, only if total beats >= 10): climax/breakthrough beat in 8..total-2
+    if cap >= 2 and total >= 10:
+        for idx in range(8, max(8, total - 1)):
+            if idx not in chosen_indices and _is_eligible_hero_slot(idx):
+                chosen_indices.append(idx)
+                break
+
+    script_slug = str((script or {}).get("slug") or (script or {}).get("title") or "athar").strip()
+    used_archetypes: set[str] = set()
+    assigned_archetypes: List[str] = []
+
+    for slot_pos, idx in enumerate(chosen_indices[:cap]):
+        sc = scenes[idx]
+        combined_text = _scene_text(sc)
+        ranked = _score_blender_archetypes(combined_text, scene_idx=idx)
+        chosen_arch = "obsidian_hourglass"
+        for _score, arch in ranked:
+            if arch not in used_archetypes:
+                chosen_arch = arch
+                break
+        used_archetypes.add(chosen_arch)
+        assigned_archetypes.append(chosen_arch)
+
+        raw_est = float(sc.get("estimatedDurationSec") or 2.8)
+        dur_frames = max(60, min(110, int(round(raw_est * 30.0))))
+        accent_raw = str(sc.get("collage_accent") or "").strip().lower()
+        accent_palette = "obsidian_crimson" if accent_raw == "crimson" else ("obsidian_amber" if slot_pos == 1 else "obsidian_gold")
+        seed = (sum(ord(ch) for ch in f"{script_slug}:{sc.get('id', idx)}:{chosen_arch}") * 31) % 9999 + 1
+        hero_metric = (
+            _extract_blender_ascii_hero_metric(combined_text)
+            if chosen_arch == "monolith_data_pillars"
+            else None
+        )
+
+        # Preserve existing Flux media_url & depth_3d 100% intact for Draft & instant fallback!
+        sc["blender_3d"] = {
+            "enabled": True,
+            "ready": False,
+            "archetype": chosen_arch,
+            "seed": seed,
+            "accent_palette": accent_palette,
+            "hero_metric": hero_metric,
+            "camera_style": _BLENDER_ARCHETYPE_CAMERA_MAP.get(chosen_arch, "crane_orbit"),
+            "duration_frames": dur_frames,
+            "video_url": None,
+        }
+
+    return {"assigned": len(assigned_archetypes), "archetypes": assigned_archetypes}
 
 
 def enforce_max_static_hold_pacing(
@@ -6827,6 +7048,7 @@ def write_remotion_props(
                 sc["spokenText"] = clean_tts
     if is_short_props and isinstance(script.get("scenes"), list):
         ms_props_stats = assign_shorts_motion_specs(script["scenes"], is_short_or_fast_test=True)
+        b3_stats = assign_blender_hero_specs(script["scenes"], script, is_short=True)
         imp_cnt = assign_word_impulses(script["scenes"], word_manifest, fps=resolved_fps, max_impulses=3)
         silence_drop_win = compute_silence_drop_window(
             word_manifest,
@@ -6839,7 +7061,7 @@ def write_remotion_props(
             script.pop("silence_drop_window", None)
         print(
             f"[cloud-director][draft-props] Short motion_spec stages locked: {ms_props_stats} "
-            f"| word_impulses={imp_cnt} | silence_drop={silence_drop_win}",
+            f"| blender_3d={b3_stats} | word_impulses={imp_cnt} | silence_drop={silence_drop_win}",
             flush=True,
         )
 
