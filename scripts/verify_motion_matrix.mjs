@@ -392,6 +392,7 @@ export async function runMotionMatrixVerification() {
     "src/stages/AnimatedGaugeStage.tsx",
     "src/stages/VectorPrismStage.tsx",
     "src/stages/SplitWipeCompareStage.tsx",
+    "src/stages/DepthParallaxStage.tsx",
     "src/shared/collage/collage-engine/DarkPaperCanvas.tsx",
     "src/shared/collage/collage-engine/stages/BrollCollageStage.tsx",
     "src/shared/collage/collage-engine/stages/WordSyncedDataHUD.tsx",

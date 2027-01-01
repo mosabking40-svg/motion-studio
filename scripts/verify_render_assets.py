@@ -564,6 +564,63 @@ def verify_script_assets(
             if not has_any_valid_hero and _scene_expects_visual(sc) and allow_network_repair:
                 _network_repair_scene(sc, sid, sc_results)
 
+        # Phase 2 depth_3d verification: verify fg_url & bg_inpaint_url exist, are non-empty,
+        # and bg_inpaint_url passes luminance guard (>= 18.0). Cleanly downgrade ONLY depth_3d on failure.
+        d3 = sc.get("depth_3d") if isinstance(sc.get("depth_3d"), dict) else None
+        if d3 and d3.get("ready") is True:
+            fg_ref = str(d3.get("fg_url") or "").strip()
+            bg_ref = str(d3.get("bg_inpaint_url") or "").strip()
+            fg_res = (
+                inspect_asset_file(
+                    fg_ref,
+                    scene_id=sid,
+                    field="depth_3d.fg_url",
+                    public_dir=public_dir,
+                    min_mean=4.0,
+                    min_std=2.0,
+                    min_visible_ratio=0.02,
+                    max_cutout_visible_ratio=0.98,
+                )
+                if fg_ref
+                else None
+            )
+            bg_res = (
+                inspect_asset_file(
+                    bg_ref,
+                    scene_id=sid,
+                    field="depth_3d.bg_inpaint_url",
+                    public_dir=public_dir,
+                    min_mean=18.0,
+                    min_std=4.0,
+                    min_visible_ratio=0.95,
+                )
+                if bg_ref
+                else None
+            )
+            if fg_res is not None:
+                results.append(fg_res)
+            if bg_res is not None:
+                results.append(bg_res)
+            fg_ok = fg_res is not None and fg_res.passed
+            bg_ok = bg_res is not None and bg_res.passed
+            if not (fg_ok and bg_ok):
+                bad_reason = (
+                    f"fg={fg_res.reason if fg_res else 'missing'},"
+                    f"bg={bg_res.reason if bg_res else 'missing'}"
+                )
+                d3["ready"] = False
+                d3["mode"] = "depth_zoom_only"
+                d3["downgrade_reason"] = bad_reason
+                if fg_res is not None and not fg_res.passed:
+                    fg_res.repaired = True
+                if bg_res is not None and not bg_res.passed:
+                    bg_res.repaired = True
+                modified = True
+                print(
+                    f"[verify-assets] Downgraded {sid}.depth_3d -> depth_zoom_only ({bad_reason}); keeping media_url full-bleed.",
+                    flush=True,
+                )
+
         # Evaluate failures
         for field_name, res in sc_results.items():
             if not res.passed and not (auto_repair and res.repaired):

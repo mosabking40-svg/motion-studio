@@ -1020,7 +1020,8 @@ def assign_shorts_motion_specs(
        - `gauge_barrier` whenever a beat mentions a real grounded percentage/ratio (`80%`, `20%`, etc.)
        - `split_wipe` on contrast/comparison beats (replacing legacy notebook circle/faint `%-%` HUD)
        - `vector_prism` on mechanism / 3-step / enumeration beats (replacing static 6s list card)
-    4. Schedules **2 to 3** spaced `broll_video` beats per Short (leaving remaining visual beats as full-bleed `editorial_scene_full`).
+    4. Keeps Flux + Phase 2 3D Parallax (`editorial_scene_full`) as primary living-shot engine,
+       capping stock `broll_video` to **at most 1** pre-selected beat per Short.
     """
     stats = {"hero_kinetic": 0, "gauge_barrier": 0, "split_wipe": 0, "vector_prism": 0, "broll_video": 0}
     if not is_short_or_fast_test or not scenes:
@@ -1264,32 +1265,26 @@ def assign_shorts_motion_specs(
             )
             prog_indices.append(cand_idx)
 
-    # 4) Pass C: Ensure 2–3 spaced `broll_video` clips per Short (non-programmatic, non-adjacent)
+    # 4) Pass C (Phase 2): Flux + 3D Parallax is primary! Cap stock `broll_video` to AT MOST 1 beat per Short
+    # and demote any excess stock beats to `editorial_scene_full` (auto-upgraded to Phase 2 multiplane 3D).
     broll_indices = [
         i for i, s in enumerate(scenes)
         if isinstance(s, dict) and str(s.get("visual_mode") or "").lower() == "broll_video" and _current_stage(s) not in prog_stages
     ]
-    target_broll = 3 if total >= 9 else (2 if total >= 5 else 1)
-    for idx_b, sc_b in enumerate(scenes):
-        if len(broll_indices) >= target_broll:
-            break
-        if idx_b in (0, total - 1) or idx_b in broll_indices or not isinstance(sc_b, dict):
-            continue
-        if _current_stage(sc_b) in prog_stages:
-            continue
-        if any(abs(idx_b - bi) <= 1 for bi in broll_indices):
-            continue
-        sc_b["visual_mode"] = "broll_video"
-        sc_b["collage_visual_mode"] = "broll_video"
-        sc_b["clip_max_sec"] = TIER1_MAX_CLIP_PLAY_SEC
-        sc_b["trim_end_sec"] = TIER1_MAX_CLIP_PLAY_SEC
-        sc_b["motion_spec"] = {
-            "stage_type": "broll_video",
+    max_short_broll = 1
+    for extra_idx in broll_indices[max_short_broll:]:
+        sc_ex = scenes[extra_idx]
+        sc_ex["visual_mode"] = "editorial_scene_full"
+        sc_ex["collage_visual_mode"] = "editorial_scene_full"
+        sc_ex.pop("video_url", None)
+        sc_ex.pop("brollUrl", None)
+        sc_ex["motion_spec"] = {
+            "stage_type": "editorial_scene_full",
             "carry_transition": "cut_on_motion",
             "pacing_class": "standard",
-            "layout_contract": derive_layout_contract(float(sc_b.get("focal_x") or 0.5), float(sc_b.get("focal_y") or 0.45), "broll_video"),
+            "layout_contract": derive_layout_contract(float(sc_ex.get("focal_x") or 0.5), float(sc_ex.get("focal_y") or 0.45), "editorial_scene_full"),
         }
-        broll_indices.append(idx_b)
+    broll_indices = broll_indices[:max_short_broll]
 
     # 4b) Pass D: Progressive VectorPrism reveal (cap consecutive runs <= 3 and <= len(nodes), assign active_index 0, 1, 2)
     vp_i = 0
@@ -2223,11 +2218,8 @@ def enrich_scene_collage_direction(
         step2_mode = "archival_person"
     else:
         if is_short_or_fast_test:
-            # Vertical Shorts: full-bleed `editorial_scene_full` + spaced `broll_video` (ZERO black-void cutouts!)
-            if idx % 4 == 2:
-                step2_mode = "broll_video"
-            else:
-                step2_mode = "editorial_scene_full"
+            # Phase 2: Flux + 3D Parallax (`editorial_scene_full`) is primary for ALL vertical Short beats!
+            step2_mode = "editorial_scene_full"
         else:
             # Long-form youtube_master: keep expressive Flux balanced with short-cut Pixabay HD
             if idx == 0 or emotion in ("hook", "revelation"):
@@ -6536,6 +6528,7 @@ def write_remotion_props(
                 trace_path=trace_out_file,
                 max_repair_passes=2,
                 max_repairs_per_pass=4,
+                strict_short_broll=is_short_props,
                 regenerate_fn=(
                     _regenerate_beat_for_vision_critic
                     if (cf_acct_vc and cf_token_vc and not is_cf_quota_exhausted())

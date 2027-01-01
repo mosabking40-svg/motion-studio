@@ -27,6 +27,10 @@ export interface CameraChoreographyProps {
   focalY?: number;
   /** Lock horizontal translation, shot-size zoom, and transformOrigin for centered UI stage cards. */
   lockHorizontalCenter?: boolean;
+  /** Enforce overscan >= 1.04 & zero rotation so full-bleed vertical Shorts never show tilted black bars. */
+  lockFullBleed?: boolean;
+  /** Keep camera transform identity when DepthParallaxStage controls its own 4-plane pinhole trajectory. */
+  lockNeutralForDepth3D?: boolean;
   children: React.ReactNode;
 }
 
@@ -48,6 +52,8 @@ export const CameraChoreography: React.FC<CameraChoreographyProps> = ({
   focalX = 0.5,
   focalY = 0.45,
   lockHorizontalCenter = false,
+  lockFullBleed = false,
+  lockNeutralForDepth3D = false,
   children,
 }) => {
   void accent;
@@ -137,14 +143,25 @@ export const CameraChoreography: React.FC<CameraChoreographyProps> = ({
     }
   }
 
-  const shotScale = lockHorizontalCenter ? 1.0 : (SHOT_SIZE_SCALE_MAP[shotSize] ?? 1.0);
+  const shotScale =
+    lockHorizontalCenter || lockNeutralForDepth3D
+      ? 1.0
+      : lockFullBleed
+        ? Math.max(1.04, SHOT_SIZE_SCALE_MAP[shotSize] ?? 1.04)
+        : (SHOT_SIZE_SCALE_MAP[shotSize] ?? 1.0);
   const clampedFx = Math.max(0.25, Math.min(0.75, focalX));
   const clampedFy = Math.max(0.25, Math.min(0.75, focalY));
   const accentHex = accent === "crimson" ? COLLAGE_PALETTE.crimson : COLLAGE_PALETTE.gold;
-  const effX = lockHorizontalCenter ? 0 : driftX + transX + shakeX;
-  const effY = lockHorizontalCenter ? driftY * 0.5 : driftY + transY + shakeY;
-  const effScale = lockHorizontalCenter ? 1.0 + progress * 0.008 : driftScale * transScale * shotScale;
-  const effRot = lockHorizontalCenter ? driftRot * 0.25 : driftRot;
+  const effX = lockHorizontalCenter || lockNeutralForDepth3D ? 0 : lockFullBleed ? driftX * 0.5 : driftX + transX + shakeX;
+  const effY = lockHorizontalCenter || lockNeutralForDepth3D ? (lockNeutralForDepth3D ? 0 : driftY * 0.5) : lockFullBleed ? driftY * 0.5 : driftY + transY + shakeY;
+  const effScale = lockNeutralForDepth3D
+    ? 1.0
+    : lockHorizontalCenter
+      ? 1.0 + progress * 0.008
+      : lockFullBleed
+        ? Math.max(1.04, driftScale * Math.max(1.0, transScale) * shotScale)
+        : driftScale * transScale * shotScale;
+  const effRot = lockNeutralForDepth3D || lockFullBleed ? 0 : lockHorizontalCenter ? driftRot * 0.25 : driftRot;
 
   return (
     <AbsoluteFill

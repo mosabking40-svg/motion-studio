@@ -270,6 +270,8 @@ export interface CollageBeatSlice {
   allowHandCircle?: boolean;
   /** True when Python Visual Director locked `editorial_scene_full` (zero white-background keying) */
   isEditorialSceneFull?: boolean;
+  /** Optional Phase 2 3D multi-plane parallax metadata from `depth_parallax_engine.py` */
+  depth3d?: VideoSceneSpec["depth_3d"];
   /** Optional semantic MotionSpec emitted by Pass 2 Visual Director */
   motionSpec?: VideoSceneSpec["motion_spec"];
   /** Continuous 3D world carry transition handoff for this beat */
@@ -2141,6 +2143,13 @@ export function buildCollageBeatTimeline(
       focalY: fy,
       allowHandCircle,
       isEditorialSceneFull: isEdFull,
+      depth3d:
+        sc.depth_3d &&
+        sc.depth_3d.ready === true &&
+        sc.depth_3d.fg_url &&
+        sc.depth_3d.bg_inpaint_url
+          ? sc.depth_3d
+          : undefined,
       motionSpec: sl.motionSpec ?? sc.motion_spec,
       carryTransition,
     };

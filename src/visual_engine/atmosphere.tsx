@@ -110,8 +110,8 @@ export const AtmosphereStage: React.FC<AtmosphereStageProps> = ({
   const glowStopPct = (52 + breathCycle * 14).toFixed(1);
   const glowColor = colors.glowRgba.replace("ALPHA", glowAlpha);
 
-  // #78: 2.35:1 Anamorphic Letterbox bars
-  const letterboxSpring = isStoryMoment
+  // #78: 2.35:1 Anamorphic Letterbox bars (disabled on vertical Shorts to prevent black top/bottom voids!)
+  const letterboxSpring = isStoryMoment && !layout.isVertical
     ? spring({
         frame,
         fps,
@@ -119,7 +119,7 @@ export const AtmosphereStage: React.FC<AtmosphereStageProps> = ({
       })
     : 0;
   const targetBarHeight = layout.isVertical
-    ? 142
+    ? 0
     : Math.round((layout.height - layout.width / 2.35) / 2);
   const barHeight = Math.max(0, targetBarHeight * letterboxSpring);
 

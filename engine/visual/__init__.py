@@ -1,0 +1,43 @@
+"""Athar Studio Phase 2 CPU-Only Computer Vision & 3D Depth Parallax Engine."""
+
+from engine.visual.depth_parallax_engine import (
+    CAMERA_MOVES,
+    DEFAULT_CACHE_DIR,
+    DEFAULT_DEPTH_MODEL_URL,
+    DEFAULT_LAMA_MODEL_URL,
+    INPAINT_DILATE_RADIUS_PX,
+    MIN_MODEL_FILE_BYTES,
+    apply_guided_filter,
+    build_depth_foreground_mask,
+    compute_edge_contact_anchors,
+    decontaminate_edge_colors,
+    dilate_mask_circular,
+    download_model_with_integrity_guard,
+    feather_mask,
+    inpaint_background_opencv_fallback,
+    is_valid_model_file,
+    normalize_depth_map,
+    process_episode_depth_parallax,
+    select_camera_move,
+)
+
+__all__ = [
+    "CAMERA_MOVES",
+    "DEFAULT_CACHE_DIR",
+    "DEFAULT_DEPTH_MODEL_URL",
+    "DEFAULT_LAMA_MODEL_URL",
+    "INPAINT_DILATE_RADIUS_PX",
+    "MIN_MODEL_FILE_BYTES",
+    "apply_guided_filter",
+    "build_depth_foreground_mask",
+    "compute_edge_contact_anchors",
+    "decontaminate_edge_colors",
+    "dilate_mask_circular",
+    "download_model_with_integrity_guard",
+    "feather_mask",
+    "inpaint_background_opencv_fallback",
+    "is_valid_model_file",
+    "normalize_depth_map",
+    "process_episode_depth_parallax",
+    "select_camera_move",
+]

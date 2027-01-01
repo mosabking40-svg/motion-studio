@@ -1032,3 +1032,191 @@ test("Cinema P1 visual polish: centered cards (x in [40,1040]), seamless bottom 
   );
   assert.equal(scrimOffHtml.includes('data-layer="seamless-caption-scrim"'), false);
 });
+
+test("Phase 2 DepthParallaxStage: overscan border-lock, edge-contact clamping, 4 depth-sorted layers & full-bleed B-roll lockout", async () => {
+  const s = await loadStages();
+  const engine = await loadEngine();
+  const worldCam = await import(pathToFileURL(path.join(REPO_ROOT, "src/motion/WorldCamera3D.tsx")).href);
+
+  const moves = [
+    "dolly_in_orbit",
+    "truck_right_reveal",
+    "truck_left_reveal",
+    "pedestal_rise",
+    "rack_focus_push",
+  ];
+  const width = 1080;
+  const height = 1920;
+
+  for (const move of moves) {
+    let peakSep = 0;
+    for (let step = 0; step <= 20; step += 1) {
+      const t = step / 20;
+      const traj = s.computeParallaxCameraTrajectory(
+        t,
+        {
+          ready: true,
+          mode: "multiplane_3d",
+          camera_move: move,
+          touches_bottom: true,
+          touches_top: false,
+          touches_left: false,
+          touches_right: false,
+        },
+        4.6,
+        width,
+        height,
+      );
+      // 1) Background edges NEVER expose black borders
+      assert.ok(
+        traj.bgBounds.left <= 0 &&
+          traj.bgBounds.right >= width &&
+          traj.bgBounds.top <= 0 &&
+          traj.bgBounds.bottom >= height,
+        `BG border leak on ${move} t=${t}: ${JSON.stringify(traj.bgBounds)}`,
+      );
+      // 2) When touches_bottom === true, foreground bottom edge NEVER floats above 1920
+      assert.ok(
+        traj.fgBounds.bottom >= height,
+        `FG bottom detached on ${move} t=${t}: fgBottom=${traj.fgBounds.bottom}`,
+      );
+      const sep = Math.hypot(traj.dxFg - traj.dxBg, traj.dyFg - traj.dyBg);
+      peakSep = Math.max(peakSep, sep);
+    }
+    // 3) Relative parallax shift between foreground and background is genuinely non-zero (>= 25px peak)
+    assert.ok(peakSep >= 25, `Weak parallax separation on ${move}: peakSep=${peakSep.toFixed(2)}px < 25px`);
+  }
+
+  // Test top/left/right edge clamping as well
+  for (const edge of ["touches_top", "touches_left", "touches_right"]) {
+    const tr = s.computeParallaxCameraTrajectory(0.0, { camera_move: "truck_right_reveal", [edge]: true }, 3.0, width, height);
+    if (edge === "touches_top") assert.ok(tr.fgBounds.top <= 0);
+    if (edge === "touches_left") assert.ok(tr.fgBounds.left <= 0);
+    if (edge === "touches_right") assert.ok(tr.fgBounds.right >= width);
+  }
+
+  // Verify 4 depth-sorted layers render in exact back->front DOM order with zero WebGL/Three.js
+  const stageSrc = fs.readFileSync(path.join(REPO_ROOT, "src/stages/DepthParallaxStage.tsx"), "utf8");
+  const stageCodeOnly = stageSrc.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n\r]*/g, "");
+  assert.equal(/\bwebgl2?\b|three\.js|@remotion\/three/i.test(stageCodeOnly), false, "DepthParallaxStage must NOT use WebGL/Three.js");
+  const d3Html = renderWithRemotionContext(
+    React.createElement(s.DepthParallaxStage, {
+      depthMeta: {
+        ready: true,
+        mode: "multiplane_3d",
+        fg_url: "assets/demo/Scene01_fg.png",
+        bg_inpaint_url: "assets/demo/Scene01_bg_inpaint.jpg",
+        fg_cx: 0.52,
+        fg_cy: 0.48,
+        touches_bottom: true,
+        camera_move: "rack_focus_push",
+      },
+      durationFrames: 138,
+      accent: "gold",
+      seedKey: "test-d3",
+    }),
+    { width, height, fps: 30, durationInFrames: 138, frame: 36 },
+  );
+  const idxBg = d3Html.indexOf('data-depth-layer="far-bg"');
+  const idxMid = d3Html.indexOf('data-depth-layer="mid-atmosphere"');
+  const idxFg = d3Html.indexOf('data-depth-layer="hero-fg"');
+  const idxNear = d3Html.indexOf('data-depth-layer="near-atmosphere"');
+  assert.ok(idxBg > 0 && idxBg < idxMid && idxMid < idxFg && idxFg < idxNear, "Layers must be depth-sorted BG -> Mid -> FG -> Near");
+  assert.equal((d3Html.match(/data-mote-plane="mid"/g) || []).length, 10, "Expected 10 mid-plane dust motes");
+  assert.equal((d3Html.match(/data-mote-plane="near"/g) || []).length, 4, "Expected 4 near-plane dust motes");
+
+  // Verify CollageBeatRenderer mounts DepthParallaxStage when depth_3d.ready === true on Shorts
+  const sliceD3 = {
+    id: "Scene01-b0",
+    scene: {
+      id: "Scene01",
+      display_text: "العقل يتوقف قبل الخطر الحقيقي",
+      displayText: "العقل يتوقف قبل الخطر الحقيقي",
+      spokenText: "العقل يتوقف قبل الخطر الحقيقي",
+      visual_mode: "editorial_scene_full",
+      media_url: "assets/demo/Scene01.png",
+      depth_3d: {
+        ready: true,
+        mode: "multiplane_3d",
+        fg_url: "assets/demo/Scene01_fg.png",
+        bg_inpaint_url: "assets/demo/Scene01_bg_inpaint.jpg",
+        touches_bottom: true,
+        camera_move: "truck_right_reveal",
+      },
+    },
+    sceneIndex: 0,
+    beatIndex: 0,
+    startFrame: 0,
+    endFrame: 90,
+    durationFrames: 90,
+    stageKind: "cutout_prop",
+    transitionKind: "cut",
+    shotSize: "wide",
+    accent: "gold",
+    stationLabel: "المحطة 1: الفخ",
+    highlightWords: [],
+    stampText: null,
+    cutoutUrl: null,
+    bgBlurUrl: null,
+    videoUrl: null,
+    mediaUrl: "assets/demo/Scene01.png",
+    isEditorialSceneFull: true,
+    depth3d: {
+      ready: true,
+      mode: "multiplane_3d",
+      fg_url: "assets/demo/Scene01_fg.png",
+      bg_inpaint_url: "assets/demo/Scene01_bg_inpaint.jpg",
+      touches_bottom: true,
+      camera_move: "truck_right_reveal",
+    },
+  };
+  const mountedD3Html = renderWithRemotionContext(
+    React.createElement(engine.CollageBeatRenderer, {
+      slice: sliceD3,
+      beatGlobalIndex: 0,
+      sceneWords: [],
+      fps: 30,
+      motionBlurSamples: 1,
+    }),
+    { width, height, fps: 30, durationInFrames: 90, frame: 24 },
+  );
+  assert.ok(mountedD3Html.includes('data-depth-3d="true"'));
+  assert.ok(mountedD3Html.includes('data-component="DepthParallaxStage"'));
+
+  // Verify WorldCamera3D full-bleed overscan lock zeroes 3D tilt & keeps scale >= 1.04
+  const wcState = worldCam.computeWorldCameraState({
+    globalFrame: 12,
+    fps: 30,
+    beatIndex: 1,
+    beatStartFrame: 0,
+    beatDurationFrames: 90,
+    carryTransition: "dive_push",
+    prevCarryTransition: "dive_push",
+    lockFullBleedOverscan: true,
+  });
+  assert.equal(wcState.rotX, 0);
+  assert.equal(wcState.rotY, 0);
+  assert.equal(wcState.rotZ, 0);
+  assert.ok(wcState.camZ >= 0);
+  assert.ok(wcState.scale >= 1.04);
+
+  // Verify BrollCollageStage on vertical Shorts enforces 100% full-bleed objectFit:cover with ZERO tilted frame
+  const PlaybackRateProvider = remotion?.Internals?.PlaybackRateContext?.Provider;
+  assert.ok(PlaybackRateProvider, "PlaybackRateContext.Provider required");
+  const brollVerticalHtml = renderWithRemotionContext(
+    React.createElement(
+      PlaybackRateProvider,
+      { value: { playbackRate: 1, setPlaybackRate: () => {} } },
+      React.createElement(engine.BrollCollageStage, {
+        videoUrl: "assets/demo/clip.mp4",
+        fallbackMediaUrl: "assets/demo/clip_thumb.jpg",
+        framed: true, // even if caller tries to pass framed=true on vertical Short!
+        durationFrames: 90,
+      }),
+    ),
+    { width: 1080, height: 1920, fps: 30, durationInFrames: 90, frame: 20 },
+  );
+  assert.ok(brollVerticalHtml.includes('data-full-bleed="true"'));
+  assert.equal(brollVerticalHtml.includes("rotate(-0.9deg)"), false, "BrollCollageStage must NEVER tilt 16:9 box on Shorts");
+  assert.ok(brollVerticalHtml.includes("object-fit:cover"));
+});

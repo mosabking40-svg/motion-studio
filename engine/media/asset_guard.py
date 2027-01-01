@@ -378,6 +378,16 @@ PIXABAY_MAX_VIDEO_BYTES = 25 * 1024 * 1024
 PIXABAY_MIN_HD_WIDTH_PX = 1280
 BROLL_RERANK_MIN_SCORE = 3.0
 BROLL_RERANK_MAX_CANDIDATES = 5
+MAX_SHORT_BROLL_BEATS = 1
+SHORT_BROLL_MIN_5D_SCORE = 7.0
+MAX_SHORT_BROLL_MEAN_LUMA = 125.0
+_SHORT_BROLL_CLICHE_RE = re.compile(
+    r"\b(?:statue|statues|greek|roman|marble\s+bust|bust\s+statue|sculpture|"
+    r"audio\s+mixer|mixing\s+console|sound\s+board|soundboard|dj\s+mixer|"
+    r"equalizer|fader|gavel|courtroom|judge|hammer|verdict|justice\s+scale|"
+    r"studio\s+microphone|podcast\s+mic)\b",
+    re.IGNORECASE,
+)
 
 FLUX_CUTOUT_PROMPT_TEMPLATE = (
     "Single isolated physical object: {prompt}, "
@@ -3063,6 +3073,9 @@ def fetch_and_rerank_pixabay_broll(
     api_key: str = "",
     max_candidates: int = BROLL_RERANK_MAX_CANDIDATES,
     min_relevance_score: float = BROLL_RERANK_MIN_SCORE,
+    max_mean_luma: float | None = None,
+    reject_short_cliches: bool = False,
+    reject_extreme_landscape_crop: bool = False,
     topic_context: str = "",
     registry: EpisodeAssetRegistry | None = None,
     http_get_json: HttpJsonFn | None = None,
@@ -3096,6 +3109,13 @@ def fetch_and_rerank_pixabay_broll(
         if registry is not None and registry.has_asset(cand.asset_id, url=cand.video_url):
             rejected_notes.append(f"{cand.asset_id}:duplicate_id")
             continue
+        if reject_short_cliches and _SHORT_BROLL_CLICHE_RE.search(f"{cand.title} {cand.description}"):
+            rejected_notes.append(f"{cand.asset_id}:short_cliche_statue_mixer_gavel")
+            continue
+        if reject_extreme_landscape_crop and cand.width > 0 and cand.height > 0:
+            if (float(cand.width) / float(cand.height)) > 2.05:
+                rejected_notes.append(f"{cand.asset_id}:aspect_crop_loss")
+                continue
         dh_val: int | None = None
         focal = (0.5, 0.45)
         if cand.thumbnail_url and HAS_PIL and Image is not None:
@@ -3110,6 +3130,13 @@ def fetch_and_rerank_pixabay_broll(
                         ):
                             rejected_notes.append(f"{cand.asset_id}:chroma_key_thumb")
                             continue
+                        if max_mean_luma is not None:
+                            lum_stats = compute_image_luminance_stats(tim)
+                            if float(lum_stats["mean_luminance"]) > float(max_mean_luma):
+                                rejected_notes.append(
+                                    f"{cand.asset_id}:bright_daylight_luma({float(lum_stats['mean_luminance']):.1f}>{float(max_mean_luma):.0f})"
+                                )
+                                continue
                         dh_val = compute_dhash(tim)
                         if registry is not None and registry.has_dhash(dh_val):
                             rejected_notes.append(f"{cand.asset_id}:dhash_duplicate")
@@ -3666,6 +3693,7 @@ def source_episode_visual_assets(
 
     is_fast_test = bool(script.get("fast_test_45s"))
     is_short_episode = (platform != "youtube") or is_fast_test
+    short_broll_used = 0
     short_seen_stems: set[str] = set()
     short_seen_urls: set[str] = set()
     short_seen_dhashes: list[int] = []
@@ -4095,6 +4123,9 @@ def source_episode_visual_assets(
         tags_5d: Mapping[str, Any] | None = None,
         *,
         min_relevance_score: float = BROLL_RERANK_MIN_SCORE,
+        max_mean_luma: float | None = None,
+        reject_short_cliches: bool = False,
+        reject_extreme_landscape_crop: bool = False,
     ) -> tuple[str, str] | None:
         nonlocal pixabay_videos, rejected_count
         if not eff_pixabay:
@@ -4105,6 +4136,9 @@ def source_episode_visual_assets(
             api_key=eff_pixabay,
             max_candidates=BROLL_RERANK_MAX_CANDIDATES,
             min_relevance_score=min_relevance_score,
+            max_mean_luma=max_mean_luma,
+            reject_short_cliches=reject_short_cliches,
+            reject_extreme_landscape_crop=reject_extreme_landscape_crop,
             topic_context=topic_context,
             registry=reg,
             http_get_json=http_get_json,
@@ -4342,7 +4376,24 @@ def source_episode_visual_assets(
                     effective_mode = "broll_video"
 
             if effective_mode == "broll_video":
-                pix_res = _run_pixabay_broll(sid, "main", broll_q, tags_5d=tags_5d_sc)
+                short_flux_primary = is_short_episode and bool(eff_cf_acct and eff_cf_token) and (not cf_quota_exhausted)
+                if short_flux_primary and short_broll_used >= MAX_SHORT_BROLL_BEATS:
+                    pix_res = None
+                elif short_flux_primary:
+                    pix_res = _run_pixabay_broll(
+                        sid,
+                        "main",
+                        broll_q,
+                        tags_5d=tags_5d_sc,
+                        min_relevance_score=SHORT_BROLL_MIN_5D_SCORE,
+                        max_mean_luma=MAX_SHORT_BROLL_MEAN_LUMA,
+                        reject_short_cliches=True,
+                        reject_extreme_landscape_crop=True,
+                    )
+                    if pix_res is not None:
+                        short_broll_used += 1
+                else:
+                    pix_res = _run_pixabay_broll(sid, "main", broll_q, tags_5d=tags_5d_sc)
                 if pix_res is not None:
                     v_ref, thumb_ref = pix_res
                     sc["video_url"] = v_ref

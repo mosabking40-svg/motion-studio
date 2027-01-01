@@ -486,6 +486,30 @@ export interface VideoSceneSpec {
   // Step 2 & 3 Dark Paper-Collage Documentary Engine fields
   cutout_url?: string | null;
   bg_blur_url?: string | null;
+  /** Phase 2 CPU-only ONNX Depth-Anything-V2 + dilated LaMa 3D multi-plane parallax metadata */
+  depth_3d?: {
+    ready: boolean;
+    mode: "multiplane_3d" | "depth_zoom_only" | string;
+    fg_url?: string | null;
+    bg_inpaint_url?: string | null;
+    fg_coverage?: number;
+    fg_cx?: number;
+    fg_cy?: number;
+    touches_bottom?: boolean;
+    touches_top?: boolean;
+    touches_left?: boolean;
+    touches_right?: boolean;
+    camera_move?:
+      | "dolly_in_orbit"
+      | "truck_right_reveal"
+      | "truck_left_reveal"
+      | "pedestal_rise"
+      | "rack_focus_push"
+      | string;
+    depth_std?: number;
+    inpaint_backend?: string;
+    inpaint_dilate_px?: number;
+  };
   source_provider?: string | null;
   literal_prop_prompt?: string | null;
   broll_query?: string | null;

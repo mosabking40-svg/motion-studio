@@ -162,12 +162,14 @@ export const CutoutPropStage: React.FC<CutoutPropStageProps> = ({
     const isZoomOutBeat = seedIndex % 2 === 0;
     const motionT = isZoomOutBeat ? softLand(progress) : accelExit(progress) * 0.35 + softLand(progress) * 0.65;
     const camScale = isZoomOutBeat
-      ? 1.14 - motionT * 0.12 // 1.14 -> 1.02
-      : 1.02 + motionT * 0.13; // 1.02 -> 1.15
+      ? 1.16 - motionT * 0.10 // 1.16 -> 1.06 (guaranteed overscan!)
+      : 1.06 + motionT * 0.12; // 1.06 -> 1.18
+    const halfSlackX = ((camScale - 1.0) * width) / 2;
+    const halfSlackY = ((camScale - 1.0) * height) / 2;
     const panDirX = (clampedFx - 0.5) * 140 + (isZoomOutBeat ? 22 : -22);
     const panDirY = (clampedFy - 0.5) * 100 + (isZoomOutBeat ? -14 : 14);
-    const camX = (motionT - 0.5) * panDirX;
-    const camY = (motionT - 0.5) * panDirY;
+    const camX = Math.max(-halfSlackX, Math.min(halfSlackX, (motionT - 0.5) * panDirX));
+    const camY = Math.max(-halfSlackY, Math.min(halfSlackY, (motionT - 0.5) * panDirY));
     const staticVignetteAsset = isLandscape
       ? "assets/static_vignette_overlay_16x9.png"
       : "assets/static_vignette_overlay.png";

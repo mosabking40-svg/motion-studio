@@ -62,7 +62,7 @@ export const BrollCollageStage: React.FC<BrollCollageStageProps> = ({
     extrapolateLeft: "clamp",
     extrapolateRight: "clamp",
   });
-  const driftScale = 1.02 + progress * 0.07;
+  const driftScale = isLandscape ? 1.02 + progress * 0.07 : 1.06 + progress * 0.07;
   const driftX = (progress - 0.5) * -22;
   const clampedFx = Math.max(0.25, Math.min(0.75, focalX));
   const clampedFy = Math.max(0.25, Math.min(0.75, focalY));
@@ -97,15 +97,17 @@ export const BrollCollageStage: React.FC<BrollCollageStageProps> = ({
       >
         <div
           style={{
-            position: "relative",
-            width: frameW,
-            height: frameH,
+            position: effectiveFramed ? "relative" : "absolute",
+            ...(effectiveFramed ? {} : { inset: 0 }),
+            width: effectiveFramed ? frameW : "100%",
+            height: effectiveFramed ? frameH : "100%",
             transform: effectiveFramed
               ? `rotate(-0.9deg) scale(${(0.92 + enter * 0.08).toFixed(4)})`
               : undefined,
             backgroundColor: "#0B0D11",
             border: effectiveFramed ? `2px solid ${accentHex}` : undefined,
             padding: effectiveFramed ? 10 : 0,
+            overflow: "hidden",
           }}
         >
           {/* Inner video viewport */}

@@ -62,6 +62,7 @@ VALID_REPAIR_ACTIONS: frozenset[str] = frozenset(
 )
 MIN_BEAT_SCORE = 7.0
 MIN_BROLL_SEMANTIC_SCORE = 4.0
+MIN_SHORT_BROLL_SEMANTIC_SCORE = 7.0
 VISION_CRITIC_TIMEOUT_SEC = 35.0
 VISION_CRITIC_MAX_OUTPUT_TOKENS = 8192
 DEFAULT_MAX_REPAIRS_PER_PASS = 4
@@ -336,6 +337,8 @@ def _clamp_score(val: Any, default: float = 8.0) -> float:
 def parse_vision_critic_payload(
     payload: dict[str, Any],
     scenes: Sequence[dict[str, Any]],
+    *,
+    strict_short_broll: bool = False,
 ) -> tuple[GlobalAuditVerdict, list[BeatVisionVerdict]]:
     raw_global = payload.get("global_audit") if isinstance(payload.get("global_audit"), dict) else {}
     monotonous: list[list[int]] = []
@@ -378,20 +381,32 @@ def parse_vision_critic_payload(
         dup = bool(rb.get("is_duplicate", False))
         cur_mode = str(sc.get("visual_mode") or "").strip().lower()
         reason_str = str(rb.get("reason") or "").strip()
-        # Preserve valid Pixabay broll_video unless semantic score is genuinely poor (<= 4)
-        # or severe visual defect (artifact_free <= 4) or duplicate.
+        # On vertical Shorts (strict_short_broll=True), require semantic >= 7.0 to keep stock B-roll;
+        # otherwise preserve valid Pixabay broll_video when semantic > 4 and artifact > 4.
+        eff_broll_sem_floor = MIN_SHORT_BROLL_SEMANTIC_SCORE if strict_short_broll else MIN_BROLL_SEMANTIC_SCORE
         if cur_mode == "broll_video" and action == "replace_broll_with_editorial_scene":
-            if sem > MIN_BROLL_SEMANTIC_SCORE and art > MIN_BROLL_SEMANTIC_SCORE and not dup:
+            if (
+                ((not strict_short_broll and sem > eff_broll_sem_floor) or (strict_short_broll and sem >= eff_broll_sem_floor))
+                and art > MIN_BROLL_SEMANTIC_SCORE
+                and not dup
+            ):
                 action = "keep"
                 reason_str = (
-                    f"{reason_str} [preserved valid broll_video: semantic={sem:.0f} > 4, artifact={art:.0f} > 4]"
+                    f"{reason_str} [preserved valid broll_video: semantic={sem:.0f}, artifact={art:.0f}]"
                 ).strip()
         # Ensure failed scores always carry an actionable repair
         if min(sem, aes, art) < MIN_BEAT_SCORE or dup:
             if action == "keep":
-                if cur_mode == "broll_video" and sem > MIN_BROLL_SEMANTIC_SCORE and art > MIN_BROLL_SEMANTIC_SCORE and not dup:
-                    pass
-                else:
+                keep_broll_ok = (
+                    cur_mode == "broll_video"
+                    and (
+                        (strict_short_broll and sem >= eff_broll_sem_floor)
+                        or (not strict_short_broll and sem > eff_broll_sem_floor)
+                    )
+                    and art > MIN_BROLL_SEMANTIC_SCORE
+                    and not dup
+                )
+                if not keep_broll_ok:
                     action = (
                         "replace_broll_with_editorial_scene"
                         if cur_mode == "broll_video"
@@ -474,6 +489,7 @@ def run_global_local_vision_critic(
     trace_path: str | Path | None = None,
     max_repair_passes: int = 2,
     max_repairs_per_pass: int = DEFAULT_MAX_REPAIRS_PER_PASS,
+    strict_short_broll: bool = False,
     frame_extractor: FrameExtractorFn | None = None,
     vision_caller: MultimodalCallerFn | None = None,
     regenerate_fn: BeatRegenerateFn | None = None,
@@ -552,7 +568,11 @@ def run_global_local_vision_critic(
             )
             break
 
-        global_v, beat_vs = parse_vision_critic_payload(raw_payload, scenes)
+        global_v, beat_vs = parse_vision_critic_payload(
+            raw_payload,
+            scenes,
+            strict_short_broll=strict_short_broll,
+        )
         last_global = global_v
         last_verdicts = beat_vs
 
@@ -568,7 +588,10 @@ def run_global_local_vision_critic(
             if (
                 cur_mode == "broll_video"
                 and v.repair_action == "keep"
-                and v.semantic_alignment > MIN_BROLL_SEMANTIC_SCORE
+                and (
+                    (strict_short_broll and v.semantic_alignment >= MIN_SHORT_BROLL_SEMANTIC_SCORE)
+                    or (not strict_short_broll and v.semantic_alignment > MIN_BROLL_SEMANTIC_SCORE)
+                )
                 and v.artifact_free > MIN_BROLL_SEMANTIC_SCORE
                 and not v.is_duplicate
             ):

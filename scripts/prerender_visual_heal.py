@@ -38,6 +38,11 @@ from PIL import Image
 
 MAX_PASSES = 1
 PROGRAMMATIC_STAGES = frozenset({"hero_kinetic", "gauge_barrier", "vector_prism", "split_wipe"})
+DEPTH_3D_STAGE_LABEL = "depth_3d"
+DEFAULT_MAX_DEPTH_3D_STILLS = 4
+BORDER_STRIP_PX = 12
+BORDER_BLACK_MAX_LUMA = 4.0
+BORDER_CENTER_MIN_LUMA = 20.0
 HEAL_TARGET_MODE = "editorial_scene_full"
 DEFAULT_COMPOSITION = "AtharFactoryVideo"
 DEFAULT_MAX_STILLS = 8
@@ -105,6 +110,18 @@ def compute_still_metrics(img_or_path: Path | Image.Image) -> Dict[str, Any]:
         std_luma = float(luma.std())
         bright_ratio = float(np.mean(luma > BRIGHT_PIXEL_LUMA_THRESHOLD))
 
+        # Border-leak check: 12px border strip pitch-black (< 4.0) while frame center > 20.0
+        lh, lw = luma.shape[:2]
+        bs = max(1, min(BORDER_STRIP_PX, lh // 4, lw // 4))
+        cy0, cy1 = lh // 4, max(lh // 4 + 1, (3 * lh) // 4)
+        cx0, cx1 = lw // 4, max(lw // 4 + 1, (3 * lw) // 4)
+        border_top = float(luma[:bs, :].mean())
+        border_bottom = float(luma[lh - bs :, :].mean())
+        border_left = float(luma[:, :bs].mean())
+        border_right = float(luma[:, lw - bs :].mean())
+        center_luma = float(luma[cy0:cy1, cx0:cx1].mean())
+        min_border = min(border_top, border_bottom, border_left, border_right)
+
         gray_16 = rgb.convert("L").resize((16, 16), Image.Resampling.BILINEAR)
         sig_bytes = np.asarray(gray_16, dtype=np.uint8).tobytes()
         frame_hash = hashlib.sha256(sig_bytes).hexdigest()[:16]
@@ -113,6 +130,8 @@ def compute_still_metrics(img_or_path: Path | Image.Image) -> Dict[str, Any]:
             "mean": round(mean_luma, 2),
             "std": round(std_luma, 2),
             "bright_pct": round(bright_ratio * 100.0, 3),
+            "border_min_mean": round(min_border, 2),
+            "center_mean": round(center_luma, 2),
             "frame_hash": frame_hash,
         }
     finally:
@@ -267,13 +286,26 @@ def find_programmatic_beats(
     ranges, total_frames, fps = _compute_scene_frame_ranges(props)
     targets: List[Dict[str, Any]] = []
     cap = max(1, int(max_stills))
+    depth_3d_added = 0
 
     for idx, sc in enumerate(scenes):
         if not isinstance(sc, dict):
             continue
         stage = _detect_programmatic_stage(sc, is_vertical=is_vertical)
+        d3 = sc.get("depth_3d") if isinstance(sc.get("depth_3d"), dict) else None
+        is_d3_ready = bool(
+            is_vertical
+            and d3
+            and d3.get("ready") is True
+            and d3.get("fg_url")
+            and d3.get("bg_inpaint_url")
+        )
         if not stage:
-            continue
+            if is_d3_ready and depth_3d_added < DEFAULT_MAX_DEPTH_3D_STILLS:
+                stage = DEPTH_3D_STAGE_LABEL
+                depth_3d_added += 1
+            else:
+                continue
         start_f, end_f = ranges[idx] if idx < len(ranges) else (0, max(1, total_frames))
         span = max(1, end_f - start_f)
         mid_f = start_f + span // 2
@@ -316,6 +348,15 @@ def evaluate_beat_health(
             reasons.append("low_bright_coverage")
         if std_luma < MIN_STD_LUMA:
             reasons.append("flat_low_contrast")
+        border_min = metrics.get("border_min_mean")
+        center_mean = metrics.get("center_mean")
+        if (
+            border_min is not None
+            and center_mean is not None
+            and float(border_min) < BORDER_BLACK_MAX_LUMA
+            and float(center_mean) > BORDER_CENTER_MIN_LUMA
+        ):
+            reasons.append("border_letterbox_leak")
 
         if frame_hash:
             prev_indices = seen_hashes.get(frame_hash, [])
@@ -756,16 +797,26 @@ def run_prerender_visual_heal(
             if not dry_run:
                 s_idx = int(row["scene_index"])
                 if 0 <= s_idx < len(scenes) and isinstance(scenes[s_idx], dict):
-                    patch_info = heal_scene_to_editorial_full(
-                        scenes[s_idx],
-                        all_scenes=scenes,
-                        public_dir=public_dir,
-                        slug=slug,
-                        reason=reason,
-                        borrow_counts=borrow_counts,
-                    )
-                    row.update(patch_info)
-                row["status"] = f"HEALED -> {HEAL_TARGET_MODE}"
+                    if row.get("stage_type") == DEPTH_3D_STAGE_LABEL:
+                        d3_obj = scenes[s_idx].get("depth_3d")
+                        if isinstance(d3_obj, dict):
+                            d3_obj["ready"] = False
+                            d3_obj["mode"] = "depth_zoom_only"
+                            d3_obj["prerender_heal_reason"] = reason
+                        row["status"] = "HEALED -> depth_3d_disabled"
+                    else:
+                        patch_info = heal_scene_to_editorial_full(
+                            scenes[s_idx],
+                            all_scenes=scenes,
+                            public_dir=public_dir,
+                            slug=slug,
+                            reason=reason,
+                            borrow_counts=borrow_counts,
+                        )
+                        row.update(patch_info)
+                        row["status"] = f"HEALED -> {HEAL_TARGET_MODE}"
+                else:
+                    row["status"] = f"HEALED -> {HEAL_TARGET_MODE}"
             else:
                 row["status"] = f"DRY_RUN_WOULD_HEAL -> {HEAL_TARGET_MODE}"
 

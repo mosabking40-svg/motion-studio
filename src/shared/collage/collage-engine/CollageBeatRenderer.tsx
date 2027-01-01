@@ -5,6 +5,7 @@ import { WorldCamera3D } from "../../../motion/WorldCamera3D";
 import { PaperPeelTransition, TearApartTransition } from "../../../motion/PaperElements";
 import {
   AnimatedGaugeStage,
+  DepthParallaxStage,
   HeroKineticTypeStage,
   SplitWipeCompareStage,
   VectorPrismStage,
@@ -310,7 +311,16 @@ export const CollageBeatRenderer: React.FC<CollageBeatRendererProps> = ({
             ? "broll_video"
             : "cutout_prop"
           : slice.stageKind;
-  // Never stack duplicate floating StampOverlay stickers on comparison/gauge/vector/kinetic stages!
+  const isDepth3DReady = Boolean(
+    !isLandscape &&
+      effectiveStageKind === "cutout_prop" &&
+      slice.isEditorialSceneFull &&
+      slice.depth3d?.ready === true &&
+      slice.depth3d.fg_url &&
+      slice.depth3d.bg_inpaint_url,
+  );
+  const isFullBleedShortMedia =
+    !isLandscape && (isDepth3DReady || effectiveStageKind === "broll_video" || (effectiveStageKind === "cutout_prop" && slice.isEditorialSceneFull));
   const isProgrammaticCleanStage =
     effectiveStageKind === "hero_kinetic" ||
     effectiveStageKind === "gauge_barrier" ||
@@ -437,6 +447,17 @@ export const CollageBeatRenderer: React.FC<CollageBeatRendererProps> = ({
           />
         );
       case "cutout_prop":
+        if (isDepth3DReady && slice.depth3d) {
+          return (
+            <DepthParallaxStage
+              depthMeta={slice.depth3d}
+              fallbackMediaUrl={effectiveMedia}
+              durationFrames={slice.durationFrames}
+              accent={slice.accent}
+              seedKey={`${slice.id}-${beatGlobalIndex}`}
+            />
+          );
+        }
         return (
           <CutoutPropStage
             cutoutUrl={slice.cutoutUrl}
@@ -556,6 +577,7 @@ export const CollageBeatRenderer: React.FC<CollageBeatRendererProps> = ({
     <AbsoluteFill
       data-collage-beat-id={slice.id}
       data-stage-kind={effectiveStageKind}
+      data-depth-3d={isDepth3DReady ? "true" : "false"}
       data-active-micro-accent={microAccent.kind}
       data-shot-size={slice.shotSize}
       data-transition={slice.transitionKind}
@@ -570,12 +592,13 @@ export const CollageBeatRenderer: React.FC<CollageBeatRendererProps> = ({
         focalX={slice.focalX}
         focalY={slice.focalY}
         lockHorizontalCenter={isProgrammaticCleanStage}
+        lockFullBleedOverscan={isFullBleedShortMedia}
         motionBlurSamples={effectiveMotionBlurSamples}
         shutterAngle={180}
       >
         <CameraChoreography
           beatIndex={beatGlobalIndex}
-          transitionKind={slice.transitionKind}
+          transitionKind={isFullBleedShortMedia ? "cut" : slice.transitionKind}
           shotSize={slice.shotSize}
           durationFrames={slice.durationFrames}
           accent={slice.accent}
@@ -583,6 +606,8 @@ export const CollageBeatRenderer: React.FC<CollageBeatRendererProps> = ({
           focalX={slice.focalX}
           focalY={slice.focalY}
           lockHorizontalCenter={isProgrammaticCleanStage}
+          lockFullBleed={isFullBleedShortMedia}
+          lockNeutralForDepth3D={isDepth3DReady}
         >
           {stageContent}
         </CameraChoreography>

@@ -37,6 +37,8 @@ export interface WorldCameraComputeInput {
   focalY?: number;
   /** When true, locks lateral X pan / Y-axis skew / scale so centered UI cards never clip past viewport edges. */
   lockHorizontalCenter?: boolean;
+  /** When true (vertical Shorts full-bleed photos/videos/3D parallax), disables 3D tilt & backward Z pull so zero black borders appear. */
+  lockFullBleedOverscan?: boolean;
 }
 
 function clamp(val: number, lo: number, hi: number): number {
@@ -58,6 +60,7 @@ export function computeWorldCameraState({
   focalX = 0.5,
   focalY = 0.45,
   lockHorizontalCenter = false,
+  lockFullBleedOverscan = false,
 }: WorldCameraComputeInput): WorldCameraState {
   const safeFps = Math.max(1, fps);
   const tSec = globalFrame / safeFps;
@@ -113,17 +116,37 @@ export function computeWorldCameraState({
   // Subtle Z push capped comfortably inside perspective: 1400px
   // When lockHorizontalCenter is active (programmatic UI stages), zero out lateral camX & rotY
   // and clamp Z/scale so centered 92% / 940px cards NEVER clip past x < 50 or x > 1030.
-  const camX = lockHorizontalCenter ? 0 : driftX + gazeX + carryX * 0.62;
-  const camY = lockHorizontalCenter ? clamp(driftY * 0.6, -4, 4) : driftY + gazeY;
-  const camZ = lockHorizontalCenter ? clamp((progress - 0.5) * 16, -10, 10) : clamp(carryZ, -120, 120);
-  const rotX = lockHorizontalCenter ? clamp(Math.cos(tSec * 0.38 + beatIndex) * 0.25, -0.5, 0.5) : clamp(baseRotX + driftRoll * 0.4, -4, 4);
-  const rotY = lockHorizontalCenter ? 0 : clamp(baseRotY + carryRotY, -4, 4);
-  const rotZ = lockHorizontalCenter
-    ? clamp(driftRoll * 0.35 + Math.sin(tSec * 0.31 + beatIndex * 0.7) * 0.08, -0.25, 0.25)
-    : clamp(driftRoll + Math.sin(tSec * 0.31 + beatIndex * 0.7) * 0.18, -1.2, 1.2);
+  const camX = lockHorizontalCenter
+    ? 0
+    : lockFullBleedOverscan
+      ? clamp(driftX * 0.7, -8, 8)
+      : driftX + gazeX + carryX * 0.62;
+  const camY = lockHorizontalCenter
+    ? clamp(driftY * 0.6, -4, 4)
+    : lockFullBleedOverscan
+      ? 0
+      : driftY + gazeY;
+  const camZ = lockHorizontalCenter
+    ? clamp((progress - 0.5) * 16, -10, 10)
+    : lockFullBleedOverscan
+      ? clamp(progress * 24, 0, 24)
+      : clamp(carryZ, -120, 120);
+  const rotX = lockFullBleedOverscan
+    ? 0
+    : lockHorizontalCenter
+      ? clamp(Math.cos(tSec * 0.38 + beatIndex) * 0.25, -0.5, 0.5)
+      : clamp(baseRotX + driftRoll * 0.4, -4, 4);
+  const rotY = lockHorizontalCenter || lockFullBleedOverscan ? 0 : clamp(baseRotY + carryRotY, -4, 4);
+  const rotZ = lockFullBleedOverscan
+    ? 0
+    : lockHorizontalCenter
+      ? clamp(driftRoll * 0.35 + Math.sin(tSec * 0.31 + beatIndex * 0.7) * 0.08, -0.25, 0.25)
+      : clamp(driftRoll + Math.sin(tSec * 0.31 + beatIndex * 0.7) * 0.18, -1.2, 1.2);
   const scale = lockHorizontalCenter
     ? clamp(0.996 + progress * 0.012, 0.992, 1.008)
-    : clamp(1.015 + (cutEnv.carryScale - 1.0) * 0.6 + progress * 0.022, 0.98, 1.12);
+    : lockFullBleedOverscan
+      ? clamp(1.04 + progress * 0.02, 1.04, 1.08)
+      : clamp(1.015 + (cutEnv.carryScale - 1.0) * 0.6 + progress * 0.022, 0.98, 1.12);
 
   // 5) 6-frame Directional Motion Smear ONLY during `whip_rtl` / `dive_push` transitions
   const smearWin = 6;
@@ -189,6 +212,8 @@ export interface WorldCamera3DProps {
   shutterAngle?: number;
   /** Lock horizontal camera translation & Y-skew for centered programmatic graphic stage cards. */
   lockHorizontalCenter?: boolean;
+  /** Disable 3D tilt & backward Z pull on full-bleed vertical Shorts media/parallax beats. */
+  lockFullBleedOverscan?: boolean;
   children: React.ReactNode;
 }
 
@@ -201,6 +226,7 @@ const WorldCamera3DRig: React.FC<{
   focalX: number;
   focalY: number;
   lockHorizontalCenter: boolean;
+  lockFullBleedOverscan: boolean;
   useRealMotionBlur: boolean;
   shutterAngle: number;
   motionBlurSamples: number;
@@ -214,6 +240,7 @@ const WorldCamera3DRig: React.FC<{
   focalX,
   focalY,
   lockHorizontalCenter,
+  lockFullBleedOverscan,
   useRealMotionBlur,
   shutterAngle,
   motionBlurSamples,
@@ -232,6 +259,7 @@ const WorldCamera3DRig: React.FC<{
     focalX,
     focalY,
     lockHorizontalCenter,
+    lockFullBleedOverscan,
   });
 
   // Remove the old synthetic 6-frame smear hack whenever real CameraMotionBlur is active (samples > 1)
@@ -316,6 +344,7 @@ export const WorldCamera3D: React.FC<WorldCamera3DProps> = ({
   motionBlurSamples = 1,
   shutterAngle = 180,
   lockHorizontalCenter = false,
+  lockFullBleedOverscan = false,
   children,
 }) => {
   const resolvedSamples = Math.max(1, Math.min(12, Math.round(motionBlurSamples || 1)));
@@ -332,6 +361,7 @@ export const WorldCamera3D: React.FC<WorldCamera3DProps> = ({
       focalX={focalX}
       focalY={focalY}
       lockHorizontalCenter={lockHorizontalCenter}
+      lockFullBleedOverscan={lockFullBleedOverscan}
       useRealMotionBlur={useRealMotionBlur}
       shutterAngle={resolvedShutter}
       motionBlurSamples={resolvedSamples}

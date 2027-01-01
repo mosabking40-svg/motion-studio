@@ -120,6 +120,14 @@ jobs:
           restore-keys: |
             athar-voice-whisper-${{ runner.os }}-py311-
 
+      - name: Cache Phase 2 ONNX 3D depth & LaMa models
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/athar-3d-models
+          key: athar-3d-onnx-v1
+          restore-keys: |
+            athar-3d-onnx-
+
       - name: Setup Python environment and editorial stack
         run: |
           python -m pip install --upgrade pip
@@ -194,6 +202,17 @@ jobs:
               --out-script "src/videos/${SLUG}/script.json" \
               --timings "src/videos/${SLUG}/timings.json" \
               --write-props /tmp/draft-props.json
+
+            # Phase 2: CPU-only Depth-Anything-V2 + Guided-Filter Matting + Dilated LaMa 3D layers (Shorts only)
+            if [ "$VIRAL_MODE" != "youtube_master" ]; then
+              python engine/visual/depth_parallax_engine.py \
+                --script "src/videos/${SLUG}/script.json" \
+                --props /tmp/draft-props.json \
+                --slug "${SLUG}" \
+                --public-dir public \
+                --threads 4 \
+                --force-short
+            fi
 
             # Pre-render asset gate in draft: verify/repair all Flux cutouts & Pixabay clips BEFORE covers & bundle upload
             python scripts/verify_render_assets.py \
@@ -629,6 +648,14 @@ jobs:
           restore-keys: |
             athar-voice-whisper-${{ runner.os }}-py311-
 
+      - name: Cache Phase 2 ONNX 3D depth & LaMa models
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/athar-3d-models
+          key: athar-3d-onnx-v1
+          restore-keys: |
+            athar-3d-onnx-
+
       - name: Cache deduplicated media hash history across episodes
         uses: actions/cache@v4
         with:
@@ -643,7 +670,7 @@ jobs:
           {
             python -m pip install --upgrade pip
             pip install -r requirements.txt
-            python -c "import numpy, faster_whisper, PIL, cv2, httpx, pydantic, pytest; print('Python stack OK')"
+            python -c "import numpy, faster_whisper, PIL, cv2, httpx, pydantic, pytest, onnxruntime; print('Python stack OK')"
           } 2>&1 | tee -a /tmp/pipeline-error.log
 
       - name: Resolve target episode or slug
@@ -821,6 +848,21 @@ jobs:
               --out-script "src/videos/${SLUG}/script.json" \
               --timings "src/videos/${SLUG}/timings.json" \
               --write-props /tmp/remotion-props.json
+
+            # Phase 2: CPU-only Depth-Anything-V2 + Guided-Filter Matting + Dilated LaMa 3D layers (Shorts only)
+            if [ "$VIRAL_MODE" != "youtube_master" ]; then
+              T_DEPTH=$(date +%s)
+              echo "[timing] START 0a/3 Phase 2 ONNX 3D parallax decomposition (2-pass sequential CPU)"
+              python engine/visual/depth_parallax_engine.py \
+                --script "src/videos/${SLUG}/script.json" \
+                --props /tmp/remotion-props.json \
+                --slug "${SLUG}" \
+                --public-dir public \
+                --threads 4 \
+                --force-short \
+                --report-json "out/${SLUG}-depth-3d.json"
+              echo "[timing] END 0a/3 Phase 2 ONNX 3D parallax elapsed=$(( $(date +%s) - T_DEPTH ))s"
+            fi
 
             # MANDATORY pre-render CI asset verification gate right before npx remotion render
             python scripts/verify_render_assets.py \
