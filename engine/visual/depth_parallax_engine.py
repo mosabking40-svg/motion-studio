@@ -864,6 +864,33 @@ def inpaint_background_opencv_fallback(
     return blended, "opencv_telea"
 
 
+def normalize_lama_output(
+    out: Any,
+    target_w: int,
+    target_h: int,
+) -> np.ndarray:
+    """Safely normalize LaMa ONNX output supporting BOTH NCHW and NHWC layouts
+    and auto-detecting `[0..1]` vs `[0..255]` scale so outputs NEVER white-wash or underflow."""
+    arr = np.asarray(out, dtype=np.float32)
+    while arr.ndim > 3:
+        arr = arr[0]
+    if arr.ndim != 3:
+        raise ValueError(f"Unexpected LaMa output ndim={arr.ndim} shape={arr.shape}")
+    # Support both CHW (3, H, W) and HWC (H, W, 3)
+    if arr.shape[0] == 3 and arr.shape[-1] != 3:
+        arr = np.transpose(arr, (1, 2, 0))
+    elif arr.shape[-1] != 3:
+        raise ValueError(f"Unexpected LaMa channel shape={arr.shape}")
+    if not np.isfinite(arr).all():
+        arr = np.nan_to_num(arr, nan=0.0, posinf=255.0, neginf=0.0)
+    if float(np.nanmax(arr)) <= 1.5:
+        arr = arr * 255.0
+    patch_u8 = np.clip(arr, 0.0, 255.0).astype(np.uint8)
+    if patch_u8.shape[0] != target_h or patch_u8.shape[1] != target_w:
+        patch_u8 = _resize_rgb(patch_u8, target_w, target_h, cubic=True)
+    return patch_u8
+
+
 def _run_lama_session(session: Any, rgb: np.ndarray, dilated_mask_u8: np.ndarray) -> np.ndarray:
     inputs = session.get_inputs()
     target_h, target_w = DEFAULT_LAMA_SIZE, DEFAULT_LAMA_SIZE
@@ -896,20 +923,8 @@ def _run_lama_session(session: Any, rgb: np.ndarray, dilated_mask_u8: np.ndarray
     img_t = np.transpose(rgb_r, (2, 0, 1))[None, ...].astype(np.float32)
     mask_t = m_bin[None, None, ...].astype(np.float32)
     out = session.run(None, {img_inp.name: img_t, mask_inp.name: mask_t})[0]
-    arr = np.asarray(out, dtype=np.float32)
-    while arr.ndim > 3:
-        arr = arr[0]
-    if arr.shape[0] == 3 and arr.shape[-1] != 3:
-        arr = np.transpose(arr, (1, 2, 0))
-    if not np.isfinite(arr).all():
-        raise ValueError("LaMa output contains NaN/Inf")
-    if float(np.max(arr)) <= 2.0:
-        arr = arr * 255.0
-    patch_u8 = np.clip(arr, 0.0, 255.0).astype(np.uint8)
     h, w = rgb.shape[:2]
-    if patch_u8.shape[0] != h or patch_u8.shape[1] != w:
-        patch_u8 = _resize_rgb(patch_u8, w, h, cubic=True)
-    return patch_u8
+    return normalize_lama_output(out, target_w=w, target_h=h)
 
 
 def composite_inpainted_background(
@@ -1056,6 +1071,7 @@ def process_episode_depth_parallax(
     summary_rows: List[Dict[str, Any]] = []
     # Intermediate records passed from Pass A to Pass B (lightweight numpy arrays popped as saved)
     eligible_jobs: List[Dict[str, Any]] = []
+    reused_count = 0
 
     candidates: List[Tuple[int, Dict[str, Any], Path]] = []
     for idx, sc in enumerate(scenes):
@@ -1069,6 +1085,16 @@ def process_episode_depth_parallax(
             bg_ok = bool(bg_ref) and (pub_dir / _normalize_public_rel(bg_ref)).is_file()
             if fg_ok and bg_ok and depth_runner is None and lama_runner is None:
                 sid = str(sc.get("id") or f"Scene{idx + 1:02d}")
+                reused_count += 1
+                touches_cached = "".join(
+                    ch for flag, ch in (
+                        (bool(existing_d3.get("touches_top")), "T"),
+                        (bool(existing_d3.get("touches_bottom")), "B"),
+                        (bool(existing_d3.get("touches_left")), "L"),
+                        (bool(existing_d3.get("touches_right")), "R"),
+                    )
+                    if flag
+                ) or "-"
                 summary_rows.append(
                     {
                         "scene_id": sid,
@@ -1076,7 +1102,7 @@ def process_episode_depth_parallax(
                         "depth_std": float(existing_d3.get("depth_std") or 0.0),
                         "mode": "multiplane_3d(cached)",
                         "inpaint_backend": str(existing_d3.get("inpaint_backend") or "cached"),
-                        "touches": "-",
+                        "touches": touches_cached,
                         "camera_move": str(existing_d3.get("camera_move") or "-"),
                     }
                 )
@@ -1101,8 +1127,21 @@ def process_episode_depth_parallax(
 
     if not candidates:
         elapsed = round(time.monotonic() - t0, 2)
-        print(f"[depth-3d] No eligible local editorial images for slug={slug} ({elapsed}s)", flush=True)
-        return {"slug": slug, "elapsed_sec": elapsed, "ready_count": 0, "rows": summary_rows}
+        _print_depth_summary_table(summary_rows, elapsed_sec=elapsed, reused_count=reused_count, newly_decomposed=0)
+        lama_n = sum(1 for r in summary_rows if str(r.get("inpaint_backend") or "") == "lama_onnx")
+        telea_n = sum(1 for r in summary_rows if str(r.get("inpaint_backend") or "") == "opencv_telea")
+        zoom_n = sum(1 for r in summary_rows if str(r.get("mode") or "") == "depth_zoom_only")
+        return {
+            "slug": slug,
+            "elapsed_sec": elapsed,
+            "ready_count": reused_count,
+            "reused_count": reused_count,
+            "newly_decomposed": 0,
+            "lama_onnx": lama_n,
+            "opencv_telea": telea_n,
+            "depth_zoom_only": zoom_n,
+            "rows": summary_rows,
+        }
 
     # ------------------------------------------------------------------
     # PASS A: Depth-Anything-V2 + Eligibility Gate + Guided-Filter Matting
@@ -1325,35 +1364,63 @@ def process_episode_depth_parallax(
         gc.collect()
 
     elapsed = round(time.monotonic() - t0, 2)
-    _print_depth_summary_table(summary_rows, elapsed_sec=elapsed)
+    counts = _print_depth_summary_table(
+        summary_rows,
+        elapsed_sec=elapsed,
+        reused_count=reused_count,
+        newly_decomposed=ready_count,
+    )
     return {
         "slug": slug,
         "elapsed_sec": elapsed,
-        "ready_count": ready_count,
+        "ready_count": ready_count + reused_count,
+        "reused_count": reused_count,
+        "newly_decomposed": ready_count,
+        **counts,
         "rows": summary_rows,
     }
 
 
-def _print_depth_summary_table(rows: Sequence[Dict[str, Any]], *, elapsed_sec: float) -> None:
-    print(f"\n[depth-3d] Phase 2 Multi-Plane 3D Summary ({elapsed_sec:.2f}s)", flush=True)
-    header = (
-        f"{'Scene':<10} | {'Cov%':>6} | {'Std':>5} | {'Mode':<15} | "
-        f"{'Inpaint':<12} | {'Touch':<5} | Camera Move"
+def _print_depth_summary_table(
+    rows: Sequence[Dict[str, Any]],
+    *,
+    elapsed_sec: float,
+    reused_count: int = 0,
+    newly_decomposed: int = 0,
+) -> Dict[str, int]:
+    lama_onnx = sum(1 for r in rows if str(r.get("inpaint_backend") or "") == "lama_onnx")
+    opencv_telea = sum(1 for r in rows if str(r.get("inpaint_backend") or "") == "opencv_telea")
+    depth_zoom_only = sum(1 for r in rows if str(r.get("mode") or "") == "depth_zoom_only")
+    print(
+        f"[depth-3d] Summary: reused={reused_count} newly_decomposed={newly_decomposed} "
+        f"lama_onnx={lama_onnx} opencv_telea={opencv_telea} "
+        f"depth_zoom_only={depth_zoom_only} elapsed={elapsed_sec:.2f}s",
+        flush=True,
     )
-    print(header, flush=True)
-    print("-" * len(header), flush=True)
-    for r in rows:
-        print(
-            f"{str(r.get('scene_id', '')):<10} | "
-            f"{float(r.get('fg_coverage', 0.0)) * 100:>5.1f}% | "
-            f"{float(r.get('depth_std', 0.0)):>5.3f} | "
-            f"{str(r.get('mode', '')):<15} | "
-            f"{str(r.get('inpaint_backend', '-')):<12} | "
-            f"{str(r.get('touches', '-')):<5} | "
-            f"{str(r.get('camera_move', '-'))}",
-            flush=True,
+    if rows:
+        header = (
+            f"{'Scene':<10} | {'Cov%':>6} | {'Std':>5} | {'Mode':<21} | "
+            f"{'Inpaint':<12} | {'Touch':<5} | Camera Move"
         )
-    print("-" * len(header), flush=True)
+        print(header, flush=True)
+        print("-" * len(header), flush=True)
+        for r in rows:
+            print(
+                f"{str(r.get('scene_id', '')):<10} | "
+                f"{float(r.get('fg_coverage', 0.0)) * 100:>5.1f}% | "
+                f"{float(r.get('depth_std', 0.0)):>5.3f} | "
+                f"{str(r.get('mode', '')):<21} | "
+                f"{str(r.get('inpaint_backend', '-')):<12} | "
+                f"{str(r.get('touches', '-')):<5} | "
+                f"{str(r.get('camera_move', '-'))}",
+                flush=True,
+            )
+        print("-" * len(header), flush=True)
+    return {
+        "lama_onnx": lama_onnx,
+        "opencv_telea": opencv_telea,
+        "depth_zoom_only": depth_zoom_only,
+    }
 
 
 def _sync_props_file(props_path: Path, script: Dict[str, Any]) -> None:

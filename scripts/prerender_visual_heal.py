@@ -57,6 +57,9 @@ BRIGHT_PIXEL_LUMA_THRESHOLD = 55.0
 MIN_MEAN_LUMA = 15.0
 MIN_BRIGHT_PCT = 3.0
 MIN_STD_LUMA = 14.0
+DEPTH_3D_MIN_MEAN_LUMA = 16.0
+DEPTH_3D_MOODY_PASS_MEAN_LUMA = 22.0
+DEPTH_3D_MIN_BRIGHT_PCT = 1.2
 DUPLICATE_LOW_BRIGHT_PCT = 5.0
 
 HEAL_CLEAR_MOTION_KEYS = (
@@ -282,17 +285,34 @@ def find_programmatic_beats(
     *,
     max_stills: int = DEFAULT_MAX_STILLS,
 ) -> List[Dict[str, Any]]:
-    """Locate programmatic stage beats and compute each beat's midpoint frame."""
+    """Locate programmatic stage beats plus up to 4 evenly distributed `depth_3d` beats across the full timeline."""
     script = props.get("script") if isinstance(props.get("script"), dict) else {}
     scenes = script.get("scenes") if isinstance(script.get("scenes"), list) else []
     platform = str(props.get("platform") or script.get("platform") or "tiktok").strip().lower()
     is_vertical = platform != "youtube"
 
     ranges, total_frames, fps = _compute_scene_frame_ranges(props)
-    targets: List[Dict[str, Any]] = []
     cap = max(1, int(max_stills))
-    depth_3d_added = 0
+    primary_targets: List[Dict[str, Any]] = []
+    depth_3d_candidates: List[Dict[str, Any]] = []
     split_cut_added = 0
+
+    def _build_entry(idx: int, sid: str, stage: str) -> Dict[str, Any]:
+        start_f, end_f = ranges[idx] if idx < len(ranges) else (0, max(1, total_frames))
+        span = max(1, end_f - start_f)
+        mid_f = start_f + span // 2
+        if span >= 8:
+            mid_f = max(start_f + 4, min(end_f - 2, mid_f))
+        mid_f = max(0, min(max(0, total_frames - 1), mid_f))
+        return {
+            "scene_index": idx,
+            "scene_id": sid,
+            "stage_type": stage,
+            "start_frame": start_f,
+            "end_frame": end_f,
+            "mid_frame": mid_f,
+            "fps": fps,
+        }
 
     for idx, sc in enumerate(scenes):
         if not isinstance(sc, dict):
@@ -310,35 +330,36 @@ def find_programmatic_beats(
         has_video_ref = any(str(sc.get(k) or "").strip() for k in VIDEO_ASSET_KEYS)
         has_img_ref = any(str(sc.get(k) or "").strip() for k in IMAGE_ASSET_KEYS)
         is_split_cut = bool(_SPLIT_CUT_ID_RE.search(sid) or sc.get("cut_in_reframe") is True)
-        if not stage:
-            if is_split_cut and (has_video_ref or has_img_ref) and split_cut_added < DEFAULT_MAX_SPLIT_CUT_STILLS:
-                # Always inspect split `_cut1` video/editorial beats for `border_letterbox_leak`!
-                stage = SPLIT_VIDEO_STAGE_LABEL if has_video_ref else SPLIT_EDITORIAL_STAGE_LABEL
-                split_cut_added += 1
-            elif is_d3_ready and depth_3d_added < DEFAULT_MAX_DEPTH_3D_STILLS:
-                stage = DEPTH_3D_STAGE_LABEL
-                depth_3d_added += 1
-            else:
-                continue
-        start_f, end_f = ranges[idx] if idx < len(ranges) else (0, max(1, total_frames))
-        span = max(1, end_f - start_f)
-        mid_f = start_f + span // 2
-        if span >= 8:
-            mid_f = max(start_f + 4, min(end_f - 2, mid_f))
-        mid_f = max(0, min(max(0, total_frames - 1), mid_f))
-        targets.append(
-            {
-                "scene_index": idx,
-                "scene_id": sid,
-                "stage_type": stage,
-                "start_frame": start_f,
-                "end_frame": end_f,
-                "mid_frame": mid_f,
-                "fps": fps,
-            }
-        )
-        if len(targets) >= cap:
-            break
+        if stage:
+            primary_targets.append(_build_entry(idx, sid, stage))
+        elif is_split_cut and (has_video_ref or has_img_ref) and split_cut_added < DEFAULT_MAX_SPLIT_CUT_STILLS:
+            # Always inspect split `_cut1` video/editorial beats for `border_letterbox_leak`!
+            primary_targets.append(
+                _build_entry(idx, sid, SPLIT_VIDEO_STAGE_LABEL if has_video_ref else SPLIT_EDITORIAL_STAGE_LABEL)
+            )
+            split_cut_added += 1
+        elif is_d3_ready:
+            depth_3d_candidates.append(_build_entry(idx, sid, DEPTH_3D_STAGE_LABEL))
+
+    # Reserve slots evenly for up to 4 `depth_3d` beats spanning start, middle, and end of the timeline
+    remaining_for_d3 = max(0, cap - len(primary_targets))
+    d3_quota = min(DEFAULT_MAX_DEPTH_3D_STILLS, remaining_for_d3, len(depth_3d_candidates))
+    selected_d3: List[Dict[str, Any]] = []
+    if d3_quota == 1:
+        selected_d3 = [depth_3d_candidates[len(depth_3d_candidates) // 2]]
+    elif d3_quota > 1:
+        n_cands = len(depth_3d_candidates)
+        seen_pos: set[int] = set()
+        for k in range(d3_quota):
+            pos = int(round((k * (n_cands - 1)) / float(d3_quota - 1)))
+            pos = max(0, min(n_cands - 1, pos))
+            while pos in seen_pos and pos + 1 < n_cands:
+                pos += 1
+            seen_pos.add(pos)
+            selected_d3.append(depth_3d_candidates[pos])
+
+    targets = (primary_targets[:cap] + selected_d3)[:cap]
+    targets.sort(key=lambda item: int(item["scene_index"]))
     return targets
 
 
@@ -350,18 +371,32 @@ def evaluate_beat_health(
     seen_hashes: Dict[str, List[int]] = {}
 
     for pos, (target, metrics) in enumerate(entries):
+        stage_type = str(target.get("stage_type") or "")
+        is_depth_3d = stage_type == DEPTH_3D_STAGE_LABEL
         mean_luma = float(metrics.get("mean", 0.0))
         std_luma = float(metrics.get("std", 0.0))
         bright_pct = float(metrics.get("bright_pct", 0.0))
         frame_hash = str(metrics.get("frame_hash") or "").strip()
 
         reasons: List[str] = []
-        if mean_luma < MIN_MEAN_LUMA:
-            reasons.append("underexposed_void")
-        if bright_pct < MIN_BRIGHT_PCT:
-            reasons.append("low_bright_coverage")
-        if std_luma < MIN_STD_LUMA:
-            reasons.append("flat_low_contrast")
+        if is_depth_3d:
+            # Dark-luxury moody 3D shots pass whenever mean>=22, std>=14, bright_pct>=1.2%
+            if mean_luma < DEPTH_3D_MIN_MEAN_LUMA:
+                reasons.append("underexposed_void")
+                reasons.append("low_bright_coverage")
+            elif bright_pct < DEPTH_3D_MIN_BRIGHT_PCT:
+                reasons.append("low_bright_coverage")
+            elif mean_luma < DEPTH_3D_MOODY_PASS_MEAN_LUMA and bright_pct < MIN_BRIGHT_PCT:
+                reasons.append("low_bright_coverage")
+            if std_luma < MIN_STD_LUMA:
+                reasons.append("flat_low_contrast")
+        else:
+            if mean_luma < MIN_MEAN_LUMA:
+                reasons.append("underexposed_void")
+            if bright_pct < MIN_BRIGHT_PCT:
+                reasons.append("low_bright_coverage")
+            if std_luma < MIN_STD_LUMA:
+                reasons.append("flat_low_contrast")
         border_min = metrics.get("border_min_mean")
         center_mean = metrics.get("center_mean")
         if (

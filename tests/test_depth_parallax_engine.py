@@ -48,6 +48,7 @@ from engine.visual.depth_parallax_engine import (  # noqa: E402
     download_model_with_integrity_guard,
     inpaint_background_opencv_fallback,
     normalize_depth_map,
+    normalize_lama_output,
     process_episode_depth_parallax,
     select_camera_move,
 )
@@ -359,6 +360,62 @@ class TestDepthParallaxEngine(unittest.TestCase):
         }
         found = find_programmatic_beats(props, max_stills=8)
         self.assertEqual(len([t for t in found if t["stage_type"] == "depth_3d"]), 4)
+
+    def test_lama_output_scale_guard_and_reused_summary_log(self) -> None:
+        # 1) [0..1] float NCHW output scales cleanly to [0..255] uint8
+        out_01 = np.full((1, 3, 64, 64), 0.5, dtype=np.float32)
+        norm_01 = normalize_lama_output(out_01, target_w=64, target_h=64)
+        self.assertEqual(norm_01.dtype, np.uint8)
+        self.assertEqual(norm_01.shape, (64, 64, 3))
+        self.assertAlmostEqual(float(norm_01.mean()), 127.5, delta=1.5)
+
+        # 2) [0..255] float NHWC output is NOT multiplied by 255 (ZERO white-wash overflow!)
+        out_255 = np.full((1, 64, 64, 3), 120.0, dtype=np.float32)
+        norm_255 = normalize_lama_output(out_255, target_w=64, target_h=64)
+        self.assertEqual(norm_255.dtype, np.uint8)
+        self.assertEqual(norm_255.shape, (64, 64, 3))
+        self.assertAlmostEqual(float(norm_255.mean()), 120.0, delta=0.5)
+
+        # 3) Already-computed/reused depth_3d scenes print accurate Summary counts (never misleading "No eligible...")
+        import contextlib
+
+        with tempfile.TemporaryDirectory() as td:
+            pub = Path(td) / "public"
+            ep_dir = pub / "assets" / "reuse-ep"
+            ep_dir.mkdir(parents=True)
+            Image.fromarray(np.full((64, 64, 4), 180, dtype=np.uint8), mode="RGBA").save(ep_dir / "Scene01_fg.png")
+            Image.fromarray(np.full((64, 64, 3), 60, dtype=np.uint8), mode="RGB").save(ep_dir / "Scene01_bg_inpaint.jpg")
+            scenes = [
+                {
+                    "id": "Scene01",
+                    "visual_mode": "editorial_scene_full",
+                    "depth_3d": {
+                        "ready": True,
+                        "mode": "multiplane_3d",
+                        "fg_url": "assets/reuse-ep/Scene01_fg.png",
+                        "bg_inpaint_url": "assets/reuse-ep/Scene01_bg_inpaint.jpg",
+                        "fg_coverage": 0.32,
+                        "depth_std": 0.28,
+                        "inpaint_backend": "lama_onnx",
+                        "camera_move": "dolly_in_orbit",
+                    },
+                }
+            ]
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rep = process_episode_depth_parallax(
+                    scenes,
+                    assets_dir=ep_dir,
+                    slug="reuse-ep",
+                    is_short=True,
+                    public_dir=pub,
+                )
+            stdout_txt = buf.getvalue()
+            self.assertEqual(rep["reused_count"], 1)
+            self.assertEqual(rep["newly_decomposed"], 0)
+            self.assertEqual(rep["lama_onnx"], 1)
+            self.assertIn("[depth-3d] Summary: reused=1 newly_decomposed=0 lama_onnx=1 opencv_telea=0 depth_zoom_only=0", stdout_txt)
+            self.assertNotIn("No eligible local editorial images", stdout_txt)
 
 
 if __name__ == "__main__":

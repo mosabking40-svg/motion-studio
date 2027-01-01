@@ -49,9 +49,25 @@ const BADGE_PLACEHOLDERS = new Set([
 
 function normalizeCompareText(raw: string): string {
   return String(raw || "")
-    .replace(/[\u064B-\u065F\u0670\u0640.,،؛:!؟"'«»()\-—–…✗✓×]/g, "")
+    .replace(/[\u064B-\u065F\u0670\u0640.,،؛:!؟"'«»()\-—–…✗✓✔✕✘×]/g, "")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+function stripPolaritySymbols(raw: string): string {
+  return String(raw || "")
+    .replace(/[✓✔☑×✗✕✘]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function detectExplicitPolarityHint(raw: string): "positive" | "negative" | null {
+  const s = String(raw || "");
+  const hasPos = /[✓✔☑]/.test(s);
+  const hasNeg = /[×✗✕✘]/.test(s);
+  if (hasPos && !hasNeg) return "positive";
+  if (hasNeg && !hasPos) return "negative";
+  return null;
 }
 
 export const SplitWipeCompareStage: React.FC<SplitWipeCompareStageProps> = ({
@@ -92,8 +108,8 @@ export const SplitWipeCompareStage: React.FC<SplitWipeCompareStageProps> = ({
     derivedVal: string | undefined,
     fbSlice: string,
   ): { badge: string; headline: string } => {
-    const cleanText = textVal.trim();
-    const cleanLbl = labelVal.trim();
+    const cleanText = stripPolaritySymbols(textVal);
+    const cleanLbl = stripPolaritySymbols(labelVal);
     const lblIsPlaceholder = !cleanLbl || BADGE_PLACEHOLDERS.has(normalizeCompareText(cleanLbl));
     if (cleanText && normalizeCompareText(cleanText) !== normalizeCompareText(cleanLbl)) {
       return { badge: cleanLbl || fbSlice, headline: cleanText };
@@ -102,12 +118,21 @@ export const SplitWipeCompareStage: React.FC<SplitWipeCompareStageProps> = ({
       return { badge: "", headline: cleanLbl };
     }
     if (derivedVal && !BADGE_PLACEHOLDERS.has(normalizeCompareText(derivedVal))) {
-      return { badge: "", headline: derivedVal };
+      return { badge: "", headline: stripPolaritySymbols(derivedVal) };
     }
-    return { badge: "", headline: fbSlice || cleanLbl };
+    return { badge: "", headline: stripPolaritySymbols(fbSlice || cleanLbl) };
   };
 
-  const positiveIsB = comparisonData?.positiveSide !== "A";
+  // Unbreakable polarity resolver: embedded ✓/× marks win if mismatched, otherwise follow positiveSide
+  const hintA = detectExplicitPolarityHint(`${rawSideALabel} ${rawSideAText}`);
+  const hintB = detectExplicitPolarityHint(`${rawSideBLabel} ${rawSideBText}`);
+  const positiveIsB =
+    hintA === "positive" && hintB === "negative"
+      ? false
+      : hintB === "positive" && hintA === "negative"
+        ? true
+        : comparisonData?.positiveSide !== "A";
+
   const sideAObj = pickDistinctHeadline(
     rawSideALabel,
     rawSideAText,
@@ -124,22 +149,29 @@ export const SplitWipeCompareStage: React.FC<SplitWipeCompareStageProps> = ({
   const trapResolved = positiveIsB ? sideAObj : sideBObj;
   const truthResolved = positiveIsB ? sideBObj : sideAObj;
 
-  const trapBadgeLabel = trapResolved.badge || "✗ الفخ";
+  // STRICT INVARIANT: RED panel ALWAYS renders `✕`, GOLD panel ALWAYS renders `✓`!
+  const cleanedTrapBadge = stripPolaritySymbols(trapResolved.badge);
+  const cleanedTruthBadge = stripPolaritySymbols(truthResolved.badge);
+  const trapBadgeLabel = cleanedTrapBadge ? `✕ ${cleanedTrapBadge}` : "✕ الفخ";
+  const rawTrapHeadline = stripPolaritySymbols(trapResolved.headline);
   const trapHeadline =
-    normalizeCompareText(trapResolved.headline) === normalizeCompareText(trapBadgeLabel)
+    normalizeCompareText(rawTrapHeadline) === normalizeCompareText(trapBadgeLabel)
       ? ""
-      : trapResolved.headline;
-  const truthBadgeLabel = truthResolved.badge || "✓ الحقيقة";
+      : rawTrapHeadline;
+  const truthBadgeLabel = cleanedTruthBadge ? `✓ ${cleanedTruthBadge}` : "✓ الحقيقة";
+  const rawTruthHeadline = stripPolaritySymbols(truthResolved.headline);
   const truthHeadline =
-    normalizeCompareText(truthResolved.headline) === normalizeCompareText(truthBadgeLabel)
+    normalizeCompareText(rawTruthHeadline) === normalizeCompareText(truthBadgeLabel)
       ? ""
-      : truthResolved.headline;
+      : rawTruthHeadline;
 
   // Render subtitle ONLY when explicitly supplied from script and non-placeholder (ZERO generic filler!)
+  const cleanedTrapSub = stripPolaritySymbols(rawLeftSub);
+  const cleanedTruthSub = stripPolaritySymbols(rawRightSub);
   const trapSub =
-    rawLeftSub && !BADGE_PLACEHOLDERS.has(normalizeCompareText(rawLeftSub)) ? rawLeftSub : "";
+    cleanedTrapSub && !BADGE_PLACEHOLDERS.has(normalizeCompareText(cleanedTrapSub)) ? cleanedTrapSub : "";
   const truthSub =
-    rawRightSub && !BADGE_PLACEHOLDERS.has(normalizeCompareText(rawRightSub)) ? rawRightSub : "";
+    cleanedTruthSub && !BADGE_PLACEHOLDERS.has(normalizeCompareText(cleanedTruthSub)) ? cleanedTruthSub : "";
 
   // Fill y: 160..1200 generously on 9:16 (strictly above VERTICAL_SUBTITLE_SAFE_Y = 1280)
   const containerTop = isLandscape ? safeBounds.stageBox.y + 16 : 160;

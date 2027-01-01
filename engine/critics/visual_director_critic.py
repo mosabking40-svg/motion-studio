@@ -455,16 +455,32 @@ def capture_keyframes(
     entry, comp = resolve_remotion_target(
         storyboard, entry_point=entry_point, composition_id=composition_id
     )
+    _, computed_total_frames = _compute_scene_frame_spans(storyboard, timings=timings)
+    props_total_frames = (
+        int(resolved_props["lockedTotalFrames"])
+        if isinstance(resolved_props, dict) and isinstance(resolved_props.get("lockedTotalFrames"), (int, float)) and int(resolved_props["lockedTotalFrames"]) > 0
+        else (
+            int(resolved_props["timings"]["totalFrames"])
+            if isinstance(resolved_props, dict)
+            and isinstance(resolved_props.get("timings"), dict)
+            and isinstance(resolved_props["timings"].get("totalFrames"), (int, float))
+            and int(resolved_props["timings"]["totalFrames"]) > 0
+            else computed_total_frames
+        )
+    )
+    max_frame_idx = max(0, min(computed_total_frames, props_total_frames) - 1) if props_total_frames > 0 else max(0, computed_total_frames - 1)
+
     runner = still_runner or _default_still_runner
     captured: list[tuple[KeyframeDescriptor, Path]] = []
 
     for idx, kf in enumerate(keyframes):
-        out_png = work_path / f"keyframe_{idx + 1:02d}_scene{kf.scene_number:02d}_f{kf.frame_number}.png"
+        clamped_frame = max(0, min(int(kf.frame_number), max_frame_idx))
+        out_png = work_path / f"keyframe_{idx + 1:02d}_scene{kf.scene_number:02d}_f{clamped_frame}.png"
         cmd = build_remotion_still_command(
             entry_point=entry,
             composition_id=comp,
             output_path=out_png,
-            frame_number=kf.frame_number,
+            frame_number=clamped_frame,
             props_path=props_path,
         )
         try:

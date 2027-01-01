@@ -41,17 +41,24 @@ export interface ParallaxCameraTrajectory {
   dxBg: number;
   dyBg: number;
   scaleBg: number;
+  rotateXBg: number;
+  rotateYBg: number;
   bgBlurPx: number;
   dxMid: number;
   dyMid: number;
   scaleMid: number;
+  rotateXMid: number;
+  rotateYMid: number;
   dxFg: number;
   dyFg: number;
   scaleFg: number;
+  rotateXFg: number;
+  rotateYFg: number;
   fgBlurPx: number;
   dxNear: number;
   dyNear: number;
   scaleNear: number;
+  perspectivePx: number;
   momentumBoost: number;
   bgBounds: ParallaxEdgeBounds;
   fgBounds: ParallaxEdgeBounds;
@@ -65,13 +72,16 @@ const VALID_MOVES: ReadonlySet<string> = new Set([
   "rack_focus_push",
 ]);
 
+const PERSPECTIVE_PX = 1400;
+const PERSPECTIVE_OVERSCAN_SAFETY = 0.06;
+
 function clamp(v: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, v));
 }
 
-function easeInOutCubic(t: number): number {
+function easeOutCubic(t: number): number {
   const x = clamp(t, 0, 1);
-  return x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
+  return 1 - Math.pow(1 - x, 3);
 }
 
 function smoothstep(edge0: number, edge1: number, x: number): number {
@@ -95,7 +105,8 @@ function computeLayerBounds(
 }
 
 /**
- * Pure deterministic 4-plane pinhole parallax solver with guaranteed overscan border-lock
+ * Pure deterministic 4-plane pinhole parallax solver with perspective micro-orbit (`1400px`),
+ * true Z-axis dolly-zoom telephoto compression, guaranteed overscan border-lock (+0.06 safety),
  * and strict foreground edge-contact clamping (ZERO black voids, ZERO floating cut-off torsos!).
  * Exported directly for mathematical unit testing across `t ∈ [0, 1]`.
  */
@@ -111,8 +122,8 @@ export function computeParallaxCameraTrajectory(
   const h = Math.max(1, height);
   const dur = Math.max(0.5, Number.isFinite(durationSec) ? durationSec : 3.0);
 
-  // Smooth cinema pacing blending cubic easing + constant Steadicam drift (never dead at start/end!)
-  const eased = easeInOutCubic(t) * 0.65 + t * 0.35;
+  // Immediate continuous Steadicam momentum: unmistakable 3D depth from frame 0 to final frame!
+  const eased = 0.40 * t + 0.60 * easeOutCubic(t);
   const centered = eased * 2 - 1; // [-1 .. +1]
 
   const rawMove = String(depthMeta?.camera_move || "dolly_in_orbit");
@@ -125,132 +136,149 @@ export function computeParallaxCameraTrajectory(
   const touchesLeft = Boolean(depthMeta?.touches_left);
   const touchesRight = Boolean(depthMeta?.touches_right);
 
-  // Long-beat dynamic momentum push (`> 3.8s`): subtle midpoint cut-in zoom (+4%) + rack-focus re-lock
+  // Long-beat dynamic momentum push (`> 3.8s`): subtle midpoint cut-in zoom (+3%) + rack-focus wave
   const isLongBeat = dur > 3.8;
-  const momentumBoost = isLongBeat ? smoothstep(0.46, 0.72, t) * 0.04 : 0;
+  const momentumBoost = isLongBeat ? smoothstep(0.46, 0.72, t) * 0.03 : 0;
   const relockFocusWave = isLongBeat
-    ? Math.sin(clamp((t - 0.44) / 0.28, 0, 1) * Math.PI) * 0.85
+    ? Math.sin(clamp((t - 0.44) / 0.28, 0, 1) * Math.PI) * 0.45
     : 0;
 
-  // Base foreground/background parallax envelopes (z_bg=0.35, z_mid=0.70, z_fg=1.00, z_near=1.45)
+  // Bold LaMa-safe lateral parallax (48px–56px relative FG-vs-BG shift) + true Z-axis dolly-zoom
+  // (FG pushes 1.05 -> 1.19 while BG counter-scales 1.26 -> 1.13, strictly >= minScaleBg!)
   let dxFg = 0;
   let dyFg = 0;
   let dxBg = 0;
   let dyBg = 0;
-  let baseScaleFg = 1.08;
-  let baseScaleBg = 1.15;
-  let maxAbsDxBg = 22;
-  let maxAbsDyBg = 18;
-  let bgBlurPx = 2.2;
+  let baseScaleFg = 1.05 + eased * 0.14;
+  let baseScaleBg = 1.26 - eased * 0.13;
+  let maxAbsDxBg = 18;
+  let maxAbsDyBg = 14;
+  let rotateXFg = 0;
+  let rotateYFg = 0;
+  let bgBlurPx = 3.4;
   let fgBlurPx = 0;
 
   switch (move) {
     case "truck_right_reveal": {
-      dxFg = centered * 26;
+      dxFg = centered * 38;
       dyFg = Math.sin(t * Math.PI) * -4;
-      dxBg = -centered * 16;
+      dxBg = -centered * 18;
       dyBg = Math.sin(t * Math.PI) * 4;
-      baseScaleFg = 1.07 + eased * 0.07;
-      baseScaleBg = 1.14 - eased * 0.03;
+      baseScaleFg = 1.05 + eased * 0.14;
+      baseScaleBg = 1.26 - eased * 0.13;
       maxAbsDxBg = 18;
       maxAbsDyBg = 8;
-      bgBlurPx = 2.1 + eased * 0.7;
+      rotateYFg = clamp(centered * 2.0, -2.0, 2.0);
+      rotateXFg = clamp(Math.sin(t * Math.PI) * -0.9, -1.2, 1.2);
+      bgBlurPx = 3.3 + eased * 1.1;
       break;
     }
     case "truck_left_reveal": {
-      dxFg = -centered * 26;
+      dxFg = -centered * 38;
       dyFg = Math.sin(t * Math.PI) * -4;
-      dxBg = centered * 16;
+      dxBg = centered * 18;
       dyBg = Math.sin(t * Math.PI) * 4;
-      baseScaleFg = 1.07 + eased * 0.07;
-      baseScaleBg = 1.14 - eased * 0.03;
+      baseScaleFg = 1.05 + eased * 0.14;
+      baseScaleBg = 1.26 - eased * 0.13;
       maxAbsDxBg = 18;
       maxAbsDyBg = 8;
-      bgBlurPx = 2.1 + eased * 0.7;
+      rotateYFg = clamp(-centered * 2.0, -2.0, 2.0);
+      rotateXFg = clamp(Math.sin(t * Math.PI) * -0.9, -1.2, 1.2);
+      bgBlurPx = 3.3 + eased * 1.1;
       break;
     }
     case "pedestal_rise": {
-      dxFg = centered * 20;
+      dxFg = centered * 32;
       dyFg = touchesBottom ? 0 : 18 - eased * 32;
-      dxBg = -centered * 13;
+      dxBg = -centered * 16;
       dyBg = -12 + eased * 24;
-      baseScaleFg = 1.08 + eased * 0.08;
-      baseScaleBg = 1.15 - eased * 0.035;
-      maxAbsDxBg = 15;
-      maxAbsDyBg = 15;
-      bgBlurPx = 2.0 + eased * 0.8;
+      baseScaleFg = 1.05 + eased * 0.14;
+      baseScaleBg = 1.26 - eased * 0.13;
+      maxAbsDxBg = 16;
+      maxAbsDyBg = 14;
+      rotateYFg = clamp(centered * 1.4, -2.0, 2.0);
+      rotateXFg = clamp(1.15 - eased * 2.3, -1.2, 1.2);
+      bgBlurPx = 3.2 + eased * 1.2;
       break;
     }
     case "rack_focus_push": {
-      dxFg = centered * 22;
+      dxFg = centered * 34;
       dyFg = Math.sin(t * Math.PI) * -3;
-      dxBg = -centered * 14;
+      dxBg = -centered * 17;
       dyBg = Math.sin(t * Math.PI) * 3;
-      baseScaleFg = 1.06 + eased * 0.09;
-      baseScaleBg = 1.15 - eased * 0.05;
-      maxAbsDxBg = 16;
+      baseScaleFg = 1.05 + eased * 0.14;
+      baseScaleBg = 1.26 - eased * 0.13;
+      maxAbsDxBg = 17;
       maxAbsDyBg = 8;
-      // Authentic optical rack focus: foreground sharpens 2.4 -> 0px while background softens 0.6 -> 3.0px
-      const focusT = smoothstep(0.0, 0.34, t);
-      fgBlurPx = (1 - focusT) * 2.4;
-      bgBlurPx = 0.6 + focusT * 2.4;
+      rotateYFg = clamp(centered * 1.8, -2.0, 2.0);
+      rotateXFg = clamp(centered * -1.0, -1.2, 1.2);
+      // Authentic optical rack focus: FG snaps 2.8 -> 0px while BG melts 0.8 -> 4.8px
+      const focusT = smoothstep(0.0, 0.36, t);
+      fgBlurPx = (1 - focusT) * 2.8;
+      bgBlurPx = 0.8 + focusT * 4.0;
       break;
     }
     case "dolly_in_orbit":
     default: {
-      // Dolly-zoom / telephoto compression paired with bold horizontal orbit shift
-      dxFg = centered * 24;
+      dxFg = centered * 36;
       dyFg = Math.sin(t * Math.PI) * -5;
-      dxBg = -centered * 15;
+      dxBg = -centered * 18;
       dyBg = Math.sin(t * Math.PI) * 4;
-      baseScaleFg = 1.06 + eased * 0.09;
-      baseScaleBg = 1.14 - eased * 0.04;
-      maxAbsDxBg = 17;
+      baseScaleFg = 1.05 + eased * 0.14;
+      baseScaleBg = 1.26 - eased * 0.13;
+      maxAbsDxBg = 18;
       maxAbsDyBg = 8;
-      bgBlurPx = 2.0 + eased * 0.8;
+      rotateYFg = clamp(centered * 2.0, -2.0, 2.0);
+      rotateXFg = clamp(-centered * 1.1, -1.2, 1.2);
+      bgBlurPx = 3.1 + eased * 1.3;
       break;
     }
   }
 
-  // Opening gentle reveal pull on non-rack moves (first 0.45s)
+  const rotateYBg = clamp(-rotateYFg * 0.55, -1.2, 1.2);
+  const rotateXBg = clamp(-rotateXFg * 0.45, -0.8, 0.8);
+  const rotateYMid = clamp(rotateYFg * 0.25, -0.6, 0.6);
+  const rotateXMid = clamp(rotateXFg * 0.25, -0.4, 0.4);
+
+  // Subtle opening focus pull on non-rack moves while keeping background bokeh >= 3.0px
   if (move !== "rack_focus_push") {
-    const revealSec = Math.min(0.45, dur * 0.3);
+    const revealSec = Math.min(0.42, dur * 0.28);
     const curSec = t * dur;
     if (curSec < revealSec) {
       const rt = smoothstep(0, revealSec, curSec);
-      fgBlurPx = (1 - rt) * 1.4;
-      bgBlurPx = 1.2 + rt * (bgBlurPx - 1.2);
+      fgBlurPx = (1 - rt) * 1.3;
+      bgBlurPx = 3.0 + rt * (bgBlurPx - 3.0);
     }
   }
 
-  // Apply long-beat midpoint momentum boost & rack-focus re-lock wave
+  // Apply long-beat midpoint momentum boost & clamp optical bokeh strictly inside spec
   const scaleFgRaw = baseScaleFg + momentumBoost;
   let scaleBgRaw = baseScaleBg + momentumBoost * 0.5;
   if (isLongBeat) {
-    bgBlurPx += relockFocusWave * 0.55;
-    fgBlurPx = Math.max(fgBlurPx, relockFocusWave * 0.75);
+    bgBlurPx += relockFocusWave * 0.35;
+    fgBlurPx = Math.max(fgBlurPx, relockFocusWave * 0.55);
   }
-  if (fgBlurPx < 0.05) fgBlurPx = 0;
+  bgBlurPx = move === "rack_focus_push" ? clamp(bgBlurPx, 0.8, 4.8) : clamp(bgBlurPx, 3.0, 4.8);
+  fgBlurPx = fgBlurPx < 0.05 ? 0 : clamp(fgBlurPx, 0, 2.8);
 
-  // Guaranteed Background Overscan Formula (ZERO black border exposure across all frames!)
+  // Guaranteed Background Overscan Formula (+0.06 perspective foreshortening safety margin!)
   const minScaleBg =
     Math.max(
       1 + (2 * Math.max(maxAbsDxBg, Math.abs(dxBg))) / w,
       1 + (2 * Math.max(maxAbsDyBg, Math.abs(dyBg))) / h,
-    ) + 0.05;
+    ) + PERSPECTIVE_OVERSCAN_SAFETY;
   scaleBgRaw = Math.max(scaleBgRaw, minScaleBg);
 
-  // Foreground Edge-Contact Clamping & Overscan Protection (ZERO floating cut-off torsos/hands!)
+  // Foreground Edge-Contact Clamping & Perspective Overscan Protection
   const minScaleFgForX =
-    touchesLeft || touchesRight ? 1 + (2 * (Math.abs(dxFg) + 6)) / w + 0.02 : 1.04;
+    touchesLeft || touchesRight ? 1 + (2 * (Math.abs(dxFg) + 6)) / w + PERSPECTIVE_OVERSCAN_SAFETY : 1.04;
   const minScaleFgForY =
-    touchesTop || touchesBottom ? 1 + (2 * (Math.abs(dyFg) + 6)) / h + 0.02 : 1.04;
+    touchesTop || touchesBottom ? 1 + (2 * (Math.abs(dyFg) + 6)) / h + PERSPECTIVE_OVERSCAN_SAFETY : 1.04;
   const scaleFg = Math.max(scaleFgRaw, minScaleFgForX, minScaleFgForY);
 
   const halfSlackX = ((scaleFg - 1) * w) / 2;
   const halfSlackY = ((scaleFg - 1) * h) / 2;
 
-  // Prevent foreground from ever drifting away from a physically touched frame border
   if (touchesBottom) {
     dyFg = Math.max(0, dyFg);
     if (dyFg + ((1 + scaleFg) * h) / 2 < h) {
@@ -270,16 +298,15 @@ export function computeParallaxCameraTrajectory(
     dxFg = -halfSlackX;
   }
 
-  // Final hard clamp guaranteeing zero severed border leak when edge flags are set
   if (touchesBottom) dyFg = Math.max(-halfSlackY, dyFg);
   if (touchesTop) dyFg = Math.min(halfSlackY, dyFg);
   if (touchesLeft) dxFg = Math.min(halfSlackX, dxFg);
   if (touchesRight) dxFg = Math.max(-halfSlackX, dxFg);
 
-  // Mid-plane atmosphere (z_mid = 0.70) & Near-foreground bokeh dust (z_near = 1.45)
+  // Volumetric mid-plane (z_mid = 0.72) & near-foreground bokeh dust (z_near = 1.45)
   const dxMid = dxFg * 0.35 + dxBg * 0.65;
   const dyMid = dyFg * 0.35 + dyBg * 0.65;
-  const scaleMid = 1.0 + (scaleFg - 1.0) * 0.70;
+  const scaleMid = 1.0 + (scaleFg - 1.0) * 0.72;
 
   const dxNear = dxFg * 1.45;
   const dyNear = dyFg * 1.45;
@@ -294,17 +321,24 @@ export function computeParallaxCameraTrajectory(
     dxBg,
     dyBg,
     scaleBg: scaleBgRaw,
+    rotateXBg,
+    rotateYBg,
     bgBlurPx,
     dxMid,
     dyMid,
     scaleMid,
+    rotateXMid,
+    rotateYMid,
     dxFg,
     dyFg,
     scaleFg,
+    rotateXFg,
+    rotateYFg,
     fgBlurPx,
     dxNear,
     dyNear,
     scaleNear,
+    perspectivePx: PERSPECTIVE_PX,
     momentumBoost,
     bgBounds,
     fgBounds,
@@ -322,13 +356,13 @@ interface DustMoteSpec {
   color: string;
 }
 
-const MID_MOTES: ReadonlyArray<DustMoteSpec> = Array.from({ length: 10 }, (_, i) => ({
+const MID_MOTES: ReadonlyArray<DustMoteSpec> = Array.from({ length: 12 }, (_, i) => ({
   id: i,
-  baseX: 10 + ((i * 29 + 13) % 80),
-  baseY: 12 + ((i * 37 + 19) % 76),
+  baseX: 8 + ((i * 29 + 11) % 84),
+  baseY: 10 + ((i * 37 + 15) % 80),
   size: 5 + (i % 4) * 3,
-  opacity: 0.24 + (i % 3) * 0.12,
-  speedX: 0.35 + (i % 5) * 0.08,
+  opacity: 0.25 + (i % 3) * 0.11,
+  speedX: 0.36 + (i % 5) * 0.08,
   speedY: 0.28 + (i % 4) * 0.09,
   color: i % 3 === 0 ? "#FFF4D2" : "#D4AF37",
 }));
@@ -385,7 +419,7 @@ export const DepthParallaxStage: React.FC<DepthParallaxStageProps> = ({
   const cxPct = `${(clamp(Number(depthMeta.fg_cx ?? 0.5), 0.15, 0.85) * 100).toFixed(1)}%`;
   const cyPct = `${(clamp(Number(depthMeta.fg_cy ?? 0.45), 0.15, 0.85) * 100).toFixed(1)}%`;
 
-  const glowPulse = 0.18 + Math.sin(tSec * 0.9) * 0.04;
+  const glowPulse = 0.29 + Math.sin(tSec * 1.1) * 0.05; // strictly 0.24..0.34
   const fgFilter =
     traj.fgBlurPx > 0.05
       ? `blur(${traj.fgBlurPx.toFixed(2)}px)`
@@ -400,18 +434,21 @@ export const DepthParallaxStage: React.FC<DepthParallaxStageProps> = ({
       data-touches-bottom={depthMeta.touches_bottom ? "true" : "false"}
       data-bg-overscan={traj.scaleBg.toFixed(4)}
       data-fg-overscan={traj.scaleFg.toFixed(4)}
+      data-perspective={String(traj.perspectivePx)}
+      data-rotate-y-fg={traj.rotateYFg.toFixed(2)}
+      data-rotate-x-fg={traj.rotateXFg.toFixed(2)}
       style={{
         backgroundColor: COLLAGE_PALETTE.canvasBase,
         overflow: "hidden",
       }}
     >
-      {/* LAYER 0 (Far): LaMa Inpainted Background with optical bokeh DOF & guaranteed overscan */}
+      {/* LAYER 0 (Far): LaMa Inpainted Background with optical bokeh DOF, micro-orbit & guaranteed overscan */}
       <AbsoluteFill
         data-depth-layer="far-bg"
         style={{
           zIndex: 0,
           overflow: "hidden",
-          transform: `translate3d(${traj.dxBg.toFixed(2)}px, ${traj.dyBg.toFixed(2)}px, 0px) scale(${traj.scaleBg.toFixed(4)})`,
+          transform: `perspective(${traj.perspectivePx}px) translate3d(${traj.dxBg.toFixed(2)}px, ${traj.dyBg.toFixed(2)}px, 0px) rotateX(${traj.rotateXBg.toFixed(3)}deg) rotateY(${traj.rotateYBg.toFixed(3)}deg) scale(${traj.scaleBg.toFixed(4)})`,
           transformOrigin: "50% 50%",
           filter: `blur(${traj.bgBlurPx.toFixed(2)}px)`,
           willChange: "transform",
@@ -433,7 +470,7 @@ export const DepthParallaxStage: React.FC<DepthParallaxStageProps> = ({
       </AbsoluteFill>
 
       {/* LAYER 1 (Mid-Plane — STRICTLY BETWEEN background and foreground!):
-          Warm golden volumetric rim wash + 10 noise2D drifting dust motes passing behind the hero */}
+          Warm golden volumetric rim backlight (0.24..0.34) + 12 noise2D drifting dust motes at z_mid=0.72 */}
       <AbsoluteFill
         data-depth-layer="mid-atmosphere"
         aria-hidden
@@ -441,19 +478,20 @@ export const DepthParallaxStage: React.FC<DepthParallaxStageProps> = ({
           zIndex: 1,
           pointerEvents: "none",
           overflow: "hidden",
-          transform: `translate3d(${traj.dxMid.toFixed(2)}px, ${traj.dyMid.toFixed(2)}px, 0px) scale(${traj.scaleMid.toFixed(4)})`,
+          transform: `perspective(${traj.perspectivePx}px) translate3d(${traj.dxMid.toFixed(2)}px, ${traj.dyMid.toFixed(2)}px, 0px) rotateX(${traj.rotateXMid.toFixed(3)}deg) rotateY(${traj.rotateYMid.toFixed(3)}deg) scale(${traj.scaleMid.toFixed(4)})`,
           transformOrigin: "50% 50%",
         }}
       >
         <div
           data-layer="mid-volumetric-glow"
+          data-glow-opacity={glowPulse.toFixed(3)}
           style={{
             position: "absolute",
             inset: 0,
             background:
               accent === "crimson"
-                ? `radial-gradient(ellipse 68% 52% at ${cxPct} ${cyPct}, rgba(242, 201, 76, ${glowPulse.toFixed(3)}) 0%, rgba(198, 40, 40, ${(glowPulse * 0.45).toFixed(3)}) 42%, rgba(14, 16, 20, 0) 76%)`
-                : `radial-gradient(ellipse 68% 52% at ${cxPct} ${cyPct}, rgba(242, 201, 76, ${glowPulse.toFixed(3)}) 0%, rgba(212, 175, 55, ${(glowPulse * 0.35).toFixed(3)}) 44%, rgba(14, 16, 20, 0) 76%)`,
+                ? `radial-gradient(ellipse 70% 54% at ${cxPct} ${cyPct}, rgba(242, 201, 76, ${glowPulse.toFixed(3)}) 0%, rgba(198, 40, 40, ${(glowPulse * 0.48).toFixed(3)}) 44%, rgba(14, 16, 20, 0) 78%)`
+                : `radial-gradient(ellipse 70% 54% at ${cxPct} ${cyPct}, rgba(242, 201, 76, ${glowPulse.toFixed(3)}) 0%, rgba(212, 175, 55, ${(glowPulse * 0.42).toFixed(3)}) 46%, rgba(14, 16, 20, 0) 78%)`,
           }}
         />
         {MID_MOTES.map((mote) => {
@@ -480,13 +518,13 @@ export const DepthParallaxStage: React.FC<DepthParallaxStageProps> = ({
         })}
       </AbsoluteFill>
 
-      {/* LAYER 2 (Hero): Edge-Refined Foreground Cutout PNG with rack focus & edge-contact clamping */}
+      {/* LAYER 2 (Hero): Edge-Refined Foreground Cutout PNG with perspective micro-orbit, rack focus & edge-contact clamping */}
       <AbsoluteFill
         data-depth-layer="hero-fg"
         style={{
           zIndex: 2,
           overflow: "hidden",
-          transform: `translate3d(${traj.dxFg.toFixed(2)}px, ${traj.dyFg.toFixed(2)}px, 0px) scale(${traj.scaleFg.toFixed(4)})`,
+          transform: `perspective(${traj.perspectivePx}px) translate3d(${traj.dxFg.toFixed(2)}px, ${traj.dyFg.toFixed(2)}px, 0px) rotateX(${traj.rotateXFg.toFixed(3)}deg) rotateY(${traj.rotateYFg.toFixed(3)}deg) scale(${traj.scaleFg.toFixed(4)})`,
           transformOrigin: "50% 50%",
           filter: fgFilter,
           willChange: "transform",

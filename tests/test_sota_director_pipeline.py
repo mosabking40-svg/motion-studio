@@ -903,7 +903,7 @@ class TestSotaDirectorPipeline(unittest.TestCase):
         self.assertTrue(f2_hdrs["Content-Type"].startswith("multipart/form-data; boundary="))
         self.assertIn(b'name="prompt"', f2_body)
         self.assertIn(b'name="width"\r\n\r\n768', f2_body)
-        self.assertIn(b'name="height"\r\n\r\n1024', f2_body)
+        self.assertIn(b'name="height"\r\n\r\n1344', f2_body)
         self.assertNotIn(b'name="num_steps"', f2_body)
         self.assertNotIn(b'name="steps"', f2_body)
 
@@ -912,11 +912,13 @@ class TestSotaDirectorPipeline(unittest.TestCase):
         self.assertIn("body=", joined_logs)
         self.assertIn("simulated multipart schema detail", joined_logs)
 
-        # Verify FLUX.1 Schnell failover used application/json, sanitized prompt, clamped steps=8 (no num_steps)
+        # Verify FLUX.1 Schnell failover used application/json, 576x1024, sanitized prompt, clamped steps=8 (no num_steps)
         f1_url, f1_hdrs, f1_body = requests_seen[1]
         self.assertIn("flux-1-schnell", f1_url)
         self.assertEqual(f1_hdrs["Content-Type"], "application/json")
         f1_payload = json.loads(f1_body.decode("utf-8"))
+        self.assertEqual(f1_payload["width"], 576)
+        self.assertEqual(f1_payload["height"], 1024)
         self.assertEqual(f1_payload["steps"], 8)
         self.assertNotIn("num_steps", f1_payload)
         self.assertNotIn("\x07", f1_payload["prompt"])
@@ -2028,9 +2030,9 @@ class TestSotaDirectorPipeline(unittest.TestCase):
             self.assertGreaterEqual(audit["unsplash"], 1)
             self.assertGreaterEqual(audit["pixabay_photos"], 1)
             self.assertTrue(all(sc.get("media_url") for sc in scenes))
-            # Never sent raw verbose 14-word Flux art prompt to Unsplash
+            # Never sent raw verbose 14-word Flux art prompt to Unsplash (allow <= 4 concrete keywords + 5-word dark-mood qualifier)
             for uq in unsplash_queries:
-                self.assertLessEqual(len(uq.split()), 6, f"Unsplash received verbose Flux prompt: {uq!r}")
+                self.assertLessEqual(len(uq.split()), 9, f"Unsplash received verbose Flux prompt: {uq!r}")
 
             # scene_vision_critic MUST skip Flux regeneration immediately when cf_quota_exhausted is tripped
             regen_spy = mock.Mock(return_value=None)
@@ -2826,7 +2828,7 @@ class TestSotaDirectorPipeline(unittest.TestCase):
         self.assertGreaterEqual(len(comp2["sideALabel"].split()), 2)
         self.assertGreaterEqual(len(comp2["sideBLabel"].split()), 2)
 
-        # 2) Consecutive vector_prism beats capped <= 3 with progressive active_index (0, 1, 2)
+        # 2) Consecutive vector_prism beats capped <= 2 (Cinema-First budget!) with progressive active_index (0, 1)
         shared_nodes = [
             {"id": "n1", "label_ar": "الإشارة الأولى", "icon_shape": "brain", "x": 0.24, "y": 0.34},
             {"id": "n2", "label_ar": "الحاجز النفسي", "icon_shape": "barrier", "x": 0.52, "y": 0.50},
@@ -2845,8 +2847,9 @@ class TestSotaDirectorPipeline(unittest.TestCase):
         ]
         cloud_director.assign_shorts_motion_specs(vp_scenes, is_short_or_fast_test=True)
         vp_stages = [s["motion_spec"]["stage_type"] for s in vp_scenes]
-        self.assertEqual(vp_stages.count("vector_prism"), 3)
-        self.assertEqual([vp_scenes[i]["motion_spec"]["active_index"] for i in range(3)], [0, 1, 2])
+        self.assertEqual(vp_stages.count("vector_prism"), 2)
+        self.assertEqual([vp_scenes[i]["motion_spec"]["active_index"] for i in range(2)], [0, 1])
+        self.assertNotEqual(vp_scenes[2]["motion_spec"]["stage_type"], "vector_prism")
         self.assertNotEqual(vp_scenes[3]["motion_spec"]["stage_type"], "vector_prism")
 
         # 3) Static image beats > 3.5s are split both pre-prosody and post-prosody
@@ -3200,6 +3203,148 @@ class TestSotaDirectorPipeline(unittest.TestCase):
             }
         )
         self.assertTrue(any(t["scene_id"] == "Scene02_cut1" and t["stage_type"] == "split_video" for t in cut_targets))
+
+    def test_phase2_max_cinema_budget_flux_2x_nvidia_dark_grade_arabic_and_moody_heal(self) -> None:
+        import time
+        import yaml
+        import prerender_visual_heal
+
+        # 1) Cinema-First Stage Budget on a 14-beat Short (previously 9/14 cards -> now <= 5, >= 60% visual 3D!)
+        scenes_14 = [
+            {"id": "Scene01", "display_text": "لماذا يسرق هاتفك تركيزك؟", "emotion": "hook", "visual_mode": "editorial_scene_full", "motion_spec": {"stage_type": "hero_kinetic"}, "literal_prop_prompt": "hand reaching matte dark smartphone on desk"},
+            {"id": "Scene02", "display_text": "تظن أنك تسيطر بينما العادة تقودك.", "visual_mode": "editorial_scene_full", "motion_spec": {"stage_type": "split_wipe"}, "comparisonData": {"sideALabel": "العادة التلقائية", "sideBLabel": "الوعي البطيء", "positiveSide": "B"}},
+            {"id": "Scene03", "display_text": "حقيقة صادمة تبدأ في الصباح", "visual_mode": "editorial_scene_full", "motion_spec": {"stage_type": "hero_kinetic"}},
+            {"id": "Scene04", "display_text": "تهدر 80% من طاقتك الذهنية.", "visual_mode": "editorial_scene_full", "motion_spec": {"stage_type": "gauge_barrier", "initial_pct": 80, "final_pct": 80}},
+            {"id": "Scene05", "display_text": "خطأ يتكرر كل دقيقة", "visual_mode": "editorial_scene_full", "motion_spec": {"stage_type": "hero_kinetic"}},
+            {"id": "Scene06", "display_text": "الخطوة الأولى اقطع الإشارة قبل فتح الهاتف صباحاً", "visual_mode": "editorial_scene_full", "motion_spec": {"stage_type": "vector_prism", "nodes": [{"id": "n1", "label_ar": "اقطع الإشارة قبل فتح", "icon_shape": "brain", "x": 0.3, "y": 0.3}, {"id": "n2", "label_ar": "احم تركيزك الصباحي", "icon_shape": "shield", "x": 0.7, "y": 0.6}]}},
+            {"id": "Scene07", "display_text": "الخطوة الثانية أبعد الشاشة عن السرير", "visual_mode": "editorial_scene_full", "motion_spec": {"stage_type": "vector_prism", "nodes": [{"id": "n1", "label_ar": "اقطع الإشارة قبل فتح", "icon_shape": "brain", "x": 0.3, "y": 0.3}, {"id": "n2", "label_ar": "احم تركيزك الصباحي", "icon_shape": "shield", "x": 0.7, "y": 0.6}]}},
+            {"id": "Scene08", "display_text": "الخطوة الثالثة راقب قرارك", "visual_mode": "editorial_scene_full", "motion_spec": {"stage_type": "vector_prism", "nodes": [{"id": "n1", "label_ar": "خطوة", "icon_shape": "target", "x": 0.5, "y": 0.5}, {"id": "n2", "label_ar": "قرار", "icon_shape": "shield", "x": 0.5, "y": 0.7}]}},
+            {"id": "Scene09", "display_text": "مقارنة ثانية زائدة عن الحد", "visual_mode": "editorial_scene_full", "motion_spec": {"stage_type": "split_wipe"}, "comparisonData": {"sideALabel": "التسرع اليومي", "sideBLabel": "الهدوء الواعي", "positiveSide": "B"}},
+            {"id": "Scene10", "display_text": "الصمت يمنحك مساحة للتفكير العميق.", "visual_mode": "editorial_scene_full", "literal_prop_prompt": "quiet corridor under amber shaft of light"},
+            {"id": "Scene11", "display_text": "الضوضاء تضعف ذاكرتك دون أن تشعر.", "visual_mode": "editorial_scene_full", "literal_prop_prompt": "commuter looking at dim glass window"},
+            {"id": "Scene12", "display_text": "دماغك يتوق للمكافأة السريعة.", "visual_mode": "editorial_scene_full", "literal_prop_prompt": "person seated alone beside tungsten lamp"},
+            {"id": "Scene13", "display_text": "راقب أول عشر دقائق من يومك.", "visual_mode": "editorial_scene_full", "literal_prop_prompt": "morning shadow across clean wooden table"},
+            {"id": "Scene14", "display_text": "قرارك الصغير يصنع يومك.", "emotion": "loop", "visual_mode": "editorial_scene_full", "motion_spec": {"stage_type": "hero_kinetic"}},
+        ]
+        ms_stats = cloud_director.assign_shorts_motion_specs(scenes_14, is_short_or_fast_test=True)
+        prog_total = sum(ms_stats[k] for k in ("hero_kinetic", "gauge_barrier", "split_wipe", "vector_prism"))
+        distinct_types = sum(1 for k in ("hero_kinetic", "gauge_barrier", "split_wipe", "vector_prism") if ms_stats[k] > 0)
+        self.assertLessEqual(prog_total, 5, f"Expected <= 5 programmatic card beats on 14-beat Short, got {ms_stats}")
+        self.assertGreaterEqual(distinct_types, 3, f"Expected >= 3 distinct stage types, got {ms_stats}")
+        self.assertLessEqual(ms_stats["hero_kinetic"], 2)
+        self.assertLessEqual(ms_stats["split_wipe"], 1)
+        self.assertLessEqual(ms_stats["gauge_barrier"], 1)
+        self.assertLessEqual(ms_stats["vector_prism"], 2)
+        # Visual 3D editorial beats >= 60% (at least 9 of 14!)
+        ed_full_count = sum(1 for s in scenes_14 if (s.get("motion_spec") or {}).get("stage_type") == "editorial_scene_full")
+        self.assertGreaterEqual(ed_full_count, 9)
+
+        # Depth-engineered Flux art direction enriched cleanly
+        enriched = cloud_director.enrich_scene_collage_direction(
+            {"id": "Scene10", "display_text": "الصمت يمنحك مساحة للتفكير", "visual_mode": "editorial_scene_full", "literal_prop_prompt": "quiet corridor under amber lamp"},
+            9, 14, used_broll_queries=set(), is_short_or_fast_test=True,
+        )
+        self.assertIn("35mm anamorphic dark-luxury documentary still", enriched["flux_prompt"])
+        self.assertIn("natural depth separation", enriched["flux_prompt"])
+        self.assertIn("zero text, zero watermarks", enriched["flux_prompt"])
+
+        # 2) Arabic card phrase sanitizer fixes dangling "قبل فتح"
+        san1 = cloud_director.sanitize_arabic_card_phrase("اقطع الإشارة قبل فتح الهاتف صباحاً", max_words=4)
+        self.assertEqual(san1, "اقطع الإشارة قبل فتح الهاتف")
+        san2 = cloud_director.sanitize_arabic_card_phrase("اقطع الإشارة قبل فتح", max_words=5)
+        self.assertFalse(san2.endswith(("فتح", "قبل")))
+        self.assertEqual(san2, "اقطع الإشارة")
+
+        # 3) Flux 768x1344 + Lanczos upscale to 1080x1920 + HTTP 400 dim retry (576x1024, NO 4006 trip!)
+        asset_guard.reset_cf_quota_circuit_breaker()
+        seen_dims: list[tuple[str, bytes]] = []
+        raw_576 = _make_png_bytes(width=576, height=1024, rgb=(70, 58, 42))
+
+        def _fake_dim_retry_post(url, _hdrs, body, _timeout):
+            seen_dims.append((url, body))
+            if len(seen_dims) == 1:
+                return 400, {"content-type": "application/json"}, b'{"errors":[{"message":"height exceeds max dimension 1024"}]}'
+            return 200, {"content-type": "image/png"}, raw_576
+
+        out_img, used_m = asset_guard.generate_cloudflare_flux_with_ladder(
+            "solitary hand resting on dark wooden table",
+            visual_mode="editorial_scene_full",
+            orientation="portrait",
+            account_id="acct",
+            api_token="tok",
+            http_post=_fake_dim_retry_post,
+            sleep_fn=lambda _s: None,
+        )
+        self.assertIsNotNone(out_img)
+        self.assertEqual(used_m, asset_guard.CLOUDFLARE_FLUX_PRIMARY_MODEL)
+        self.assertFalse(asset_guard.is_cf_quota_exhausted(), "HTTP 400 dim error MUST NOT trip cf_quota_exhausted")
+        self.assertIn(b"768", seen_dims[0][1])
+        self.assertIn(b"1344", seen_dims[0][1])
+        self.assertIn(b"576", seen_dims[1][1])
+        self.assertIn(b"1024", seen_dims[1][1])
+        with Image.open(io.BytesIO(out_img or b"")) as up_im:
+            self.assertEqual(up_im.size, (1080, 1920))
+
+        # 4) NVIDIA NIM Flux fallback: 0ms skip when unset, parses artifacts[0].base64 when set, + workflow secret wiring
+        t0_nv = time.monotonic()
+        nv_skip, nv_lbl = asset_guard.generate_nvidia_nim_flux_image("dark corridor lamp", api_key="")
+        self.assertIsNone(nv_skip)
+        self.assertEqual(nv_lbl, "")
+        self.assertLess(time.monotonic() - t0_nv, 0.05)
+
+        nv_b64 = base64.b64encode(raw_576).decode("ascii")
+        nv_bytes, nv_used = asset_guard.generate_nvidia_nim_flux_image(
+            "dark corridor lamp",
+            orientation="portrait",
+            api_key="nv-test-key",
+            http_post=lambda _u, _h, _b, _t: (200, {"content-type": "application/json"}, json.dumps({"artifacts": [{"base64": nv_b64}]}).encode("utf-8")),
+        )
+        self.assertIsNotNone(nv_bytes)
+        self.assertEqual(nv_used, "nvidia_nim_flux")
+        with Image.open(io.BytesIO(nv_bytes or b"")) as nv_im:
+            self.assertEqual(nv_im.size, (1080, 1920))
+
+        wf_data = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "render-video.yml").read_text(encoding="utf-8"))
+        self.assertEqual(wf_data["jobs"]["draft"]["env"].get("NVIDIA_API_KEY"), "${{ secrets.NVIDIA_API_KEY }}")
+        self.assertEqual(wf_data["jobs"]["render"]["env"].get("NVIDIA_API_KEY"), "${{ secrets.NVIDIA_API_KEY }}")
+
+        # 5) Bright fallback photo (mean=149) deterministically dark-graded <= 105
+        bright_bytes = _make_png_bytes(width=400, height=600, rgb=(149, 149, 149))
+        graded_bytes = asset_guard.apply_dark_luxury_grade_bytes(bright_bytes, max_final_mean=105.0)
+        graded_stats = asset_guard.compute_image_luminance_stats(Image.open(io.BytesIO(graded_bytes)))
+        self.assertLessEqual(float(graded_stats["mean_luminance"]), 105.0)
+
+        # 6) prerender_visual_heal passes moody dark-luxury depth_3d (mean=28.27, std=16.73, bright_pct=2.69)
+        moody_res = prerender_visual_heal.evaluate_beat_health(
+            [(
+                {"scene_index": 1, "scene_id": "Scene02", "stage_type": "depth_3d", "mid_frame": 60},
+                {"mean": 28.27, "std": 16.73, "bright_pct": 2.69, "border_min_mean": 18.0, "center_mean": 34.0, "frame_hash": "abcd1234"},
+            )]
+        )
+        self.assertTrue(moody_res[0]["healthy"], f"Moody dark-luxury depth_3d must PASS: {moody_res}")
+
+        # Even timeline distribution across 6 ready depth_3d scenes (start, middle, end)
+        d3_props = {
+            "platform": "tiktok",
+            "fps": 30,
+            "script": {
+                "scenes": [
+                    {
+                        "id": f"Scene{i + 1:02d}",
+                        "visual_mode": "editorial_scene_full",
+                        "estimatedDurationSec": 2.5,
+                        "depth_3d": {"ready": True, "fg_url": f"assets/ep/S{i}_fg.png", "bg_inpaint_url": f"assets/ep/S{i}_bg.jpg"},
+                    }
+                    for i in range(6)
+                ]
+            },
+            "timings": {"fps": 30, "totalFrames": 450, "scenes": []},
+        }
+        dist_targets = prerender_visual_heal.find_programmatic_beats(d3_props, max_stills=8)
+        dist_indices = [t["scene_index"] for t in dist_targets]
+        self.assertEqual(len(dist_indices), 4)
+        self.assertEqual(dist_indices[0], 0)
+        self.assertEqual(dist_indices[-1], 5)
 
 
 if __name__ == "__main__":

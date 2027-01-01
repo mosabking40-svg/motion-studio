@@ -5,6 +5,7 @@ import { AbsoluteFill, Sequence, interpolate, staticFile, useCurrentFrame, useVi
 import { BRAND_CONFIG, resolvePlatformFps } from "../../config/brand";
 import { resolveTheme } from "../../config/themes";
 import { AtharWatermark } from "../../motion/AtharWatermark";
+import { AnamorphicLightLeakOverlay } from "../../motion/CinemaTransitions";
 import { ATHAR_MOTION_PALETTE } from "../../motion/palette";
 import {
   ARABIC_FONT_FAMILIES,
@@ -651,9 +652,15 @@ const FullUniversalVideo: React.FC<UniversalVideoProps> = ({
           </CaptionLayerProvider>
         </AbsoluteFill>
 
-        {/* Zero-shift cut-point overlay (6-8f flash/burn across major cuts, ZERO audio/caption drift!) */}
+        {/* Zero-shift optical cut-point overlay:
+            - Vertical Shorts: 7-frame warm-gold/amber anamorphic light leak (screen blend, peak 0.34, zero white flash)
+            - Landscape master: crisp CutTransitionOverlay */}
         {useCollageCaptions && collageBeatTimeline.length > 1 ? (
-          <CutTransitionOverlay slices={collageBeatTimeline} />
+          isLandscape ? (
+            <CutTransitionOverlay slices={collageBeatTimeline} />
+          ) : (
+            <AnamorphicLightLeakOverlay slices={collageBeatTimeline} />
+          )
         ) : null}
 
         {/* Single Unified Global Continuous Word-Exact Karaoke Layer (zIndex: 40):

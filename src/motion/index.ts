@@ -20,3 +20,4 @@ export * from "./vectorMath";
 export * from "./WorldCamera3D";
 export * from "./PaperElements";
 export * from "./CinemaAtmosphere";
+export * from "./CinemaTransitions";

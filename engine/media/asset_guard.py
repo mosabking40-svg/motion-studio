@@ -408,6 +408,100 @@ FLUX_EDITORIAL_SCENE_PROMPT_TEMPLATE = (
     "cinematic documentary framing"
 )
 
+FLUX_DEPTH_SEPARATION_CUE = (
+    "35mm anamorphic dark-luxury documentary still, distinct isolated foreground subject "
+    "with warm golden chiaroscuro rim lighting, deep moody atmospheric background with "
+    "natural depth separation, shallow depth of field, rich obsidian shadows, "
+    "zero text, zero watermarks"
+)
+
+DEFAULT_NVIDIA_FLUX_URL = "https://ai.api.nvidia.com/v1/genai/black-forest-labs/flux.1-schnell"
+STOCK_DARK_MOOD_QUALIFIERS = "dark moody shadows low key"
+STOCK_BRIGHT_REJECT_MEAN = 118.0
+STOCK_GRADED_MAX_MEAN = 105.0
+
+
+def enrich_flux_prompt_for_depth(prompt: str, *, orientation: str = "portrait") -> str:
+    """Append depth-separation cinematography cues to vertical Short Flux prompts when absent."""
+    base = re.sub(r"\s+", " ", str(prompt or "")).strip(" ,;")
+    if not base:
+        return ""
+    orient_low = str(orientation or "portrait").strip().lower()
+    if orient_low not in ("portrait", "vertical", "9:16", "tiktok"):
+        return base
+    low = base.lower()
+    if "depth separation" in low or ("shallow depth of field" in low and "rim light" in low):
+        return base
+    return f"{base}, {FLUX_DEPTH_SEPARATION_CUE}"
+
+
+def upscale_image_bytes_lanczos(
+    img_bytes: bytes,
+    target_size: tuple[int, int] = (1080, 1920),
+) -> bytes:
+    """Upscale generated Flux bytes to exact `target_size` via Pillow Lanczos + subtle UnsharpMask."""
+    if not img_bytes or not HAS_PIL or Image is None:
+        return img_bytes
+    try:
+        from PIL import ImageFilter  # type: ignore
+
+        with Image.open(io.BytesIO(img_bytes)) as im:
+            im.load()
+            rgb = im.convert("RGB")
+            tw, th = int(target_size[0]), int(target_size[1])
+            if rgb.size == (tw, th):
+                return img_bytes
+            upscaled = rgb.resize((tw, th), Image.Resampling.LANCZOS)
+            sharpened = upscaled.filter(ImageFilter.UnsharpMask(radius=1.0, percent=45, threshold=3))
+            buf = io.BytesIO()
+            sharpened.save(buf, format="PNG")
+            return buf.getvalue()
+    except Exception as exc:
+        _LOGGER.warning("[asset-guard][upscale] Lanczos upscale skipped cleanly: %s", exc)
+        return img_bytes
+
+
+def apply_dark_luxury_grade_bytes(
+    img_bytes: bytes,
+    *,
+    brightness_factor: float = 0.62,
+    contrast_factor: float = 1.08,
+    max_final_mean: float = STOCK_GRADED_MAX_MEAN,
+) -> bytes:
+    """Deterministically apply dark-luxury exposure/contrast/vignette grade so final mean <= 105."""
+    if not img_bytes or not HAS_PIL or Image is None:
+        return img_bytes
+    try:
+        import numpy as _np
+        from PIL import ImageEnhance  # type: ignore
+
+        with Image.open(io.BytesIO(img_bytes)) as im:
+            im.load()
+            rgb = im.convert("RGB")
+            graded = ImageEnhance.Brightness(rgb).enhance(float(brightness_factor))
+            graded = ImageEnhance.Contrast(graded).enhance(float(contrast_factor))
+            arr = _np.asarray(graded, dtype=_np.float32)
+            h, w = arr.shape[:2]
+            yy = _np.linspace(-1.0, 1.0, h, dtype=_np.float32)[:, None]
+            xx = _np.linspace(-1.0, 1.0, w, dtype=_np.float32)[None, :]
+            dist = _np.sqrt(xx * xx * 0.90 + yy * yy * 0.92)
+            vig = _np.clip((dist - 0.32) / 1.05, 0.0, 1.0)
+            vig_alpha = (vig * vig * (3.0 - 2.0 * vig)) * 0.58
+            border = _np.array([14.0, 16.0, 20.0], dtype=_np.float32).reshape((1, 1, 3))
+            arr = arr * (1.0 - vig_alpha[..., None]) + border * vig_alpha[..., None]
+            luma = 0.2126 * arr[..., 0] + 0.7152 * arr[..., 1] + 0.0722 * arr[..., 2]
+            cur_mean = float(luma.mean())
+            if cur_mean > float(max_final_mean) and cur_mean > 1.0:
+                scale = (float(max_final_mean) - 2.0) / cur_mean
+                arr = arr * max(0.25, min(1.0, scale))
+            out_im = Image.fromarray(_np.clip(arr, 0.0, 255.0).round().astype(_np.uint8), mode="RGB")
+            buf = io.BytesIO()
+            out_im.save(buf, format="JPEG", quality=92, optimize=True)
+            return buf.getvalue()
+    except Exception as exc:
+        _LOGGER.warning("[asset-guard][dark-grade] skipped cleanly: %s", exc)
+        return img_bytes
+
 BANNED_VAGUE_DARK_PROMPT_RE = re.compile(
     r"\b(?:silhouette|silhouettes|shadow\s+head|dark\s+figure\s+from\s+behind|figure\s+from\s+behind|"
     r"person\s+from\s+behind|man\s+from\s+behind|abstract\s+glowing\s+orb|glowing\s+orb|"
@@ -2724,7 +2818,12 @@ def _sanitize_flux_request_prompt(prompt: str, *, max_chars: int = MAX_FLUX_PROM
     return text
 
 
-def _round_dim_mult16(val: int, *, minimum: int = 256, maximum: int = 1024) -> int:
+def _round_dim_mult64(val: int, *, minimum: int = 256, maximum: int = 1344) -> int:
+    clamped = max(int(minimum), min(int(maximum), int(val)))
+    return max(int(minimum), (clamped // 64) * 64)
+
+
+def _round_dim_mult16(val: int, *, minimum: int = 256, maximum: int = 1344) -> int:
     clamped = max(int(minimum), min(int(maximum), int(val)))
     return max(int(minimum), (clamped // 16) * 16)
 
@@ -2735,19 +2834,149 @@ def _resolve_flux2_dimensions(
     *,
     width: int | None = None,
     height: int | None = None,
+    model_id: str = CLOUDFLARE_FLUX_PRIMARY_MODEL,
 ) -> tuple[int, int]:
-    """Return valid FLUX.2 `(width, height)` multiples of 16 within `[256..1024]`."""
+    """Return model-safe 1MP `(width, height)` multiples of 64 for FLUX.2 (`768x1344`) & FLUX.1 Schnell (`576x1024`)."""
+    is_schnell = "schnell" in str(model_id or "").lower()
+    max_dim = 1024 if is_schnell else 1344
     if width is not None and height is not None:
-        return _round_dim_mult16(width), _round_dim_mult16(height)
+        return _round_dim_mult64(width, maximum=max_dim), _round_dim_mult64(height, maximum=max_dim)
     mode_low = str(visual_mode or "").strip().lower()
     if mode_low in ("cutout_prop", "integrated_cutout"):
         return 1024, 1024
     orient_low = str(orientation or "portrait").strip().lower()
     if orient_low in ("portrait", "vertical", "9:16", "tiktok"):
-        return 768, 1024
+        return (576, 1024) if is_schnell else (768, 1344)
     if orient_low in ("landscape", "horizontal", "16:9", "youtube"):
-        return 1024, 768
+        return (1024, 576) if is_schnell else (1024, 768)
     return 1024, 1024
+
+
+def _is_flux_dimension_400_error(status: int, err_snippet: str) -> bool:
+    if int(status) != 400:
+        return False
+    low = str(err_snippet or "").lower()
+    if _is_flux_safety_flag_error(status, err_snippet):
+        return False
+    return bool(re.search(r"\b(?:width|height|1024|dimension|dimensions|resolution|pixel|pixels|aspect|size)\b", low))
+
+
+def _decode_nvidia_nim_image_bytes(raw_body: bytes) -> bytes | None:
+    """Defensively parse NVIDIA NIM Flux JSON payloads (`artifacts[0].base64`, `image`, or `data[0].b64_json`)."""
+    if not raw_body:
+        return None
+    try:
+        parsed = json.loads(raw_body.decode("utf-8", errors="replace"))
+    except Exception:
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    b64_val = ""
+    artifacts = parsed.get("artifacts")
+    if isinstance(artifacts, list) and artifacts and isinstance(artifacts[0], dict):
+        b64_val = str(artifacts[0].get("base64") or artifacts[0].get("b64_json") or "")
+    if not b64_val and isinstance(parsed.get("image"), str):
+        b64_val = str(parsed["image"])
+    if not b64_val:
+        data_arr = parsed.get("data")
+        if isinstance(data_arr, list) and data_arr and isinstance(data_arr[0], dict):
+            b64_val = str(data_arr[0].get("b64_json") or data_arr[0].get("base64") or "")
+    if not b64_val.strip():
+        return None
+    clean = b64_val.strip()
+    if clean.startswith("data:image") and "," in clean:
+        clean = clean.split(",", 1)[1]
+    clean = re.sub(r"\s+", "", clean)
+    pad = (-len(clean)) % 4
+    if pad:
+        clean += "=" * pad
+    try:
+        decoded = base64.b64decode(clean)
+        return decoded if decoded else None
+    except Exception:
+        return None
+
+
+def generate_nvidia_nim_flux_image(
+    prompt: str,
+    *,
+    visual_mode: str = "editorial_scene_full",
+    orientation: str = "portrait",
+    spoken_text: str = "",
+    api_key: str = "",
+    flux_url: str = "",
+    timeout_sec: float = 45.0,
+    http_post: HttpPostFn | None = None,
+) -> tuple[bytes | None, str]:
+    """Optional NVIDIA NIM Flux fallback (`0ms` no-op when `NVIDIA_API_KEY` is unset).
+
+    Tries `768x1344` on vertical Shorts (auto-retries `576x1024` on HTTP `400`),
+    defensively parses `artifacts[0].base64` / `image` / `data[0].b64_json`, and
+    Lanczos-upscales output to exact `1080x1920` (portrait) or `1920x1080` (landscape).
+    """
+    key = (api_key or os.environ.get("NVIDIA_API_KEY", "")).strip()
+    if not key:
+        return None, ""
+
+    clean_prompt = sanitize_flux_style_prompt(prompt, spoken_text=spoken_text)
+    if not clean_prompt:
+        return None, ""
+
+    is_cutout = visual_mode in ("cutout_prop", "integrated_cutout")
+    template = FLUX_CUTOUT_PROMPT_TEMPLATE if is_cutout else FLUX_EDITORIAL_SCENE_PROMPT_TEMPLATE
+    full_prompt = _sanitize_flux_request_prompt(
+        strip_negative_phrases_for_flux(template.format(prompt=clean_prompt)),
+        max_chars=MAX_FLUX_PROMPT_CHARS,
+    )
+    if not is_cutout:
+        full_prompt = enrich_flux_prompt_for_depth(full_prompt, orientation=orientation)
+    if not full_prompt:
+        return None, ""
+
+    endpoint = (flux_url or os.environ.get("NVIDIA_FLUX_URL", DEFAULT_NVIDIA_FLUX_URL)).strip() or DEFAULT_NVIDIA_FLUX_URL
+    orient_low = str(orientation or "portrait").strip().lower()
+    is_portrait = orient_low in ("portrait", "vertical", "9:16", "tiktok")
+    dim_ladder = [(768, 1344), (576, 1024)] if is_portrait else [(1024, 576)]
+    target_size = (1080, 1920) if is_portrait else (1920, 1080)
+    poster = http_post or _default_http_post_raw
+    headers = {
+        "Authorization": f"Bearer {key}",
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+    }
+
+    for idx_d, (rw, rh) in enumerate(dim_ladder):
+        payload_bytes = json.dumps(
+            {
+                "prompt": full_prompt,
+                "width": rw,
+                "height": rh,
+                "steps": 4,
+                "seed": 0,
+            },
+            ensure_ascii=False,
+        ).encode("utf-8")
+        try:
+            status, _resp_headers, raw_body = poster(endpoint, headers, payload_bytes, timeout_sec)
+        except Exception as exc:
+            _LOGGER.warning("[asset-guard][nvidia-flux] exception (%dx%d): %s: %s", rw, rh, type(exc).__name__, exc)
+            return None, ""
+        if 200 <= status < 300:
+            decoded = _decode_nvidia_nim_image_bytes(raw_body)
+            if decoded:
+                if not is_cutout:
+                    decoded = upscale_image_bytes_lanczos(decoded, target_size=target_size)
+                _LOGGER.info("[asset-guard][nvidia-flux] OK %dx%d -> %dx%d", rw, rh, target_size[0], target_size[1])
+                return decoded, "nvidia_nim_flux"
+            _LOGGER.warning("[asset-guard][nvidia-flux] HTTP %d returned undecodable payload", status)
+            return None, ""
+        err_snippet = _format_cf_error_body(raw_body, max_chars=220)
+        if status == 400 and idx_d + 1 < len(dim_ladder):
+            _LOGGER.warning("[asset-guard][nvidia-flux] HTTP 400 at %dx%d body=%s; retrying 576x1024", rw, rh, err_snippet)
+            continue
+        _LOGGER.warning("[asset-guard][nvidia-flux] HTTP %d body=%s; falling back to stock", status, err_snippet)
+        return None, ""
+    return None, ""
 
 
 def _encode_multipart_form_data(
@@ -2859,11 +3088,15 @@ def generate_cloudflare_flux_with_ladder(
         strip_negative_phrases_for_flux(template.format(prompt=clean_prompt)),
         max_chars=MAX_FLUX_PROMPT_CHARS,
     )
+    if not is_cutout:
+        full_prompt = enrich_flux_prompt_for_depth(full_prompt, orientation=orientation)
     if not full_prompt:
         _LOGGER.warning("[asset-guard][cf-flux] skipped: sanitized full_prompt empty")
         return None, ""
 
-    flux2_w, flux2_h = _resolve_flux2_dimensions(visual_mode, orientation, width=width, height=height)
+    orient_low = str(orientation or "portrait").strip().lower()
+    is_portrait = orient_low in ("portrait", "vertical", "9:16", "tiktok")
+    upscale_target = (1080, 1920) if is_portrait else (1920, 1080)
     safe_steps = max(4, min(8, int(steps)))
     poster = http_post or _default_http_post_raw
 
@@ -2875,13 +3108,18 @@ def generate_cloudflare_flux_with_ladder(
     else:
         ladder = [CLOUDFLARE_FLUX_PRIMARY_MODEL, CLOUDFLARE_FLUX_FALLBACK_MODEL]
 
-    def _build_flux_payload(model_id: str, prompt_text: str) -> tuple[bytes, dict[str, str]]:
+    def _build_flux_payload(
+        model_id: str,
+        prompt_text: str,
+        req_w: int,
+        req_h: int,
+    ) -> tuple[bytes, dict[str, str]]:
         if model_id == CLOUDFLARE_FLUX_PRIMARY_MODEL:
             # FLUX.2 [klein] 4B REQUIRES multipart/form-data (fixed 4-step distilled; omit steps & num_steps!)
             mp_fields = {
                 "prompt": prompt_text,
-                "width": str(flux2_w),
-                "height": str(flux2_h),
+                "width": str(req_w),
+                "height": str(req_h),
             }
             mp_files: dict[str, tuple[str, str, bytes]] | None = None
             if style_reference_b64:
@@ -2899,6 +3137,8 @@ def generate_cloudflare_flux_with_ladder(
         # FLUX.1 Schnell expects application/json with `steps` clamped strictly to 4..8 (NOT num_steps!)
         payload_dict: dict[str, Any] = {
             "prompt": prompt_text,
+            "width": req_w,
+            "height": req_h,
             "steps": safe_steps,
         }
         return json.dumps(payload_dict, ensure_ascii=False).encode("utf-8"), {
@@ -2914,8 +3154,16 @@ def generate_cloudflare_flux_with_ladder(
             f"https://api.cloudflare.com/client/v4/accounts/"
             f"{urllib.parse.quote(acct, safe='')}/ai/run/{model_id}"
         )
-        payload_bytes, headers = _build_flux_payload(model_id, active_prompt)
+        cur_w, cur_h = _resolve_flux2_dimensions(
+            visual_mode,
+            orientation,
+            width=width,
+            height=height,
+            model_id=model_id,
+        )
+        payload_bytes, headers = _build_flux_payload(model_id, active_prompt, cur_w, cur_h)
         did_safety_retry_this_model = False
+        did_dim_retry_this_model = False
         attempt = 0
 
         while attempt <= max_retries:
@@ -2935,6 +3183,8 @@ def generate_cloudflare_flux_with_ladder(
             if 200 <= status < 300:
                 img_bytes = _decode_cloudflare_flux_image_bytes(resp_headers, raw_body)
                 if img_bytes:
+                    if not is_cutout:
+                        img_bytes = upscale_image_bytes_lanczos(img_bytes, target_size=upscale_target)
                     return img_bytes, model_id
                 _LOGGER.warning(
                     "[asset-guard][cf-flux] model=%s HTTP %d returned undecodable payload body=%s; failing over.",
@@ -2958,9 +3208,24 @@ def generate_cloudflare_flux_with_ladder(
                     )
                     if not did_safety_retry_this_model and model_id == CLOUDFLARE_FLUX_PRIMARY_MODEL:
                         did_safety_retry_this_model = True
-                        payload_bytes, headers = _build_flux_payload(model_id, active_prompt)
+                        payload_bytes, headers = _build_flux_payload(model_id, active_prompt, cur_w, cur_h)
                         continue
                 break  # fail over cleanly to flux-1-schnell carrying sanitized active_prompt!
+
+            if (
+                not did_dim_retry_this_model
+                and is_portrait
+                and (cur_w, cur_h) != (576, 1024)
+                and _is_flux_dimension_400_error(status, err_snippet)
+            ):
+                did_dim_retry_this_model = True
+                cur_w, cur_h = 576, 1024
+                _LOGGER.warning(
+                    "[asset-guard][cf-flux] model=%s HTTP 400 dimension reject body=%s; retrying 576x1024 (circuit breaker untouched).",
+                    model_id, err_snippet,
+                )
+                payload_bytes, headers = _build_flux_payload(model_id, active_prompt, cur_w, cur_h)
+                continue
 
             if status in (400, 402, 403, 404, 429):
                 _LOGGER.warning(
@@ -3277,8 +3542,17 @@ def search_unsplash_dark_photos(
     clean_q = re.sub(r"\s+", " ", str(query or "").strip())
     if not key or not clean_q:
         return []
+    orient_low = str(orientation or "").strip().lower()
+    if orient_low in ("portrait", "vertical", "9:16", "tiktok") and not re.search(
+        r"\b(?:dark|moody|low\s+key|shadow|noir|night)\b", clean_q, re.I
+    ):
+        clean_q = f"{clean_q} {STOCK_DARK_MOOD_QUALIFIERS}"
 
-    moody_q = clean_q if re.search(r"\b(dark|moody|shadow|noir|night)\b", clean_q, re.I) else f"{clean_q} dark moody"
+    moody_q = (
+        clean_q
+        if re.search(r"\b(?:dark|moody|low\s+key|shadow|noir|night)\b", clean_q, re.I)
+        else f"{clean_q} {STOCK_DARK_MOOD_QUALIFIERS}"
+    )
     getter = http_get_json or _default_http_get_json
     params = urllib.parse.urlencode(
         {
@@ -3472,9 +3746,13 @@ def search_pixabay_photos(
     clean_q = re.sub(r"\s+", " ", str(query or "").strip())
     if not key or not clean_q:
         return []
+    orient_low = str(orientation or "").strip().lower()
+    if orient_low in ("portrait", "vertical", "9:16", "tiktok") and not re.search(
+        r"\b(?:dark|moody|low\s+key|shadow|noir|night)\b", clean_q, re.I
+    ):
+        clean_q = f"{clean_q} {STOCK_DARK_MOOD_QUALIFIERS}"
 
     getter = http_get_json or _default_http_get_json
-    orient_low = str(orientation or "").strip().lower()
     if orient_low == "all":
         px_orient = "all"
     elif orient_low in ("portrait", "vertical", "9:16", "tiktok"):
@@ -3708,6 +3986,7 @@ def source_episode_visual_assets(
     cloudflare_account_id: str = "",
     cloudflare_api_token: str = "",
     unsplash_access_key: str = "",
+    nvidia_api_key: str = "",
     allow_wikimedia_fallback: bool | None = None,
     max_flux_images: int | None = None,
     storyboard_out_path: str | Path | None = None,
@@ -3743,6 +4022,7 @@ def source_episode_visual_assets(
     eff_cf_token = (cloudflare_api_token or os.environ.get("CLOUDFLARE_API_TOKEN", "")).strip()
     eff_pixabay = (pixabay_api_key or os.environ.get("PIXABAY_API_KEY", "")).strip()
     eff_unsplash = (unsplash_access_key or os.environ.get("UNSPLASH_ACCESS_KEY", "")).strip()
+    eff_nvidia_key = (nvidia_api_key or os.environ.get("NVIDIA_API_KEY", "")).strip()
     eff_gemini_key = (gemini_api_key or os.environ.get("GEMINI_API_KEY", "")).strip()
     has_step2_keys = bool((eff_cf_acct and eff_cf_token) or eff_pixabay or eff_unsplash)
     visual_bible: Mapping[str, Any] | None = (
@@ -3796,6 +4076,7 @@ def source_episode_visual_assets(
     flux_cutouts = 0
     flux_scenes = 0
     flux_api_calls = 0
+    nvidia_flux_count = 0
     pixabay_videos = 0
     pixabay_photos = 0
     unsplash_count = 0
@@ -4136,6 +4417,8 @@ def source_episode_visual_assets(
         provider_tag: str,
         *,
         scene_ref: dict[str, Any] | None = None,
+        allow_bright_grade: bool = False,
+        bright_reject_mean: float = STOCK_BRIGHT_REJECT_MEAN,
     ) -> tuple[str, str] | None:
         nonlocal rejected_count
         if cand.asset_id in rejected_stock_ids or reg.has_asset(cand.asset_id, url=cand.image_url):
@@ -4144,7 +4427,7 @@ def source_episode_visual_assets(
         content_hash = ""
         dh_val: int | None = None
         if img_bytes:
-            ok_px, _px_stats, px_reason = validate_visual_bytes_or_path(
+            ok_px, px_stats, px_reason = validate_visual_bytes_or_path(
                 img_bytes, label=f"{sid}_{label}_{provider_tag}"
             )
             if not ok_px:
@@ -4153,6 +4436,16 @@ def source_episode_visual_assets(
                 rejection_reasons.append({"asset_id": cand.asset_id, "tier": provider_tag, "reason": px_reason})
                 print(f"[asset-guard][lum-guard] {px_reason}", flush=True)
                 return None
+            mean_luma = float(px_stats.get("mean_luminance") or 0.0)
+            if is_short_episode and mean_luma > float(bright_reject_mean):
+                if not allow_bright_grade:
+                    # Defer glaring bright candidate until we confirm no darker candidate exists
+                    return None
+                img_bytes = apply_dark_luxury_grade_bytes(img_bytes, max_final_mean=STOCK_GRADED_MAX_MEAN)
+                _LOGGER.info(
+                    "[asset-guard][dark-grade] Dark-graded bright %s photo %s (orig_mean=%.1f -> <=%.0f)",
+                    provider_tag, cand.asset_id, mean_luma, STOCK_GRADED_MAX_MEAN,
+                )
             content_hash = hashlib.sha256(img_bytes).hexdigest()[:16]
             if HAS_PIL and Image is not None:
                 try:
@@ -4185,6 +4478,72 @@ def source_episode_visual_assets(
             scene_ref["dhash_hex"] = format_dhash_hex(dh_val)
         return media_ref, blur_ref
 
+    def _run_nvidia_nim_editorial(
+        sid: str,
+        label: str,
+        scene_prompt: str,
+        spoken_text: str = "",
+        *,
+        scene_ref: dict[str, Any] | None = None,
+    ) -> tuple[str, str] | None:
+        nonlocal nvidia_flux_count, rejected_count
+        if not eff_nvidia_key:
+            return None
+        eff_prompt = scene_prompt or (
+            resolve_scene_flux_prompt(scene_ref, visual_bible=visual_bible, spoken_text=spoken_text)
+            if scene_ref is not None
+            else ""
+        )
+        if not eff_prompt:
+            return None
+        img_bytes, _used_nv = generate_nvidia_nim_flux_image(
+            eff_prompt,
+            visual_mode="editorial_scene_full",
+            orientation=resolved_orient,
+            spoken_text=spoken_text,
+            api_key=eff_nvidia_key,
+            http_post=http_post,
+        )
+        if not img_bytes:
+            return None
+        ok_raw, _raw_stats, raw_reason = validate_visual_bytes_or_path(
+            img_bytes, label=f"{sid}_{label}_nvidia_flux"
+        )
+        if not ok_raw:
+            rejected_count += 1
+            rejection_reasons.append({"asset_id": f"nvidia-flux:{sid}", "tier": "nvidia_flux", "reason": raw_reason})
+            return None
+        digest = hashlib.sha256(img_bytes).hexdigest()[:12]
+        dh_scene: int | None = None
+        if HAS_PIL and Image is not None:
+            try:
+                with Image.open(io.BytesIO(img_bytes)) as _dim:
+                    dh_scene = compute_dhash(_dim)
+            except Exception:
+                dh_scene = None
+        asset_id = f"nvidia-flux:{digest}"
+        if not reg.register(asset_id, content_hash=digest, dhash_val=dh_scene):
+            return None
+        if isinstance(scene_ref, dict) and dh_scene is not None:
+            scene_ref["dhash_hex"] = format_dhash_hex(dh_scene)
+        assets_dir.mkdir(parents=True, exist_ok=True)
+        raw_path = assets_dir / f"{sid}_{label}_nvidia.png"
+        blur_path = assets_dir / f"{sid}_{label}_bg_blur.jpg"
+        raw_path.write_bytes(img_bytes)
+        editorial_target_size = (1080, 1920) if resolved_orient == "portrait" else (1920, 1080)
+        try:
+            harmonize_editorial_scene(raw_path, raw_path, target_size=editorial_target_size, seed=nvidia_flux_count)
+        except Exception as _harm_exc:
+            _LOGGER.warning("[asset-guard][lab-harmonize] nvidia failed for %s: %s", sid, _harm_exc)
+        blur_ref = ""
+        try:
+            create_25d_blurred_backdrop(raw_path, blur_path, blur_radius=14)
+            blur_ref = _to_asset_rel_or_str(blur_path)
+        except Exception:
+            blur_ref = ""
+        nvidia_flux_count += 1
+        return _to_asset_rel_or_str(raw_path), blur_ref
+
     def _run_unsplash_fallback(
         sid: str,
         label: str,
@@ -4202,7 +4561,17 @@ def source_episode_visual_assets(
             http_get_json=http_get_json,
         )
         for cand in u_cands:
-            saved = _validate_and_save_stock_photo(sid, label, cand, "unsplash", scene_ref=scene_ref)
+            saved = _validate_and_save_stock_photo(
+                sid, label, cand, "unsplash", scene_ref=scene_ref, allow_bright_grade=False
+            )
+            if saved is not None:
+                unsplash_count += 1
+                return saved
+        # Second pass: accept bright candidate ONLY if no darker candidate passed, applying dark-luxury grade <= 105
+        for cand in u_cands:
+            saved = _validate_and_save_stock_photo(
+                sid, label, cand, "unsplash", scene_ref=scene_ref, allow_bright_grade=True
+            )
             if saved is not None:
                 unsplash_count += 1
                 return saved
@@ -4227,7 +4596,16 @@ def source_episode_visual_assets(
             http_get_json=http_get_json,
         )
         for cand in p_cands:
-            saved = _validate_and_save_stock_photo(sid, label, cand, "pixabay_photo", scene_ref=scene_ref)
+            saved = _validate_and_save_stock_photo(
+                sid, label, cand, "pixabay_photo", scene_ref=scene_ref, allow_bright_grade=False
+            )
+            if saved is not None:
+                pixabay_photos += 1
+                return saved
+        for cand in p_cands:
+            saved = _validate_and_save_stock_photo(
+                sid, label, cand, "pixabay_photo", scene_ref=scene_ref, allow_bright_grade=True
+            )
             if saved is not None:
                 pixabay_photos += 1
                 return saved
@@ -4409,11 +4787,28 @@ def source_episode_visual_assets(
                     return "pixabay_video"
             return ""
 
-        if is_short_episode:
-            # Photos FIRST so Phase 2 Depth-Anything-V2 + LaMa 3D runs on every fallback Short beat!
-            return _try_unsplash_photos() or _try_pixabay_photos() or _try_pixabay_videos()
+        def _try_nvidia_flux() -> str:
+            nonlocal tier1_count
+            if not eff_nvidia_key:
+                return ""
+            nv_res = _run_nvidia_nim_editorial(
+                sid,
+                "fb_nvidia",
+                prop_prompt_val,
+                str(sc_obj.get("display_text") or sc_obj.get("displayText") or sc_obj.get("narration") or ""),
+                scene_ref=sc_obj,
+            )
+            if nv_res is not None:
+                m_ref, b_ref = nv_res
+                tier1_count += 1
+                return _apply_local_photo(m_ref, b_ref, "nvidia_nim_flux", "nvidia_nim_fallback")
+            return ""
 
-        return _try_pixabay_videos() or _try_unsplash_photos() or _try_pixabay_photos()
+        if is_short_episode:
+            # NVIDIA NIM Flux (if configured) -> Photos FIRST so Phase 2 Depth-Anything-V2 + LaMa 3D runs!
+            return _try_nvidia_flux() or _try_unsplash_photos() or _try_pixabay_photos() or _try_pixabay_videos()
+
+        return _try_nvidia_flux() or _try_pixabay_videos() or _try_unsplash_photos() or _try_pixabay_photos()
 
     for sc_idx, sc in enumerate(scenes):
         if not isinstance(sc, dict):
@@ -5069,6 +5464,7 @@ def source_episode_visual_assets(
         "flux_cutouts": flux_cutouts,
         "flux_scenes": flux_scenes,
         "flux_api_calls": flux_api_calls,
+        "nvidia_flux_count": nvidia_flux_count,
         "flux_budget_cap": flux_budget_cap,
         "cf_quota_exhausted": bool(cf_quota_exhausted),
         "pixabay_videos": pixabay_videos,
@@ -5165,6 +5561,14 @@ __all__ = [
     "EpisodeAssetRegistry",
     "FLUX_CUTOUT_PROMPT_TEMPLATE",
     "FLUX_EDITORIAL_SCENE_PROMPT_TEMPLATE",
+    "FLUX_DEPTH_SEPARATION_CUE",
+    "DEFAULT_NVIDIA_FLUX_URL",
+    "STOCK_BRIGHT_REJECT_MEAN",
+    "STOCK_GRADED_MAX_MEAN",
+    "apply_dark_luxury_grade_bytes",
+    "enrich_flux_prompt_for_depth",
+    "generate_nvidia_nim_flux_image",
+    "upscale_image_bytes_lanczos",
     "ImageCandidate",
     "PIXABAY_MAX_VIDEO_BYTES",
     "PIXABAY_MIN_HD_WIDTH_PX",

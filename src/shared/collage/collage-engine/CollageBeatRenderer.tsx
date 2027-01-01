@@ -1,6 +1,7 @@
 import React from "react";
 import { AbsoluteFill, useCurrentFrame, useVideoConfig } from "remotion";
 import type { WordTiming } from "../types";
+import { WhipZoomTransition } from "../../../motion/CinemaTransitions";
 import { WorldCamera3D } from "../../../motion/WorldCamera3D";
 import { PaperPeelTransition, TearApartTransition } from "../../../motion/PaperElements";
 import {
@@ -565,13 +566,20 @@ export const CollageBeatRenderer: React.FC<CollageBeatRendererProps> = ({
   };
 
   const carryTransition = slice.carryTransition ?? "cut_on_motion";
+  const enableWhipZoom = !isLandscape && !isProgrammaticCleanStage;
   const stageContent =
-    carryTransition === "paper_peel" && beatGlobalIndex > 0 ? (
+    carryTransition === "paper_peel" && beatGlobalIndex > 0 && !enableWhipZoom ? (
       <PaperPeelTransition localFrame={beatLocalFrame} durationFrames={12} direction="rtl">
         {renderStage()}
       </PaperPeelTransition>
     ) : (
-      renderStage()
+      <WhipZoomTransition
+        durationFrames={slice.durationFrames}
+        beatIndex={beatGlobalIndex}
+        enabled={enableWhipZoom}
+      >
+        {renderStage()}
+      </WhipZoomTransition>
     );
 
   return (

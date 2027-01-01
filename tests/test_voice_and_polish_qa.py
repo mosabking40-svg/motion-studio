@@ -370,6 +370,75 @@ class TestVoiceAndPolishQA(unittest.TestCase):
                 self.assertIsNone(res_crash)
                 self.assertTrue(wav_p.is_file() and wav_p.stat().st_size > 1000)
 
+    def test_12_word_aligner_audio_eof_clamp_and_visual_critic_frame_clamp(self) -> None:
+        from types import SimpleNamespace
+        from engine.audio import word_aligner
+        from engine.critics import visual_director_critic as vdc
+
+        # 1) Stale duration_sec=34.34 MUST be clamped down to real decoded audio duration (0.65s!)
+        with tempfile.TemporaryDirectory() as tmp:
+            wav_p = Path(tmp) / "short_voice.wav"
+            _make_sine_wav(wav_p, duration_sec=0.65, sr=24000)
+            script = {
+                "slug": "clamp-test",
+                "fps": 30,
+                "scenes": [
+                    {
+                        "id": "Scene01",
+                        "display_text": "كلمة أولى أخيرة",
+                        "silence_intro": True,
+                    }
+                ],
+            }
+            manifest = word_aligner.align_audio_to_manifest(
+                script,
+                audio_path=wav_p,
+                duration_sec=34.34,  # stale inflated duration!
+                whisper_transcriber=lambda *_a: [
+                    {"word": "كلمة", "start": 0.0, "end": 0.30, "probability": 0.99},
+                    {"word": "أولى", "start": 0.30, "end": 18.00, "probability": 0.95},
+                    {"word": "أخيرة", "start": 25.00, "end": 34.34, "probability": 0.95},
+                ],
+            )
+            self.assertAlmostEqual(manifest["duration_sec"], 0.65, delta=0.05)
+            self.assertLessEqual(manifest["music_drop_sec"], 0.70)
+            for w in manifest["words"]:
+                self.assertLessEqual(w["end"], 0.70)
+                self.assertLessEqual(w["end_ms"], 700)
+
+        # 2) VisualDirectorCritic.capture_keyframes clamps out-of-bounds frame 1028 on a 993-frame video -> 992
+        seen_frames: list[int] = []
+
+        def _fake_still_runner(cmd: list[str], _timeout: int):
+            for part in cmd:
+                if part.startswith("--frame="):
+                    seen_frames.append(int(part.split("=", 1)[1]))
+                if part.endswith(".png"):
+                    Path(part).write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 64)
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            sb = {
+                "slug": "frame-clamp",
+                "platform": "tiktok",
+                "fps": 30,
+                "lockedTotalFrames": 993,
+                "scenes": [
+                    {"id": "Scene01", "display_text": "أول", "estimatedDurationSec": 33.1},
+                ],
+            }
+            bad_kfs = [
+                vdc.KeyframeDescriptor(scene_index=0, scene_number=1, frame_number=0, technique_id="t", scene_id="Scene01"),
+                vdc.KeyframeDescriptor(scene_index=0, scene_number=1, frame_number=1028, technique_id="t", scene_id="Scene01"),
+            ]
+            vdc.capture_keyframes(
+                sb,
+                bad_kfs,
+                work_dir=tmp,
+                still_runner=_fake_still_runner,
+            )
+            self.assertEqual(seen_frames, [0, 992])
+
 
 if __name__ == "__main__":
     unittest.main()

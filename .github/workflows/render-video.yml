@@ -96,6 +96,7 @@ jobs:
       PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
       UNSPLASH_ACCESS_KEY: ${{ secrets.UNSPLASH_ACCESS_KEY }}
       ATHAR_BLUEPRINT: ${{ inputs.blueprint || '' }}
       ATHAR_PILLAR_TAG: ${{ inputs.pillar_tag || '' }}
@@ -300,6 +301,7 @@ jobs:
       PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
       UNSPLASH_ACCESS_KEY: ${{ secrets.UNSPLASH_ACCESS_KEY }}
       APPROVAL_MODE: ${{ inputs.approval_mode || vars.APPROVAL_MODE || '' }}
       HUNT_ONLY: ${{ inputs.hunt_only || 'false' }}
@@ -617,6 +619,7 @@ jobs:
       PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
       APPROVAL_MODE: ${{ inputs.approval_mode || vars.APPROVAL_MODE || '' }}
       HUNT_ONLY: ${{ inputs.hunt_only || 'false' }}
       ATHAR_BLUEPRINT: ${{ inputs.blueprint || '' }}

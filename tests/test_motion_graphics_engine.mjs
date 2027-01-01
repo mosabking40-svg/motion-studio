@@ -1083,8 +1083,26 @@ test("Phase 2 DepthParallaxStage: overscan border-lock, edge-contact clamping, 4
       const sep = Math.hypot(traj.dxFg - traj.dxBg, traj.dyFg - traj.dyBg);
       peakSep = Math.max(peakSep, sep);
     }
-    // 3) Relative parallax shift between foreground and background is genuinely non-zero (>= 25px peak)
-    assert.ok(peakSep >= 25, `Weak parallax separation on ${move}: peakSep=${peakSep.toFixed(2)}px < 25px`);
+    // 3) Relative parallax shift between foreground and background is bold in [44px, 68px]
+    assert.ok(
+      peakSep >= 44 && peakSep <= 68,
+      `Expected bold parallax separation in [44, 68]px on ${move}, got peakSep=${peakSep.toFixed(2)}px`,
+    );
+    // 4) True Z-axis dolly-zoom (FG pushes up while BG counter-scales down) & bounded micro-orbit
+    const tr0 = s.computeParallaxCameraTrajectory(0.0, { camera_move: move, touches_bottom: true }, 3.0, width, height);
+    const tr1 = s.computeParallaxCameraTrajectory(1.0, { camera_move: move, touches_bottom: true }, 3.0, width, height);
+    assert.ok(tr1.scaleFg > tr0.scaleFg, `Expected FG dolly push-in on ${move}: ${tr0.scaleFg} -> ${tr1.scaleFg}`);
+    assert.ok(tr1.scaleBg < tr0.scaleBg, `Expected BG counter-scale on ${move}: ${tr0.scaleBg} -> ${tr1.scaleBg}`);
+    assert.ok(
+      Math.abs(tr0.rotateYFg) <= 2.0 && Math.abs(tr1.rotateYFg) <= 2.0 && Math.abs(tr0.rotateXFg) <= 1.2 && Math.abs(tr1.rotateXFg) <= 1.2,
+      `Perspective orbit exceeded safe bounds on ${move}`,
+    );
+    assert.equal(tr0.perspectivePx, 1400);
+    if (move === "rack_focus_push") {
+      assert.ok(tr0.bgBlurPx >= 0.7 && tr1.bgBlurPx <= 4.8 && tr0.fgBlurPx > tr1.fgBlurPx);
+    } else {
+      assert.ok(tr0.bgBlurPx >= 3.0 && tr1.bgBlurPx <= 4.8, `Expected bgBlurPx in [3.0..4.8] on ${move}: ${tr0.bgBlurPx}..${tr1.bgBlurPx}`);
+    }
   }
 
   // Test top/left/right edge clamping as well
@@ -1122,8 +1140,11 @@ test("Phase 2 DepthParallaxStage: overscan border-lock, edge-contact clamping, 4
   const idxFg = d3Html.indexOf('data-depth-layer="hero-fg"');
   const idxNear = d3Html.indexOf('data-depth-layer="near-atmosphere"');
   assert.ok(idxBg > 0 && idxBg < idxMid && idxMid < idxFg && idxFg < idxNear, "Layers must be depth-sorted BG -> Mid -> FG -> Near");
-  assert.equal((d3Html.match(/data-mote-plane="mid"/g) || []).length, 10, "Expected 10 mid-plane dust motes");
+  assert.equal((d3Html.match(/data-mote-plane="mid"/g) || []).length, 12, "Expected 12 mid-plane dust motes");
   assert.equal((d3Html.match(/data-mote-plane="near"/g) || []).length, 4, "Expected 4 near-plane dust motes");
+  assert.ok(d3Html.includes("perspective(1400px)"), "DepthParallaxStage must apply perspective(1400px) micro-orbit");
+  const glowMatch = d3Html.match(/data-glow-opacity="([0-9.]+)"/);
+  assert.ok(glowMatch && Number(glowMatch[1]) >= 0.24 && Number(glowMatch[1]) <= 0.34, "Volumetric mid-plane glow must stay in 0.24..0.34");
 
   // Verify CollageBeatRenderer mounts DepthParallaxStage when depth_3d.ready === true on Shorts
   const sliceD3 = {
@@ -1317,4 +1338,123 @@ test("Phase 2 DepthParallaxStage: overscan border-lock, edge-contact clamping, 4
     isRendering: false,
   });
   assert.equal(lockedMeta.durationInFrames, 949, "Stale 1066f timings MUST lock strictly to ceil(31.425 * 30) + 6 = 949f");
+});
+
+test("Phase 2 Max: CinemaTransitions whip-zoom/light-leak (cards never shift) & SplitWipe strict RED=✕ / GOLD=✓ polarity", async () => {
+  const m = await loadMotion();
+  const s = await loadStages();
+  const engine = await loadEngine();
+
+  // 1) Whip-zoom active on visual/3D beats (first 5f & last 4f), strictly identity when disabled (text cards!)
+  const wEntry = m.computeWhipZoomTransform({ localFrame: 0, durationFrames: 90, beatIndex: 0, enabled: true });
+  assert.equal(wEntry.active, true);
+  assert.equal(wEntry.phase, "entry");
+  assert.ok(Math.abs(wEntry.scale - 1.07) < 0.001);
+  assert.ok(Math.abs(wEntry.translateX) === 24);
+
+  const wMid = m.computeWhipZoomTransform({ localFrame: 45, durationFrames: 90, beatIndex: 0, enabled: true });
+  assert.equal(wMid.active, false);
+  assert.equal(wMid.translateX, 0);
+  assert.equal(wMid.scale, 1);
+
+  const wExit = m.computeWhipZoomTransform({ localFrame: 89, durationFrames: 90, beatIndex: 0, enabled: true });
+  assert.equal(wExit.active, true);
+  assert.equal(wExit.phase, "exit");
+  assert.ok(Math.abs(wExit.scale - 1.07) < 0.001);
+
+  const wCardDisabled = m.computeWhipZoomTransform({ localFrame: 0, durationFrames: 90, beatIndex: 0, enabled: false });
+  assert.equal(wCardDisabled.active, false);
+  assert.equal(wCardDisabled.translateX, 0);
+  assert.equal(wCardDisabled.scale, 1);
+
+  // CollageBeatRenderer MUST enable whip-zoom on 3D/visual shots and DISABLE it on programmatic text cards
+  const baseSlice = {
+    id: "S-trans",
+    scene: { id: "S-trans", display_text: "تجربة الانتقال السينمائي", visual_mode: "editorial_scene_full", media_url: "assets/demo/s1.png" },
+    sceneIndex: 1,
+    beatIndex: 0,
+    startFrame: 0,
+    endFrame: 90,
+    durationFrames: 90,
+    transitionKind: "cut",
+    shotSize: "wide",
+    accent: "gold",
+    stationLabel: "المحطة 1",
+    highlightWords: [],
+    stampText: null,
+    cutoutUrl: null,
+    bgBlurUrl: null,
+    videoUrl: null,
+    mediaUrl: "assets/demo/s1.png",
+    isEditorialSceneFull: true,
+  };
+  const visualHtml = renderWithRemotionContext(
+    React.createElement(engine.CollageBeatRenderer, {
+      slice: { ...baseSlice, stageKind: "cutout_prop" },
+      beatGlobalIndex: 1,
+      sceneWords: [],
+      fps: 30,
+      motionBlurSamples: 1,
+    }),
+    { width: 1080, height: 1920, fps: 30, durationInFrames: 90, frame: 0 },
+  );
+  assert.ok(visualHtml.includes('data-component="WhipZoomTransition"'));
+  assert.ok(visualHtml.includes('data-whip-active="true"'));
+
+  const cardHtml = renderWithRemotionContext(
+    React.createElement(engine.CollageBeatRenderer, {
+      slice: { ...baseSlice, stageKind: "hero_kinetic" },
+      beatGlobalIndex: 1,
+      sceneWords: [],
+      fps: 30,
+      motionBlurSamples: 1,
+    }),
+    { width: 1080, height: 1920, fps: 30, durationInFrames: 90, frame: 0 },
+  );
+  assert.equal(cardHtml.includes('data-component="WhipZoomTransition"'), false, "Programmatic text cards must NEVER shift via whip-zoom");
+
+  // 2) Warm anamorphic light-leak (7 frames, peak 0.34, mixBlendMode: screen, zero flat white flash)
+  const leakSlices = [
+    { startFrame: 0, stageKind: "hero_kinetic", transitionKind: "cut" },
+    { startFrame: 60, stageKind: "cutout_prop", transitionKind: "cut" },
+    { startFrame: 120, stageKind: "cutout_prop", transitionKind: "cut" },
+  ];
+  const lkState = m.computeAnamorphicLightLeakState(60, leakSlices);
+  assert.equal(lkState.active, true);
+  assert.ok(Math.abs(lkState.opacity - 0.34) < 0.001);
+  assert.equal(m.computeAnamorphicLightLeakState(56, leakSlices).active, false);
+  assert.equal(m.computeAnamorphicLightLeakState(64, leakSlices).active, false);
+  const lkHtml = renderWithRemotionContext(
+    React.createElement(m.AnamorphicLightLeakOverlay, { slices: leakSlices }),
+    { width: 1080, height: 1920, fps: 30, durationInFrames: 180, frame: 60 },
+  );
+  assert.ok(lkHtml.includes('data-component="AnamorphicLightLeakOverlay"'));
+  assert.ok(lkHtml.includes("mix-blend-mode:screen"));
+  assert.ok(lkHtml.includes("#F2C94C") && lkHtml.includes("230, 126, 34"));
+
+  // 3) SplitWipeCompareStage unbreakable polarity: RED panel ALWAYS ✕, GOLD panel ALWAYS ✓
+  const splitInvertedHtml = renderWithRemotionContext(
+    React.createElement(s.SplitWipeCompareStage, {
+      comparisonData: {
+        sideALabel: "العادة التلقائية ×",
+        sideAText: "تسرق انتباهك",
+        sideBLabel: "الوعي البطيء ✓",
+        sideBText: "يحمي قرارك",
+        positiveSide: "A", // intentionally inverted!
+      },
+      durationFrames: 90,
+    }),
+    { width: 1080, height: 1920, fps: 30, durationInFrames: 90, frame: 25 },
+  );
+  const redSplitIdx = splitInvertedHtml.indexOf("#3D1419");
+  const goldSplitIdx = splitInvertedHtml.indexOf("#332810");
+  assert.ok(redSplitIdx > 0 && goldSplitIdx > redSplitIdx);
+  const redSlice = splitInvertedHtml.slice(redSplitIdx, goldSplitIdx);
+  const goldSlice = splitInvertedHtml.slice(goldSplitIdx);
+  assert.ok(redSlice.includes("✕"), "RED panel MUST display ✕");
+  assert.equal(redSlice.includes("✓"), false, "RED panel must NEVER display ✓");
+  assert.ok(redSlice.includes("العادة التلقائية"));
+  assert.ok(goldSlice.includes("✓"), "GOLD panel MUST display ✓");
+  assert.equal(goldSlice.includes("✕") || goldSlice.includes("×"), false, "GOLD panel must NEVER display ✕/×");
+  assert.ok(goldSlice.includes("الوعي البطيء"));
 });

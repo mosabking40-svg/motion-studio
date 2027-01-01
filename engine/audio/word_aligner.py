@@ -427,6 +427,9 @@ def decode_audio_to_float32_pcm(
     return np.clip(audio, -1.0, 1.0).astype(np.float32, copy=False)
 
 
+_LAST_DECODED_AUDIO_SEC: float | None = None
+
+
 def transcribe_with_faster_whisper(
     audio_path: str | Path,
     model_size: str = "small",
@@ -435,12 +438,14 @@ def transcribe_with_faster_whisper(
     """
     Run free, open-source `faster-whisper` on CPU (`word_timestamps=True`, `language="ar"`).
     Decodes audio via FFmpeg to a 16kHz mono `float32` NumPy waveform so `PyAV` `av.open(metadata_errors=...)`
-    is NEVER invoked. Raises cleanly on failure so caller can log fallback mode.
+    is NEVER invoked. Also caches `len(audio_np) / 16000.0` so alignment timestamps clamp strictly to real audio EOF.
     """
+    global _LAST_DECODED_AUDIO_SEC
     resolved_model = model_size if model_size in ("tiny", "base", "small", "medium") else "small"
     from faster_whisper import WhisperModel  # type: ignore[import-not-found]
 
     audio_np = decode_audio_to_float32_pcm(audio_path, sample_rate=16000)
+    _LAST_DECODED_AUDIO_SEC = round(float(len(audio_np)) / 16000.0, 4) if len(audio_np) > 0 else None
     cpu_threads = os.cpu_count() or 2
     _LOGGER.info(
         "[word-aligner] Loading faster-whisper model=%s device=cpu compute_type=int8 cpu_threads=%d beam_size=1 language=ar samples=%d",
@@ -863,13 +868,26 @@ def align_audio_to_manifest(
     3. Binds every `motion_beat.trigger_word` -> `trigger_sec`, computes `music_drop_sec` at the exact
        end of the `silence_intro: true` sentence, and computes `start_sec`/`end_sec` for `viral_spinoffs`.
     """
+    global _LAST_DECODED_AUDIO_SEC
     scenes = script.get("scenes") if isinstance(script.get("scenes"), list) else []
     slug = str(script.get("slug") or "episode").strip()
     resolved_audio_str = str(audio_path or "")
 
+    # Prefer exact decoded PCM length (`len(audio_np) / 16000.0`) so stale durations never stretch past real audio!
+    decoded_audio_sec: float | None = None
+    _LAST_DECODED_AUDIO_SEC = None
+
     probed_dur = float(duration_sec) if (duration_sec is not None and duration_sec > 0) else None
-    if probed_dur is None and audio_path and Path(audio_path).is_file():
-        probed_dur = probe_audio_duration_sec(audio_path)
+    if audio_path and Path(audio_path).is_file():
+        if whisper_transcriber is not None:
+            try:
+                _pcm = decode_audio_to_float32_pcm(audio_path, sample_rate=16000)
+                if len(_pcm) > 0:
+                    decoded_audio_sec = float(len(_pcm)) / 16000.0
+            except Exception:
+                decoded_audio_sec = None
+        if probed_dur is None:
+            probed_dur = probe_audio_duration_sec(audio_path)
     if probed_dur is None:
         probed_dur = max(
             1.0,
@@ -879,6 +897,9 @@ def align_audio_to_manifest(
                 if isinstance(sc, dict)
             ),
         )
+    if decoded_audio_sec is not None and decoded_audio_sec > 0:
+        probed_dur = min(probed_dur, decoded_audio_sec) if probed_dur else decoded_audio_sec
+        probed_dur = decoded_audio_sec
 
     initial_prompt = " ".join(
         str(sc.get("display_text") or sc.get("displayText") or sc.get("narration") or "").strip()
@@ -902,6 +923,9 @@ def align_audio_to_manifest(
                 model_size=model_size,
                 initial_prompt=initial_prompt,
             )
+            if _LAST_DECODED_AUDIO_SEC is not None and _LAST_DECODED_AUDIO_SEC > 0:
+                decoded_audio_sec = _LAST_DECODED_AUDIO_SEC
+                probed_dur = decoded_audio_sec
         leak_hits = detect_tts_instruction_leak(raw_words, max_opening_words=6)
         if not leak_hits and len(raw_words) > 6:
             # Also catch instruction tail words if Whisper merged a leading token
@@ -930,7 +954,16 @@ def align_audio_to_manifest(
         )
         word_timings = proportional_word_timings(scenes, probed_dur)
 
-    music_drop_sec = compute_music_drop_sec(scenes, word_timings)
+    # Hard clamp against real decoded audio duration so ZERO timestamps exceed actual audio EOF
+    max_audio_sec = round(max(0.04, float(decoded_audio_sec if decoded_audio_sec is not None else probed_dur)), 3)
+    max_audio_ms = int(round(max_audio_sec * 1000))
+    for wt in word_timings:
+        wt.start = round(max(0.0, min(max_audio_sec, wt.start)), 3)
+        wt.end = round(max(wt.start, min(max_audio_sec, wt.end)), 3)
+        wt.start_ms = min(max_audio_ms, int(round(wt.start * 1000)))
+        wt.end_ms = min(max_audio_ms, max(wt.start_ms, int(round(wt.end * 1000))))
+
+    music_drop_sec = min(max_audio_sec, compute_music_drop_sec(scenes, word_timings))
     scene_outputs = bind_motion_beat_triggers(scenes, word_timings)
     resolved_fps = int(script.get("fps") or 30)
     resolve_trigger_word_events(scenes, word_timings, fps=resolved_fps)
@@ -943,12 +976,12 @@ def align_audio_to_manifest(
     manifest: dict[str, Any] = {
         "slug": slug,
         "audio_path": resolved_audio_str,
-        "duration_sec": round(probed_dur, 3),
+        "duration_sec": max_audio_sec,
         "alignment_mode": alignment_mode,
         "whisper_model": used_model,
         "fallback_reason": fallback_reason,
         "music_drop_sec": music_drop_sec,
-        "music_drop_ms": int(round(music_drop_sec * 1000)),
+        "music_drop_ms": min(max_audio_ms, int(round(music_drop_sec * 1000))),
         "words": [wt.to_dict() for wt in word_timings],
         "scenes": scene_outputs,
         "viral_spinoffs": spinoffs_out,
