@@ -36,7 +36,8 @@ export type CollageStageKind =
   | "hero_kinetic"
   | "gauge_barrier"
   | "vector_prism"
-  | "split_wipe";
+  | "split_wipe"
+  | "evidence_highlighter";
 
 export interface DetectedSpokenPercent {
   value: number;
@@ -276,6 +277,12 @@ export interface CollageBeatSlice {
   motionSpec?: VideoSceneSpec["motion_spec"];
   /** Continuous 3D world carry transition handoff for this beat */
   carryTransition?: NonNullable<VideoSceneSpec["motion_spec"]>["carry_transition"];
+  /** Optional Phase 2.5 editorial continuity, micro-impulse & depth-behind-subject props */
+  entryMomentum?: VideoSceneSpec["entry_momentum"];
+  exitMomentum?: VideoSceneSpec["exit_momentum"];
+  wordImpulses?: VideoSceneSpec["word_impulses"];
+  textBehindSubject?: VideoSceneSpec["text_behind_subject"];
+  evidenceHighlighter?: VideoSceneSpec["evidence_highlighter"];
 }
 
 /**
@@ -1169,6 +1176,9 @@ export function selectCollageStageKind(
       if (deriveComparisonDataFromArabicText(disp)) return "split_wipe";
       return disp.split(/\s+/).filter(Boolean).length <= 7 ? "hero_kinetic" : "cutout_prop";
     }
+    if (rawMotionStage === "evidence_highlighter") {
+      return "evidence_highlighter";
+    }
     if (rawMotionStage === "archival_doc") return "archival_doc";
     if (rawMotionStage === "broll_video" && videoUrl) return "broll_video";
     if (rawMotionStage === "editorial_scene_full" || rawMotionStage === "parallax_25d") return "cutout_prop";
@@ -1590,7 +1600,8 @@ export function buildCollageBeatTimeline(
       explicitStageType === "hero_kinetic" ||
       explicitStageType === "gauge_barrier" ||
       explicitStageType === "vector_prism" ||
-      explicitStageType === "split_wipe";
+      explicitStageType === "split_wipe" ||
+      explicitStageType === "evidence_highlighter";
     // On vertical Shorts, enforce strict max static hold <= 3.5s (SHORT_BEAT_MAX_SEC=2.8 <= 3.5s)
     // and cap intact choreographed stage holds so no single screen stagnates past 4.5s (3.5s for hero_kinetic).
     const maxChoreographedHold = isStrictZeroReuse
@@ -2152,6 +2163,11 @@ export function buildCollageBeatTimeline(
           : undefined,
       motionSpec: sl.motionSpec ?? sc.motion_spec,
       carryTransition,
+      entryMomentum: sc.entry_momentum,
+      exitMomentum: sc.exit_momentum,
+      wordImpulses: sc.word_impulses,
+      textBehindSubject: sc.text_behind_subject,
+      evidenceHighlighter: sc.evidence_highlighter,
     };
   });
 

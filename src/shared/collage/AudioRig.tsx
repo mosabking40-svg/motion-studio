@@ -18,7 +18,13 @@ import {
 } from "../../motion/palette";
 import { findPhraseFrameSpan } from "./ArabicKineticText";
 import { resolveSceneTransitionKind } from "./SceneTransitions";
-import type { SfxCueName, TransitionKind, VideoSceneSpec, VideoTimings } from "./types";
+import type {
+  SfxCueName,
+  SilenceDropWindowSpec,
+  TransitionKind,
+  VideoSceneSpec,
+  VideoTimings,
+} from "./types";
 
 const resolveMediaSrc = (src: string): string => {
   if (
@@ -137,7 +143,134 @@ export const FOLEY_VOLUMES = {
 
 export const DEAD_SILENCE_DIP_SEC = 1.2;
 
-const SFX_VOLUME_CAP = 0.24;
+export const CINEMA_VOICE_VOLUME = 0.94;
+export const CINEMA_MUSIC_SPEECH_GAIN = 0.10;
+export const CINEMA_MUSIC_PAUSE_GAIN = 0.22;
+export const CINEMA_MIN_PAUSE_BREATH_SEC = 0.28;
+export const CINEMA_PAUSE_RISE_FRAMES = 6;
+export const CINEMA_SPEECH_DUCK_LEAD_FRAMES = 4;
+
+export interface CinemaWordSpanInput {
+  startFrame?: number;
+  endFrame?: number;
+  start_ms?: number;
+  end_ms?: number;
+  start?: number;
+  end?: number;
+}
+
+/**
+ * Pure deterministic Cinema Music Envelope helper (unit-testable, zero DOM).
+ * - Ducks smoothly to `0.10` during active spoken words.
+ * - Breathes smoothly over `6 frames` up to `0.22` during inter-sentence pauses (`gap >= 0.28s`),
+ *   and ducks back `4 frames` before speech resumes.
+ * - Drops cleanly to `0.00` during the single word-boundary `silenceDropWindow` (`7–8f = ~0.25s`).
+ */
+export function computeCinemaMusicEnvelope(
+  frame: number,
+  fps: number,
+  wordTimings: ReadonlyArray<CinemaWordSpanInput> | null | undefined,
+  totalFrames: number,
+  silenceDropWindow?: SilenceDropWindowSpec | null,
+): number {
+  const safeFps = Math.max(1, fps);
+  const f = Math.max(0, frame);
+  const safeTotal = Math.max(1, totalFrames);
+  if (f >= safeTotal) return 0;
+
+  // 1) Hard single Silence Drop window (drops smoothly into exact 0.00!)
+  if (
+    silenceDropWindow &&
+    Number.isFinite(silenceDropWindow.start_frame) &&
+    Number.isFinite(silenceDropWindow.end_frame) &&
+    silenceDropWindow.end_frame > silenceDropWindow.start_frame
+  ) {
+    const ds = silenceDropWindow.start_frame;
+    const de = silenceDropWindow.end_frame;
+    if (f >= ds && f < de) {
+      return 0;
+    }
+    // 2-frame smooth duck into drop edge
+    if (f >= ds - 2 && f < ds) {
+      const t = (ds - f) / 2;
+      return Number((CINEMA_MUSIC_SPEECH_GAIN * Math.max(0, Math.min(1, t))).toFixed(4));
+    }
+    // 2-frame crisp bloom back up right after final punchline starts
+    if (f >= de && f < de + 2) {
+      const t = (f - de + 1) / 2;
+      return Number((CINEMA_MUSIC_SPEECH_GAIN * Math.max(0, Math.min(1, t))).toFixed(4));
+    }
+  }
+
+  // 2) Normalize word intervals in frames
+  const spans = (Array.isArray(wordTimings) ? wordTimings : [])
+    .map((w) => {
+      let sf = 0;
+      let ef = 0;
+      if (typeof w.startFrame === "number" && Number.isFinite(w.startFrame)) {
+        sf = w.startFrame;
+      } else if (typeof w.start_ms === "number" && Number.isFinite(w.start_ms)) {
+        sf = (w.start_ms / 1000) * safeFps;
+      } else if (typeof w.start === "number" && Number.isFinite(w.start)) {
+        sf = w.start * safeFps;
+      }
+      if (typeof w.endFrame === "number" && Number.isFinite(w.endFrame)) {
+        ef = w.endFrame;
+      } else if (typeof w.end_ms === "number" && Number.isFinite(w.end_ms)) {
+        ef = (w.end_ms / 1000) * safeFps;
+      } else if (typeof w.end === "number" && Number.isFinite(w.end)) {
+        ef = w.end * safeFps;
+      }
+      return { start: Math.max(0, sf), end: Math.max(sf, ef) };
+    })
+    .sort((a, b) => a.start - b.start);
+
+  if (spans.length === 0) {
+    return CINEMA_MUSIC_SPEECH_GAIN;
+  }
+
+  const minGapFrames = CINEMA_MIN_PAUSE_BREATH_SEC * safeFps;
+  let gain = CINEMA_MUSIC_SPEECH_GAIN;
+
+  // Check if inside an eligible inter-sentence pause (`gap >= 0.28s`)
+  for (let i = 0; i < spans.length - 1; i += 1) {
+    const gapStart = spans[i].end;
+    const gapEnd = spans[i + 1].start;
+    const gapLen = gapEnd - gapStart;
+    if (gapLen < minGapFrames) continue;
+    if (f < gapStart || f > gapEnd) continue;
+
+    // Swell up smoothly over 6 frames; duck back down 4 frames before next word resumes
+    const riseSpan = Math.min(CINEMA_PAUSE_RISE_FRAMES, Math.max(1, gapLen * 0.45));
+    const duckStart = gapEnd - CINEMA_SPEECH_DUCK_LEAD_FRAMES;
+    if (f <= gapStart + riseSpan) {
+      const t = Math.max(0, Math.min(1, (f - gapStart) / riseSpan));
+      gain = CINEMA_MUSIC_SPEECH_GAIN + (CINEMA_MUSIC_PAUSE_GAIN - CINEMA_MUSIC_SPEECH_GAIN) * t;
+    } else if (f >= duckStart) {
+      const t = Math.max(0, Math.min(1, (gapEnd - f) / Math.max(1, CINEMA_SPEECH_DUCK_LEAD_FRAMES)));
+      gain = CINEMA_MUSIC_SPEECH_GAIN + (CINEMA_MUSIC_PAUSE_GAIN - CINEMA_MUSIC_SPEECH_GAIN) * t;
+    } else {
+      gain = CINEMA_MUSIC_PAUSE_GAIN;
+    }
+    break;
+  }
+
+  // Anticipate next word onset by ducking 4 frames ahead if near end of any word gap
+  if (f < spans[0].start) {
+    const leadStart = spans[0].start - CINEMA_SPEECH_DUCK_LEAD_FRAMES;
+    if (spans[0].start >= minGapFrames && f < leadStart) {
+      gain = CINEMA_MUSIC_PAUSE_GAIN;
+    } else if (spans[0].start >= minGapFrames) {
+      const t = Math.max(0, Math.min(1, (spans[0].start - f) / CINEMA_SPEECH_DUCK_LEAD_FRAMES));
+      gain = CINEMA_MUSIC_SPEECH_GAIN + (CINEMA_MUSIC_PAUSE_GAIN - CINEMA_MUSIC_SPEECH_GAIN) * t;
+    }
+  }
+
+  // Graceful clamp
+  return Number(Math.max(0, Math.min(CINEMA_MUSIC_PAUSE_GAIN, gain)).toFixed(4));
+}
+
+const SFX_VOLUME_CAP = 0.28;
 const ATHAR_STAMP_VOLUME = 0.20;
 const MICRO_SFX_LOW_VOL = Number((0.085 * TRANSITION_SFX_GAIN_MULTIPLIER).toFixed(4));
 const MICRO_SFX_MID_VOL = 0.075;
@@ -204,6 +337,7 @@ export interface AudioRigProps {
   scenes: VideoSceneSpec[];
   timings: VideoTimings;
   musicDropSec?: number | null;
+  silenceDropWindow?: SilenceDropWindowSpec | null;
   wordTimingsManifest?: WordTimingsManifest;
   enableAmbientDrone?: boolean;
   seamlessLoop?: boolean;
@@ -903,6 +1037,10 @@ const BUNDLED_SFX_MAP: Partial<Record<SfxCueName, string>> = {
   riser_tension: "sfx/riser.wav",
   ping: "sfx/ping.wav",
   "chime-gold": "sfx/ping.wav",
+  cinema_sub_boom: "assets/sfx/cinema_sub_boom.wav",
+  cinema_whoosh: "assets/sfx/cinema_whoosh.wav",
+  cinema_riser: "assets/sfx/cinema_riser.wav",
+  cinema_pen_highlight: "assets/sfx/cinema_pen_highlight.wav",
 };
 
 const resolveAudioOrSfxSrc = (cue: SfxCueName): string => {
@@ -963,6 +1101,7 @@ export const AudioRig: React.FC<AudioRigProps> = ({
   scenes,
   timings,
   musicDropSec = null,
+  silenceDropWindow = null,
   wordTimingsManifest,
   enableAmbientDrone = true,
   seamlessLoop = false,
@@ -1022,17 +1161,116 @@ export const AudioRig: React.FC<AudioRigProps> = ({
     [scenes, timings, safeFps],
   );
 
-  const masterUnderscoreVol = computeUnderscoreVolumeAtFrame({
-    frame,
-    fps: safeFps,
-    durationInFrames,
-    dropFrame,
-    speakingFactor,
-    isVertical,
-    isSeamlessLoop,
-    outroFadeFrames,
-    deadSilenceWindows,
-  });
+  const masterUnderscoreVol = isVertical
+    ? (() => {
+        if (dropFrame > 0 && frame < dropFrame) return 0;
+        const envWords: CinemaWordSpanInput[] =
+          wordTimingsManifest?.words && wordTimingsManifest.words.length > 0
+            ? wordTimingsManifest.words
+            : timings.words;
+        return computeCinemaMusicEnvelope(
+          frame,
+          safeFps,
+          envWords,
+          durationInFrames,
+          silenceDropWindow,
+        );
+      })()
+    : computeUnderscoreVolumeAtFrame({
+        frame,
+        fps: safeFps,
+        durationInFrames,
+        dropFrame,
+        speakingFactor,
+        isVertical,
+        isSeamlessLoop,
+        outroFadeFrames,
+        deadSilenceWindows,
+      });
+
+  // Anti-spam cinema SFX cues for vertical Shorts (`public/assets/sfx/cinema_*.wav`)
+  const cinemaMasterSfxCues = useMemo<FoleyCue[]>(() => {
+    if (!isVertical) return [];
+    const list: FoleyCue[] = [];
+    const timingMap = new Map(timings.scenes.map((s) => [s.sceneId, s]));
+    // 1) Sub boom: frame 0 + max 1 hero stat / gauge_barrier
+    list.push({
+      key: "cinema-sub-boom-0",
+      cue: "cinema_sub_boom",
+      from: 0,
+      durationFrames: Math.round(1.2 * safeFps),
+      volume: 0.28,
+      reason: "cinema_hook_boom",
+    });
+    let statBoomUsed = 0;
+    let whooshUsed = 0;
+    let penUsed = 0;
+    scenes.forEach((sc, idx) => {
+      const st = timingMap.get(sc.id);
+      if (!st) return;
+      const stage = String(sc.motion_spec?.stage_type || "").toLowerCase();
+      if (stage === "gauge_barrier" && statBoomUsed < 1 && st.startFrame > Math.round(2.5 * safeFps)) {
+        list.push({
+          key: `cinema-sub-boom-stat-${sc.id}`,
+          cue: "cinema_sub_boom",
+          from: st.startFrame,
+          durationFrames: Math.round(1.2 * safeFps),
+          volume: 0.28,
+          reason: "cinema_hero_stat_boom",
+        });
+        statBoomUsed += 1;
+      }
+      if (stage === "evidence_highlighter" && penUsed < 1) {
+        list.push({
+          key: `cinema-pen-${sc.id}`,
+          cue: "cinema_pen_highlight",
+          from: st.startFrame + Math.round(0.08 * safeFps),
+          durationFrames: Math.round(0.45 * safeFps),
+          volume: 0.22,
+          reason: "cinema_evidence_pen",
+        });
+        penUsed += 1;
+      }
+      const prevStage = idx > 0 ? String(scenes[idx - 1].motion_spec?.stage_type || "").toLowerCase() : "";
+      const isMajorSwitch =
+        idx > 0 &&
+        ((stage === "hero_kinetic" || stage === "split_wipe" || stage === "gauge_barrier" || stage === "vector_prism" || stage === "evidence_highlighter") !==
+          (prevStage === "hero_kinetic" || prevStage === "split_wipe" || prevStage === "gauge_barrier" || prevStage === "vector_prism" || prevStage === "evidence_highlighter"));
+      if (isMajorSwitch && whooshUsed < 4) {
+        list.push({
+          key: `cinema-whoosh-${sc.id}`,
+          cue: "cinema_whoosh",
+          from: Math.max(0, st.startFrame - 4),
+          durationFrames: Math.round(0.38 * safeFps),
+          volume: 0.18,
+          reason: "cinema_major_transition_whoosh",
+        });
+        whooshUsed += 1;
+      }
+    });
+    return list;
+  }, [isVertical, scenes, timings, safeFps]);
+
+  const riserDurationFrames =
+    isVertical &&
+    silenceDropWindow &&
+    silenceDropWindow.start_frame > silenceDropWindow.riser_start_frame
+      ? silenceDropWindow.start_frame - silenceDropWindow.riser_start_frame
+      : 0;
+  const riserVolumeAtFrame =
+    riserDurationFrames > 0 && silenceDropWindow
+      ? frame >= silenceDropWindow.riser_start_frame && frame < silenceDropWindow.start_frame
+        ? Number(
+            (
+              0.24 *
+              Math.pow(
+                (frame - silenceDropWindow.riser_start_frame) / Math.max(1, riserDurationFrames),
+                1.4,
+              )
+            ).toFixed(4),
+          )
+        : 0
+      : 0;
 
   const moodWeights = useMemo(
     () =>
@@ -1090,8 +1328,8 @@ export const AudioRig: React.FC<AudioRigProps> = ({
 
   return (
     <>
-      {/* Layer 1: Mastered Gemini TTS Narration (-14 LUFS centered, zero-drift sync) */}
-      <Audio src={resolvedVoice} volume={1.0} />
+      {/* Layer 1: Mastered Gemini TTS Orus Narration (locked at 0.94 — NEVER ducked or muted!) */}
+      <Audio src={resolvedVoice} volume={isVertical ? CINEMA_VOICE_VOLUME : 1.0} />
 
       {/* Layer 2: Strict Silence-to-Music Hook Drop + 3-Mood Crossfaded Underscore */}
       {enableAmbientDrone && underscoreDuration > 0 ? (
@@ -1137,8 +1375,29 @@ export const AudioRig: React.FC<AudioRigProps> = ({
         </>
       ) : null}
 
-      {/* Layer 3: Word-Synced Understated Foley Accents (`beat.trigger_sec` + `music_drop_sec` + transitions) */}
-      {beatFoleyCues.map((fc) => (
+      {/* Layer 3: Anti-spam cinema SFX stems + Word-boundary single Silence Drop Riser */}
+      {isVertical && cinemaMasterSfxCues.map((fc) => (
+        <SfxTrigger
+          key={fc.key}
+          cue={fc.cue}
+          from={fc.from}
+          durationFrames={fc.durationFrames}
+          volume={fc.volume}
+          label={`Cinema-${fc.reason}`}
+        />
+      ))}
+      {isVertical && silenceDropWindow && riserDurationFrames > 0 ? (
+        <Sequence
+          from={Math.max(0, silenceDropWindow.riser_start_frame)}
+          durationInFrames={riserDurationFrames}
+          name="Cinema-SilenceDrop-Riser"
+        >
+          <Audio src={resolveAudioOrSfxSrc("cinema_riser")} volume={riserVolumeAtFrame} />
+        </Sequence>
+      ) : null}
+
+      {/* Legacy Layer 3 Foley cues for 16:9 landscape or non-cinema beds */}
+      {!isVertical && beatFoleyCues.map((fc) => (
         <SfxTrigger
           key={fc.key}
           cue={fc.cue}

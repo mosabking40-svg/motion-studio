@@ -43,20 +43,19 @@ export interface HeroKineticTypeStageProps {
   mediaUrl?: string | null;
   bgBlurUrl?: string | null;
   accent?: "gold" | "crimson";
+  isOpeningHook?: boolean;
   layoutContract?: ActLayoutContract | null;
 }
 
 /**
  * Full-Screen Word-Synced Kinetic Typography Stage (`hero_kinetic`).
- * - Triggered on punch/climax Arabic sentences (`<= 7` words).
- * - Elevated charcoal-slate base (`#161B24`) with scene `mediaUrl` (preferred) or `bgBlurUrl`
- *   at clear atmospheric visibility + single tint (ZERO double-darkening void).
- * - Solid dark-slate editorial card (`#1F2633`, `3px solid #E5C158`) with massive crisp `#FAF6EE`
- *   Arabic headlines (`76px–92px`, `fontWeight: 900`), bold `#D4AF37` gold highlight pill
- *   (`#0E1014` ink), and `#E53935` animated crimson strike-through bar.
- * - Guaranteed non-empty fallback text & `opacity >= 0.9` by frame 4.
- * - Cinema-CPU studio lighting: subtle warm golden radial rim glow, elevated card shadow,
- *   and multi-layered editorial `textShadow` (ZERO `<svg><text>` or WebGL).
+ * - Vertical Shorts (`!isLandscape`): **Borderless Documentary Editorial Typography** floating
+ *   directly over the live visual canvas with a soft edge-less radial spotlight scrim
+ *   (ZERO opaque gray bordered rectangular box!), crisp layered `textShadow`, centered
+ *   (`paddingInline >= 72px`), strictly inside safe lane `top: 14%..60%`.
+ * - 0–3s Hook Retention (Beat 0): starts ALREADY in kinetic motion at `frame === 0`
+ *   (opacity `1.0`, zero fade-in from black!) and applies a 4-frame eased `+7%` camera
+ *   re-frame punch around `1.2s–1.6s` on the background visual layer ONLY.
  */
 export const HeroKineticTypeStage: React.FC<HeroKineticTypeStageProps> = ({
   displayText,
@@ -69,6 +68,7 @@ export const HeroKineticTypeStage: React.FC<HeroKineticTypeStageProps> = ({
   mediaUrl = null,
   bgBlurUrl = null,
   accent = "gold",
+  isOpeningHook = false,
   layoutContract,
 }) => {
   const localFrame = useCurrentFrame();
@@ -144,7 +144,31 @@ export const HeroKineticTypeStage: React.FC<HeroKineticTypeStageProps> = ({
       : 1.0;
 
   const progress = Math.max(0, Math.min(1, localFrame / Math.max(1, durationFrames)));
-  const bgScale = 1.05 + progress * 0.07;
+  const isHookBeat = !isLandscape && (isOpeningHook || sceneStartFrame === 0);
+
+  // 0–3s Hook Retention (Beat 0): align a 4-frame eased +7% background re-frame punch at 1.2s–1.6s
+  const hookPunchFrame = useMemo(() => {
+    const minF = Math.round(1.2 * safeFps);
+    const maxF = Math.round(1.6 * safeFps);
+    const fallbackF = Math.round(1.35 * safeFps);
+    if (!sceneWords || sceneWords.length < 2) return fallbackF;
+    const hit = sceneWords.find((w) => {
+      const rel = w.startFrame - sceneStartFrame;
+      return rel >= minF && rel <= maxF;
+    });
+    return hit ? hit.startFrame - sceneStartFrame : fallbackF;
+  }, [sceneWords, sceneStartFrame, safeFps]);
+
+  const hookReframeBoost = (() => {
+    if (!isHookBeat) return 0;
+    const d = localFrame - hookPunchFrame;
+    if (d < 0) return 0;
+    const easeT = Math.max(0, Math.min(1, d / 4));
+    const eased = 1 - Math.pow(1 - easeT, 3);
+    return eased * 0.07; // crisp +7% camera re-frame punch on BG ONLY!
+  })();
+
+  const bgScale = 1.06 + progress * 0.07 + hookReframeBoost;
   const bgDriftX = Math.sin(progress * Math.PI) * 18;
   const backdropSrc = mediaUrl || bgBlurUrl || null;
   const accentHex = accent === "crimson" ? CRIMSON_BRIGHT : GOLD_PRIMARY;
@@ -153,34 +177,39 @@ export const HeroKineticTypeStage: React.FC<HeroKineticTypeStageProps> = ({
       ? 92
       : 76
     : alignedWords.length <= 4
-      ? 92
-      : 76;
+      ? 94
+      : 78;
 
-  // Frame-0 readable visibility: never sits dark/blank; hits opacity >= 0.9 by frame 4
-  const stageOpacity = Math.min(1, 0.84 + (Math.max(0, localFrame) / 4) * 0.16);
-  const cardTop = isLandscape ? safeBounds.stageBox.y + 42 : 260;
-  const cardBottomLimit = isLandscape ? safeBounds.subtitleSafeTopY - 40 : 1150;
+  // Frame-0 readable kinetic motion: ZERO fade-in from black on Beat 0!
+  const stageOpacity = isHookBeat ? 1 : Math.min(1, 0.90 + (Math.max(0, localFrame) / 3) * 0.10);
+  const cardTop = isLandscape ? safeBounds.stageBox.y + 42 : Math.round(height * 0.14);
+  const cardBottomLimit = isLandscape ? safeBounds.subtitleSafeTopY - 40 : Math.round(height * 0.60);
   const cardHeight = Math.max(360, cardBottomLimit - cardTop);
   const frameWidthCss: string | number = isLandscape ? safeBounds.stageBox.width : "92%";
   const frameMaxWidth: number = isLandscape ? safeBounds.stageBox.width : 940;
+  const isBorderlessShort = !isLandscape;
 
   return (
     <AbsoluteFill
       data-component="HeroKineticTypeStage"
       data-accent={accent}
+      data-borderless={isBorderlessShort ? "true" : "false"}
+      data-hook-punch-frame={isHookBeat ? String(hookPunchFrame) : undefined}
+      data-bg-scale={bgScale.toFixed(4)}
       data-word-count={String(alignedWords.length)}
       style={{
         backgroundColor: STAGE_BASE_BG,
         overflow: "hidden",
       }}
     >
-      {/* Full-bleed atmospheric backdrop: pans/zooms freely behind locked centered card */}
+      {/* Full-bleed atmospheric backdrop: pans/zooms/re-frames behind sharp centered headline */}
       {backdropSrc ? (
         <>
           <AbsoluteFill
             data-backdrop-src={backdropSrc}
+            data-layer="hero-bg-visual"
             style={{
-              opacity: 0.5,
+              opacity: isBorderlessShort ? 0.68 : 0.5,
               transform: `translate3d(${bgDriftX.toFixed(1)}px, 0px, 0px) scale(${bgScale.toFixed(4)})`,
               transformOrigin: "50% 45%",
             }}
@@ -192,15 +221,21 @@ export const HeroKineticTypeStage: React.FC<HeroKineticTypeStageProps> = ({
               style={{ width: "100%", height: "100%", objectFit: "cover" }}
             />
           </AbsoluteFill>
-          {/* Single controlled charcoal tint — never stacked with dark vignette or extra scrim */}
+          {/* Single soft edge-less radial spotlight scrim on Shorts (ZERO opaque box or hard borders!) */}
           <AbsoluteFill
             aria-hidden
-            style={{ backgroundColor: "rgba(14, 18, 26, 0.42)", pointerEvents: "none" }}
+            data-layer={isBorderlessShort ? "radial-spotlight-scrim" : "hero-tint"}
+            style={{
+              background: isBorderlessShort
+                ? "radial-gradient(ellipse at center, rgba(6,8,12,0.74) 0%, rgba(6,8,12,0.34) 54%, rgba(6,8,12,0) 100%)"
+                : "rgba(14, 18, 26, 0.42)",
+              pointerEvents: "none",
+            }}
           />
         </>
       ) : null}
 
-      {/* Controlled warm golden studio rim light behind editorial card */}
+      {/* Controlled warm golden studio rim light */}
       <AbsoluteFill
         aria-hidden
         data-layer="studio-rim-glow"
@@ -213,65 +248,70 @@ export const HeroKineticTypeStage: React.FC<HeroKineticTypeStageProps> = ({
         }}
       />
 
-      {/* Architectural bright-gold framing accents centered symmetrically */}
-      <div
-        aria-hidden
-        style={{
-          position: "absolute",
-          left: 0,
-          right: 0,
-          top: cardTop - 30,
-          width: frameWidthCss,
-          maxWidth: frameMaxWidth,
-          margin: "0 auto",
-          height: 3,
-          backgroundColor: GOLD_PRIMARY,
-          opacity: 0.35,
-          boxSizing: "border-box",
-        }}
-      >
-        <div
-          style={{
-            position: "absolute",
-            right: 0,
-            top: 0,
-            width: 72,
-            height: 10,
-            backgroundColor: accentHex,
-            opacity: 0.9,
-          }}
-        />
-      </div>
-      <div
-        aria-hidden
-        style={{
-          position: "absolute",
-          left: 0,
-          right: 0,
-          top: cardTop + cardHeight + 27,
-          width: frameWidthCss,
-          maxWidth: frameMaxWidth,
-          margin: "0 auto",
-          height: 3,
-          backgroundColor: GOLD_PRIMARY,
-          opacity: 0.35,
-          boxSizing: "border-box",
-        }}
-      >
-        <div
-          style={{
-            position: "absolute",
-            left: 0,
-            top: -7,
-            width: 72,
-            height: 10,
-            backgroundColor: GOLD_BRIGHT,
-            opacity: 0.9,
-          }}
-        />
-      </div>
+      {/* Landscape architectural framing lines ONLY (zero box borders on vertical Shorts!) */}
+      {isLandscape ? (
+        <>
+          <div
+            aria-hidden
+            style={{
+              position: "absolute",
+              left: 0,
+              right: 0,
+              top: cardTop - 30,
+              width: frameWidthCss,
+              maxWidth: frameMaxWidth,
+              margin: "0 auto",
+              height: 3,
+              backgroundColor: GOLD_PRIMARY,
+              opacity: 0.35,
+              boxSizing: "border-box",
+            }}
+          >
+            <div
+              style={{
+                position: "absolute",
+                right: 0,
+                top: 0,
+                width: 72,
+                height: 10,
+                backgroundColor: accentHex,
+                opacity: 0.9,
+              }}
+            />
+          </div>
+          <div
+            aria-hidden
+            style={{
+              position: "absolute",
+              left: 0,
+              right: 0,
+              top: cardTop + cardHeight + 27,
+              width: frameWidthCss,
+              maxWidth: frameMaxWidth,
+              margin: "0 auto",
+              height: 3,
+              backgroundColor: GOLD_PRIMARY,
+              opacity: 0.35,
+              boxSizing: "border-box",
+            }}
+          >
+            <div
+              style={{
+                position: "absolute",
+                left: 0,
+                top: -7,
+                width: 72,
+                height: 10,
+                backgroundColor: GOLD_BRIGHT,
+                opacity: 0.9,
+              }}
+            />
+          </div>
+        </>
+      ) : null}
 
-      {/* Solid high-contrast dark-slate editorial card strictly centered horizontally across y: 260..1150 */}
+      {/* Borderless documentary editorial typography on Shorts (top: 14%..60%, paddingInline >= 72px);
+          preserves framed editorial plate on 16:9 landscape master. */}
       <div
         data-act-zone="hero-text"
         dir="rtl"
@@ -285,15 +325,17 @@ export const HeroKineticTypeStage: React.FC<HeroKineticTypeStageProps> = ({
           maxWidth: frameMaxWidth,
           margin: "0 auto",
           height: cardHeight,
-          backgroundColor: EDITORIAL_CARD_BG,
-          backgroundImage:
-            "linear-gradient(160deg, rgba(250, 246, 238, 0.05) 0%, rgba(31, 38, 51, 0) 48%, rgba(212, 175, 55, 0.06) 100%)",
-          border: `3px solid ${GOLD_BORDER}`,
-          borderTop: `10px solid ${accentHex}`,
-          borderRadius: 18,
-          boxShadow:
-            "0 28px 72px rgba(0, 0, 0, 0.64), 0 0 40px rgba(242, 201, 76, 0.12), inset 0 1px 0 rgba(250, 246, 238, 0.16)",
-          padding: isLandscape ? "44px 72px" : "64px 52px",
+          backgroundColor: isBorderlessShort ? "transparent" : EDITORIAL_CARD_BG,
+          backgroundImage: isBorderlessShort
+            ? undefined
+            : "linear-gradient(160deg, rgba(250, 246, 238, 0.05) 0%, rgba(31, 38, 51, 0) 48%, rgba(212, 175, 55, 0.06) 100%)",
+          border: isBorderlessShort ? "none" : `3px solid ${GOLD_BORDER}`,
+          borderTop: isBorderlessShort ? "none" : `10px solid ${accentHex}`,
+          borderRadius: isBorderlessShort ? 0 : 18,
+          boxShadow: isBorderlessShort
+            ? undefined
+            : "0 28px 72px rgba(0, 0, 0, 0.64), 0 0 40px rgba(242, 201, 76, 0.12), inset 0 1px 0 rgba(250, 246, 238, 0.16)",
+          padding: isLandscape ? "44px 72px" : "24px 72px",
           display: "flex",
           flexDirection: "column",
           alignItems: "center",

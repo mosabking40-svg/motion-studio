@@ -69,6 +69,10 @@ export type SfxCueName =
   | "chime_revelation"
   | "riser_tension"
   | "dark_ambient_bed"
+  | "cinema_sub_boom"
+  | "cinema_whoosh"
+  | "cinema_riser"
+  | "cinema_pen_highlight"
   | "sfx_sub_hit"
   | "sfx_paper"
   | "sfx_marker"
@@ -318,10 +322,34 @@ export type MotionStageType =
   | "gauge_barrier"
   | "vector_prism"
   | "split_wipe"
+  | "evidence_highlighter"
   | "parallax_25d"
   | "editorial_scene_full"
   | "broll_video"
   | "archival_doc";
+
+export type MomentumDirection = "push_in" | "pan_right" | "pan_left" | "rise";
+
+export interface WordImpulseCue {
+  frame: number;
+  strength: number;
+}
+
+export interface TextBehindSubjectSpec {
+  text: string;
+  accent_gold?: boolean;
+}
+
+export interface SilenceDropWindowSpec {
+  start_frame: number;
+  end_frame: number;
+  riser_start_frame: number;
+}
+
+export interface EvidenceHighlighterSpec {
+  lines: string[];
+  source_label?: string;
+}
 
 export type VectorPrismIconShape =
   | "circle"
@@ -378,6 +406,9 @@ export interface MotionSpec {
   barrier_label_ar?: string;
   final_pct?: number;
   break_on_word?: string;
+  // EvidenceHighlighterStage archival lines
+  lines?: string[];
+  source_label?: string;
 }
 
 export interface VideoSceneSpec {
@@ -497,6 +528,8 @@ export interface VideoSceneSpec {
     fg_coverage?: number;
     fg_cx?: number;
     fg_cy?: number;
+    fg_top_y?: number;
+    fg_upper_band_coverage?: number;
     touches_bottom?: boolean;
     touches_top?: boolean;
     touches_left?: boolean;
@@ -513,6 +546,11 @@ export interface VideoSceneSpec {
     inpaint_dilate_px?: number;
   };
   source_provider?: string | null;
+  entry_momentum?: MomentumDirection;
+  exit_momentum?: MomentumDirection;
+  word_impulses?: WordImpulseCue[];
+  text_behind_subject?: TextBehindSubjectSpec;
+  evidence_highlighter?: EvidenceHighlighterSpec;
   literal_prop_prompt?: string | null;
   broll_query?: string | null;
   collage_accent?: "gold" | "crimson";
@@ -681,6 +719,7 @@ export interface VideoScriptSpec {
   music_drop_sec?: number;
   music_drop_ms?: number;
   cinema_motion_blur_samples?: number;
+  silence_drop_window?: SilenceDropWindowSpec;
   viral_spinoffs?: ViralSpinoffBound[];
   test_and_compare_concepts?: TestAndCompareConcept[];
   wordTimingsManifest?: WordTimingsManifest;
@@ -770,6 +809,7 @@ export type UniversalVideoProps = {
   music_drop_sec?: number;
   cinema_motion_blur_samples?: number;
   audio_only_export?: boolean;
+  silence_drop_window?: SilenceDropWindowSpec;
   wordTimingsManifest?: WordTimingsManifest;
   script: VideoScriptSpec;
   timings: VideoTimings;

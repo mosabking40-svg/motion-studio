@@ -173,11 +173,11 @@ export const SplitWipeCompareStage: React.FC<SplitWipeCompareStageProps> = ({
   const truthSub =
     cleanedTruthSub && !BADGE_PLACEHOLDERS.has(normalizeCompareText(cleanedTruthSub)) ? cleanedTruthSub : "";
 
-  // Fill y: 160..1200 generously on 9:16 (strictly above VERTICAL_SUBTITLE_SAFE_Y = 1280)
-  const containerTop = isLandscape ? safeBounds.stageBox.y + 16 : 160;
+  // Strictly inside top: 12%..64% on 9:16 (230..1200 <= 1228px, generous caption clearance!)
+  const containerTop = isLandscape ? safeBounds.stageBox.y + 16 : 230;
   const containerH = isLandscape
     ? Math.max(420, safeBounds.subtitleSafeTopY - containerTop - 28)
-    : 1040;
+    : 970;
   const frameWidthCss: string | number = isLandscape ? safeBounds.stageBox.width : "92%";
   const frameMaxWidth: number = isLandscape ? safeBounds.stageBox.width : 940;
   const backdropSrc = mediaUrl || bgBlurUrl || null;

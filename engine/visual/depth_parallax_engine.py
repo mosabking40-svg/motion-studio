@@ -107,7 +107,14 @@ CAMERA_MOVES: Tuple[str, ...] = (
 )
 
 NON_ELIGIBLE_MODES = frozenset({"archival_doc", "broll_video"})
-PROGRAMMATIC_STAGES = frozenset({"hero_kinetic", "gauge_barrier", "vector_prism", "split_wipe"})
+PROGRAMMATIC_STAGES = frozenset(
+    {"hero_kinetic", "gauge_barrier", "vector_prism", "split_wipe", "evidence_highlighter"}
+)
+
+TEXT_BEHIND_MIN_FG_COV = 0.18
+TEXT_BEHIND_MAX_FG_COV = 0.52
+TEXT_BEHIND_MIN_FG_TOP_Y = 0.20
+TEXT_BEHIND_MAX_UPPER_BAND_COV = 0.35
 
 DepthRunnerFn = Callable[[np.ndarray], np.ndarray]
 LamaRunnerFn = Callable[[np.ndarray, np.ndarray], np.ndarray]
@@ -956,13 +963,32 @@ def _is_inpainted_output_valid(rgb: np.ndarray, min_mean_luma: float = MIN_INPAI
     return (mean_l >= float(min_mean_luma)), round(mean_l, 2)
 
 
+def is_text_behind_subject_eligible(depth_meta: Optional[Dict[str, Any]]) -> bool:
+    """Return True strictly when ALL 3 geometric legibility gates pass for Text-Behind-Subject."""
+    if not isinstance(depth_meta, dict) or depth_meta.get("ready") is not True:
+        return False
+    cov = float(depth_meta.get("fg_coverage") or 0.0)
+    top_y = float(depth_meta.get("fg_top_y") if depth_meta.get("fg_top_y") is not None else 0.0)
+    upper_cov = float(
+        depth_meta.get("fg_upper_band_coverage")
+        if depth_meta.get("fg_upper_band_coverage") is not None
+        else 1.0
+    )
+    return (
+        TEXT_BEHIND_MIN_FG_COV <= cov <= TEXT_BEHIND_MAX_FG_COV
+        and top_y >= TEXT_BEHIND_MIN_FG_TOP_Y
+        and upper_cov <= TEXT_BEHIND_MAX_UPPER_BAND_COV
+    )
+
+
 def compute_edge_contact_anchors(
     fg_mask: np.ndarray,
     *,
     strip_px: int = BORDER_STRIP_PX,
     touch_ratio: float = BORDER_TOUCH_RATIO,
 ) -> Dict[str, Any]:
-    """Inspect 8px border strips of `fg_mask > 0.5` to detect frame-edge contact and centroid."""
+    """Inspect 8px border strips of `fg_mask > 0.5` to detect frame-edge contact, centroid,
+    1st-percentile topmost foreground `fg_top_y`, and upper display-title band coverage."""
     m = np.asarray(fg_mask) > 0.5
     h, w = m.shape
     s = max(1, min(int(strip_px), h // 2, w // 2))
@@ -976,8 +1002,17 @@ def compute_edge_contact_anchors(
     if xs.size > 0 and ys.size > 0:
         fg_cx = float(np.mean(xs)) / max(1.0, float(w - 1))
         fg_cy = float(np.mean(ys)) / max(1.0, float(h - 1))
+        # 1st-percentile topmost foreground pixel (ignores stray 1px noise!)
+        fg_top_y = float(np.percentile(ys, 1.0)) / max(1.0, float(h - 1))
     else:
-        fg_cx, fg_cy = 0.5, 0.5
+        fg_cx, fg_cy, fg_top_y = 0.5, 0.5, 1.0
+
+    # Fraction of pixels inside upper display-title zone: y in [0.16, 0.36], x in [0.12, 0.88]
+    y0 = max(0, int(round(h * 0.16)))
+    y1 = max(y0 + 1, min(h, int(round(h * 0.36))))
+    x0 = max(0, int(round(w * 0.12)))
+    x1 = max(x0 + 1, min(w, int(round(w * 0.88))))
+    fg_upper_band_coverage = float(np.mean(m[y0:y1, x0:x1]))
 
     return {
         "touches_bottom": touches_bottom,
@@ -986,6 +1021,8 @@ def compute_edge_contact_anchors(
         "touches_right": touches_right,
         "fg_cx": round(float(np.clip(fg_cx, 0.0, 1.0)), 4),
         "fg_cy": round(float(np.clip(fg_cy, 0.0, 1.0)), 4),
+        "fg_top_y": round(float(np.clip(fg_top_y, 0.0, 1.0)), 4),
+        "fg_upper_band_coverage": round(float(np.clip(fg_upper_band_coverage, 0.0, 1.0)), 4),
     }
 
 
@@ -1028,6 +1065,8 @@ def _mark_scene_depth_disabled(scene: Dict[str, Any], *, mode: str = "depth_zoom
         "fg_coverage": 0.0,
         "fg_cx": 0.5,
         "fg_cy": 0.5,
+        "fg_top_y": 1.0,
+        "fg_upper_band_coverage": 0.0,
         "touches_bottom": False,
         "touches_top": False,
         "touches_left": False,
@@ -1099,6 +1138,8 @@ def process_episode_depth_parallax(
                     {
                         "scene_id": sid,
                         "fg_coverage": float(existing_d3.get("fg_coverage") or 0.0),
+                        "fg_top_y": float(existing_d3.get("fg_top_y") if existing_d3.get("fg_top_y") is not None else 1.0),
+                        "fg_upper_band_coverage": float(existing_d3.get("fg_upper_band_coverage") or 0.0),
                         "depth_std": float(existing_d3.get("depth_std") or 0.0),
                         "mode": "multiplane_3d(cached)",
                         "inpaint_backend": str(existing_d3.get("inpaint_backend") or "cached"),
@@ -1319,6 +1360,8 @@ def process_episode_depth_parallax(
                 "fg_coverage": gate["fg_coverage"],
                 "fg_cx": anchors["fg_cx"],
                 "fg_cy": anchors["fg_cy"],
+                "fg_top_y": anchors["fg_top_y"],
+                "fg_upper_band_coverage": anchors["fg_upper_band_coverage"],
                 "touches_bottom": anchors["touches_bottom"],
                 "touches_top": anchors["touches_top"],
                 "touches_left": anchors["touches_left"],
@@ -1344,6 +1387,8 @@ def process_episode_depth_parallax(
                 {
                     "scene_id": sid,
                     "fg_coverage": gate["fg_coverage"],
+                    "fg_top_y": anchors["fg_top_y"],
+                    "fg_upper_band_coverage": anchors["fg_upper_band_coverage"],
                     "depth_std": gate["depth_std"],
                     "mode": "multiplane_3d",
                     "inpaint_backend": inpaint_backend,
@@ -1399,8 +1444,8 @@ def _print_depth_summary_table(
     )
     if rows:
         header = (
-            f"{'Scene':<10} | {'Cov%':>6} | {'Std':>5} | {'Mode':<21} | "
-            f"{'Inpaint':<12} | {'Touch':<5} | Camera Move"
+            f"{'Scene':<10} | {'Cov%':>6} | {'TopY':>5} | {'UpBand':>6} | {'Std':>5} | {'Mode':<21} | "
+            f"{'Backend':<12} | {'Touch':<5} | Camera Move"
         )
         print(header, flush=True)
         print("-" * len(header), flush=True)
@@ -1408,6 +1453,8 @@ def _print_depth_summary_table(
             print(
                 f"{str(r.get('scene_id', '')):<10} | "
                 f"{float(r.get('fg_coverage', 0.0)) * 100:>5.1f}% | "
+                f"{float(r.get('fg_top_y', 1.0)):>5.2f} | "
+                f"{float(r.get('fg_upper_band_coverage', 0.0)) * 100:>5.1f}% | "
                 f"{float(r.get('depth_std', 0.0)):>5.3f} | "
                 f"{str(r.get('mode', '')):<21} | "
                 f"{str(r.get('inpaint_backend', '-')):<12} | "

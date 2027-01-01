@@ -417,6 +417,33 @@ class TestDepthParallaxEngine(unittest.TestCase):
             self.assertIn("[depth-3d] Summary: reused=1 newly_decomposed=0 lama_onnx=1 opencv_telea=0 depth_zoom_only=0", stdout_txt)
             self.assertNotIn("No eligible local editorial images", stdout_txt)
 
+    def test_text_behind_subject_geometry_gates_reject_high_head_pass_lower_subject(self) -> None:
+        from engine.visual.depth_parallax_engine import is_text_behind_subject_eligible
+
+        # High-head subject entering upper display band (y=0.08..0.95, upper_band_cov > 0.45) -> REJECT!
+        high_mask = np.zeros((1000, 600), dtype=np.uint8)
+        high_mask[80:950, 140:460] = 1
+        anchors_high = compute_edge_contact_anchors(high_mask)
+        self.assertLess(anchors_high["fg_top_y"], 0.20)
+        self.assertGreater(anchors_high["fg_upper_band_coverage"], 0.45)
+        self.assertFalse(
+            is_text_behind_subject_eligible(
+                {"ready": True, "fg_coverage": 0.36, **anchors_high}
+            )
+        )
+
+        # Clean mid/lower hero subject starting at y=0.38..0.98 -> PASS!
+        low_mask = np.zeros((1000, 600), dtype=np.uint8)
+        low_mask[380:980, 140:460] = 1
+        anchors_low = compute_edge_contact_anchors(low_mask)
+        self.assertGreaterEqual(anchors_low["fg_top_y"], 0.20)
+        self.assertLessEqual(anchors_low["fg_upper_band_coverage"], 0.35)
+        self.assertTrue(
+            is_text_behind_subject_eligible(
+                {"ready": True, "fg_coverage": 0.32, **anchors_low}
+            )
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

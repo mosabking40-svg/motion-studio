@@ -602,9 +602,9 @@ test("Cinema-CPU Phase 1: 30fps timing parity (no 2x drift), CameraMotionBlur 18
   // 1) 30fps Short defaults & duration_drift_sec < 0.3s
   assert.equal(BRAND_CONFIG.canvas.fps, 30);
   assert.equal(resolvePlatformFps("tiktok"), 30);
-  assert.equal(computeTrackATailHoldFrames(30), 6, "30fps tail hold must be 6 frames (0.20s < 0.3s)");
+  assert.equal(computeTrackATailHoldFrames(30), 5, "30fps tail hold must be 5 frames (~0.17s after last spoken word)");
 
-  // Convert legacy 60fps timings (30.0s = 1800 frames) -> 30fps timeline (900 frames + 6f hold = 906)
+  // Convert legacy 60fps timings (30.0s = 1800 frames) -> 30fps timeline (900 frames + 5f hold = 905)
   const legacy60Timings = {
     slug: "legacy-60",
     voice: "Orus",
@@ -640,15 +640,15 @@ test("Cinema-CPU Phase 1: 30fps timing parity (no 2x drift), CameraMotionBlur 18
     isRendering: false,
   });
   assert.equal(meta30.fps, 30);
-  assert.equal(meta30.durationInFrames, 906, "Legacy 60fps 30s timings must rescale cleanly to 900 + 6 = 906 @ 30fps (no 2x speed drift!)");
+  assert.equal(meta30.durationInFrames, 905, "Legacy 60fps 30s timings must rescale cleanly to 900 + 5 = 905 @ 30fps (no 2x speed drift!)");
   const driftSec = Math.abs(meta30.durationInFrames / 30 - 30.0);
   assert.ok(driftSec < 0.3, `Expected duration drift < 0.3s, got ${driftSec.toFixed(3)}s`);
 
-  const norm30 = normalizeTimingsToFps(legacy60Timings, 30, 906);
+  const norm30 = normalizeTimingsToFps(legacy60Timings, 30, 905);
   assert.equal(norm30.fps, 30);
   assert.equal(norm30.scenes[0].endFrame, 450);
   assert.equal(norm30.scenes[1].startFrame, 450);
-  assert.equal(norm30.scenes[1].endFrame, 906);
+  assert.equal(norm30.scenes[1].endFrame, 905);
   assert.equal(norm30.words.length, 4);
   assert.equal(norm30.words[1].startFrame, 360, "12000ms @ 30fps must map to exact frame 360");
   assert.equal(norm30.words[3].startFrame, 864, "28800ms @ 30fps must map to exact frame 864");
@@ -1337,7 +1337,7 @@ test("Phase 2 DepthParallaxStage: overscan border-lock, edge-contact clamping, 4
     compositionId: "AtharFactoryVideo",
     isRendering: false,
   });
-  assert.equal(lockedMeta.durationInFrames, 949, "Stale 1066f timings MUST lock strictly to ceil(31.425 * 30) + 6 = 949f");
+  assert.equal(lockedMeta.durationInFrames, 948, "Stale 1066f timings MUST lock strictly to ceil(31.425 * 30) + 5 = 948f");
 });
 
 test("Phase 2 Max: CinemaTransitions whip-zoom/light-leak (cards never shift) & SplitWipe strict RED=✕ / GOLD=✓ polarity", async () => {
@@ -1345,24 +1345,27 @@ test("Phase 2 Max: CinemaTransitions whip-zoom/light-leak (cards never shift) & 
   const s = await loadStages();
   const engine = await loadEngine();
 
-  // 1) Whip-zoom active on visual/3D beats (first 5f & last 4f), strictly identity when disabled (text cards!)
-  const wEntry = m.computeWhipZoomTransform({ localFrame: 0, durationFrames: 90, beatIndex: 0, enabled: true });
+  // 1) Whip-zoom active on non-beat-0 visual/3D beats (first 5f & last 4f); beat 0 skips entry whip so frame 0 stays sharp!
+  const wHookEntry = m.computeWhipZoomTransform({ localFrame: 0, durationFrames: 90, beatIndex: 0, enabled: true });
+  assert.equal(wHookEntry.active, false, "Beat 0 must NOT apply entry whip-zoom hiding frame 0");
+
+  const wEntry = m.computeWhipZoomTransform({ localFrame: 0, durationFrames: 90, beatIndex: 1, enabled: true, entryMomentum: "pan_right" });
   assert.equal(wEntry.active, true);
   assert.equal(wEntry.phase, "entry");
   assert.ok(Math.abs(wEntry.scale - 1.07) < 0.001);
-  assert.ok(Math.abs(wEntry.translateX) === 24);
+  assert.equal(wEntry.translateX, 24);
 
-  const wMid = m.computeWhipZoomTransform({ localFrame: 45, durationFrames: 90, beatIndex: 0, enabled: true });
+  const wMid = m.computeWhipZoomTransform({ localFrame: 45, durationFrames: 90, beatIndex: 1, enabled: true });
   assert.equal(wMid.active, false);
   assert.equal(wMid.translateX, 0);
   assert.equal(wMid.scale, 1);
 
-  const wExit = m.computeWhipZoomTransform({ localFrame: 89, durationFrames: 90, beatIndex: 0, enabled: true });
+  const wExit = m.computeWhipZoomTransform({ localFrame: 89, durationFrames: 90, beatIndex: 1, enabled: true });
   assert.equal(wExit.active, true);
   assert.equal(wExit.phase, "exit");
   assert.ok(Math.abs(wExit.scale - 1.07) < 0.001);
 
-  const wCardDisabled = m.computeWhipZoomTransform({ localFrame: 0, durationFrames: 90, beatIndex: 0, enabled: false });
+  const wCardDisabled = m.computeWhipZoomTransform({ localFrame: 0, durationFrames: 90, beatIndex: 1, enabled: false });
   assert.equal(wCardDisabled.active, false);
   assert.equal(wCardDisabled.translateX, 0);
   assert.equal(wCardDisabled.scale, 1);
@@ -1457,4 +1460,165 @@ test("Phase 2 Max: CinemaTransitions whip-zoom/light-leak (cards never shift) & 
   assert.ok(goldSlice.includes("✓"), "GOLD panel MUST display ✓");
   assert.equal(goldSlice.includes("✕") || goldSlice.includes("×"), false, "GOLD panel must NEVER display ✕/×");
   assert.ok(goldSlice.includes("الوعي البطيء"));
+});
+
+test("Phase 2.5 Master Edit: Text-Behind-Subject, Micro-Impulse, Steadicam, Borderless Hook, Vox RTL Highlighter, WordSyncedCaptions & Cinema Audio Envelope", async () => {
+  const s = await loadStages();
+  const { WordSyncedCaptions, chunkWordSyncedCaptions } = await import(
+    pathToFileURL(path.join(REPO_ROOT, "src/components/WordSyncedCaptions.tsx")).href
+  );
+  const {
+    computeCinemaMusicEnvelope,
+    CINEMA_VOICE_VOLUME,
+  } = await import(pathToFileURL(path.join(REPO_ROOT, "src/shared/collage/AudioRig.tsx")).href);
+
+  // 1) Text-Behind-Subject 3-gate check & z-order (strictly AFTER far-bg, strictly BEFORE hero-fg)
+  const cleanMeta = {
+    ready: true,
+    mode: "multiplane_3d",
+    fg_url: "assets/ep/S1_fg.png",
+    bg_inpaint_url: "assets/ep/S1_bg.jpg",
+    fg_coverage: 0.30,
+    fg_top_y: 0.32,
+    fg_upper_band_coverage: 0.14,
+    camera_move: "dolly_in_orbit",
+  };
+  const blockedMeta = { ...cleanMeta, fg_top_y: 0.09, fg_upper_band_coverage: 0.52 };
+  assert.equal(s.passesTextBehindSubjectGates(cleanMeta), true);
+  assert.equal(s.passesTextBehindSubjectGates(blockedMeta), false);
+
+  const d3BehindHtml = renderWithRemotionContext(
+    React.createElement(s.DepthParallaxStage, {
+      depthMeta: cleanMeta,
+      durationFrames: 90,
+      textBehindSubject: { text: "40%", accent_gold: true },
+    }),
+    { width: 1080, height: 1920, fps: 30, durationInFrames: 90, frame: 18 },
+  );
+  const idxBg = d3BehindHtml.indexOf('data-depth-layer="far-bg"');
+  const idxTxt = d3BehindHtml.indexOf('data-depth-layer="text-behind-subject"');
+  const idxFg = d3BehindHtml.indexOf('data-depth-layer="hero-fg"');
+  assert.ok(idxBg > 0 && idxTxt > idxBg && idxFg > idxTxt, "Text-Behind-Subject MUST sit strictly between far-bg and hero-fg");
+
+  const d3BlockedHtml = renderWithRemotionContext(
+    React.createElement(s.DepthParallaxStage, {
+      depthMeta: blockedMeta,
+      durationFrames: 90,
+      textBehindSubject: { text: "40%", accent_gold: true },
+    }),
+    { width: 1080, height: 1920, fps: 30, durationInFrames: 90, frame: 18 },
+  );
+  assert.equal(d3BlockedHtml.includes('data-depth-layer="text-behind-subject"'), false);
+
+  // 2) Smooth 4-frame eased Micro-Impulse Push (+4.5%..+6.0% outward ONLY, 8-frame settle, zero 1-frame snap)
+  const impCue = [{ frame: 30, strength: 1.0 }];
+  const i0 = s.computeMicroImpulsePush(30, impCue);
+  const i2 = s.computeMicroImpulsePush(32, impCue);
+  const i4 = s.computeMicroImpulsePush(34, impCue);
+  const i8 = s.computeMicroImpulsePush(38, impCue);
+  const i14 = s.computeMicroImpulsePush(44, impCue);
+  assert.equal(i0.scaleDelta, 0);
+  assert.ok(i2.scaleDelta > 0 && i2.scaleDelta < i4.scaleDelta);
+  assert.ok(i4.scaleDelta >= 0.045 && i4.scaleDelta <= 0.0601);
+  assert.ok(i8.scaleDelta > 0 && i8.scaleDelta < i4.scaleDelta);
+  assert.equal(i14.scaleDelta, 0);
+  assert.ok(Math.abs(i4.offsetY) <= 2.0);
+
+  // 3) EditorialSceneStage Steadicam drift with overscan scale >= 1.09 and bounded dx/dy/roll
+  for (let f = 0; f < 90; f += 5) {
+    const dr = s.computeSteadicamDrift({ localFrame: f, durationFrames: 90, fps: 30, seedKey: "sc-test" });
+    assert.ok(dr.scale >= 1.09, `Steadicam scale=${dr.scale} must be >= 1.09`);
+    assert.ok(Math.abs(dr.dx) <= 9.01);
+    assert.ok(Math.abs(dr.dy) <= 7.01);
+    assert.ok(Math.abs(dr.rollDeg) <= 0.421);
+  }
+  const edHtml = renderWithRemotionContext(
+    React.createElement(s.EditorialSceneStage, { mediaUrl: "assets/demo/s1.png", durationFrames: 90 }),
+    { width: 1080, height: 1920, fps: 30, durationInFrames: 90, frame: 20 },
+  );
+  assert.ok(edHtml.includes('data-component="EditorialSceneStage"'));
+
+  // 4) HeroKineticTypeStage borderless on Shorts, opacity=1 at frame 0, +7% BG punch around 1.2-1.6s
+  const heroF0 = renderWithRemotionContext(
+    React.createElement(s.HeroKineticTypeStage, {
+      displayText: "لماذا يسرق هاتفك تركيزك",
+      sceneStartFrame: 0,
+      durationFrames: 90,
+      mediaUrl: "assets/demo/s1.png",
+      isOpeningHook: true,
+    }),
+    { width: 1080, height: 1920, fps: 30, durationInFrames: 90, frame: 0 },
+  );
+  const heroPostPunch = renderWithRemotionContext(
+    React.createElement(s.HeroKineticTypeStage, {
+      displayText: "لماذا يسرق هاتفك تركيزك",
+      sceneStartFrame: 0,
+      durationFrames: 90,
+      mediaUrl: "assets/demo/s1.png",
+      isOpeningHook: true,
+    }),
+    { width: 1080, height: 1920, fps: 30, durationInFrames: 90, frame: 52 },
+  );
+  assert.ok(heroF0.includes('data-borderless="true"'));
+  assert.equal(heroF0.includes("#1F2633"), false, "Short HeroKineticTypeStage must NOT render opaque gray #1F2633 box");
+  assert.ok(heroF0.includes('data-layer="radial-spotlight-scrim"'));
+  const scale0 = Number((heroF0.match(/data-bg-scale="([0-9.]+)"/) || [])[1]);
+  const scalePunch = Number((heroPostPunch.match(/data-bg-scale="([0-9.]+)"/) || [])[1]);
+  assert.ok(scalePunch - scale0 >= 0.08, `Expected +7% BG re-frame punch, got ${scale0} -> ${scalePunch}`);
+
+  // 5) EvidenceHighlighterStage pure HTML dir="rtl", zero <svg><text>, sequential right-to-left scaleX
+  const progEarly = s.computeSequentialHighlighterProgress(12, 90, 2);
+  const progLate = s.computeSequentialHighlighterProgress(70, 90, 2);
+  assert.ok(progEarly[0] > 0 && progEarly[1] === 0, "Line 2 must wait until line 1 finishes sweeping");
+  assert.ok(progLate[0] === 1 && progLate[1] > 0.5);
+  const evHtml = renderWithRemotionContext(
+    React.createElement(s.EvidenceHighlighterStage, {
+      lines: ["القاعدة الذهبية واضحة", "توقف قبل أول خطأ"],
+      durationFrames: 90,
+    }),
+    { width: 1080, height: 1920, fps: 30, durationInFrames: 90, frame: 20 },
+  );
+  assert.ok(evHtml.includes('data-component="EvidenceHighlighterStage"'));
+  assert.ok(evHtml.includes('dir="rtl"'));
+  assert.equal(/<text\b/i.test(evHtml), false);
+  assert.ok(evHtml.includes("transform-origin:right center"));
+  assert.ok(evHtml.includes("scaleX("));
+
+  // 6) WordSyncedCaptions: 2-4 word whole-word RTL chunks at bottom:24%, maxWidth:86%, scale(1.06) without fontSize shift
+  const capWords = [
+    { word: "لماذا", startFrame: 0, endFrame: 12 },
+    { word: "يسرق", startFrame: 13, endFrame: 25 },
+    { word: "هاتفك", startFrame: 26, endFrame: 38 },
+    { word: "تركيزك", startFrame: 39, endFrame: 50 },
+    { word: "كل", startFrame: 51, endFrame: 60 },
+    { word: "صباح؟", startFrame: 61, endFrame: 75 },
+  ];
+  const capChunks = chunkWordSyncedCaptions(capWords, 30);
+  assert.ok(capChunks.every((c) => c.words.length >= 2 && c.words.length <= 4));
+  const capHtml = renderWithRemotionContext(
+    React.createElement(WordSyncedCaptions, { globalWords: capWords }),
+    { width: 1080, height: 1920, fps: 30, durationInFrames: 90, frame: 18 },
+  );
+  assert.ok(capHtml.includes('data-component="WordSyncedCaptions"'));
+  assert.ok(capHtml.includes("bottom:24%"));
+  assert.ok(capHtml.includes("max-width:86%"));
+  assert.ok(capHtml.includes("scale(1.06)"));
+  assert.ok(capHtml.includes("#F2C94C") && capHtml.includes("#F4F1EA"));
+  const fsMatches = [...capHtml.matchAll(/font-size:(\d+)px/g)].map((x) => x[1]);
+  assert.equal(new Set(fsMatches).size, 1, "Active word must NOT alter fontSize (zero jitter/reflow)");
+
+  // 7) computeCinemaMusicEnvelope: ducks during speech (0.10), swells in >=0.28s pauses (0.22), 0.00 in Silence Drop
+  assert.equal(CINEMA_VOICE_VOLUME, 0.94);
+  const envWords = [
+    { startFrame: 10, endFrame: 30 },
+    { startFrame: 55, endFrame: 85 }, // 25-frame pause = 0.83s >= 0.28s
+    { startFrame: 100, endFrame: 140 },
+  ];
+  const dropWin = { start_frame: 90, end_frame: 98, riser_start_frame: 36 };
+  const volSpeech = computeCinemaMusicEnvelope(20, 30, envWords, 150, dropWin);
+  const volPause = computeCinemaMusicEnvelope(42, 30, envWords, 150, dropWin);
+  const volDrop = computeCinemaMusicEnvelope(93, 30, envWords, 150, dropWin);
+  assert.ok(volSpeech <= 0.12, `Expected ducked speech gain <= 0.12, got ${volSpeech}`);
+  assert.ok(volPause >= 0.19, `Expected breathing pause gain >= 0.19, got ${volPause}`);
+  assert.equal(volDrop, 0, "Silence Drop MUST mute music to exact 0.00");
 });

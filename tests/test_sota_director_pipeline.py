@@ -3346,6 +3346,98 @@ class TestSotaDirectorPipeline(unittest.TestCase):
         self.assertEqual(dist_indices[0], 0)
         self.assertEqual(dist_indices[-1], 5)
 
+    def test_phase2_5_master_edit_evidence_momentum_text_behind_impulses_silence_drop_and_sfx(self) -> None:
+        import wave
+        import prerender_visual_heal
+        from scripts import ensure_sfx_library
+
+        # 1) evidence_highlighter capped <= 1 strictly INSIDE <= 40% card budget
+        scenes_ev = [
+            {"id": "Scene01", "display_text": "لماذا تفشل معظم قراراتنا؟", "emotion": "hook", "visual_mode": "editorial_scene_full"},
+            {"id": "Scene02", "display_text": "أثبتت دراسة علمية أن التركيز ينخفض بعد عشر دقائق.", "visual_mode": "editorial_scene_full"},
+            {"id": "Scene03", "display_text": "المعيار هو الهدوء قبل التصرف في كل موقف.", "visual_mode": "editorial_scene_full"},
+            {"id": "Scene04", "display_text": "تهدر 40% من وقتك في التردد.", "visual_mode": "editorial_scene_full"},
+            {"id": "Scene05", "display_text": "تظن أن السرعة تفيد بينما التأني ينتصر.", "visual_mode": "editorial_scene_full"},
+            {"id": "Scene06", "display_text": "الممر الهادئ يمنحك وضوحاً.", "visual_mode": "editorial_scene_full"},
+            {"id": "Scene07", "display_text": "الضوء الدافئ يكشف التفاصيل.", "visual_mode": "editorial_scene_full"},
+            {"id": "Scene08", "display_text": "الخطأ يتضاعف بصمت.", "visual_mode": "editorial_scene_full"},
+            {"id": "Scene09", "display_text": "التجربة الأولى تبدأ من هنا.", "visual_mode": "editorial_scene_full"},
+            {"id": "Scene10", "display_text": "الصبر يعيد توازنك اليوم.", "visual_mode": "editorial_scene_full"},
+            {"id": "Scene11", "display_text": "لا تتعجل القرار أبداً.", "visual_mode": "editorial_scene_full"},
+            {"id": "Scene12", "display_text": "ابدأ بالصمت أولاً.", "emotion": "loop", "visual_mode": "editorial_scene_full"},
+        ]
+        stats_ev = cloud_director.assign_shorts_motion_specs(scenes_ev, is_short_or_fast_test=True)
+        prog_ev = sum(stats_ev[k] for k in ("hero_kinetic", "gauge_barrier", "split_wipe", "vector_prism", "evidence_highlighter"))
+        self.assertLessEqual(prog_ev, 5)
+        self.assertLessEqual(stats_ev["evidence_highlighter"], 1)
+        # Momentum continuity populated on every Short beat
+        for i, sc in enumerate(scenes_ev):
+            self.assertIn(sc.get("entry_momentum"), ("push_in", "pan_right", "pan_left", "rise"))
+            self.assertIn(sc.get("exit_momentum"), ("push_in", "pan_right", "pan_left", "rise"))
+            if i > 0 and not (scenes_ev[i].get("depth_3d") or {}).get("touches_bottom"):
+                self.assertEqual(sc["entry_momentum"], scenes_ev[i - 1]["exit_momentum"])
+
+        # 2) text_behind_subject capped at 2 & strictly gated by 3 geometry checks
+        t_scenes = [
+            {"id": "S1", "display_text": "40% من وقتك يضيع", "depth_3d": {"ready": True, "fg_coverage": 0.30, "fg_top_y": 0.32, "fg_upper_band_coverage": 0.12}},
+            {"id": "S2", "display_text": "عقل هادئ", "depth_3d": {"ready": True, "fg_coverage": 0.35, "fg_top_y": 0.28, "fg_upper_band_coverage": 0.20}},
+            {"id": "S3", "display_text": "تركيز عميق", "depth_3d": {"ready": True, "fg_coverage": 0.32, "fg_top_y": 0.30, "fg_upper_band_coverage": 0.15}},
+            {"id": "S4", "display_text": "مرفوض الرأس", "depth_3d": {"ready": True, "fg_coverage": 0.35, "fg_top_y": 0.08, "fg_upper_band_coverage": 0.55}},
+        ]
+        n_behind = cloud_director.assign_text_behind_subject(t_scenes, max_beats=2)
+        self.assertEqual(n_behind, 2)
+        self.assertEqual(t_scenes[0]["text_behind_subject"]["text"], "40%")
+        self.assertTrue(t_scenes[0]["text_behind_subject"]["accent_gold"])
+        self.assertNotIn("text_behind_subject", t_scenes[2])
+        self.assertNotIn("text_behind_subject", t_scenes[3])
+
+        # 3) word_impulses capped <= 3 & silence_drop_window locked to word boundary > 90f
+        wm = {
+            "words": [
+                {"scene_id": "S1", "word": "تهدر", "start": 0.5, "end": 0.9},
+                {"scene_id": "S1", "word": "40%", "start": 1.0, "end": 1.4},
+                {"scene_id": "S2", "word": "خدعة", "start": 2.6, "end": 3.0},
+                {"scene_id": "S2", "word": "صادمة", "start": 4.2, "end": 4.6},
+                {"scene_id": "S3", "word": "تخسر", "start": 5.8, "end": 6.2},
+                {"scene_id": "S3", "word": "كل", "start": 6.3, "end": 6.5},
+                {"scene_id": "S3", "word": "شيء.", "start": 6.6, "end": 7.0},
+                {"scene_id": "S4", "word": "ابدأ", "start": 7.3, "end": 7.6},
+                {"scene_id": "S4", "word": "الآن", "start": 7.65, "end": 8.0},
+                {"scene_id": "S4", "word": "بهدوء", "start": 8.05, "end": 8.5},
+            ]
+        }
+        imp_n = cloud_director.assign_word_impulses(t_scenes, wm, fps=30, max_impulses=3)
+        self.assertEqual(imp_n, 3)
+        drop_win = cloud_director.compute_silence_drop_window(wm, fps=30, total_frames=265)
+        self.assertIsNotNone(drop_win)
+        self.assertEqual(drop_win["start_frame"], 210)  # exact end of "شيء." (7.0s * 30)
+        self.assertEqual(drop_win["end_frame"] - drop_win["start_frame"], 8)
+        self.assertGreater(drop_win["start_frame"], 90)
+
+        # 4) prerender_visual_heal includes evidence_highlighter
+        self.assertIn("evidence_highlighter", prerender_visual_heal.PROGRAMMATIC_STAGES)
+
+        # 5) ensure_sfx_library generates all 4 valid 48kHz stereo WAVs with max_abs <= 0.80
+        with tempfile.TemporaryDirectory() as td:
+            out_sfx = Path(td) / "sfx"
+            sizes = ensure_sfx_library.ensure_cinema_sfx_library(out_sfx, force=True)
+            expected_files = (
+                "cinema_sub_boom.wav",
+                "cinema_whoosh.wav",
+                "cinema_riser.wav",
+                "cinema_pen_highlight.wav",
+            )
+            self.assertEqual(set(sizes.keys()), set(expected_files))
+            for fn in expected_files:
+                fp = out_sfx / fn
+                self.assertTrue(fp.is_file())
+                with wave.open(str(fp), "rb") as wf:
+                    self.assertEqual(wf.getnchannels(), 2)
+                    self.assertEqual(wf.getframerate(), 48000)
+                    raw = wf.readframes(wf.getnframes())
+                    samples = np.frombuffer(raw, dtype="<i2").astype(np.float32) / 32768.0
+                    self.assertLessEqual(float(np.max(np.abs(samples))), 0.80)
+
 
 if __name__ == "__main__":
     unittest.main()

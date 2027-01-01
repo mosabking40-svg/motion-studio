@@ -1,8 +1,14 @@
 import React from "react";
 import { AbsoluteFill, useCurrentFrame, useVideoConfig } from "remotion";
 import { noise2D } from "../motion/vectorMath";
+import { ARABIC_FONT_FAMILIES } from "../shared/collage/ArabicKineticText";
 import { SafeImg } from "../shared/collage/SafeImg";
 import { COLLAGE_PALETTE } from "../shared/collage/collage-engine/palette";
+import type {
+  MomentumDirection,
+  TextBehindSubjectSpec,
+  WordImpulseCue,
+} from "../shared/collage/types";
 
 export type ParallaxCameraMove =
   | "dolly_in_orbit"
@@ -19,6 +25,8 @@ export interface Depth3DMeta {
   fg_coverage?: number;
   fg_cx?: number;
   fg_cy?: number;
+  fg_top_y?: number;
+  fg_upper_band_coverage?: number;
   touches_bottom?: boolean;
   touches_top?: boolean;
   touches_left?: boolean;
@@ -104,9 +112,74 @@ function computeLayerBounds(
   };
 }
 
+export interface ParallaxTrajectoryOptions {
+  entryMomentum?: MomentumDirection | string;
+  wordImpulses?: ReadonlyArray<WordImpulseCue>;
+  globalFrame?: number;
+}
+
 /**
- * Pure deterministic 4-plane pinhole parallax solver with perspective micro-orbit (`1400px`),
- * true Z-axis dolly-zoom telephoto compression, guaranteed overscan border-lock (+0.06 safety),
+ * Unbreakable 3-gate geometric legibility check for Layer 1.5 `Text-Behind-Subject`:
+ *   1. `0.18 <= fg_coverage <= 0.52`
+ *   2. `fg_top_y >= 0.20` (head/top edge sits cleanly below top title band)
+ *   3. `fg_upper_band_coverage <= 0.35` (upper display zone stays visually legible)
+ */
+export function passesTextBehindSubjectGates(
+  depthMeta: Partial<Depth3DMeta> | null | undefined,
+): boolean {
+  if (!depthMeta || depthMeta.ready !== true) return false;
+  const cov = Number(depthMeta.fg_coverage ?? 0);
+  const topY = Number(depthMeta.fg_top_y ?? 0);
+  const upperCov = Number(depthMeta.fg_upper_band_coverage ?? 1);
+  if (!Number.isFinite(cov) || !Number.isFinite(topY) || !Number.isFinite(upperCov)) {
+    return false;
+  }
+  return cov >= 0.18 && cov <= 0.52 && topY >= 0.20 && upperCov <= 0.35;
+}
+
+/**
+ * Smooth 4-frame eased push-in + 8-frame settle (`+4.5%..+6.0%` outward scale ONLY,
+ * damped `<= 2px` vertical settle; ZERO 1-frame snap ghosting under `CameraMotionBlur`!).
+ */
+export function computeMicroImpulsePush(
+  globalFrame: number,
+  impulses?: ReadonlyArray<WordImpulseCue> | null,
+): { scaleDelta: number; offsetY: number } {
+  if (!Array.isArray(impulses) || impulses.length === 0) {
+    return { scaleDelta: 0, offsetY: 0 };
+  }
+  let bestScale = 0;
+  let bestOffsetY = 0;
+  for (const cue of impulses) {
+    if (!cue || !Number.isFinite(cue.frame)) continue;
+    const d = globalFrame - cue.frame;
+    if (d < 0 || d > 12) continue;
+    const strength = clamp(Number.isFinite(cue.strength) ? cue.strength : 1.0, 0.5, 1.0);
+    const peakScale = 0.045 + strength * 0.015; // strictly +4.5%..+6.0% outward ONLY
+    let env = 0;
+    if (d <= 4) {
+      env = easeOutCubic(d / 4);
+    } else {
+      const st = (d - 4) / 8;
+      env = Math.pow(1 - clamp(st, 0, 1), 2);
+    }
+    const sc = peakScale * env;
+    const oy = Math.sin(clamp(d / 12, 0, 1) * Math.PI) * -2.0 * env * strength;
+    if (sc > bestScale) {
+      bestScale = sc;
+      bestOffsetY = oy;
+    }
+  }
+  return {
+    scaleDelta: bestScale,
+    offsetY: clamp(bestOffsetY, -2.0, 2.0),
+  };
+}
+
+/**
+ * Pure deterministic 4.5-plane pinhole parallax solver with perspective micro-orbit (`1400px`),
+ * true Z-axis dolly-zoom telephoto compression, momentum-matched entry bias, smooth 4-frame
+ * `Micro-Impulse` push-in, guaranteed overscan border-lock (+0.06 safety),
  * and strict foreground edge-contact clamping (ZERO black voids, ZERO floating cut-off torsos!).
  * Exported directly for mathematical unit testing across `t ∈ [0, 1]`.
  */
@@ -116,6 +189,7 @@ export function computeParallaxCameraTrajectory(
   durationSec = 3.0,
   width = 1080,
   height = 1920,
+  options?: ParallaxTrajectoryOptions,
 ): ParallaxCameraTrajectory {
   const t = clamp(Number.isFinite(rawProgress) ? rawProgress : 0, 0, 1);
   const w = Math.max(1, width);
@@ -130,6 +204,17 @@ export function computeParallaxCameraTrajectory(
   const move: ParallaxCameraMove = VALID_MOVES.has(rawMove)
     ? (rawMove as ParallaxCameraMove)
     : "dolly_in_orbit";
+
+  const momentumSign =
+    options?.entryMomentum === "pan_left"
+      ? -1
+      : options?.entryMomentum === "pan_right"
+        ? 1
+        : 0;
+  const impulse =
+    typeof options?.globalFrame === "number"
+      ? computeMicroImpulsePush(options.globalFrame, options?.wordImpulses)
+      : { scaleDelta: 0, offsetY: 0 };
 
   const touchesBottom = Boolean(depthMeta?.touches_bottom);
   const touchesTop = Boolean(depthMeta?.touches_top);
@@ -240,6 +325,11 @@ export function computeParallaxCameraTrajectory(
   const rotateYMid = clamp(rotateYFg * 0.25, -0.6, 0.6);
   const rotateXMid = clamp(rotateXFg * 0.25, -0.4, 0.4);
 
+  if (momentumSign !== 0) {
+    dxFg = Math.abs(dxFg) * (centered >= 0 ? momentumSign : -momentumSign);
+    dxBg = -dxFg * 0.48;
+  }
+
   // Subtle opening focus pull on non-rack moves while keeping background bokeh >= 3.0px
   if (move !== "rack_focus_push") {
     const revealSec = Math.min(0.42, dur * 0.28);
@@ -251,9 +341,10 @@ export function computeParallaxCameraTrajectory(
     }
   }
 
-  // Apply long-beat midpoint momentum boost & clamp optical bokeh strictly inside spec
-  const scaleFgRaw = baseScaleFg + momentumBoost;
-  let scaleBgRaw = baseScaleBg + momentumBoost * 0.5;
+  // Apply long-beat midpoint momentum boost + 4-frame outward-only word impulse push
+  const scaleFgRaw = baseScaleFg + momentumBoost + impulse.scaleDelta;
+  let scaleBgRaw = baseScaleBg + momentumBoost * 0.5 + impulse.scaleDelta * 0.45;
+  dyFg += impulse.offsetY;
   if (isLongBeat) {
     bgBlurPx += relockFocusWave * 0.35;
     fgBlurPx = Math.max(fgBlurPx, relockFocusWave * 0.55);
@@ -383,27 +474,36 @@ export interface DepthParallaxStageProps {
   /** Original full-bleed editorial media URL used as safe fallback if any layer fails to load */
   fallbackMediaUrl?: string | null;
   durationFrames: number;
+  sceneStartFrame?: number;
   accent?: "gold" | "crimson";
   seedKey?: string;
+  entryMomentum?: MomentumDirection | string;
+  wordImpulses?: ReadonlyArray<WordImpulseCue>;
+  textBehindSubject?: TextBehindSubjectSpec | null;
 }
 
 /**
- * Phase 2 4-Plane Remotion Documentary Parallax Compositor (`src/stages/DepthParallaxStage.tsx`).
+ * Phase 2 / 2.5 4.5-Plane Remotion Documentary Parallax Compositor (`src/stages/DepthParallaxStage.tsx`).
  * Pure CSS 3D transforms + layered compositing — 100% compatible with
  * `<CameraMotionBlur shutterAngle={180} samples={6}>` and zero WebGL / Three.js crashes.
  *
  * Layer stack (back -> front):
- *   0. Far Background  (`bg_inpaint_url`, LaMa inpainted + shallow DOF bokeh blur + overscan lock)
- *   1. Mid-Atmosphere  (golden volumetric glow aligned behind hero + 10 noise2D drifting dust motes)
- *   2. Hero Foreground (`fg_url` RGBA PNG, edge-contact clamped + optical rack focus + drop-shadow rim)
- *   3. Near Atmosphere (4 soft out-of-focus foreground bokeh motes at z_near=1.45 parallax speed)
+ *   0. Far Background      (`bg_inpaint_url`, LaMa inpainted + shallow DOF bokeh blur + overscan lock)
+ *   1. Mid-Atmosphere      (golden volumetric glow aligned behind hero + 12 noise2D drifting dust motes)
+ *   1.5 Text-Behind-Hero   (conditional display stat/title at z_mid=0.78 ONLY if all 3 legibility gates pass)
+ *   2. Hero Foreground     (`fg_url` RGBA PNG, edge-contact clamped + optical rack focus + drop-shadow rim)
+ *   3. Near Atmosphere     (4 soft out-of-focus foreground bokeh motes at z_near=1.45 parallax speed)
  */
 export const DepthParallaxStage: React.FC<DepthParallaxStageProps> = ({
   depthMeta,
   fallbackMediaUrl,
   durationFrames,
+  sceneStartFrame = 0,
   accent = "gold",
   seedKey = "depth-parallax",
+  entryMomentum,
+  wordImpulses,
+  textBehindSubject = null,
 }) => {
   const frame = useCurrentFrame();
   const { fps, width, height } = useVideoConfig();
@@ -413,7 +513,20 @@ export const DepthParallaxStage: React.FC<DepthParallaxStageProps> = ({
   const progress = clamp(frame / safeDurFrames, 0, 1);
   const tSec = frame / safeFps;
 
-  const traj = computeParallaxCameraTrajectory(progress, depthMeta, durationSec, width, height);
+  const traj = computeParallaxCameraTrajectory(progress, depthMeta, durationSec, width, height, {
+    entryMomentum,
+    wordImpulses,
+    globalFrame: sceneStartFrame + frame,
+  });
+  const showTextBehind =
+    Boolean(textBehindSubject && String(textBehindSubject.text || "").trim()) &&
+    passesTextBehindSubjectGates(depthMeta);
+  const textBehindScale = 1.0 + (traj.scaleFg - 1.0) * 0.78;
+  const textBehindDx = traj.dxFg * 0.44 + traj.dxBg * 0.56;
+  const textBehindDy = traj.dyFg * 0.44 + traj.dyBg * 0.56;
+  const isGoldBehind = Boolean(textBehindSubject?.accent_gold);
+  const behindTextStr = String(textBehindSubject?.text || "").trim();
+  const behindIsStat = /^[+\-\d.%٪\s]+$/.test(behindTextStr);
   const bgSrc = depthMeta.bg_inpaint_url || fallbackMediaUrl || null;
   const fgSrc = depthMeta.fg_url || null;
   const cxPct = `${(clamp(Number(depthMeta.fg_cx ?? 0.5), 0.15, 0.85) * 100).toFixed(1)}%`;
@@ -437,6 +550,7 @@ export const DepthParallaxStage: React.FC<DepthParallaxStageProps> = ({
       data-perspective={String(traj.perspectivePx)}
       data-rotate-y-fg={traj.rotateYFg.toFixed(2)}
       data-rotate-x-fg={traj.rotateXFg.toFixed(2)}
+      data-text-behind={showTextBehind ? "true" : "false"}
       style={{
         backgroundColor: COLLAGE_PALETTE.canvasBase,
         overflow: "hidden",
@@ -517,6 +631,47 @@ export const DepthParallaxStage: React.FC<DepthParallaxStageProps> = ({
           );
         })}
       </AbsoluteFill>
+
+      {/* LAYER 1.5 (Conditional Text-Behind-Subject at z_mid = 0.78, STRICTLY behind hero-fg!):
+          Renders ONLY when ALL 3 geometric legibility gates pass. Pure HTML RTL (zero SVG <text>). */}
+      {showTextBehind ? (
+        <AbsoluteFill
+          data-depth-layer="text-behind-subject"
+          aria-hidden
+          style={{
+            zIndex: 1,
+            pointerEvents: "none",
+            display: "flex",
+            justifyContent: "center",
+            alignItems: "flex-start",
+            paddingTop: "15%",
+            paddingInline: 60,
+            transform: `perspective(${traj.perspectivePx}px) translate3d(${textBehindDx.toFixed(2)}px, ${textBehindDy.toFixed(2)}px, 0px) scale(${textBehindScale.toFixed(4)})`,
+            transformOrigin: "50% 30%",
+          }}
+        >
+          <div
+            dir={behindIsStat ? "ltr" : "rtl"}
+            lang={behindIsStat ? undefined : "ar"}
+            style={{
+              fontFamily: ARABIC_FONT_FAMILIES.display,
+              fontSize: behindIsStat ? 236 : 124,
+              fontWeight: 900,
+              lineHeight: 1.02,
+              letterSpacing: behindIsStat ? "-0.03em" : "0",
+              color: isGoldBehind ? "#F2C94C" : "#F5F1E8",
+              opacity: 0.94,
+              textAlign: "center",
+              textShadow: isGoldBehind
+                ? "0 8px 34px rgba(0, 0, 0, 0.72), 0 0 42px rgba(242, 201, 76, 0.28)"
+                : "0 8px 34px rgba(0, 0, 0, 0.74)",
+              unicodeBidi: "plaintext",
+            }}
+          >
+            {behindTextStr}
+          </div>
+        </AbsoluteFill>
+      ) : null}
 
       {/* LAYER 2 (Hero): Edge-Refined Foreground Cutout PNG with perspective micro-orbit, rack focus & edge-contact clamping */}
       <AbsoluteFill

@@ -7,6 +7,8 @@ import { PaperPeelTransition, TearApartTransition } from "../../../motion/PaperE
 import {
   AnimatedGaugeStage,
   DepthParallaxStage,
+  EditorialSceneStage,
+  EvidenceHighlighterStage,
   HeroKineticTypeStage,
   SplitWipeCompareStage,
   VectorPrismStage,
@@ -326,7 +328,8 @@ export const CollageBeatRenderer: React.FC<CollageBeatRendererProps> = ({
     effectiveStageKind === "hero_kinetic" ||
     effectiveStageKind === "gauge_barrier" ||
     effectiveStageKind === "vector_prism" ||
-    effectiveStageKind === "split_wipe";
+    effectiveStageKind === "split_wipe" ||
+    effectiveStageKind === "evidence_highlighter";
   // Zero floating corner stamps & zero duplicate percent badges on vertical Shorts!
   const effectiveSliceForAccent =
     !isLandscape || isProgrammaticCleanStage || (isComparisonBeat && effectiveStageKind === "data_hud")
@@ -375,7 +378,20 @@ export const CollageBeatRenderer: React.FC<CollageBeatRendererProps> = ({
             mediaUrl={effectiveMedia}
             bgBlurUrl={slice.bgBlurUrl}
             accent={slice.accent}
+            isOpeningHook={beatGlobalIndex === 0}
             layoutContract={slice.motionSpec?.layout_contract}
+          />
+        );
+      case "evidence_highlighter":
+        return (
+          <EvidenceHighlighterStage
+            lines={slice.evidenceHighlighter?.lines ?? slice.motionSpec?.lines}
+            sourceLabel={slice.evidenceHighlighter?.source_label ?? slice.motionSpec?.source_label}
+            fallbackText={displayText}
+            durationFrames={slice.durationFrames}
+            mediaUrl={effectiveMedia}
+            bgBlurUrl={slice.bgBlurUrl}
+            accent={slice.accent}
           />
         );
       case "gauge_barrier":
@@ -455,8 +471,28 @@ export const CollageBeatRenderer: React.FC<CollageBeatRendererProps> = ({
               depthMeta={slice.depth3d}
               fallbackMediaUrl={effectiveMedia}
               durationFrames={slice.durationFrames}
+              sceneStartFrame={slice.startFrame}
               accent={slice.accent}
               seedKey={`${slice.id}-${beatGlobalIndex}`}
+              entryMomentum={slice.entryMomentum}
+              wordImpulses={slice.wordImpulses}
+              textBehindSubject={slice.textBehindSubject}
+            />
+          );
+        }
+        if (!isLandscape && effectiveMedia && !slice.cutoutUrl) {
+          return (
+            <EditorialSceneStage
+              mediaUrl={effectiveMedia}
+              alt={shortPropLabel || "editorial scene"}
+              durationFrames={slice.durationFrames}
+              sceneStartFrame={slice.startFrame}
+              seedKey={`${slice.id}-${beatGlobalIndex}`}
+              accent={slice.accent}
+              focalX={slice.focalX}
+              focalY={slice.focalY}
+              entryMomentum={slice.entryMomentum}
+              wordImpulses={slice.wordImpulses}
             />
           );
         }
@@ -566,7 +602,7 @@ export const CollageBeatRenderer: React.FC<CollageBeatRendererProps> = ({
   };
 
   const carryTransition = slice.carryTransition ?? "cut_on_motion";
-  const enableWhipZoom = !isLandscape && !isProgrammaticCleanStage;
+  const enableWhipZoom = !isLandscape && !isProgrammaticCleanStage && beatGlobalIndex > 0;
   const stageContent =
     carryTransition === "paper_peel" && beatGlobalIndex > 0 && !enableWhipZoom ? (
       <PaperPeelTransition localFrame={beatLocalFrame} durationFrames={12} direction="rtl">
@@ -577,6 +613,7 @@ export const CollageBeatRenderer: React.FC<CollageBeatRendererProps> = ({
         durationFrames={slice.durationFrames}
         beatIndex={beatGlobalIndex}
         enabled={enableWhipZoom}
+        entryMomentum={slice.entryMomentum}
       >
         {renderStage()}
       </WhipZoomTransition>

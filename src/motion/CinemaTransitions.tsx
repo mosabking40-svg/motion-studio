@@ -49,8 +49,9 @@ export function computeWhipZoomTransform(params: {
   durationFrames: number;
   beatIndex: number;
   enabled: boolean;
+  entryMomentum?: string;
 }): WhipZoomTransformState {
-  const { localFrame, durationFrames, beatIndex, enabled } = params;
+  const { localFrame, durationFrames, beatIndex, enabled, entryMomentum } = params;
   if (!enabled || durationFrames < 6) {
     return {
       active: false,
@@ -61,12 +62,19 @@ export function computeWhipZoomTransform(params: {
     };
   }
 
-  const dir = beatIndex % 2 === 0 ? 1 : -1;
+  const dir =
+    entryMomentum === "pan_left"
+      ? -1
+      : entryMomentum === "pan_right"
+        ? 1
+        : beatIndex % 2 === 0
+          ? 1
+          : -1;
   const f = Math.max(0, localFrame);
   const safeDur = Math.max(1, durationFrames);
 
-  // Entry micro-whip (frames 0..4)
-  if (f < WHIP_ENTRY_FRAMES) {
+  // Entry micro-whip (frames 0..4) — skipped on beat 0 so hook frame 0 is NEVER obscured!
+  if (beatIndex > 0 && f < WHIP_ENTRY_FRAMES) {
     const t = easeOutCubic(f / Math.max(1, WHIP_ENTRY_FRAMES - 1));
     const scale = 1.07 - 0.07 * t;
     const tx = dir * 24 * (1 - t);
@@ -114,6 +122,7 @@ export interface WhipZoomTransitionProps {
   beatIndex: number;
   /** Strictly `true` ONLY on visual/3D beats; `false` on programmatic centered text cards. */
   enabled: boolean;
+  entryMomentum?: string;
   children: React.ReactNode;
 }
 
@@ -125,6 +134,7 @@ export const WhipZoomTransition: React.FC<WhipZoomTransitionProps> = ({
   durationFrames,
   beatIndex,
   enabled,
+  entryMomentum,
   children,
 }) => {
   const localFrame = useCurrentFrame();
@@ -133,6 +143,7 @@ export const WhipZoomTransition: React.FC<WhipZoomTransitionProps> = ({
     durationFrames,
     beatIndex,
     enabled,
+    entryMomentum,
   });
 
   if (!enabled) {

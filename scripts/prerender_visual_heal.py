@@ -38,7 +38,9 @@ import numpy as np
 from PIL import Image
 
 MAX_PASSES = 1
-PROGRAMMATIC_STAGES = frozenset({"hero_kinetic", "gauge_barrier", "vector_prism", "split_wipe"})
+PROGRAMMATIC_STAGES = frozenset(
+    {"hero_kinetic", "gauge_barrier", "vector_prism", "split_wipe", "evidence_highlighter"}
+)
 DEPTH_3D_STAGE_LABEL = "depth_3d"
 SPLIT_VIDEO_STAGE_LABEL = "split_video"
 SPLIT_EDITORIAL_STAGE_LABEL = "split_editorial"

@@ -1067,6 +1067,270 @@ def _build_short_vector_nodes_from_scene(sc: Dict[str, Any], display_text: str) 
     return nodes
 
 
+_SHORT_EVIDENCE_CUE_RE = re.compile(
+    r"(?:قاعد[ةه]|قانون|مبدأ|حقيق[ةه]\s+علمي|دراس[ةه]|بحث|تجرب[ةه]|أثبتت|اثبتت|يقول|قال|"
+    r"«[^»]{4,}»|\"[^\"]{4,}\"|تذكر\s+أن|السر\s+هو|المعيار\s+هو|بحسب)"
+)
+_MOMENTUM_CHAIN: Tuple[str, ...] = ("push_in", "pan_right", "pan_left", "rise")
+_POWER_WORD_IMPACT_RE = re.compile(
+    r"(?:^\d+%?$|\d+%|٪|مفاج|صادم|خدع|وهم|حقيق|كارث|انهي|تخسر|تضيع|تهدر|تكسر|السر|فخ|خطأ|الحاسم|مضاعف|أبد|مستحيل|مجان|صفر)"
+)
+_SENTENCE_END_AR_RE = re.compile(r"[.!؟?…]\s*$")
+
+
+def split_evidence_highlighter_lines(display_text: str, max_lines: int = 2) -> List[str]:
+    """Split a concise Arabic fact/rule/quote into 1-2 clean phrases sanitized against dangling tails."""
+    txt = re.sub(r"[«»\"'()]+", " ", str(display_text or "")).strip()
+    txt = re.sub(r"\s+", " ", txt)
+    if not txt:
+        return []
+    clauses = [
+        re.sub(r"\s+", " ", c).strip()
+        for c in re.split(r"[،؛.:!؟—–]+", txt)
+        if len([t for t in c.split() if _is_word_token(t)]) >= 2
+    ]
+    out: List[str] = []
+    if len(clauses) >= 2:
+        for cl in clauses[:max_lines]:
+            clean = sanitize_arabic_card_phrase(cl, max_words=5)
+            if clean:
+                out.append(clean)
+    else:
+        words = [w for w in txt.split() if _is_word_token(w)]
+        if len(words) <= 5:
+            clean = sanitize_arabic_card_phrase(" ".join(words), max_words=5)
+            if clean:
+                out.append(clean)
+        else:
+            mid = max(2, min(5, math.ceil(len(words) / 2)))
+            p1 = sanitize_arabic_card_phrase(" ".join(words[:mid]), max_words=5)
+            p2 = sanitize_arabic_card_phrase(" ".join(words[mid:]), max_words=5)
+            if p1:
+                out.append(p1)
+            if p2 and p2 != p1:
+                out.append(p2)
+    return out[:max_lines]
+
+
+def assign_momentum_chain(scenes: List[Dict[str, Any]]) -> None:
+    """Attach deterministic `entry_momentum` / `exit_momentum` (`push_in|pan_right|pan_left|rise`)
+    so consecutive Short beats carry continuous motion direction across cuts."""
+    prev_exit: Optional[str] = None
+    for idx, sc in enumerate(scenes):
+        if not isinstance(sc, dict):
+            continue
+        if prev_exit is None:
+            entry = "push_in"
+        else:
+            entry = prev_exit
+        # Alternate cleanly so motion energy flows across cuts without monotony
+        exit_cand = _MOMENTUM_CHAIN[(idx + 1) % len(_MOMENTUM_CHAIN)]
+        if exit_cand == entry:
+            exit_cand = _MOMENTUM_CHAIN[(idx + 2) % len(_MOMENTUM_CHAIN)]
+        # Respect bottom-anchored foreground depth subjects (never force vertical rise off bottom edge!)
+        d3 = sc.get("depth_3d") if isinstance(sc.get("depth_3d"), dict) else None
+        if exit_cand == "rise" and d3 and d3.get("touches_bottom"):
+            exit_cand = "push_in"
+        if entry == "rise" and d3 and d3.get("touches_bottom"):
+            entry = "pan_right"
+        sc["entry_momentum"] = entry
+        sc["exit_momentum"] = exit_cand
+        prev_exit = exit_cand
+
+
+def assign_text_behind_subject(scenes: List[Dict[str, Any]], *, max_beats: int = 2) -> int:
+    """Populate `text_behind_subject: { text, accent_gold }` on at most `2` eligible `depth_3d` beats
+    ONLY when ALL 3 geometric legibility gates pass:
+      0.18 <= fg_coverage <= 0.52, fg_top_y >= 0.20, fg_upper_band_coverage <= 0.35.
+    """
+    candidates: List[Tuple[int, int, str, bool]] = []
+    prog_set = {"hero_kinetic", "gauge_barrier", "vector_prism", "split_wipe", "evidence_highlighter"}
+    for idx, sc in enumerate(scenes):
+        if not isinstance(sc, dict):
+            continue
+        ms = sc.get("motion_spec") if isinstance(sc.get("motion_spec"), dict) else {}
+        if str(ms.get("stage_type") or "").strip().lower() in prog_set:
+            continue
+        d3 = sc.get("depth_3d") if isinstance(sc.get("depth_3d"), dict) else None
+        if not d3 or d3.get("ready") is not True:
+            continue
+        cov = float(d3.get("fg_coverage") or 0.0)
+        top_y = float(d3.get("fg_top_y") if d3.get("fg_top_y") is not None else 0.0)
+        upper_cov = float(
+            d3.get("fg_upper_band_coverage")
+            if d3.get("fg_upper_band_coverage") is not None
+            else 1.0
+        )
+        if not (0.18 <= cov <= 0.52 and top_y >= 0.20 and upper_cov <= 0.35):
+            sc.pop("text_behind_subject", None)
+            continue
+        disp = str(sc.get("display_text") or sc.get("displayText") or sc.get("narration") or "").strip()
+        pcts = _extract_grounded_percentages(disp)
+        if pcts:
+            label = f"{int(round(pcts[0]))}%"
+            candidates.append((0, idx, label, True))
+            continue
+        focal_phrase = sanitize_arabic_card_phrase(disp, max_words=3)
+        words = [w for w in focal_phrase.split() if _is_word_token(w)]
+        if 1 <= len(words) <= 3:
+            candidates.append((1, idx, " ".join(words), idx == 0 or str(sc.get("emotion") or "") in ("hook", "revelation", "twist")))
+
+    candidates.sort(key=lambda item: (item[0], item[1]))
+    chosen_idxs: Set[int] = set()
+    assigned = 0
+    for _prio, idx, text_val, is_gold in candidates:
+        if assigned >= max_beats:
+            break
+        scenes[idx]["text_behind_subject"] = {"text": text_val, "accent_gold": bool(is_gold)}
+        chosen_idxs.add(idx)
+        assigned += 1
+    for idx, sc in enumerate(scenes):
+        if isinstance(sc, dict) and idx not in chosen_idxs:
+            sc.pop("text_behind_subject", None)
+    return assigned
+
+
+def assign_word_impulses(
+    scenes: List[Dict[str, Any]],
+    word_manifest: Optional[Dict[str, Any]],
+    *,
+    fps: int = 30,
+    max_impulses: int = 3,
+) -> int:
+    """Pick AT MOST `3` high-impact power words per Short from `word_timings` on visual/3D beats
+    and emit `word_impulses: [{ frame, strength }]`."""
+    for sc in scenes:
+        if isinstance(sc, dict):
+            sc.pop("word_impulses", None)
+    words = word_manifest.get("words") if isinstance(word_manifest, dict) else None
+    if not isinstance(words, list) or not words:
+        return 0
+    safe_fps = max(1, int(fps))
+    prog_set = {"hero_kinetic", "gauge_barrier", "vector_prism", "split_wipe", "evidence_highlighter"}
+    scene_by_id: Dict[str, Dict[str, Any]] = {}
+    for idx, sc in enumerate(scenes):
+        if isinstance(sc, dict):
+            sid = str(sc.get("id") or f"Scene{idx + 1:02d}")
+            scene_by_id[sid] = sc
+
+    scored: List[Tuple[int, int, str, int, float]] = []
+    for w in words:
+        if not isinstance(w, dict):
+            continue
+        sid = str(w.get("scene_id") or "")
+        sc = scene_by_id.get(sid)
+        if not sc:
+            continue
+        ms = sc.get("motion_spec") if isinstance(sc.get("motion_spec"), dict) else {}
+        if str(ms.get("stage_type") or "").strip().lower() in prog_set:
+            continue
+        tok = re.sub(r"[.,،؛:!؟«»\"'()\-—–…]", "", strip_diacritics(str(w.get("word") or ""))).strip()
+        if not tok:
+            continue
+        raw_start = float(
+            w.get("start")
+            if isinstance(w.get("start"), (int, float))
+            else float(w.get("start_ms") or 0.0) / 1000.0
+        )
+        frame_idx = max(0, int(round(raw_start * safe_fps)))
+        if frame_idx < 6:
+            continue
+        # Higher priority for numbers/percentages, then shock/contrast/climax verbs
+        if re.search(r"\d|%", tok) or tok in ("بالمئة", "بالمائة"):
+            scored.append((0, frame_idx, sid, frame_idx, 1.0))
+        elif _POWER_WORD_IMPACT_RE.search(tok):
+            scored.append((1, frame_idx, sid, frame_idx, 0.85))
+
+    scored.sort(key=lambda item: (item[0], item[1]))
+    chosen_frames: List[int] = []
+    min_gap = max(18, int(round(safe_fps * 1.4)))
+    total_emitted = 0
+    for _prio, _sort_f, sid, f_idx, strength in scored:
+        if total_emitted >= max_impulses:
+            break
+        if any(abs(f_idx - prev) < min_gap for prev in chosen_frames):
+            continue
+        sc = scene_by_id[sid]
+        sc.setdefault("word_impulses", []).append({"frame": f_idx, "strength": strength})
+        chosen_frames.append(f_idx)
+        total_emitted += 1
+    return total_emitted
+
+
+def compute_silence_drop_window(
+    word_manifest: Optional[Dict[str, Any]],
+    *,
+    fps: int = 30,
+    total_frames: int = 0,
+) -> Optional[Dict[str, int]]:
+    """Compute a single word-boundary-locked `silence_drop_window` (`7-8 frames = ~0.25s`)
+    positioned in the natural inter-word pause right before the final sentence.
+    Strictly returns `None` if `start_frame <= 90` or no clean boundary exists (NEVER mid-word!)."""
+    words = word_manifest.get("words") if isinstance(word_manifest, dict) else None
+    if not isinstance(words, list) or len(words) < 6:
+        return None
+    safe_fps = max(1, int(fps))
+    drop_len = 8 if safe_fps >= 30 else max(4, int(round(0.25 * safe_fps)))
+    riser_len = int(round(1.8 * safe_fps))
+
+    # Find the LAST sentence boundary before the final punchline (must leave >= 3 words in final sentence)
+    boundary_idx = -1
+    for i in range(len(words) - 4, 1, -1):
+        wt = words[i]
+        if not isinstance(wt, dict):
+            continue
+        raw_w = str(wt.get("word") or "").strip()
+        if _SENTENCE_END_AR_RE.search(raw_w):
+            boundary_idx = i
+            break
+    # Fallback: largest scene transition gap in the final third
+    if boundary_idx < 0:
+        best_gap = -1.0
+        for i in range(max(2, len(words) // 2), len(words) - 3):
+            w_cur = words[i]
+            w_nxt = words[i + 1]
+            if not (isinstance(w_cur, dict) and isinstance(w_nxt, dict)):
+                continue
+            same_scene = str(w_cur.get("scene_id") or "") == str(w_nxt.get("scene_id") or "")
+            if same_scene:
+                continue
+            end_s = float(w_cur.get("end") if isinstance(w_cur.get("end"), (int, float)) else float(w_cur.get("end_ms") or 0) / 1000.0)
+            start_nxt = float(w_nxt.get("start") if isinstance(w_nxt.get("start"), (int, float)) else float(w_nxt.get("start_ms") or 0) / 1000.0)
+            gap = start_nxt - end_s
+            if gap >= best_gap:
+                best_gap = gap
+                boundary_idx = i
+
+    if boundary_idx < 0 or boundary_idx + 1 >= len(words):
+        return None
+    w_prev = words[boundary_idx]
+    w_next = words[boundary_idx + 1]
+    prev_end_s = float(
+        w_prev.get("end") if isinstance(w_prev.get("end"), (int, float)) else float(w_prev.get("end_ms") or 0.0) / 1000.0
+    )
+    next_start_s = float(
+        w_next.get("start") if isinstance(w_next.get("start"), (int, float)) else float(w_next.get("start_ms") or 0.0) / 1000.0
+    )
+    # Lock cleanly right after prev word end (inside inter-word pause, never slicing mid-word!)
+    start_frame = int(math.ceil(prev_end_s * safe_fps))
+    if start_frame <= 90:
+        return None
+    end_frame = start_frame + drop_len
+    if next_start_s > prev_end_s:
+        next_start_f = int(math.floor(next_start_s * safe_fps))
+        if next_start_f > start_frame + 1 and next_start_f < end_frame:
+            # Keep minimum 7f drop while respecting real boundary when gap permits
+            pass
+    if total_frames > 0 and end_frame >= total_frames - 4:
+        return None
+    riser_start_frame = max(0, start_frame - riser_len)
+    return {
+        "start_frame": start_frame,
+        "end_frame": end_frame,
+        "riser_start_frame": riser_start_frame,
+    }
+
+
 def assign_shorts_motion_specs(
     scenes: List[Dict[str, Any]],
     *,
@@ -1080,19 +1344,28 @@ def assign_shorts_motion_specs(
       - `split_wipe`: max `1`
       - `gauge_barrier`: max `1`
       - `vector_prism`: max `2` (only when a clear numbered/multi-step list exists)
+      - `evidence_highlighter`: max `1` (ONLY on clear rule/fact/study/quote, inside `<= 40%` cap)
       - Preserves strong visual variety (`>= 3` distinct stage types when script supports them)
     """
-    stats = {"hero_kinetic": 0, "gauge_barrier": 0, "split_wipe": 0, "vector_prism": 0, "broll_video": 0}
+    stats = {
+        "hero_kinetic": 0,
+        "gauge_barrier": 0,
+        "split_wipe": 0,
+        "vector_prism": 0,
+        "evidence_highlighter": 0,
+        "broll_video": 0,
+    }
     if not is_short_or_fast_test or not scenes:
         return stats
 
     total = len(scenes)
-    prog_stages = ("hero_kinetic", "gauge_barrier", "split_wipe", "vector_prism")
+    prog_stages = ("hero_kinetic", "gauge_barrier", "split_wipe", "vector_prism", "evidence_highlighter")
     stage_caps: Dict[str, int] = {
         "hero_kinetic": 2,
         "split_wipe": 1,
         "gauge_barrier": 1,
         "vector_prism": 2,
+        "evidence_highlighter": 1,
     }
     if total >= 8:
         max_total_prog = min(5, max(3, int(math.floor(total * 0.40))))
@@ -1309,6 +1582,29 @@ def assign_shorts_motion_specs(
                     focal_y=fy,
                     estimated_duration_sec=est_dur,
                 )
+        elif (
+            idx > 0
+            and idx < total - 1
+            and _SHORT_EVIDENCE_CUE_RE.search(disp)
+            and _count_stage("evidence_highlighter") < stage_caps["evidence_highlighter"]
+        ):
+            ev_lines = split_evidence_highlighter_lines(disp, max_lines=2)
+            if ev_lines:
+                ev_spec_in: Dict[str, Any] = {
+                    "stage_type": "evidence_highlighter",
+                    "lines": ev_lines,
+                    "carry_transition": "paper_peel",
+                    "pacing_class": "standard",
+                }
+                sc["motion_spec"] = validate_and_normalize_motion_spec(
+                    ev_spec_in,
+                    display_text=disp,
+                    visual_mode=str(sc.get("visual_mode") or "editorial_scene_full"),
+                    focal_x=fx,
+                    focal_y=fy,
+                    estimated_duration_sec=est_dur,
+                )
+                sc["evidence_highlighter"] = {"lines": ev_lines}
         elif (idx == 0 or idx == total - 1) and 2 <= wc <= 7 and _count_stage("hero_kinetic") < stage_caps["hero_kinetic"]:
             sc["motion_spec"] = validate_and_normalize_motion_spec(
                 {
@@ -1427,7 +1723,13 @@ def assign_shorts_motion_specs(
             st = _current_stage(scenes[i])
             is_dup = 0 if stage_counts_now.get(st, 0) > 1 else 1
             is_anchor = 1 if (st == "hero_kinetic" and i in (0, total - 1)) else 0
-            type_pref = {"hero_kinetic": 0, "vector_prism": 1, "split_wipe": 2, "gauge_barrier": 3}.get(st, 0)
+            type_pref = {
+                "hero_kinetic": 0,
+                "vector_prism": 1,
+                "evidence_highlighter": 2,
+                "split_wipe": 3,
+                "gauge_barrier": 4,
+            }.get(st, 0)
             return (is_dup, is_anchor, type_pref)
 
         drop_i = sorted(prog_now, key=_drop_rank)[0]
@@ -1549,7 +1851,8 @@ def assign_shorts_motion_specs(
     if len(paced_scenes) != len(scenes):
         scenes[:] = paced_scenes
 
-    # 5) Populate default editorial_scene_full motion_spec on remaining image beats & count stats
+    # 5) Populate default editorial_scene_full motion_spec on remaining image beats,
+    # attach momentum cut chain & text_behind_subject gates, and count stats
     for sc in scenes:
         if not isinstance(sc, dict):
             continue
@@ -1560,6 +1863,8 @@ def assign_shorts_motion_specs(
             stats["broll_video"] += 1
         elif not st:
             _demote_to_editorial_full(sc)
+    assign_momentum_chain(scenes)
+    assign_text_behind_subject(scenes, max_beats=2)
     return stats
 
 
@@ -6387,7 +6692,7 @@ def write_remotion_props(
             * resolved_fps
         )
     )
-    tail_frames_sync = round(2.5 * resolved_fps) if platform_val == "youtube" else (6 if resolved_fps <= 35 else 15)
+    tail_frames_sync = round(2.5 * resolved_fps) if platform_val == "youtube" else (5 if resolved_fps <= 35 else 15)
     locked_total_frames = compute_locked_total_frames(
         calculated_frames=max(1, calc_frames),
         audio_duration_sec=probed_audio_sec,
@@ -6522,7 +6827,21 @@ def write_remotion_props(
                 sc["spokenText"] = clean_tts
     if is_short_props and isinstance(script.get("scenes"), list):
         ms_props_stats = assign_shorts_motion_specs(script["scenes"], is_short_or_fast_test=True)
-        print(f"[cloud-director][draft-props] Short motion_spec stages locked: {ms_props_stats}", flush=True)
+        imp_cnt = assign_word_impulses(script["scenes"], word_manifest, fps=resolved_fps, max_impulses=3)
+        silence_drop_win = compute_silence_drop_window(
+            word_manifest,
+            fps=resolved_fps,
+            total_frames=locked_total_frames,
+        )
+        if silence_drop_win is not None:
+            script["silence_drop_window"] = silence_drop_win
+        else:
+            script.pop("silence_drop_window", None)
+        print(
+            f"[cloud-director][draft-props] Short motion_spec stages locked: {ms_props_stats} "
+            f"| word_impulses={imp_cnt} | silence_drop={silence_drop_win}",
+            flush=True,
+        )
 
     # Module 2: Acoustic Breath-Pause Cut Snapping (pure wave+numpy, contiguous frames + J-cuts)
     try:
@@ -6864,6 +7183,7 @@ def write_remotion_props(
         "music_drop_sec": round(music_drop_sec, 3),
         "musicDropSec": round(music_drop_sec, 3),
         "wordTimingsManifest": word_manifest,
+        **({"silence_drop_window": script["silence_drop_window"]} if script.get("silence_drop_window") else {}),
         "viral_spinoffs": list(script.get("viral_spinoffs") or []),
         "test_and_compare_concepts": concepts,
         "theme": theme,

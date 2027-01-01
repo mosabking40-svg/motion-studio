@@ -4,6 +4,7 @@ import type { CalculateMetadataFunction } from "remotion";
 import { AbsoluteFill, Sequence, interpolate, staticFile, useCurrentFrame, useVideoConfig } from "remotion";
 import { BRAND_CONFIG, resolvePlatformFps } from "../../config/brand";
 import { resolveTheme } from "../../config/themes";
+import { WordSyncedCaptions } from "../../components/WordSyncedCaptions";
 import { AtharWatermark } from "../../motion/AtharWatermark";
 import { AnamorphicLightLeakOverlay } from "../../motion/CinemaTransitions";
 import { ATHAR_MOTION_PALETTE } from "../../motion/palette";
@@ -85,7 +86,7 @@ export const TRACK_A_VISUAL_TAIL_HOLD_FRAMES = 15;
 export const DEFAULT_CINEMA_MOTION_BLUR_SAMPLES = 6;
 
 export const computeTrackATailHoldFrames = (fps: number): number =>
-  fps <= 35 ? Math.max(1, Math.round(0.2 * fps)) : TRACK_A_VISUAL_TAIL_HOLD_FRAMES;
+  fps <= 35 ? Math.max(1, Math.min(5, Math.round(0.17 * fps))) : TRACK_A_VISUAL_TAIL_HOLD_FRAMES;
 
 export const resolveCinemaMotionBlurSamples = (
   rawSamples?: number | null,
@@ -351,6 +352,7 @@ const AudioOnlyUniversalVideo: React.FC<UniversalVideoProps> = ({
   production_mode,
   targetDurationSec,
   music_drop_sec,
+  silence_drop_window,
   wordTimingsManifest,
   script,
   timings,
@@ -393,6 +395,7 @@ const AudioOnlyUniversalVideo: React.FC<UniversalVideoProps> = ({
         scenes={hydratedScenes}
         timings={effectiveTimings}
         musicDropSec={effectiveMusicDropSec}
+        silenceDropWindow={silence_drop_window ?? script.silence_drop_window ?? null}
         wordTimingsManifest={wordTimingsManifest}
         enableAmbientDrone
         seamlessLoop={isSeamlessLoop}
@@ -413,6 +416,7 @@ const FullUniversalVideo: React.FC<UniversalVideoProps> = ({
   targetDurationSec,
   use_retention_engine,
   music_drop_sec,
+  silence_drop_window,
   cinema_motion_blur_samples,
   wordTimingsManifest,
   script,
@@ -624,6 +628,7 @@ const FullUniversalVideo: React.FC<UniversalVideoProps> = ({
           scenes={hydratedScenes}
           timings={effectiveTimings}
           musicDropSec={effectiveMusicDropSec}
+          silenceDropWindow={silence_drop_window ?? script.silence_drop_window ?? null}
           wordTimingsManifest={wordTimingsManifest}
           enableAmbientDrone
           seamlessLoop={isSeamlessLoop}
@@ -714,11 +719,19 @@ const FullUniversalVideo: React.FC<UniversalVideoProps> = ({
               )
             ) : null}
             {useCollageCaptions ? (
-              <GlobalKaraokeCaptions
-                globalWords={globalKaraokeWords}
-                highlightWords={globalHighlightWords}
-                accent={activeCollageSlice?.accent ?? "gold"}
-              />
+              isLandscape ? (
+                <GlobalKaraokeCaptions
+                  globalWords={globalKaraokeWords}
+                  highlightWords={globalHighlightWords}
+                  accent={activeCollageSlice?.accent ?? "gold"}
+                />
+              ) : (
+                <WordSyncedCaptions
+                  globalWords={globalKaraokeWords}
+                  highlightWords={globalHighlightWords}
+                  accent={activeCollageSlice?.accent ?? "gold"}
+                />
+              )
             ) : (
               effectiveScenes.map((sc, idx) => {
                 const st =

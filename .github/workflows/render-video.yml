@@ -754,6 +754,7 @@ jobs:
             node scripts/build_sfx_pack.mjs
             node scripts/setup-sfx.mjs
             python scripts/generate_sfx_suite.py
+            python scripts/ensure_sfx_library.py
             if [ ! -f "public/sfx/music-bed.mp3" ]; then
               node scripts/generate-music-bed.mjs
             fi

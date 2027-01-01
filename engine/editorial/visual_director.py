@@ -88,6 +88,7 @@ VALID_MOTION_STAGE_TYPES: tuple[str, ...] = (
     "gauge_barrier",
     "vector_prism",
     "split_wipe",
+    "evidence_highlighter",
     "parallax_25d",
     "editorial_scene_full",
     "broll_video",
@@ -124,6 +125,7 @@ PROGRAMMATIC_MOTION_STAGES: tuple[str, ...] = (
     "gauge_barrier",
     "vector_prism",
     "split_wipe",
+    "evidence_highlighter",
     "parallax_25d",
 )
 
@@ -723,6 +725,15 @@ def validate_and_normalize_motion_spec(
                 spec["morph_to"] = m_to
         else:
             req_stage = "parallax_25d"
+
+    if req_stage == "evidence_highlighter":
+        raw_lines = raw.get("lines") if isinstance(raw.get("lines"), list) else []
+        clean_lines = [restore_arabic_hamzas(str(ln or "").strip()) for ln in raw_lines[:2] if str(ln or "").strip()]
+        if clean_lines:
+            spec["lines"] = clean_lines
+        src_lbl = restore_arabic_hamzas(str(raw.get("source_label") or "").strip())
+        if src_lbl:
+            spec["source_label"] = src_lbl[:36]
 
     if req_stage == "hero_kinetic" and len(display_text.split()) > 7:
         # Enforce crisp punch readability (<= 7 words) on hero_kinetic

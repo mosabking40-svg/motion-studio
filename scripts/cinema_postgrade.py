@@ -42,6 +42,7 @@ DEFAULT_GRAIN_STRENGTH = 4
 DEFAULT_BASE_BRIGHTNESS = 0.012
 DEFAULT_CRF = 18
 DEFAULT_AUDIO_BITRATE = "192k"
+AUDIO_LIMITER_FILTER = "alimiter=limit=0.95:attack=5:release=50"
 MIN_SAFE_LUMA = 22.0
 
 
@@ -257,9 +258,9 @@ def apply_cinema_postgrade(
             cmd.extend(["-i", str(audio_path)])
         cmd.extend(["-filter_complex", filtergraph, "-map", "[vout]"])
         if use_external_audio:
-            cmd.extend(["-map", "1:a:0", "-c:a", "aac", "-b:a", audio_bitrate])
+            cmd.extend(["-map", "1:a:0", "-af", AUDIO_LIMITER_FILTER, "-c:a", "aac", "-b:a", audio_bitrate])
         elif use_source_audio:
-            cmd.extend(["-map", "0:a:0", "-c:a", "aac", "-b:a", audio_bitrate])
+            cmd.extend(["-map", "0:a:0", "-af", AUDIO_LIMITER_FILTER, "-c:a", "aac", "-b:a", audio_bitrate])
         else:
             cmd.append("-an")
         cmd.extend(
