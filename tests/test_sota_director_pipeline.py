@@ -2638,12 +2638,22 @@ class TestSotaDirectorPipeline(unittest.TestCase):
 
     def test_cinema_postgrade_synthetic_clip_halation_grade_grain_and_luma(self) -> None:
         import subprocess
+        import numpy as np
         import cinema_postgrade as cpg
 
         ffmpeg_bin = cpg.resolve_ffmpeg_bin()
         ffprobe_bin = cpg.resolve_ffprobe_bin()
         fg = cpg.build_cinema_filtergraph()
-        for token in ("lutyuv", "gblur=sigma=14.0", "blend=all_mode=screen:all_opacity=0.22", "colorbalance", "noise=alls=4:allf=t+u"):
+        for token in (
+            "format=gbrp",
+            "lutyuv",
+            "lutrgb",
+            "gblur=sigma=14.0",
+            "blend=all_mode=screen:all_opacity=0.20",
+            "colorbalance",
+            "noise=alls=4:allf=t+u",
+            "format=yuv420p[vout]",
+        ):
             self.assertIn(token, fg)
 
         with tempfile.TemporaryDirectory() as td:
@@ -2653,7 +2663,7 @@ class TestSotaDirectorPipeline(unittest.TestCase):
             out_mp4 = tmp / "synthetic_graded.mp4"
             rep_json = tmp / "postgrade_report.json"
 
-            # Create tiny 1-second 360x640 @ 30fps dark-luxury synthetic clip with bright gold highlight patch
+            # Create tiny 1-second 360x640 @ 30fps exact dark-charcoal (#161B24 = RGB 22,27,36) clip with gold highlight patch
             gen_v = subprocess.run(
                 [
                     ffmpeg_bin,
@@ -2664,7 +2674,7 @@ class TestSotaDirectorPipeline(unittest.TestCase):
                     "-f",
                     "lavfi",
                     "-i",
-                    "color=c=#1e2430:s=360x640:r=30:d=1",
+                    "color=c=#161B24:s=360x640:r=30:d=1",
                     "-vf",
                     "drawbox=x=80:y=180:w=200:h=160:color=#F2C94C:t=fill,drawbox=x=120:y=380:w=120:h=40:color=#FAF6EE:t=fill",
                     "-c:v",
@@ -2716,6 +2726,40 @@ class TestSotaDirectorPipeline(unittest.TestCase):
             self.assertGreaterEqual(rep["post_mean_luma"], 22.0, f"Postgrade crushed luminance: {rep}")
             self.assertTrue(rep_json.is_file())
 
+            # Measure dark shadow region RGB directly to verify ZERO purple/magenta cast
+            raw_res = subprocess.run(
+                [
+                    ffmpeg_bin,
+                    "-v",
+                    "error",
+                    "-i",
+                    str(out_mp4),
+                    "-frames:v",
+                    "1",
+                    "-f",
+                    "rawvideo",
+                    "-pix_fmt",
+                    "rgb24",
+                    "pipe:1",
+                ],
+                capture_output=True,
+                check=True,
+            )
+            frame_rgb = np.frombuffer(raw_res.stdout, dtype=np.uint8).reshape((640, 360, 3)).astype(np.float32)
+            shadow_crop = frame_rgb[10:70, 10:70]
+            mean_r, mean_g, mean_b = [float(v) for v in shadow_crop.mean(axis=(0, 1))]
+            self.assertLess(
+                mean_r - mean_g,
+                6.0,
+                f"Red/magenta lift detected in dark charcoal shadows: RGB=({mean_r:.2f}, {mean_g:.2f}, {mean_b:.2f})",
+            )
+            self.assertLess(
+                ((mean_r + mean_b) / 2.0) - mean_g,
+                10.0,
+                f"Purple/magenta cast detected in dark charcoal shadows: RGB=({mean_r:.2f}, {mean_g:.2f}, {mean_b:.2f})",
+            )
+            self.assertGreaterEqual(rep["post_mean_luma"], 18.0)
+
             probe_res = subprocess.run(
                 [
                     ffprobe_bin,
@@ -2739,6 +2783,162 @@ class TestSotaDirectorPipeline(unittest.TestCase):
             self.assertEqual((v_stream["width"], v_stream["height"]), (360, 640))
             self.assertEqual(v_stream["r_frame_rate"], "30/1")
             self.assertEqual(a_stream["codec_name"], "aac")
+
+    def test_cinema_p1_polish_split_wipe_vector_prism_pacing_and_broll_preserve(self) -> None:
+        # 1) SplitWipe must NEVER emit "الفخ" placeholder headline or "المسار المكلف" filler
+        scenes_split = [
+            {
+                "id": "Scene01",
+                "display_text": "لكن الحقيقة مخفية عنك",
+                "displayText": "لكن الحقيقة مخفية عنك",
+                "emotion": "tension",
+                "visual_mode": "editorial_scene_full",
+                "estimatedDurationSec": 2.4,
+                "comparisonData": {"sideALabel": "الفخ", "sideBLabel": "الحقيقة", "positiveSide": "B"},
+                "motion_spec": {"stage_type": "split_wipe"},
+            },
+            {
+                "id": "Scene02",
+                "display_text": "الأغلب يتبع العادة القديمة بينما القلة تصنع النظام الجديد",
+                "displayText": "الأغلب يتبع العادة القديمة بينما القلة تصنع النظام الجديد",
+                "emotion": "revelation",
+                "visual_mode": "editorial_scene_full",
+                "estimatedDurationSec": 2.8,
+            },
+            {
+                "id": "Scene03",
+                "display_text": "الحقيقة تظهر عند التوقف.",
+                "displayText": "الحقيقة تظهر عند التوقف.",
+                "emotion": "calm",
+                "visual_mode": "editorial_scene_full",
+                "estimatedDurationSec": 2.2,
+            },
+        ]
+        cloud_director.assign_shorts_motion_specs(scenes_split, is_short_or_fast_test=True)
+        # Scene01 lacked two real contrast clauses -> MUST NOT stay split_wipe or carry "الفخ" placeholder
+        self.assertNotEqual(scenes_split[0]["motion_spec"]["stage_type"], "split_wipe")
+        self.assertIsNone(scenes_split[0].get("comparisonData"))
+        # Scene02 has two genuine contrast clauses -> keeps real Arabic contrast copy
+        self.assertEqual(scenes_split[1]["motion_spec"]["stage_type"], "split_wipe")
+        comp2 = scenes_split[1]["comparisonData"]
+        self.assertNotEqual(comp2["sideALabel"], "الفخ")
+        self.assertNotIn("المسار المكلف", json.dumps(comp2, ensure_ascii=False))
+        self.assertGreaterEqual(len(comp2["sideALabel"].split()), 2)
+        self.assertGreaterEqual(len(comp2["sideBLabel"].split()), 2)
+
+        # 2) Consecutive vector_prism beats capped <= 3 with progressive active_index (0, 1, 2)
+        shared_nodes = [
+            {"id": "n1", "label_ar": "الإشارة الأولى", "icon_shape": "brain", "x": 0.24, "y": 0.34},
+            {"id": "n2", "label_ar": "الحاجز النفسي", "icon_shape": "barrier", "x": 0.52, "y": 0.50},
+            {"id": "n3", "label_ar": "القرار الواعي", "icon_shape": "shield", "x": 0.78, "y": 0.32},
+        ]
+        vp_scenes = [
+            {
+                "id": f"Scene0{i+1}",
+                "display_text": f"النقطة {i+1} تكشف سلوكاً متكرراً",
+                "displayText": f"النقطة {i+1} تكشف سلوكاً متكرراً",
+                "visual_mode": "editorial_scene_full",
+                "estimatedDurationSec": 2.4,
+                "motion_spec": {"stage_type": "vector_prism", "nodes": shared_nodes},
+            }
+            for i in range(4)
+        ]
+        cloud_director.assign_shorts_motion_specs(vp_scenes, is_short_or_fast_test=True)
+        vp_stages = [s["motion_spec"]["stage_type"] for s in vp_scenes]
+        self.assertEqual(vp_stages.count("vector_prism"), 3)
+        self.assertEqual([vp_scenes[i]["motion_spec"]["active_index"] for i in range(3)], [0, 1, 2])
+        self.assertNotEqual(vp_scenes[3]["motion_spec"]["stage_type"], "vector_prism")
+
+        # 3) Static image beats > 3.5s are split both pre-prosody and post-prosody
+        long_pre = [
+            {
+                "id": "Scene01",
+                "display_text": "هذه جملة طويلة تشرح سبب تكرار أخطاء الأجداد دون وعي في حياتنا اليومية",
+                "displayText": "هذه جملة طويلة تشرح سبب تكرار أخطاء الأجداد دون وعي في حياتنا اليومية",
+                "visual_mode": "editorial_scene_full",
+                "media_url": "assets/demo/long.png",
+                "estimatedDurationSec": 8.0,
+            }
+        ]
+        cloud_director.assign_shorts_motion_specs(long_pre, is_short_or_fast_test=True)
+        self.assertGreaterEqual(len(long_pre), 3)
+        for s in long_pre:
+            self.assertLessEqual(float(s["estimatedDurationSec"]), 3.5)
+
+        script_post = {
+            "fps": 30,
+            "scenes": [
+                {
+                    "id": "Scene01",
+                    "display_text": "نحن نعيد نفس الاختيارات القديمة كل يوم بلا توقف تقريباً",
+                    "displayText": "نحن نعيد نفس الاختيارات القديمة كل يوم بلا توقف تقريباً",
+                    "visual_mode": "editorial_scene_full",
+                    "media_url": "assets/demo/static100.png",
+                    "motion_spec": {"stage_type": "editorial_scene_full"},
+                }
+            ],
+        }
+        timings_post = {
+            "fps": 30,
+            "totalFrames": 240,
+            "scenes": [{"sceneId": "Scene01", "startFrame": 0, "endFrame": 240, "durationFrames": 240, "startMs": 0, "endMs": 8000}],
+            "words": [
+                {"word": w, "sceneId": "Scene01", "startFrame": i * 24, "endFrame": (i + 1) * 24}
+                for i, w in enumerate("نحن نعيد نفس الاختيارات القديمة كل يوم بلا توقف تقريباً".split())
+            ],
+        }
+        inserted = cloud_director.enforce_max_static_hold_pacing(script_post, timings_post, max_hold_sec=3.5)
+        self.assertGreaterEqual(inserted, 2)
+        self.assertEqual(timings_post["scenes"][0]["startFrame"], 0)
+        self.assertEqual(timings_post["scenes"][-1]["endFrame"], 240)
+        for ts in timings_post["scenes"]:
+            self.assertLessEqual(ts["durationFrames"] / 30.0, 3.5)
+
+        # 4) Vision critic preserves valid Pixabay broll_video when semantic > 4 and artifact > 4
+        with tempfile.TemporaryDirectory() as td:
+            pub = Path(td) / "public"
+            out = Path(td) / "out"
+            (pub / "assets" / "demo").mkdir(parents=True)
+            (pub / "assets" / "demo" / "s1.png").write_bytes(_make_png_bytes(rgb=(36, 40, 48)))
+            broll_scenes = [
+                {"id": "Scene01", "visual_mode": "broll_video", "display_text": "حركة المدينة في الليل", "media_url": "assets/demo/s1.png"},
+            ]
+            regen_called = False
+
+            def fake_vision_mild(_b, _p):
+                return {
+                    "global_audit": {"global_cohesion_score": 7.5, "hook_impact_score": 8.0, "style_harmony_note": "ok", "monotonous_runs": [], "flagged_beats": []},
+                    "beats": [
+                        {
+                            "beat_index": 1,
+                            "beat_id": "Scene01",
+                            "semantic_alignment": 6,
+                            "aesthetic_integration": 6,
+                            "artifact_free": 8,
+                            "is_duplicate": False,
+                            "repair_action": "replace_broll_with_editorial_scene",
+                            "rewritten_prompt": "night street lamp",
+                        }
+                    ],
+                }
+
+            def fake_regen_never(_sc, _act, _pr):
+                nonlocal regen_called
+                regen_called = True
+                return None
+
+            res_broll = run_global_local_vision_critic(
+                broll_scenes,
+                slug="keep-broll",
+                public_dir=pub,
+                out_dir=out,
+                vision_caller=fake_vision_mild,
+                regenerate_fn=fake_regen_never,
+            )
+            self.assertTrue(res_broll.passed)
+            self.assertFalse(regen_called, "Valid broll_video (semantic=6, artifact=8) must NOT be replaced!")
+            self.assertEqual(broll_scenes[0]["visual_mode"], "broll_video")
+            self.assertEqual(res_broll.beat_verdicts[0].repair_action, "keep")
 
 
 if __name__ == "__main__":

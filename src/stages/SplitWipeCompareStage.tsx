@@ -36,6 +36,24 @@ export interface SplitWipeCompareStageProps {
  * - Cinema-CPU studio lighting: directional crimson/gold radial rim glows, elevated container
  *   shadow, and crisp editorial `textShadow` (ZERO `<svg><text>` or WebGL).
  */
+const BADGE_PLACEHOLDERS = new Set([
+  "الفخ",
+  "فخ",
+  "الوهم",
+  "وهم",
+  "الحقيقة",
+  "حقيقة",
+  "المسار المكلف",
+  "الخيار الأذكى",
+]);
+
+function normalizeCompareText(raw: string): string {
+  return String(raw || "")
+    .replace(/[\u064B-\u065F\u0670\u0640.,،؛:!؟"'«»()\-—–…✗✓×]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 export const SplitWipeCompareStage: React.FC<SplitWipeCompareStageProps> = ({
   comparisonData,
   fallbackText = null,
@@ -43,11 +61,13 @@ export const SplitWipeCompareStage: React.FC<SplitWipeCompareStageProps> = ({
   mediaUrl = null,
   bgBlurUrl = null,
 }) => {
-  void durationFrames;
   const localFrame = useCurrentFrame();
   const { width, height } = useVideoConfig();
   const isLandscape = width > height;
   const safeBounds = resolveActSafeBounds(width, height);
+  const progress = Math.max(0, Math.min(1, localFrame / Math.max(1, durationFrames)));
+  const bgScale = 1.04 + progress * 0.06;
+  const bgDriftX = Math.sin(progress * Math.PI) * -14;
 
   // Start split visibly alive from frame 0 so early frames NEVER collapse into a single dark box
   const wipeT = 0.72 + 0.28 * whipCurve(Math.max(0, Math.min(1, localFrame / 9)));
@@ -56,31 +76,78 @@ export const SplitWipeCompareStage: React.FC<SplitWipeCompareStageProps> = ({
 
   const derived = deriveComparisonDataFromArabicText(String(fallbackText || ""));
   const cleanFallback = String(fallbackText || "").replace(/\s+/g, " ").trim();
-  const rawSideALabel = String(comparisonData?.sideALabel || "").trim() || derived?.sideALabel || "الوهم";
-  const rawSideBLabel = String(comparisonData?.sideBLabel || "").trim() || derived?.sideBLabel || "الحقيقة";
+  const fallbackWords = cleanFallback.split(/\s+/).filter(Boolean);
+  const midWordIdx = Math.max(1, Math.ceil(fallbackWords.length / 2));
+
+  const rawSideALabel = String(comparisonData?.sideALabel || "").trim();
+  const rawSideBLabel = String(comparisonData?.sideBLabel || "").trim();
   const rawSideAText = String(comparisonData?.sideAText || "").trim();
   const rawSideBText = String(comparisonData?.sideBText || "").trim();
+  const rawLeftSub = String(comparisonData?.left_sub || "").trim();
+  const rawRightSub = String(comparisonData?.right_sub || "").trim();
+
+  const pickDistinctHeadline = (
+    labelVal: string,
+    textVal: string,
+    derivedVal: string | undefined,
+    fbSlice: string,
+  ): { badge: string; headline: string } => {
+    const cleanText = textVal.trim();
+    const cleanLbl = labelVal.trim();
+    const lblIsPlaceholder = !cleanLbl || BADGE_PLACEHOLDERS.has(normalizeCompareText(cleanLbl));
+    if (cleanText && normalizeCompareText(cleanText) !== normalizeCompareText(cleanLbl)) {
+      return { badge: cleanLbl || fbSlice, headline: cleanText };
+    }
+    if (!lblIsPlaceholder) {
+      return { badge: "", headline: cleanLbl };
+    }
+    if (derivedVal && !BADGE_PLACEHOLDERS.has(normalizeCompareText(derivedVal))) {
+      return { badge: "", headline: derivedVal };
+    }
+    return { badge: "", headline: fbSlice || cleanLbl };
+  };
 
   const positiveIsB = comparisonData?.positiveSide !== "A";
-  const trapSide = positiveIsB
-    ? { label: rawSideALabel, text: rawSideAText }
-    : { label: rawSideBLabel, text: rawSideBText };
-  const truthSide = positiveIsB
-    ? { label: rawSideBLabel, text: rawSideBText }
-    : { label: rawSideALabel, text: rawSideAText };
+  const sideAObj = pickDistinctHeadline(
+    rawSideALabel,
+    rawSideAText,
+    derived?.sideALabel,
+    fallbackWords.slice(0, midWordIdx).join(" "),
+  );
+  const sideBObj = pickDistinctHeadline(
+    rawSideBLabel,
+    rawSideBText,
+    derived?.sideBLabel,
+    fallbackWords.slice(midWordIdx).join(" "),
+  );
 
-  const safeTrapPrimary = trapSide.label || cleanFallback.split(/\s+/).slice(0, 4).join(" ") || "الوهم";
-  const safeTruthPrimary = truthSide.label || cleanFallback.split(/\s+/).slice(-4).join(" ") || "الحقيقة";
-  const trapBadgeLabel = trapSide.text ? safeTrapPrimary : "✗ الفخ";
-  const trapHeadline = trapSide.text ? trapSide.text : safeTrapPrimary;
-  const truthBadgeLabel = truthSide.text ? safeTruthPrimary : "✓ الحقيقة";
-  const truthHeadline = truthSide.text ? truthSide.text : safeTruthPrimary;
+  const trapResolved = positiveIsB ? sideAObj : sideBObj;
+  const truthResolved = positiveIsB ? sideBObj : sideAObj;
+
+  const trapBadgeLabel = trapResolved.badge || "✗ الفخ";
+  const trapHeadline =
+    normalizeCompareText(trapResolved.headline) === normalizeCompareText(trapBadgeLabel)
+      ? ""
+      : trapResolved.headline;
+  const truthBadgeLabel = truthResolved.badge || "✓ الحقيقة";
+  const truthHeadline =
+    normalizeCompareText(truthResolved.headline) === normalizeCompareText(truthBadgeLabel)
+      ? ""
+      : truthResolved.headline;
+
+  // Render subtitle ONLY when explicitly supplied from script and non-placeholder (ZERO generic filler!)
+  const trapSub =
+    rawLeftSub && !BADGE_PLACEHOLDERS.has(normalizeCompareText(rawLeftSub)) ? rawLeftSub : "";
+  const truthSub =
+    rawRightSub && !BADGE_PLACEHOLDERS.has(normalizeCompareText(rawRightSub)) ? rawRightSub : "";
 
   // Fill y: 160..1200 generously on 9:16 (strictly above VERTICAL_SUBTITLE_SAFE_Y = 1280)
   const containerTop = isLandscape ? safeBounds.stageBox.y + 16 : 160;
   const containerH = isLandscape
     ? Math.max(420, safeBounds.subtitleSafeTopY - containerTop - 28)
     : 1040;
+  const frameWidthCss: string | number = isLandscape ? safeBounds.stageBox.width : "92%";
+  const frameMaxWidth: number = isLandscape ? safeBounds.stageBox.width : 940;
   const backdropSrc = mediaUrl || bgBlurUrl || null;
 
   // Angled diagonal split planes
@@ -109,7 +176,14 @@ export const SplitWipeCompareStage: React.FC<SplitWipeCompareStageProps> = ({
     >
       {backdropSrc ? (
         <>
-          <AbsoluteFill data-backdrop-src={backdropSrc} style={{ opacity: 0.48 }}>
+          <AbsoluteFill
+            data-backdrop-src={backdropSrc}
+            style={{
+              opacity: 0.48,
+              transform: `translate3d(${bgDriftX.toFixed(1)}px, 0px, 0px) scale(${bgScale.toFixed(4)})`,
+              transformOrigin: "50% 45%",
+            }}
+          >
             <SafeImg
               src={backdropSrc}
               alt=""
@@ -135,40 +209,51 @@ export const SplitWipeCompareStage: React.FC<SplitWipeCompareStageProps> = ({
         }}
       />
 
-      {/* Architectural bright-gold outer frame accents (#D4AF37 @ 0.35 opacity) */}
+      {/* Architectural bright-gold outer frame accents centered symmetrically */}
       <div
         aria-hidden
         style={{
           position: "absolute",
-          left: safeBounds.stageBox.x - 10,
+          left: 0,
+          right: 0,
           top: containerTop - 16,
-          width: safeBounds.stageBox.width + 20,
+          width: frameWidthCss,
+          maxWidth: frameMaxWidth,
+          margin: "0 auto",
           height: 3,
           backgroundColor: GOLD_ACCENT,
           opacity: 0.35,
+          boxSizing: "border-box",
         }}
       />
       <div
         aria-hidden
         style={{
           position: "absolute",
-          left: safeBounds.stageBox.x - 10,
+          left: 0,
+          right: 0,
           top: containerTop + containerH + 13,
-          width: safeBounds.stageBox.width + 20,
+          width: frameWidthCss,
+          maxWidth: frameMaxWidth,
+          margin: "0 auto",
           height: 3,
           backgroundColor: GOLD_ACCENT,
           opacity: 0.35,
+          boxSizing: "border-box",
         }}
       />
 
-      {/* Main Split Comparison Container (y: 160..1200 on 9:16) */}
+      {/* Main Split Comparison Container strictly centered horizontally (y: 160..1200 on 9:16) */}
       <div
         data-act-zone="split-wipe-cards"
         style={{
           position: "absolute",
-          left: safeBounds.stageBox.x,
+          left: 0,
+          right: 0,
           top: containerTop,
-          width: safeBounds.stageBox.width,
+          width: frameWidthCss,
+          maxWidth: frameMaxWidth,
+          margin: "0 auto",
           height: containerH,
           overflow: "hidden",
           border: `3px solid ${GOLD_BORDER}`,
@@ -176,6 +261,7 @@ export const SplitWipeCompareStage: React.FC<SplitWipeCompareStageProps> = ({
           boxShadow:
             "0 30px 76px rgba(0, 0, 0, 0.68), 0 0 38px rgba(242, 201, 76, 0.11), inset 0 1px 0 rgba(250, 246, 238, 0.14)",
           opacity: panelOpacity,
+          boxSizing: "border-box",
         }}
       >
         {/* First Half — Deep Crimson Panel (#3D1419) */}
@@ -214,32 +300,24 @@ export const SplitWipeCompareStage: React.FC<SplitWipeCompareStageProps> = ({
             {trapBadgeLabel}
           </div>
 
-          <div
-            style={{
-              fontFamily: ARABIC_FONT_FAMILIES.display,
-              fontSize: headlineSize,
-              fontWeight: 900,
-              color: IVORY_HIGH,
-              textShadow: "0 4px 16px rgba(0, 0, 0, 0.84), 0 10px 28px rgba(0, 0, 0, 0.56)",
-              lineHeight: 1.26,
-              maxWidth: isLandscape ? 620 : 820,
-              transform: `translate3d(${((1 - enterT) * -18).toFixed(1)}px, 0px, 0px) scale(${(MIN_ENTRANCE_SCALE + (1 - MIN_ENTRANCE_SCALE) * Math.max(0.6, enterT)).toFixed(4)})`,
-            }}
-          >
-            {trapHeadline}
-          </div>
-
-          {trapSide.text ? (
+          {trapHeadline ? (
             <div
               style={{
-                width: 96,
-                height: 6,
-                borderRadius: 99,
-                backgroundColor: CRIMSON_BADGE_BG,
-                opacity: 0.85,
+                fontFamily: ARABIC_FONT_FAMILIES.display,
+                fontSize: headlineSize,
+                fontWeight: 900,
+                color: IVORY_HIGH,
+                textShadow: "0 4px 16px rgba(0, 0, 0, 0.84), 0 10px 28px rgba(0, 0, 0, 0.56)",
+                lineHeight: 1.26,
+                maxWidth: isLandscape ? 620 : 820,
+                transform: `translate3d(${((1 - enterT) * -18).toFixed(1)}px, 0px, 0px) scale(${(MIN_ENTRANCE_SCALE + (1 - MIN_ENTRANCE_SCALE) * Math.max(0.6, enterT)).toFixed(4)})`,
               }}
-            />
-          ) : (
+            >
+              {trapHeadline}
+            </div>
+          ) : null}
+
+          {trapSub ? (
             <div
               style={{
                 fontFamily: ARABIC_FONT_FAMILIES.body,
@@ -249,8 +327,18 @@ export const SplitWipeCompareStage: React.FC<SplitWipeCompareStageProps> = ({
                 lineHeight: 1.25,
               }}
             >
-              المسار المكلف
+              {trapSub}
             </div>
+          ) : (
+            <div
+              style={{
+                width: 96,
+                height: 6,
+                borderRadius: 99,
+                backgroundColor: CRIMSON_BADGE_BG,
+                opacity: 0.85,
+              }}
+            />
           )}
         </div>
 
@@ -291,32 +379,24 @@ export const SplitWipeCompareStage: React.FC<SplitWipeCompareStageProps> = ({
             {truthBadgeLabel}
           </div>
 
-          <div
-            style={{
-              fontFamily: ARABIC_FONT_FAMILIES.display,
-              fontSize: headlineSize,
-              fontWeight: 900,
-              color: IVORY_HIGH,
-              textShadow: "0 4px 16px rgba(0, 0, 0, 0.84), 0 10px 28px rgba(0, 0, 0, 0.56)",
-              lineHeight: 1.26,
-              maxWidth: isLandscape ? 620 : 820,
-              transform: `translate3d(${((1 - enterT) * 18).toFixed(1)}px, 0px, 0px) scale(${(MIN_ENTRANCE_SCALE + (1 - MIN_ENTRANCE_SCALE) * Math.max(0.6, enterT)).toFixed(4)})`,
-            }}
-          >
-            {truthHeadline}
-          </div>
-
-          {truthSide.text ? (
+          {truthHeadline ? (
             <div
               style={{
-                width: 96,
-                height: 6,
-                borderRadius: 99,
-                backgroundColor: GOLD_BADGE_BG,
-                opacity: 0.9,
+                fontFamily: ARABIC_FONT_FAMILIES.display,
+                fontSize: headlineSize,
+                fontWeight: 900,
+                color: IVORY_HIGH,
+                textShadow: "0 4px 16px rgba(0, 0, 0, 0.84), 0 10px 28px rgba(0, 0, 0, 0.56)",
+                lineHeight: 1.26,
+                maxWidth: isLandscape ? 620 : 820,
+                transform: `translate3d(${((1 - enterT) * 18).toFixed(1)}px, 0px, 0px) scale(${(MIN_ENTRANCE_SCALE + (1 - MIN_ENTRANCE_SCALE) * Math.max(0.6, enterT)).toFixed(4)})`,
               }}
-            />
-          ) : (
+            >
+              {truthHeadline}
+            </div>
+          ) : null}
+
+          {truthSub ? (
             <div
               style={{
                 fontFamily: ARABIC_FONT_FAMILIES.body,
@@ -326,8 +406,18 @@ export const SplitWipeCompareStage: React.FC<SplitWipeCompareStageProps> = ({
                 lineHeight: 1.25,
               }}
             >
-              الخيار الأذكى
+              {truthSub}
             </div>
+          ) : (
+            <div
+              style={{
+                width: 96,
+                height: 6,
+                borderRadius: 99,
+                backgroundColor: GOLD_BADGE_BG,
+                opacity: 0.9,
+              }}
+            />
           )}
         </div>
 

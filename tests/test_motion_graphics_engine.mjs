@@ -546,14 +546,21 @@ test("Stage contrast & fallback guards: non-empty Arabic text, frame-4 opacity>=
         assert.ok(Number(zoneOp[1]) >= 0.9, `${name} active zone opacity=${zoneOp[1]} must be >= 0.9 by frame 4`);
       }
     }
-    const prismNodeMatch = html.match(/data-prism-node="[^"]+"[^>]*style="([^"]*)"/i);
+    const prismNodeMatch = html.match(/data-prism-node="[^"]+"[^>]*data-prism-state="active"[^>]*style="([^"]*)"/i);
     if (prismNodeMatch) {
       const nodeOp = prismNodeMatch[1].match(/opacity:\s*([0-9.]+)/i);
       if (nodeOp) {
-        assert.ok(Number(nodeOp[1]) >= 0.9, `${name} prism card opacity=${nodeOp[1]} must be >= 0.9 by frame 4`);
+        assert.ok(Number(nodeOp[1]) >= 0.9, `${name} active prism card opacity=${nodeOp[1]} must be >= 0.9 by frame 4`);
       }
     }
-    assert.ok(lowOpacityHits.every((v) => v >= 0.2), `${name} contains unexpectedly faint element opacity ${lowOpacityHits}`);
+    const htmlWithoutLocked = html.replace(/<div[^>]*data-prism-state="locked"[^>]*style="[^"]*"/gi, "<div");
+    const nonLockedLowOpacity = [...htmlWithoutLocked.matchAll(/opacity:\s*(0?\.\d+|0)(?:[;"\s]|$)/gi)]
+      .map((m) => Number(m[1]))
+      .filter((v) => v < 0.89);
+    assert.ok(
+      nonLockedLowOpacity.every((v) => v >= 0.2),
+      `${name} contains unexpectedly faint element opacity ${nonLockedLowOpacity}`,
+    );
   }
 
   // 4) Enforce high-contrast palette tokens, elevated base, no rgba(0,0,0,0.8+) blackout, Cinema-CPU lighting, and zero WebGL/<svg><text>
@@ -842,4 +849,186 @@ test("audio_only_export fast path mounts AudioRig cleanly without visual stages 
   assert.ok(fullVisualHtml.includes('data-motion-blur-samples="6"'));
   assert.ok(fullVisualHtml.includes('data-component="CinemaAtmosphere"'));
   assert.ok(fullVisualHtml.includes('data-component="HeroKineticTypeStage"'));
+});
+
+test("Cinema P1 visual polish: centered cards (x in [40,1040]), seamless bottom scrim, clean SplitWipe copy & progressive VectorPrism", async () => {
+  const m = await loadMotion();
+  const s = await loadStages();
+  const engine = await loadEngine();
+  const { UniversalVideo } = await import(
+    pathToFileURL(path.join(REPO_ROOT, "src/shared/collage/UniversalVideo.tsx")).href
+  );
+  const PlaybackRateProvider = remotion?.Internals?.PlaybackRateContext?.Provider;
+  assert.ok(PlaybackRateProvider);
+
+  // 1) Horizontal lock prevents lateral camera pan / skew from pushing cards past x < 50 or x > 1030
+  for (let f = 0; f <= 90; f += 5) {
+    const cam = m.computeWorldCameraState({
+      globalFrame: f,
+      fps: 30,
+      beatIndex: 1,
+      beatStartFrame: 0,
+      beatDurationFrames: 90,
+      carryTransition: "whip_rtl",
+      prevCarryTransition: "whip_rtl",
+      focalX: 0.25,
+      focalY: 0.45,
+      lockHorizontalCenter: true,
+    });
+    assert.equal(cam.camX, 0, `camX must be 0 when lockHorizontalCenter=true (frame ${f})`);
+    assert.equal(cam.rotY, 0, `rotY must be 0 when lockHorizontalCenter=true (frame ${f})`);
+    assert.ok(cam.scale <= 1.01, `scale=${cam.scale} exceeded safe centered ceiling`);
+    const halfWidthAtMaxScale = 470 * cam.scale * (1400 / (1400 - Math.max(0, cam.camZ)));
+    assert.ok(540 - halfWidthAtMaxScale >= 40, `Card left edge crossed x<40 at frame ${f}`);
+    assert.ok(540 + halfWidthAtMaxScale <= 1040, `Card right edge crossed x>1040 at frame ${f}`);
+  }
+
+  // 2) HeroKineticTypeStage & SplitWipeCompareStage centered inside x in [40, 1040]
+  const heroHtml = renderWithRemotionContext(
+    React.createElement(s.HeroKineticTypeStage, {
+      displayText: "لماذا نكرر أخطاء أجدادنا",
+      sceneStartFrame: 0,
+      durationFrames: 90,
+      mediaUrl: "assets/demo/s1.png",
+    }),
+    { width: 1080, height: 1920, fps: 30, durationInFrames: 90, frame: 30 },
+  );
+  assert.ok(heroHtml.includes("width:92%") && heroHtml.includes("max-width:940px") && heroHtml.includes("margin:0 auto"));
+
+  const splitCleanHtml = renderWithRemotionContext(
+    React.createElement(s.SplitWipeCompareStage, {
+      comparisonData: { sideALabel: "الفخ", sideBLabel: "الحقيقة", positiveSide: "B" },
+      fallbackText: "الأغلب يتبع العادة بينما القلة تصنع النظام",
+      durationFrames: 90,
+      mediaUrl: "assets/demo/s2.png",
+    }),
+    { width: 1080, height: 1920, fps: 30, durationInFrames: 90, frame: 30 },
+  );
+  assert.ok(splitCleanHtml.includes("width:92%") && splitCleanHtml.includes("max-width:940px") && splitCleanHtml.includes("margin:0 auto"));
+  assert.equal(splitCleanHtml.includes("المسار المكلف"), false, "SplitWipe must NOT render 'المسار المكلف' filler subtitle");
+  assert.equal(splitCleanHtml.includes("الخيار الأذكى"), false, "SplitWipe must NOT render 'الخيار الأذكى' filler subtitle");
+  assert.equal(
+    (splitCleanHtml.match(/>الفخ</g) || []).length,
+    0,
+    "SplitWipe must NEVER repeat 'الفخ' as the main headline",
+  );
+
+  // 3) VectorPrismStage differentiates active_index 0 -> 1 -> 2
+  const prismNodes = [
+    { id: "n1", label_ar: "الإشارة", icon_shape: "brain", x: 0.24, y: 0.34 },
+    { id: "n2", label_ar: "الحاجز", icon_shape: "barrier", x: 0.52, y: 0.5 },
+    { id: "n3", label_ar: "القرار", icon_shape: "shield", x: 0.78, y: 0.32 },
+  ];
+  const pHtml1 = renderWithRemotionContext(
+    React.createElement(s.VectorPrismStage, { nodes: prismNodes, activeIndex: 1, durationFrames: 90 }),
+    { width: 1080, height: 1920, fps: 30, durationInFrames: 90, frame: 20 },
+  );
+  assert.ok(pHtml1.includes('data-active-index="1"'));
+  assert.ok(pHtml1.includes('data-prism-node="n1" data-prism-state="completed"'));
+  assert.ok(pHtml1.includes('data-prism-node="n2" data-prism-state="active"'));
+  assert.ok(pHtml1.includes('data-prism-node="n3" data-prism-state="locked"'));
+  assert.ok(pHtml1.includes("opacity:0.55"));
+  assert.ok(pHtml1.includes("opacity:0.16"));
+  assert.ok(pHtml1.includes("dashed"));
+
+  // 4) CollageBeatRenderer enables horizontal lock for programmatic UI stages
+  const splitSlice = {
+    id: "S-split",
+    scene: {
+      id: "S-split",
+      display_text: "الأغلب يركض بينما القلة تبني",
+      visual_mode: "editorial_scene_full",
+      media_url: "assets/demo/s2.png",
+      comparisonData: { sideALabel: "الأغلب يركض", sideBLabel: "القلة تبني", positiveSide: "B" },
+    },
+    sceneIndex: 1,
+    beatIndex: 0,
+    startFrame: 0,
+    endFrame: 90,
+    durationFrames: 90,
+    stageKind: "split_wipe",
+    transitionKind: "whip_pan",
+    shotSize: "close",
+    accent: "gold",
+    stationLabel: "المحطة 1",
+    highlightWords: [],
+    stampText: null,
+    cutoutUrl: null,
+    bgBlurUrl: null,
+    videoUrl: null,
+    mediaUrl: "assets/demo/s2.png",
+    focalX: 0.25,
+    focalY: 0.45,
+  };
+  const rendererHtml = renderWithRemotionContext(
+    React.createElement(engine.CollageBeatRenderer, {
+      slice: splitSlice,
+      beatGlobalIndex: 1,
+      sceneWords: [],
+      fps: 30,
+      motionBlurSamples: 1,
+    }),
+    { width: 1080, height: 1920, fps: 30, durationInFrames: 90, frame: 10 },
+  );
+  assert.ok(rendererHtml.includes('data-horizontal-lock="true"'));
+
+  // 5) UniversalVideo uses seamless bottom:0 gradient scrim on Shorts (no bottom:16% PNG seam), hidden on HeroKineticTypeStage
+  const mkProps = (stageType) => ({
+    slug: "scrim-test",
+    platform: "tiktok",
+    fps: 30,
+    cinema_motion_blur_samples: 1,
+    script: {
+      slug: "scrim-test",
+      platform: "tiktok",
+      title: "اختبار التدرج",
+      scenes: [
+        {
+          id: "Scene01",
+          display_text: "الأغلب يركض بينما القلة تبني",
+          displayText: "الأغلب يركض بينما القلة تبني",
+          spokenText: "الأغلب يركض بينما القلة تبني",
+          visual_mode: "editorial_scene_full",
+          media_url: "assets/demo/s1.png",
+          comparisonData: { sideALabel: "الأغلب يركض", sideBLabel: "القلة تبني", positiveSide: "B" },
+          motion_spec: { stage_type: stageType },
+        },
+      ],
+    },
+    timings: {
+      slug: "scrim-test",
+      voice: "Orus",
+      fps: 30,
+      totalMs: 3000,
+      audioDurationMs: 3000,
+      loopTailFrames: 0,
+      totalFrames: 90,
+      usedFallbackTimings: false,
+      seamlessLoop: true,
+      scenes: [{ sceneId: "Scene01", startMs: 0, endMs: 3000, startFrame: 0, endFrame: 90, durationFrames: 90, wordCount: 5 }],
+      words: [],
+    },
+  });
+  const scrimOnHtml = renderWithRemotionContext(
+    React.createElement(
+      PlaybackRateProvider,
+      { value: { playbackRate: 1, setPlaybackRate: () => {} } },
+      React.createElement(UniversalVideo, mkProps("split_wipe")),
+    ),
+    { width: 1080, height: 1920, fps: 30, durationInFrames: 90, frame: 15 },
+  );
+  assert.ok(scrimOnHtml.includes('data-layer="seamless-caption-scrim"'));
+  assert.ok(scrimOnHtml.includes("bottom:0") && scrimOnHtml.includes("height:46%"));
+  assert.equal(scrimOnHtml.includes("static_caption_scrim.png"), false);
+  assert.equal(scrimOnHtml.includes("bottom:16%"), false);
+
+  const scrimOffHtml = renderWithRemotionContext(
+    React.createElement(
+      PlaybackRateProvider,
+      { value: { playbackRate: 1, setPlaybackRate: () => {} } },
+      React.createElement(UniversalVideo, mkProps("hero_kinetic")),
+    ),
+    { width: 1080, height: 1920, fps: 30, durationInFrames: 90, frame: 15 },
+  );
+  assert.equal(scrimOffHtml.includes('data-layer="seamless-caption-scrim"'), false);
 });

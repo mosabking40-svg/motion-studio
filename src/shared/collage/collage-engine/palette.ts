@@ -52,6 +52,7 @@ export const HEAVY_TRANSITION_MIN_GAP_SEC = 8.0;
 export const MAX_BROLL_CLIP_SEC = 4.0;
 export const SENTENCE_BEAT_MAX_SEC = 4.0;
 export const SHORT_BEAT_MAX_SEC = 2.8;
+export const MAX_STATIC_VISUAL_HOLD_SEC = 3.5;
 export const SENTENCE_BEAT_TARGET_SEC = 3.2;
 export const MAX_HAND_CIRCLES_PER_SHORT = 2;
 export const MIN_HAND_CIRCLE_GAP_SEC = 10.0;
@@ -120,27 +121,96 @@ export function buildVectorPrismSpecFromItems(
   };
 }
 
+const SPLIT_BADGE_PLACEHOLDERS: ReadonlySet<string> = new Set([
+  "الفخ",
+  "فخ",
+  "الوهم",
+  "وهم",
+  "الحقيقه",
+  "حقيقه",
+  "الخطا",
+  "خطا",
+  "المسار المكلف",
+  "الخيار الاذكى",
+  "الجانب الاول",
+  "الجانب الثاني",
+]);
+
+function normalizeComparePhrase(raw: string): string {
+  return String(raw || "")
+    .replace(/[\u064B-\u065F\u0670\u0640.,،؛:!؟"'«»()\-—–…✗✓×]/g, " ")
+    .replace(/[أإآ]/g, "ا")
+    .replace(/ة/g, "ه")
+    .replace(/ى/g, "ي")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function isValidComparisonData(
+  comp: VideoSceneSpec["comparisonData"] | null | undefined,
+): boolean {
+  if (!comp) return false;
+  const aLbl = String(comp.sideALabel || "").trim();
+  const bLbl = String(comp.sideBLabel || "").trim();
+  const aTxt = String(comp.sideAText || "").trim();
+  const bTxt = String(comp.sideBText || "").trim();
+  const aPrimary = aTxt || aLbl;
+  const bPrimary = bTxt || bLbl;
+  const aNorm = normalizeComparePhrase(aPrimary);
+  const bNorm = normalizeComparePhrase(bPrimary);
+  if (!aNorm || !bNorm || aNorm === bNorm) return false;
+  if (SPLIT_BADGE_PLACEHOLDERS.has(aNorm) || SPLIT_BADGE_PLACEHOLDERS.has(bNorm)) return false;
+  if (aPrimary.split(/\s+/).filter(Boolean).length < 2 || bPrimary.split(/\s+/).filter(Boolean).length < 2) {
+    // Allow explicit distinct short badge+text pairs only when labels themselves aren't placeholders
+    if (
+      !aTxt &&
+      !bTxt &&
+      (aLbl.split(/\s+/).filter(Boolean).length < 1 ||
+        bLbl.split(/\s+/).filter(Boolean).length < 1 ||
+        SPLIT_BADGE_PLACEHOLDERS.has(normalizeComparePhrase(aLbl)) ||
+        SPLIT_BADGE_PLACEHOLDERS.has(normalizeComparePhrase(bLbl)))
+    ) {
+      return false;
+    }
+    if (aLbl.split(/\s+/).filter(Boolean).length < 2 || bLbl.split(/\s+/).filter(Boolean).length < 2) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /**
- * Pure helper deriving `SplitWipeCompareStage` `comparisonData` from a contrast Arabic beat.
+ * Pure helper deriving `SplitWipeCompareStage` `comparisonData` from a genuine two-clause
+ * contrast Arabic beat (`>= 2` distinct real words per side; NEVER emits `"الفخ"`/`"الوهم"` placeholders).
  */
 export function deriveComparisonDataFromArabicText(
   displayText: string,
 ): NonNullable<VideoSceneSpec["comparisonData"]> | null {
   const txt = String(displayText || "").replace(/\s+/g, " ").trim();
   if (!txt) return null;
-  const parts = txt.split(/\s*(?:بينما|لكن|مقابل|بدلاً\s+من|بدلا\s+من|وليس|وليست|عكس)\s+/);
+  // Support "تظن ... والحقيقة ..." as well as standard Arabic contrast connectors
+  const thinkMatch = txt.match(/(?:تظن|نعتقد|يعتقد\s+البعض|يبدو)\s+(.{6,}?)\s+(?:و?الحقيقة|لكن\s+الحقيقة|بل\s+الحقيقة)\s+(?:أن\s+|ان\s+)?(.{6,})/);
+  const parts = thinkMatch
+    ? [thinkMatch[1], thinkMatch[2]]
+    : txt.split(/\s+(?:ولكن|لكن|بل|بينما|مقابل|بدلاً\s+من|بدلا\s+من|وليس|وليست|عكس)\s+/);
   if (parts.length < 2) return null;
-  const cleanSide = (s: string, fb: string) =>
-    s
+  const cleanSide = (s: string): string => {
+    const cleaned = s
       .replace(/[.,،؛:!؟«»"'()\-—–…]+/g, " ")
       .replace(/\s+/g, " ")
-      .trim()
-      .split(" ")
-      .slice(0, 4)
-      .join(" ") || fb;
-  const a = cleanSide(parts[0], "الوهم");
-  const b = cleanSide(parts[1], "الحقيقة");
-  if (!a || !b || a === b) return null;
+      .trim();
+    const toks = cleaned.split(/\s+/).filter(Boolean).slice(0, 5);
+    return toks.join(" ");
+  };
+  const a = cleanSide(parts[0]);
+  const b = cleanSide(parts[1]);
+  const aWords = a.split(/\s+/).filter(Boolean);
+  const bWords = b.split(/\s+/).filter(Boolean);
+  if (aWords.length < 2 || bWords.length < 2) return null;
+  const aNorm = normalizeComparePhrase(a);
+  const bNorm = normalizeComparePhrase(b);
+  if (!aNorm || !bNorm || aNorm === bNorm) return null;
+  if (SPLIT_BADGE_PLACEHOLDERS.has(aNorm) || SPLIT_BADGE_PLACEHOLDERS.has(bNorm)) return null;
   return {
     sideALabel: a,
     sideBLabel: b,
@@ -1091,8 +1161,11 @@ export function selectCollageStageKind(
     ) {
       return "vector_prism";
     }
-    if (rawMotionStage === "split_wipe" && scene.comparisonData?.sideALabel && scene.comparisonData?.sideBLabel) {
-      return "split_wipe";
+    if (rawMotionStage === "split_wipe") {
+      if (isValidComparisonData(scene.comparisonData)) return "split_wipe";
+      const disp = String(scene.display_text || scene.displayText || scene.narration || "").trim();
+      if (deriveComparisonDataFromArabicText(disp)) return "split_wipe";
+      return disp.split(/\s+/).filter(Boolean).length <= 7 ? "hero_kinetic" : "cutout_prop";
     }
     if (rawMotionStage === "archival_doc") return "archival_doc";
     if (rawMotionStage === "broll_video" && videoUrl) return "broll_video";
@@ -1100,7 +1173,7 @@ export function selectCollageStageKind(
   }
 
   // Route explicit `split_contrast` template directly to dynamic `SplitWipeCompareStage`
-  if (beatIndex === 0 && tpl === "split_contrast" && scene.comparisonData?.sideALabel && scene.comparisonData?.sideBLabel) {
+  if (beatIndex === 0 && tpl === "split_contrast" && isValidComparisonData(scene.comparisonData)) {
     return "split_wipe";
   }
 
@@ -1516,9 +1589,16 @@ export function buildCollageBeatTimeline(
       explicitStageType === "gauge_barrier" ||
       explicitStageType === "vector_prism" ||
       explicitStageType === "split_wipe";
+    // On vertical Shorts, enforce strict max static hold <= 3.5s (SHORT_BEAT_MAX_SEC=2.8 <= 3.5s)
+    // and cap intact choreographed stage holds so no single screen stagnates past 4.5s (3.5s for hero_kinetic).
+    const maxChoreographedHold = isStrictZeroReuse
+      ? explicitStageType === "hero_kinetic"
+        ? MAX_STATIC_VISUAL_HOLD_SEC
+        : 4.5
+      : 6.2;
     const subCount = hasSplitClosingQuestion
       ? Math.max(2, Math.ceil(sceneDurSec / effectiveBeatMaxSec))
-      : isChoreographedStage && sceneDurSec <= 6.2
+      : isChoreographedStage && sceneDurSec <= maxChoreographedHold
         ? 1
         : isComparisonScene || isQuoteOrDocScene
           ? Math.max(1, Math.ceil(sceneDurSec / effectiveBeatMaxSec))
@@ -1597,7 +1677,7 @@ export function buildCollageBeatTimeline(
       let derivedComparisonData: VideoSceneSpec["comparisonData"] = scene.comparisonData;
       if (isStrictZeroReuse) {
         if (stageKind === "data_hud") {
-          const hasComp = Boolean(scene.comparisonData?.sideALabel && scene.comparisonData?.sideBLabel);
+          const hasComp = isValidComparisonData(scene.comparisonData);
           if (hasComp) {
             stageKind = "split_wipe";
             derivedMotionSpec = derivedMotionSpec?.stage_type === "split_wipe"

@@ -61,6 +61,7 @@ VALID_REPAIR_ACTIONS: frozenset[str] = frozenset(
     }
 )
 MIN_BEAT_SCORE = 7.0
+MIN_BROLL_SEMANTIC_SCORE = 4.0
 VISION_CRITIC_TIMEOUT_SEC = 35.0
 VISION_CRITIC_MAX_OUTPUT_TOKENS = 8192
 DEFAULT_MAX_REPAIRS_PER_PASS = 4
@@ -375,15 +376,27 @@ def parse_vision_critic_payload(
         aes = _clamp_score(rb.get("aesthetic_integration"), 8.0)
         art = _clamp_score(rb.get("artifact_free"), 8.0)
         dup = bool(rb.get("is_duplicate", False))
+        cur_mode = str(sc.get("visual_mode") or "").strip().lower()
+        reason_str = str(rb.get("reason") or "").strip()
+        # Preserve valid Pixabay broll_video unless semantic score is genuinely poor (<= 4)
+        # or severe visual defect (artifact_free <= 4) or duplicate.
+        if cur_mode == "broll_video" and action == "replace_broll_with_editorial_scene":
+            if sem > MIN_BROLL_SEMANTIC_SCORE and art > MIN_BROLL_SEMANTIC_SCORE and not dup:
+                action = "keep"
+                reason_str = (
+                    f"{reason_str} [preserved valid broll_video: semantic={sem:.0f} > 4, artifact={art:.0f} > 4]"
+                ).strip()
         # Ensure failed scores always carry an actionable repair
         if min(sem, aes, art) < MIN_BEAT_SCORE or dup:
             if action == "keep":
-                cur_mode = str(sc.get("visual_mode") or "").lower()
-                action = (
-                    "replace_broll_with_editorial_scene"
-                    if cur_mode == "broll_video"
-                    else "regenerate_editorial_scene"
-                )
+                if cur_mode == "broll_video" and sem > MIN_BROLL_SEMANTIC_SCORE and art > MIN_BROLL_SEMANTIC_SCORE and not dup:
+                    pass
+                else:
+                    action = (
+                        "replace_broll_with_editorial_scene"
+                        if cur_mode == "broll_video"
+                        else "regenerate_editorial_scene"
+                    )
         verdicts.append(
             BeatVisionVerdict(
                 beat_index=idx + 1,
@@ -394,7 +407,7 @@ def parse_vision_critic_payload(
                 is_duplicate=dup,
                 repair_action=action,
                 rewritten_prompt=sanitize_positive_prompt(str(rb.get("rewritten_prompt") or "")),
-                reason=str(rb.get("reason") or "").strip(),
+                reason=reason_str,
             )
         )
     return global_verdict, verdicts
@@ -548,7 +561,25 @@ def run_global_local_vision_critic(
             if len(run) >= 3:
                 flagged_set.add(run[-1])
 
-        failing = [v for v in beat_vs if v.needs_repair(flagged_globally=(v.beat_index in flagged_set))]
+        failing = []
+        for v in beat_vs:
+            sc_cur = scenes[v.beat_index - 1]
+            cur_mode = str(sc_cur.get("visual_mode") or "").strip().lower()
+            if (
+                cur_mode == "broll_video"
+                and v.repair_action == "keep"
+                and v.semantic_alignment > MIN_BROLL_SEMANTIC_SCORE
+                and v.artifact_free > MIN_BROLL_SEMANTIC_SCORE
+                and not v.is_duplicate
+            ):
+                print(
+                    f"[vision-critic] preserved valid broll_video Beat {v.beat_index} "
+                    f"(semantic={v.semantic_alignment:.0f}, artifact={v.artifact_free:.0f})",
+                    flush=True,
+                )
+                continue
+            if v.needs_repair(flagged_globally=(v.beat_index in flagged_set)):
+                failing.append(v)
         if not failing:
             print(
                 f"[vision-critic] Global={global_v.global_cohesion_score:.1f} | "
@@ -688,7 +719,14 @@ def run_global_local_vision_critic(
     passed = fallback_used or (
         last_global is not None
         and all(
-            not v.needs_repair(flagged_globally=(v.beat_index in set(last_global.flagged_beats)))
+            (
+                str(scenes[v.beat_index - 1].get("visual_mode") or "").strip().lower() == "broll_video"
+                and v.repair_action == "keep"
+                and v.semantic_alignment > MIN_BROLL_SEMANTIC_SCORE
+                and v.artifact_free > MIN_BROLL_SEMANTIC_SCORE
+                and not v.is_duplicate
+            )
+            or not v.needs_repair(flagged_globally=(v.beat_index in set(last_global.flagged_beats)))
             for v in last_verdicts
         )
     )
@@ -730,6 +768,7 @@ __all__ = [
     "DEFAULT_MAX_REPAIRS_PER_PASS",
     "GlobalAuditVerdict",
     "MIN_BEAT_SCORE",
+    "MIN_BROLL_SEMANTIC_SCORE",
     "VALID_REPAIR_ACTIONS",
     "VISION_CRITIC_TIMEOUT_SEC",
     "VisionCriticResult",

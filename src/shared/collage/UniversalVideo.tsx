@@ -663,25 +663,44 @@ const FullUniversalVideo: React.FC<UniversalVideoProps> = ({
             data-suppressed-for-doc="false"
             style={{ pointerEvents: "none", zIndex: ATHAR_Z_INDEX.unifiedSubtitles }}
           >
-            {/* Pre-baked transparent PNG scrim (`static_caption_scrim.png`) — ZERO live CSS linear-gradient, strictly OFF HeroKineticTypeStage & ArchivalDocStage! */}
+            {/* Seamless full-bottom-anchored gradient scrim on 9:16 Shorts (ZERO horizontal seam at 16%);
+                16:9 keeps static_caption_scrim_16x9.png anchored at bottom: 0. Strictly OFF HeroKineticTypeStage & ArchivalDocStage! */}
             {useCollageCaptions && !hideBottomCaptionsForArchivalDoc ? (
-              <SafeImg
-                src={isLandscape ? "assets/static_caption_scrim_16x9.png" : "assets/static_caption_scrim.png"}
-                alt=""
-                fallback={null}
-                aria-hidden
-                style={{
-                  position: "absolute",
-                  left: 0,
-                  right: 0,
-                  bottom: isLandscape ? 0 : "16%",
-                  width: "100%",
-                  height: isLandscape ? 300 : 480,
-                  objectFit: "cover",
-                  pointerEvents: "none",
-                  zIndex: 0,
-                }}
-              />
+              isLandscape ? (
+                <SafeImg
+                  src="assets/static_caption_scrim_16x9.png"
+                  alt=""
+                  fallback={null}
+                  aria-hidden
+                  style={{
+                    position: "absolute",
+                    left: 0,
+                    right: 0,
+                    bottom: 0,
+                    width: "100%",
+                    height: 300,
+                    objectFit: "cover",
+                    pointerEvents: "none",
+                    zIndex: 0,
+                  }}
+                />
+              ) : (
+                <div
+                  data-layer="seamless-caption-scrim"
+                  aria-hidden
+                  style={{
+                    position: "absolute",
+                    left: 0,
+                    right: 0,
+                    bottom: 0,
+                    height: "46%",
+                    background:
+                      "linear-gradient(to top, rgba(10,12,16,0.82) 0%, rgba(10,12,16,0.68) 42%, rgba(10,12,16,0.28) 72%, rgba(10,12,16,0) 100%)",
+                    pointerEvents: "none",
+                    zIndex: 0,
+                  }}
+                />
+              )
             ) : null}
             {useCollageCaptions ? (
               <GlobalKaraokeCaptions

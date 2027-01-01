@@ -29,6 +29,8 @@ export interface VectorPrismStageProps {
   edges?: ReadonlyArray<VectorPrismEdgeSpec>;
   morphFrom?: VectorIconShape;
   morphTo?: VectorIconShape;
+  /** Optional progressive spotlight index (`0, 1, 2`); when omitted, staggers progressively across the beat. */
+  activeIndex?: number | null;
   durationFrames: number;
   fallbackText?: string | null;
   mediaUrl?: string | null;
@@ -94,6 +96,7 @@ export const VectorPrismStage: React.FC<VectorPrismStageProps> = ({
   edges = [],
   morphFrom,
   morphTo,
+  activeIndex = null,
   durationFrames,
   fallbackText = null,
   mediaUrl = null,
@@ -104,6 +107,9 @@ export const VectorPrismStage: React.FC<VectorPrismStageProps> = ({
   const { width, height } = useVideoConfig();
   const isLandscape = width > height;
   const safeBounds = resolveActSafeBounds(width, height);
+  const progress = Math.max(0, Math.min(1, localFrame / Math.max(1, durationFrames)));
+  const bgScale = 1.04 + progress * 0.06;
+  const bgDriftX = Math.sin(progress * Math.PI) * 16;
 
   const safeNodes = useMemo<VectorPrismNodeSpec[]>(() => {
     const fallbackList = deriveFallbackNodes(fallbackText);
@@ -140,11 +146,21 @@ export const VectorPrismStage: React.FC<VectorPrismStageProps> = ({
   }, [nodes, fallbackText]);
 
   const count = safeNodes.length;
-  const stageOpacity = Math.min(1, 0.86 + (Math.max(0, localFrame) / 4) * 0.14);
+  const effectiveActiveIndex =
+    typeof activeIndex === "number" && Number.isFinite(activeIndex)
+      ? Math.max(0, Math.min(count - 1, Math.floor(activeIndex)))
+      : Math.max(
+          0,
+          Math.min(count - 1, Math.floor((Math.max(0, localFrame) / Math.max(1, durationFrames)) * count)),
+        );
   const backdropSrc = mediaUrl || bgBlurUrl || null;
   const accentHex = accent === "crimson" ? CRIMSON_BADGE : GOLD_PRIMARY;
+  const frameMaxWidth = isLandscape ? safeBounds.stageBox.width : 940;
+  const frameWidthCss: string | number = isLandscape ? safeBounds.stageBox.width : "92%";
+  const frameW = isLandscape ? safeBounds.stageBox.width : Math.min(940, Math.round(width * 0.92));
+  const frameLeft = isLandscape ? safeBounds.stageBox.x : Math.round((width - frameW) / 2);
 
-  // Compute generous architectural card rectangles filling y: 200..1180 on 9:16
+  // Compute generous architectural card rectangles strictly centered inside x in [70..1010] on 1080x1920
   const cardLayout = useMemo(() => {
     if (!isLandscape) {
       const topY = count === 2 ? 250 : 216;
@@ -154,15 +170,14 @@ export const VectorPrismStage: React.FC<VectorPrismStageProps> = ({
       const gap = count > 1 ? Math.max(46, Math.round((availH - cardH * count) / (count - 1))) : 0;
       const totalStackH = cardH * count + gap * Math.max(0, count - 1);
       const startY = topY + Math.max(0, Math.round((availH - totalStackH) * 0.5));
-      const cardW = Math.min(828, safeBounds.stageBox.width - 110);
+      const cardW = Math.min(828, frameW - 88);
       const badgeSize = count === 4 ? 86 : 98;
 
       return safeNodes.map((node, idx) => {
-        // Alternating slight horizontal stagger creates strong architectural flow for gold SVG connectors
         const staggerRight = idx % 2 === 1;
         const x = staggerRight
-          ? safeBounds.stageBox.x + safeBounds.stageBox.width - cardW
-          : safeBounds.stageBox.x;
+          ? frameLeft + frameW - cardW
+          : frameLeft;
         const y = startY + idx * (cardH + gap);
         return {
           node,
@@ -202,7 +217,7 @@ export const VectorPrismStage: React.FC<VectorPrismStageProps> = ({
         cy: y + cardH * 0.5,
       };
     });
-  }, [safeNodes, count, isLandscape, safeBounds]);
+  }, [safeNodes, count, isLandscape, safeBounds, frameLeft, frameW]);
 
   const byId = new Map(cardLayout.map((c) => [c.node.id, c]));
 
@@ -230,6 +245,7 @@ export const VectorPrismStage: React.FC<VectorPrismStageProps> = ({
       data-component="VectorPrismStage"
       data-node-count={String(safeNodes.length)}
       data-edge-count={String(effectiveEdges.length)}
+      data-active-index={String(effectiveActiveIndex)}
       style={{
         backgroundColor: STAGE_BASE_BG,
         overflow: "hidden",
@@ -237,7 +253,14 @@ export const VectorPrismStage: React.FC<VectorPrismStageProps> = ({
     >
       {backdropSrc ? (
         <>
-          <AbsoluteFill data-backdrop-src={backdropSrc} style={{ opacity: 0.5 }}>
+          <AbsoluteFill
+            data-backdrop-src={backdropSrc}
+            style={{
+              opacity: 0.5,
+              transform: `translate3d(${bgDriftX.toFixed(1)}px, 0px, 0px) scale(${bgScale.toFixed(4)})`,
+              transformOrigin: "50% 45%",
+            }}
+          >
             <SafeImg
               src={backdropSrc}
               alt=""
@@ -265,29 +288,37 @@ export const VectorPrismStage: React.FC<VectorPrismStageProps> = ({
         }}
       />
 
-      {/* Architectural bright-gold edge framing (#D4AF37 @ 0.35 opacity) */}
+      {/* Architectural bright-gold edge framing centered symmetrically */}
       <div
         aria-hidden
         style={{
           position: "absolute",
-          left: safeBounds.stageBox.x - 10,
+          left: 0,
+          right: 0,
           top: isLandscape ? safeBounds.stageBox.y - 8 : 178,
-          width: safeBounds.stageBox.width + 20,
+          width: frameWidthCss,
+          maxWidth: frameMaxWidth,
+          margin: "0 auto",
           height: 3,
           backgroundColor: GOLD_PRIMARY,
           opacity: 0.35,
+          boxSizing: "border-box",
         }}
       />
       <div
         aria-hidden
         style={{
           position: "absolute",
-          left: safeBounds.stageBox.x - 10,
+          left: 0,
+          right: 0,
           top: isLandscape ? safeBounds.subtitleSafeTopY - 6 : 1196,
-          width: safeBounds.stageBox.width + 20,
+          width: frameWidthCss,
+          maxWidth: frameMaxWidth,
+          margin: "0 auto",
           height: 3,
           backgroundColor: GOLD_PRIMARY,
           opacity: 0.35,
+          boxSizing: "border-box",
         }}
       />
 
@@ -338,6 +369,7 @@ export const VectorPrismStage: React.FC<VectorPrismStageProps> = ({
           const pulseT = ((localFrame * 0.025 + idx * 0.35) % 0.85) + 0.08;
           const pulse = samplePathTracer(d, pulseT);
 
+          const edgeRevealed = idx < effectiveActiveIndex;
           return (
             <g key={`${edge.from}-${edge.to}-${idx}`}>
               <path
@@ -348,16 +380,17 @@ export const VectorPrismStage: React.FC<VectorPrismStageProps> = ({
                 strokeLinecap="round"
                 strokeDasharray={evo.strokeDasharray}
                 strokeDashoffset={evo.strokeDashoffset}
-                opacity="0.96"
+                opacity={edgeRevealed ? "0.96" : "0.24"}
               />
               {endArrow ? (
                 <g
                   transform={`translate(${endArrow.x.toFixed(1)}, ${endArrow.y.toFixed(1)}) rotate(${endArrow.angleDeg.toFixed(1)})`}
+                  opacity={edgeRevealed ? "0.96" : "0.28"}
                 >
                   <polygon points="10,0 -14,-11 -9,0 -14,11" fill={GOLD_BRIGHT} />
                 </g>
               ) : null}
-              {pulse ? (
+              {pulse && edgeRevealed ? (
                 <g
                   transform={`translate(${pulse.x.toFixed(1)}, ${pulse.y.toFixed(1)}) rotate(${pulse.angleDeg.toFixed(1)})`}
                 >
@@ -369,20 +402,36 @@ export const VectorPrismStage: React.FC<VectorPrismStageProps> = ({
         })}
       </svg>
 
-      {/* High-Contrast Architectural Cards (HTML RTL — ZERO <svg><text>!) */}
+      {/* High-Contrast Progressive Reveal Architectural Cards (HTML RTL — ZERO <svg><text>!) */}
       {cardLayout.map((item, idx) => {
         const { node, x, y, w, h, badgeSize } = item;
         const enterT = softLand(Math.max(0, Math.min(1, (localFrame + 2 - idx * 2) / 9)));
-        const scale = MIN_ENTRANCE_SCALE + (1 - MIN_ENTRANCE_SCALE) * Math.max(0.58, enterT);
-        const slideY = (1 - enterT) * 16;
+        const isCompleted = idx < effectiveActiveIndex;
+        const isActive = idx === effectiveActiveIndex;
+        const cardState = isCompleted ? "completed" : isActive ? "active" : "locked";
+        const baseEnterScale = MIN_ENTRANCE_SCALE + (1 - MIN_ENTRANCE_SCALE) * Math.max(0.58, enterT);
+        const stateScale = isActive ? 1.03 : isCompleted ? 0.99 : 0.97;
+        const scale = baseEnterScale * stateScale;
+        const slideY = isActive ? (1 - enterT) * 14 : 0;
+        const cardOpacity = isActive ? 1 : isCompleted ? 0.55 : 0.16;
+        const cardBorder = isActive
+          ? `3px solid ${GOLD_BRIGHT}`
+          : isCompleted
+            ? `2px solid ${GOLD_PRIMARY}`
+            : "2px dashed rgba(212, 175, 55, 0.45)";
         const iconShape: VectorIconShape = node.icon_shape in SEMANTIC_ICON_PATHS ? node.icon_shape : "circle";
         const details = SEMANTIC_ICON_DETAILS[iconShape] ?? [];
-        const stripColor = idx === 0 && accent === "crimson" ? CRIMSON_BADGE : GOLD_BRIGHT;
+        const stripColor = isActive
+          ? accent === "crimson"
+            ? CRIMSON_BADGE
+            : GOLD_BRIGHT
+          : GOLD_PRIMARY;
 
         return (
           <div
             key={node.id}
             data-prism-node={node.id}
+            data-prism-state={cardState}
             data-icon-shape={iconShape}
             dir="rtl"
             lang="ar"
@@ -393,13 +442,17 @@ export const VectorPrismStage: React.FC<VectorPrismStageProps> = ({
               width: w,
               height: h,
               backgroundColor: CARD_BG,
-              backgroundImage:
-                "linear-gradient(155deg, rgba(250, 246, 238, 0.06) 0%, rgba(31, 38, 51, 0) 52%, rgba(212, 175, 55, 0.06) 100%)",
-              border: `3px solid ${GOLD_BORDER}`,
-              borderRight: `10px solid ${stripColor}`,
+              backgroundImage: isActive
+                ? "linear-gradient(155deg, rgba(250, 246, 238, 0.08) 0%, rgba(31, 38, 51, 0) 52%, rgba(242, 201, 76, 0.12) 100%)"
+                : "linear-gradient(155deg, rgba(250, 246, 238, 0.04) 0%, rgba(31, 38, 51, 0) 52%, rgba(212, 175, 55, 0.04) 100%)",
+              border: cardBorder,
+              borderRight: isActive ? `10px solid ${stripColor}` : `6px solid ${stripColor}`,
               borderRadius: 18,
-              boxShadow:
-                "0 22px 54px rgba(0, 0, 0, 0.62), 0 0 28px rgba(242, 201, 76, 0.10), inset 0 1px 0 rgba(250, 246, 238, 0.16)",
+              boxShadow: isActive
+                ? "0 24px 60px rgba(0, 0, 0, 0.68), 0 0 38px rgba(242, 201, 76, 0.34), inset 0 1px 0 rgba(250, 246, 238, 0.24)"
+                : isCompleted
+                  ? "0 14px 36px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(250, 246, 238, 0.10)"
+                  : "none",
               padding: isLandscape ? "24px 26px" : "24px 32px",
               display: "flex",
               flexDirection: isLandscape ? "column" : "row",
@@ -407,7 +460,7 @@ export const VectorPrismStage: React.FC<VectorPrismStageProps> = ({
               justifyContent: isLandscape ? "center" : "flex-start",
               gap: isLandscape ? 20 : 28,
               transform: `translate3d(0px, ${slideY.toFixed(1)}px, 0px) scale(${scale.toFixed(4)})`,
-              opacity: stageOpacity,
+              opacity: cardOpacity,
               boxSizing: "border-box",
             }}
           >
@@ -420,8 +473,8 @@ export const VectorPrismStage: React.FC<VectorPrismStageProps> = ({
                 minWidth: badgeSize,
                 minHeight: badgeSize,
                 borderRadius: 16,
-                backgroundColor: GOLD_PRIMARY,
-                border: `2px solid ${GOLD_BRIGHT}`,
+                backgroundColor: isActive ? GOLD_BRIGHT : GOLD_PRIMARY,
+                border: `2px solid ${GOLD_BORDER}`,
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "center",
@@ -459,8 +512,8 @@ export const VectorPrismStage: React.FC<VectorPrismStageProps> = ({
                 fontFamily: ARABIC_FONT_FAMILIES.display,
                 fontSize: labelFontSize,
                 fontWeight: 900,
-                color: IVORY_HIGH,
-                textShadow: "0 3px 12px rgba(0, 0, 0, 0.78)",
+                color: isActive ? IVORY_HIGH : "#EAE4D7",
+                textShadow: isActive ? "0 3px 14px rgba(0, 0, 0, 0.84)" : "0 2px 8px rgba(0, 0, 0, 0.56)",
                 lineHeight: 1.24,
                 textAlign: isLandscape ? "center" : "right",
                 overflow: "visible",

@@ -142,7 +142,9 @@ export const AnimatedGaugeStage: React.FC<AnimatedGaugeStageProps> = ({
 
   const cardTop = isLandscape ? safeBounds.stageBox.y + 18 : 200;
   const cardHeight = isLandscape ? Math.max(420, safeBounds.subtitleSafeTopY - cardTop - 28) : 980;
-  const cardWidth = safeBounds.stageBox.width;
+  const frameWidthCss: string | number = isLandscape ? safeBounds.stageBox.width : "92%";
+  const frameMaxWidth: number = isLandscape ? safeBounds.stageBox.width : 940;
+  const cardWidth = isLandscape ? safeBounds.stageBox.width : 940;
   const barW = Math.min(isLandscape ? 1040 : 810, cardWidth - 96);
   const barH = 56;
   const thresholdX = (initClamped / 100) * barW;
@@ -154,6 +156,9 @@ export const AnimatedGaugeStage: React.FC<AnimatedGaugeStageProps> = ({
 
   const activeArcColor = breakActive ? GOLD_BRIGHT : GOLD_FILL;
   const backdropSrc = mediaUrl || bgBlurUrl || null;
+  const progress = Math.max(0, Math.min(1, localFrame / Math.max(1, durationFrames)));
+  const bgScale = 1.04 + progress * 0.06;
+  const bgDriftX = Math.sin(progress * Math.PI) * -14;
   const roundedPct = Math.round(clampedDisplayPct);
   const numeralSize = isLandscape ? 104 : roundedPct >= 100 ? 136 : 148;
 
@@ -170,7 +175,14 @@ export const AnimatedGaugeStage: React.FC<AnimatedGaugeStageProps> = ({
     >
       {backdropSrc ? (
         <>
-          <AbsoluteFill data-backdrop-src={backdropSrc} style={{ opacity: 0.48 }}>
+          <AbsoluteFill
+            data-backdrop-src={backdropSrc}
+            style={{
+              opacity: 0.48,
+              transform: `translate3d(${bgDriftX.toFixed(1)}px, 0px, 0px) scale(${bgScale.toFixed(4)})`,
+              transformOrigin: "50% 45%",
+            }}
+          >
             <SafeImg
               src={backdropSrc}
               alt=""
@@ -196,40 +208,51 @@ export const AnimatedGaugeStage: React.FC<AnimatedGaugeStageProps> = ({
         }}
       />
 
-      {/* Architectural bright-gold outer frame accents (#D4AF37 @ 0.35 opacity) */}
+      {/* Architectural bright-gold outer frame accents centered symmetrically */}
       <div
         aria-hidden
         style={{
           position: "absolute",
-          left: safeBounds.stageBox.x - 10,
+          left: 0,
+          right: 0,
           top: cardTop - 16,
-          width: cardWidth + 20,
+          width: frameWidthCss,
+          maxWidth: frameMaxWidth,
+          margin: "0 auto",
           height: 3,
           backgroundColor: GOLD_PRIMARY,
           opacity: 0.35,
+          boxSizing: "border-box",
         }}
       />
       <div
         aria-hidden
         style={{
           position: "absolute",
-          left: safeBounds.stageBox.x - 10,
+          left: 0,
+          right: 0,
           top: cardTop + cardHeight + 13,
-          width: cardWidth + 20,
+          width: frameWidthCss,
+          maxWidth: frameMaxWidth,
+          margin: "0 auto",
           height: 3,
           backgroundColor: GOLD_PRIMARY,
           opacity: 0.35,
+          boxSizing: "border-box",
         }}
       />
 
-      {/* Elevated High-Contrast Gauge Panel filling y: 200..1180 generously */}
+      {/* Elevated High-Contrast Gauge Panel strictly centered horizontally (y: 200..1180) */}
       <div
         data-act-zone="gauge-diagram"
         style={{
           position: "absolute",
-          left: safeBounds.stageBox.x,
+          left: 0,
+          right: 0,
           top: cardTop,
-          width: cardWidth,
+          width: frameWidthCss,
+          maxWidth: frameMaxWidth,
+          margin: "0 auto",
           height: cardHeight,
           backgroundColor: PANEL_BG,
           backgroundImage:

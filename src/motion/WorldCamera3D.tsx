@@ -35,6 +35,8 @@ export interface WorldCameraComputeInput {
   prevCarryTransition?: CarryTransitionKind;
   focalX?: number;
   focalY?: number;
+  /** When true, locks lateral X pan / Y-axis skew / scale so centered UI cards never clip past viewport edges. */
+  lockHorizontalCenter?: boolean;
 }
 
 function clamp(val: number, lo: number, hi: number): number {
@@ -55,6 +57,7 @@ export function computeWorldCameraState({
   prevCarryTransition = "cut_on_motion",
   focalX = 0.5,
   focalY = 0.45,
+  lockHorizontalCenter = false,
 }: WorldCameraComputeInput): WorldCameraState {
   const safeFps = Math.max(1, fps);
   const tSec = globalFrame / safeFps;
@@ -108,13 +111,19 @@ export function computeWorldCameraState({
   }
 
   // Subtle Z push capped comfortably inside perspective: 1400px
-  const camX = driftX + gazeX + carryX * 0.62;
-  const camY = driftY + gazeY;
-  const camZ = clamp(carryZ, -120, 120);
-  const rotX = clamp(baseRotX + driftRoll * 0.4, -4, 4);
-  const rotY = clamp(baseRotY + carryRotY, -4, 4);
-  const rotZ = clamp(driftRoll + Math.sin(tSec * 0.31 + beatIndex * 0.7) * 0.18, -1.2, 1.2);
-  const scale = clamp(1.015 + (cutEnv.carryScale - 1.0) * 0.6 + progress * 0.022, 0.98, 1.12);
+  // When lockHorizontalCenter is active (programmatic UI stages), zero out lateral camX & rotY
+  // and clamp Z/scale so centered 92% / 940px cards NEVER clip past x < 50 or x > 1030.
+  const camX = lockHorizontalCenter ? 0 : driftX + gazeX + carryX * 0.62;
+  const camY = lockHorizontalCenter ? clamp(driftY * 0.6, -4, 4) : driftY + gazeY;
+  const camZ = lockHorizontalCenter ? clamp((progress - 0.5) * 16, -10, 10) : clamp(carryZ, -120, 120);
+  const rotX = lockHorizontalCenter ? clamp(Math.cos(tSec * 0.38 + beatIndex) * 0.25, -0.5, 0.5) : clamp(baseRotX + driftRoll * 0.4, -4, 4);
+  const rotY = lockHorizontalCenter ? 0 : clamp(baseRotY + carryRotY, -4, 4);
+  const rotZ = lockHorizontalCenter
+    ? clamp(driftRoll * 0.35 + Math.sin(tSec * 0.31 + beatIndex * 0.7) * 0.08, -0.25, 0.25)
+    : clamp(driftRoll + Math.sin(tSec * 0.31 + beatIndex * 0.7) * 0.18, -1.2, 1.2);
+  const scale = lockHorizontalCenter
+    ? clamp(0.996 + progress * 0.012, 0.992, 1.008)
+    : clamp(1.015 + (cutEnv.carryScale - 1.0) * 0.6 + progress * 0.022, 0.98, 1.12);
 
   // 5) 6-frame Directional Motion Smear ONLY during `whip_rtl` / `dive_push` transitions
   const smearWin = 6;
@@ -178,6 +187,8 @@ export interface WorldCamera3DProps {
   motionBlurSamples?: number;
   /** Shutter angle in degrees (default `180` cinema standard). */
   shutterAngle?: number;
+  /** Lock horizontal camera translation & Y-skew for centered programmatic graphic stage cards. */
+  lockHorizontalCenter?: boolean;
   children: React.ReactNode;
 }
 
@@ -189,6 +200,7 @@ const WorldCamera3DRig: React.FC<{
   prevCarryTransition: CarryTransitionKind;
   focalX: number;
   focalY: number;
+  lockHorizontalCenter: boolean;
   useRealMotionBlur: boolean;
   shutterAngle: number;
   motionBlurSamples: number;
@@ -201,6 +213,7 @@ const WorldCamera3DRig: React.FC<{
   prevCarryTransition,
   focalX,
   focalY,
+  lockHorizontalCenter,
   useRealMotionBlur,
   shutterAngle,
   motionBlurSamples,
@@ -218,6 +231,7 @@ const WorldCamera3DRig: React.FC<{
     prevCarryTransition,
     focalX,
     focalY,
+    lockHorizontalCenter,
   });
 
   // Remove the old synthetic 6-frame smear hack whenever real CameraMotionBlur is active (samples > 1)
@@ -228,6 +242,7 @@ const WorldCamera3DRig: React.FC<{
       data-component="WorldCamera3D"
       data-carry-transition={carryTransition}
       data-smear-active={showLegacySmear ? "true" : "false"}
+      data-horizontal-lock={lockHorizontalCenter ? "true" : "false"}
       data-motion-blur-active={useRealMotionBlur ? "true" : "false"}
       data-motion-blur-samples={String(motionBlurSamples)}
       data-shutter-angle={String(shutterAngle)}
@@ -241,7 +256,9 @@ const WorldCamera3DRig: React.FC<{
         style={{
           transformStyle: "preserve-3d",
           transform: cam.transformCss,
-          transformOrigin: `${(clamp(focalX, 0.25, 0.75) * 100).toFixed(1)}% ${(clamp(focalY, 0.25, 0.75) * 100).toFixed(1)}%`,
+          transformOrigin: lockHorizontalCenter
+            ? "50% 45%"
+            : `${(clamp(focalX, 0.25, 0.75) * 100).toFixed(1)}% ${(clamp(focalY, 0.25, 0.75) * 100).toFixed(1)}%`,
           willChange: "transform",
         }}
       >
@@ -298,6 +315,7 @@ export const WorldCamera3D: React.FC<WorldCamera3DProps> = ({
   focalY = 0.45,
   motionBlurSamples = 1,
   shutterAngle = 180,
+  lockHorizontalCenter = false,
   children,
 }) => {
   const resolvedSamples = Math.max(1, Math.min(12, Math.round(motionBlurSamples || 1)));
@@ -313,6 +331,7 @@ export const WorldCamera3D: React.FC<WorldCamera3DProps> = ({
       prevCarryTransition={prevCarryTransition}
       focalX={focalX}
       focalY={focalY}
+      lockHorizontalCenter={lockHorizontalCenter}
       useRealMotionBlur={useRealMotionBlur}
       shutterAngle={resolvedShutter}
       motionBlurSamples={resolvedSamples}

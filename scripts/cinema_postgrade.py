@@ -4,13 +4,17 @@ Athar Studio FFmpeg Cinema Finishing Pass (`scripts/cinema_postgrade.py`).
 
 Applies true optical film finishing to the concatenated Cinema-CPU raw video
 RIGHT BEFORE `qa-gate` audits the true deliverable MP4:
-1. **True Film Halation (Warm Highlight Bloom):**
-   Isolates bright highlights (`lutyuv=y='if(gt(val,185),val,0)':u=128:v=128`),
-   applies a soft warm-gold/amber tinted Gaussian blur (`gblur=sigma=14`),
-   and screens it gently back (`blend=all_mode=screen:all_opacity=0.22`).
+1. **True Film Halation in Planar RGB (`gbrp` — Zero YUV Magenta/Purple Cast):**
+   Extracts bright highlights (`lutyuv=y='if(gt(val,185),val,0)':u=128:v=128`),
+   converts to planar RGB (`format=gbrp`) with strict RGB `(0, 0, 0)` floor on dark
+   non-highlight pixels so `colorbalance` NEVER lifts dark shadows, applies warm
+   gold/amber gain ONLY to highlights, blurs (`gblur=sigma=14`), and screens back
+   (`blend=all_mode=screen:all_opacity=0.20`) strictly in `gbrp` before converting
+   to `yuv420p` once at the final output stage.
 2. **Dark-Luxury Documentary Color Grade + Organic 35mm Film Grain:**
-   Balanced contrast & warm-gold highlights / cool-slate shadows (`eq` + `colorbalance`)
-   preserving elevated luminance (`mean >= 22`), paired with organic temporal film grain
+   Neutral obsidian-charcoal shadows (`rs=0:gs=0:bs=0`) with subtle warm-gold
+   highlights (`colorbalance` + RGB contrast/brightness/saturation) preserving
+   elevated luminance (`mean >= 22`), paired with organic temporal film grain
    (`noise=alls=4:allf=t+u`) and final high-profile H.264 encode (`libx264 -preset medium
    -crf 18 -pix_fmt yuv420p -movflags +faststart`).
 3. **Luminance Safety Guard:**
@@ -33,7 +37,7 @@ import numpy as np
 
 DEFAULT_HIGHLIGHT_THRESHOLD = 185
 DEFAULT_HALATION_SIGMA = 14.0
-DEFAULT_HALATION_OPACITY = 0.22
+DEFAULT_HALATION_OPACITY = 0.20
 DEFAULT_GRAIN_STRENGTH = 4
 DEFAULT_BASE_BRIGHTNESS = 0.012
 DEFAULT_CRF = 18
@@ -85,25 +89,49 @@ def build_cinema_filtergraph(
     saturation: float = 0.92,
 ) -> str:
     """
-    Build the exact FFmpeg complex filtergraph for:
-      - Film Halation (bright-highlight extraction -> warm-amber `gblur` -> `screen` blend)
-      - Dark-luxury documentary grade (`eq` + `colorbalance` cool shadows / warm gold highlights)
-      - Subtle organic temporal `35mm` film grain (`noise=alls=4:allf=t+u`)
-      - Clean `yuv420p` output pad `[vout]`
+    Build the exact FFmpeg complex filtergraph operating in planar RGB (`format=gbrp`):
+      - Highlight extraction (`lutyuv`) -> `format=gbrp` with strict `(0, 0, 0)` floor
+      - Warm-gold/amber highlight-only halation (`colorbalance` rh/gh/bh only, rs/gs/bs/rm/gm/bm=0)
+        -> zero-floor clamp -> `gblur=sigma=14` -> `blend=all_mode=screen:all_opacity=0.20` in `gbrp`
+      - Neutral obsidian-charcoal shadow grading (`colorbalance` + RGB contrast/brightness/saturation)
+      - Organic temporal `35mm` film grain (`noise=alls=4:allf=t+u`)
+      - Single final conversion to `format=yuv420p[vout]`
     """
     thr = max(120, min(245, int(highlight_threshold)))
     sigma = max(1.0, min(40.0, float(halation_sigma)))
     opacity = max(0.0, min(0.6, float(halation_opacity)))
     grain = max(0, min(16, int(grain_strength)))
+    c_val = max(0.5, min(1.8, float(contrast)))
+    b_val = max(-0.2, min(0.3, float(brightness)))
+    s_val = max(0.0, min(2.0, float(saturation)))
+    # Rec.709 RGB saturation matrix so grading stays strictly in gbrp (no implicit YUV bounce)
+    rw, gw, bw = 0.2126, 0.7152, 0.0722
+    rr = rw + (1.0 - rw) * s_val
+    rg = gw * (1.0 - s_val)
+    rb = bw * (1.0 - s_val)
+    gr = rw * (1.0 - s_val)
+    gg = gw + (1.0 - gw) * s_val
+    gb = bw * (1.0 - s_val)
+    br = rw * (1.0 - s_val)
+    bg = gw * (1.0 - s_val)
+    bb = bw + (1.0 - bw) * s_val
+    cb_expr = f"clip(((val/255-0.5)*{c_val:.3f}+0.5+{b_val:.4f})*255,0,255)"
 
     return (
-        f"[0:v]format=yuv420p,split=2[base][hi_src];"
-        f"[hi_src]lutyuv=y='if(gt(val,{thr}),val,0)':u=128:v=128,"
-        f"gblur=sigma={sigma:.1f},"
-        f"colorbalance=rs=0.14:gs=0.05:bs=-0.12:rm=0.22:gm=0.07:bm=-0.16:rh=0.28:gh=0.10:bh=-0.20[hal];"
+        f"[0:v]format=gbrp,split=2[base][hi_src];"
+        f"[hi_src]format=yuv420p,"
+        f"lutyuv=y='if(gt(val,{thr}),val,0)':u=128:v=128,"
+        f"format=gbrp,"
+        f"lutrgb=r='if(lt(val,16),0,val)':g='if(lt(val,16),0,val)':b='if(lt(val,16),0,val)',"
+        f"colorbalance=rs=0:gs=0:bs=0:rm=0:gm=0:bm=0:rh=0.28:gh=0.10:bh=-0.20,"
+        f"lutrgb=r='if(lt(val,16),0,val)':g='if(lt(val,16),0,val)':b='if(lt(val,16),0,val)',"
+        f"gblur=sigma={sigma:.1f}[hal];"
         f"[base][hal]blend=all_mode=screen:all_opacity={opacity:.2f},"
-        f"eq=contrast={contrast:.3f}:brightness={brightness:.4f}:saturation={saturation:.3f},"
-        f"colorbalance=rs=-0.018:gs=-0.004:bs=0.024:rm=0.014:gm=0.006:bm=-0.012:rh=0.042:gh=0.022:bh=-0.028,"
+        f"colorbalance=rs=0:gs=0:bs=0:rm=0.008:gm=0.004:bm=-0.006:rh=0.036:gh=0.018:bh=-0.022,"
+        f"lutrgb=r='{cb_expr}':g='{cb_expr}':b='{cb_expr}',"
+        f"colorchannelmixer=rr={rr:.4f}:rg={rg:.4f}:rb={rb:.4f}:"
+        f"gr={gr:.4f}:gg={gg:.4f}:gb={gb:.4f}:"
+        f"br={br:.4f}:bg={bg:.4f}:bb={bb:.4f},"
         f"noise=alls={grain}:allf=t+u,"
         f"format=yuv420p[vout]"
     )

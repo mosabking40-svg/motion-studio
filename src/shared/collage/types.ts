@@ -172,6 +172,8 @@ export interface ComparisonData {
   sideBVerdict?: ComparisonSideVerdict;
   bottom_verdict?: ComparisonSideVerdict;
   right_verdict?: ComparisonSideVerdict;
+  left_sub?: string;
+  right_sub?: string;
   positiveSide?: "A" | "B";
   positive_side?: "top" | "bottom" | "left" | "right" | "A" | "B";
 }
@@ -367,6 +369,8 @@ export interface MotionSpec {
   edges?: VectorPrismEdgeSpec[];
   morph_from?: VectorPrismIconShape;
   morph_to?: VectorPrismIconShape;
+  /** Progressive reveal spotlight index across consecutive vector_prism beats (`0, 1, 2`) */
+  active_index?: number;
   // AnimatedGaugeStage grounded numeric threshold barrier
   initial_pct?: number;
   barrier_label_ar?: string;

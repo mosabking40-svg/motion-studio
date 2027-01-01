@@ -866,29 +866,98 @@ def split_narration_into_sentence_beats(
 
 
 _SHORT_CONTRAST_CUE_RE = re.compile(
-    r"(?:بينما|لكن|مقابل|بدلاً\s+من|بدلا\s+من|وليس|وليست|الوهم|الحقيقة|القلة|الأغلب|عكس|الفرق)"
+    r"(?:بينما|ولكن|لكن|بل|مقابل|بدلاً\s+من|بدلا\s+من|وليس|وليست|عكس|الفرق|تظن.+?الحقيقة)"
 )
 _SHORT_MECHANISM_CUE_RE = re.compile(
     r"(?:خطوات|أسباب|اسباب|علامات|لصوص|طرق|مراحل|دلائل|ثلاث|ثلاثة|أربع|اربعة|أربعة|أولاً|اولا|ثانياً|ثانيا|آلية|الآلية)"
 )
+MAX_STATIC_VISUAL_HOLD_SEC = 3.5
+_BADGE_PLACEHOLDER_LABELS_NORM: Set[str] = {
+    "الفخ",
+    "فخ",
+    "الوهم",
+    "وهم",
+    "الحقيقه",
+    "حقيقه",
+    "الخطا",
+    "خطا",
+    "المسار المكلف",
+    "الخيار الاذكى",
+    "الجانب الاول",
+    "الجانب الثاني",
+}
+
+
+def _clean_compare_clause(raw_s: str, max_words: int = 5) -> str:
+    s = re.sub(r"[.,،؛:!؟«»\"'()\-—–…✗✓×]+", " ", str(raw_s or "")).strip()
+    s = re.sub(r"^(?:ان|أن|أنه|انه|أنك|انك|و|ف)\s+", "", s).strip()
+    toks = [t for t in s.split() if _is_word_token(t)]
+    toks = toks[:max_words]
+    while len(toks) > 2 and toks[-1] in _EVIDENCE_DANGLING_TAIL_WORDS:
+        toks.pop()
+    return " ".join(toks).strip()
+
+
+def _is_valid_short_comparison_data(comp_obj: Any) -> bool:
+    if not isinstance(comp_obj, dict):
+        return False
+    a_lbl = str(comp_obj.get("sideALabel") or "").strip()
+    b_lbl = str(comp_obj.get("sideBLabel") or "").strip()
+    a_txt = str(comp_obj.get("sideAText") or "").strip()
+    b_txt = str(comp_obj.get("sideBText") or "").strip()
+    a_primary = a_txt or a_lbl
+    b_primary = b_txt or b_lbl
+    a_norm = normalize_arabic(re.sub(r"[.,،؛:!؟«»\"'()\-—–…✗✓×]+", " ", a_primary))
+    b_norm = normalize_arabic(re.sub(r"[.,،؛:!؟«»\"'()\-—–…✗✓×]+", " ", b_primary))
+    if not a_norm or not b_norm or a_norm == b_norm:
+        return False
+    if a_norm in _BADGE_PLACEHOLDER_LABELS_NORM or b_norm in _BADGE_PLACEHOLDER_LABELS_NORM:
+        return False
+    a_words = [t for t in a_primary.split() if _is_word_token(t)]
+    b_words = [t for t in b_primary.split() if _is_word_token(t)]
+    if len(a_words) < 2 or len(b_words) < 2:
+        return False
+    # Never allow badge label == headline when explicit text is supplied
+    if a_txt and normalize_arabic(a_txt) == normalize_arabic(a_lbl) and normalize_arabic(a_lbl) in _BADGE_PLACEHOLDER_LABELS_NORM:
+        return False
+    if b_txt and normalize_arabic(b_txt) == normalize_arabic(b_lbl) and normalize_arabic(b_lbl) in _BADGE_PLACEHOLDER_LABELS_NORM:
+        return False
+    return True
 
 
 def _derive_short_comparison_from_text(display_text: str) -> Optional[Dict[str, Any]]:
+    """Extract TWO genuine non-empty Arabic contrast phrases (`>= 2` words each, distinct from badge labels).
+
+    Returns `None` when the sentence lacks two genuinely distinct contrast clauses so callers route
+    to `hero_kinetic` or `editorial_scene_full` instead of emitting `"الفخ / المسار المكلف"` placeholders.
+    """
     txt = re.sub(r"\s+", " ", str(display_text or "").strip())
     if not txt:
         return None
-    parts = re.split(r"\s*(?:بينما|لكن|مقابل|بدلاً\s+من|بدلا\s+من|وليس|وليست|عكس)\s+", txt, maxsplit=1)
-    if len(parts) < 2:
+    m_think = re.search(
+        r"(?:تظن|نعتقد|يعتقد\s+البعض|يبدو)\s+(.{6,}?)\s+(?:و?الحقيقة|لكن\s+الحقيقة|بل\s+الحقيقة)\s+(?:أن\s+|ان\s+)?(.{6,})",
+        txt,
+    )
+    if m_think:
+        raw_a, raw_b = m_think.group(1), m_think.group(2)
+    else:
+        parts = re.split(
+            r"\s+(?:ولكن|لكن|بل|بينما|مقابل|بدلاً\s+من|بدلا\s+من|وليس|وليست|عكس)\s+",
+            txt,
+            maxsplit=1,
+        )
+        if len(parts) < 2:
+            return None
+        raw_a, raw_b = parts[0], parts[1]
+
+    a_lbl = _clean_compare_clause(raw_a)
+    b_lbl = _clean_compare_clause(raw_b)
+    if not a_lbl or not b_lbl:
         return None
-    def _trim(raw_s: str, fb: str) -> str:
-        s = re.sub(r"[.,،؛:!؟«»\"'()\-—–…]+", " ", raw_s).strip()
-        toks = [t for t in s.split() if t]
-        return " ".join(toks[:4]) if toks else fb
-    a_lbl = _trim(parts[0], "الفخ")
-    b_lbl = _trim(parts[1], "الحقيقة")
-    if a_lbl == b_lbl:
+    cand = {"sideALabel": a_lbl, "sideBLabel": b_lbl, "positiveSide": "B"}
+    if not _is_valid_short_comparison_data(cand):
         return None
-    return {"sideALabel": a_lbl, "sideBLabel": b_lbl, "positiveSide": "B"}
+    return cand
 
 
 def _build_short_vector_nodes_from_scene(sc: Dict[str, Any], display_text: str) -> List[Dict[str, Any]]:
@@ -975,6 +1044,30 @@ def assign_shorts_motion_specs(
 
         existing_ms = sc.get("motion_spec") if isinstance(sc.get("motion_spec"), dict) else None
         if existing_ms and str(existing_ms.get("stage_type") or "").strip().lower() in prog_stages:
+            ex_stage = str(existing_ms.get("stage_type") or "").strip().lower()
+            if ex_stage == "split_wipe":
+                comp_ok = _is_valid_short_comparison_data(sc.get("comparisonData"))
+                if not comp_ok:
+                    derived_comp = _derive_short_comparison_from_text(disp)
+                    if derived_comp:
+                        sc["comparisonData"] = derived_comp
+                        comp_ok = True
+                if not comp_ok:
+                    sc.pop("comparisonData", None)
+                    if str(sc.get("template") or "").lower() == "split_contrast":
+                        sc["template"] = "cutout_story"
+                    wc_ex = len([t for t in disp.split() if _is_word_token(t)])
+                    fallback_st = "hero_kinetic" if 2 <= wc_ex <= 7 else "editorial_scene_full"
+                    sc["motion_spec"] = validate_and_normalize_motion_spec(
+                        {"stage_type": fallback_st, "carry_transition": "cut_on_motion", "pacing_class": "punch" if fallback_st == "hero_kinetic" else "standard"},
+                        display_text=disp,
+                        visual_mode=str(sc.get("visual_mode") or "editorial_scene_full"),
+                        narrative_role=str(sc.get("emotion") or "setup"),
+                        focal_x=float(sc.get("focal_x") or 0.5),
+                        focal_y=float(sc.get("focal_y") or 0.45),
+                        estimated_duration_sec=float(sc.get("estimatedDurationSec") or 2.5),
+                    )
+                    continue
             norm_ms = validate_and_normalize_motion_spec(
                 existing_ms,
                 display_text=disp,
@@ -984,6 +1077,11 @@ def assign_shorts_motion_specs(
                 focal_y=float(sc.get("focal_y") or 0.45),
                 estimated_duration_sec=float(sc.get("estimatedDurationSec") or 2.5),
             )
+            if ex_stage == "vector_prism" and existing_ms.get("active_index") is not None:
+                try:
+                    norm_ms["active_index"] = max(0, int(existing_ms["active_index"]))
+                except Exception:
+                    pass
             sc["motion_spec"] = norm_ms
 
     def _current_stage(sc_obj: Dict[str, Any]) -> str:
@@ -999,7 +1097,7 @@ def assign_shorts_motion_specs(
         disp = str(sc.get("display_text") or sc.get("displayText") or sc.get("narration") or "").strip()
         wc = len([t for t in disp.split() if _is_word_token(t)])
         pcts = _extract_grounded_percentages(disp)
-        has_comp = isinstance(sc.get("comparisonData"), dict) and bool(sc["comparisonData"].get("sideALabel")) and bool(sc["comparisonData"].get("sideBLabel"))
+        has_comp = _is_valid_short_comparison_data(sc.get("comparisonData"))
         has_list = (
             (isinstance(sc.get("checklist_items"), list) and len(sc["checklist_items"]) >= 2)
             or (isinstance(sc.get("dossier_items"), list) and len(sc["dossier_items"]) >= 2)
@@ -1193,6 +1291,111 @@ def assign_shorts_motion_specs(
         }
         broll_indices.append(idx_b)
 
+    # 4b) Pass D: Progressive VectorPrism reveal (cap consecutive runs <= 3 and <= len(nodes), assign active_index 0, 1, 2)
+    vp_i = 0
+    while vp_i < len(scenes):
+        sc_vp = scenes[vp_i]
+        if not isinstance(sc_vp, dict) or _current_stage(sc_vp) != "vector_prism":
+            vp_i += 1
+            continue
+        vp_j = vp_i
+        while vp_j < len(scenes) and isinstance(scenes[vp_j], dict) and _current_stage(scenes[vp_j]) == "vector_prism":
+            vp_j += 1
+        run_len = vp_j - vp_i
+        if run_len >= 2:
+            # Share the richest node list across consecutive vector_prism beats (max 3 items)
+            # so every beat advances visibly 01 -> 02 -> 03 instead of repeating the same static list.
+            best_nodes = max(
+                (
+                    (scenes[k].get("motion_spec") or {}).get("nodes") or []
+                    for k in range(vp_i, vp_j)
+                ),
+                key=lambda nl: len(nl) if isinstance(nl, list) else 0,
+            )
+            shared_nodes = list(best_nodes)[:3] if isinstance(best_nodes, list) and len(best_nodes) >= 2 else []
+            max_vp_beats = min(3, max(1, len(shared_nodes))) if shared_nodes else 3
+            shared_edges = [
+                {"from": shared_nodes[ni]["id"], "to": shared_nodes[ni + 1]["id"], "curve": 0.22 if ni % 2 == 0 else -0.22}
+                for ni in range(len(shared_nodes) - 1)
+            ] if shared_nodes else []
+            for offset in range(run_len):
+                cur_idx = vp_i + offset
+                cur_sc = scenes[cur_idx]
+                if offset < max_vp_beats:
+                    ms_cur = dict(cur_sc.get("motion_spec") or {})
+                    if shared_nodes:
+                        ms_cur["nodes"] = copy.deepcopy(shared_nodes)
+                        ms_cur["edges"] = copy.deepcopy(shared_edges)
+                    ms_cur["active_index"] = offset
+                    cur_sc["motion_spec"] = ms_cur
+                else:
+                    # Cap consecutive vector_prism beats strictly at <= 3 / len(nodes)
+                    d_over = str(cur_sc.get("display_text") or cur_sc.get("displayText") or cur_sc.get("narration") or "").strip()
+                    wc_over = len([t for t in d_over.split() if _is_word_token(t)])
+                    next_st = "hero_kinetic" if 2 <= wc_over <= 7 else "editorial_scene_full"
+                    cur_sc["motion_spec"] = {
+                        "stage_type": next_st,
+                        "carry_transition": "dive_push" if next_st == "hero_kinetic" else "cut_on_motion",
+                        "pacing_class": "punch" if next_st == "hero_kinetic" else "standard",
+                        "layout_contract": derive_layout_contract(float(cur_sc.get("focal_x") or 0.5), float(cur_sc.get("focal_y") or 0.45), next_st),
+                    }
+        vp_i = vp_j
+
+    # 4c) Pass E: Enforce hard max static visual hold <= 3.5s on pre-prosody scenes
+    paced_scenes: List[Dict[str, Any]] = []
+    for sc_p in scenes:
+        if not isinstance(sc_p, dict):
+            continue
+        est_p = float(sc_p.get("estimatedDurationSec") or 0.0)
+        st_p = _current_stage(sc_p)
+        vm_p = str(sc_p.get("visual_mode") or "").lower()
+        is_static_img = (st_p in ("", "editorial_scene_full", "parallax_25d")) and vm_p != "broll_video"
+        if is_static_img and est_p > MAX_STATIC_VISUAL_HOLD_SEC:
+            n_splits = max(2, math.ceil(est_p / MAX_STATIC_VISUAL_HOLD_SEC))
+            disp_p = str(sc_p.get("display_text") or sc_p.get("displayText") or sc_p.get("narration") or "").strip()
+            disp_toks = [t for t in disp_p.split() if t]
+            spoken_p = str(sc_p.get("tts_text") or sc_p.get("narration_tashkeel") or sc_p.get("spokenText") or disp_p).strip()
+            sp_toks = [t for t in spoken_p.split() if t]
+            same_toks = len(disp_toks) == len(sp_toks) and len(disp_toks) > 0
+            part_dur = round(est_p / n_splits, 2)
+            base_fx = float(sc_p.get("focal_x") or 0.5)
+            base_fy = float(sc_p.get("focal_y") or 0.45)
+            for si in range(n_splits):
+                sub = copy.deepcopy(sc_p)
+                sub["id"] = str(sc_p.get("id") or "Scene") if si == 0 else f"{sc_p.get('id') or 'Scene'}_cut{si}"
+                sub["estimatedDurationSec"] = part_dur
+                if len(disp_toks) >= n_splits * 2:
+                    s_idx = round((si / n_splits) * len(disp_toks))
+                    e_idx = round(((si + 1) / n_splits) * len(disp_toks))
+                    sub_disp = " ".join(disp_toks[s_idx:e_idx]).strip()
+                    sub["display_text"] = sub_disp
+                    sub["displayText"] = sub_disp
+                    sub["narration"] = sub_disp
+                    if same_toks:
+                        sub_sp = " ".join(sp_toks[s_idx:e_idx]).strip()
+                        sub["tts_text"] = sub_sp
+                        sub["narration_tashkeel"] = sub_sp
+                        sub["spokenText"] = sub_sp
+                if si > 0:
+                    sub["camera_framing"] = "close" if si % 2 == 1 else "wide"
+                    sub["shot_size"] = sub["camera_framing"]
+                    sub["focal_x"] = round(min(0.72, max(0.28, base_fx + (0.12 if si % 2 == 1 else -0.10))), 3)
+                    sub["focal_y"] = round(min(0.68, max(0.30, base_fy - 0.06)), 3)
+                    sub["cut_in_reframe"] = True
+                    sub_wc = len([t for t in str(sub.get("display_text") or "").split() if _is_word_token(t)])
+                    if 2 <= sub_wc <= 7:
+                        sub["motion_spec"] = {
+                            "stage_type": "hero_kinetic",
+                            "carry_transition": "dive_push",
+                            "pacing_class": "punch",
+                            "layout_contract": derive_layout_contract(sub["focal_x"], sub["focal_y"], "hero_kinetic"),
+                        }
+                paced_scenes.append(sub)
+        else:
+            paced_scenes.append(sc_p)
+    if len(paced_scenes) != len(scenes):
+        scenes[:] = paced_scenes
+
     # 5) Populate default editorial_scene_full motion_spec on remaining image beats & count stats
     for sc in scenes:
         if not isinstance(sc, dict):
@@ -1210,6 +1413,137 @@ def assign_shorts_motion_specs(
                 "layout_contract": derive_layout_contract(float(sc.get("focal_x") or 0.5), float(sc.get("focal_y") or 0.45), "editorial_scene_full"),
             }
     return stats
+
+
+def enforce_max_static_hold_pacing(
+    script: Dict[str, Any],
+    timings: Dict[str, Any],
+    *,
+    max_hold_sec: float = MAX_STATIC_VISUAL_HOLD_SEC,
+) -> int:
+    """Split any static editorial image beat exceeding `max_hold_sec` (default 3.5s) AFTER prosody alignment.
+
+    Preserves exact contiguous timing bounds (`0 .. totalFrames`) and remaps word timings cleanly
+    so zero audio/caption drift occurs and NO single static image holds for 6–8 seconds.
+    Returns count of extra visual cut beats inserted.
+    """
+    scenes = script.get("scenes")
+    t_scenes = timings.get("scenes")
+    if not isinstance(scenes, list) or not isinstance(t_scenes, list) or not scenes or not t_scenes:
+        return 0
+    fps = max(1, int(timings.get("fps") or script.get("fps") or 30))
+    max_frames = max(1, int(round(max_hold_sec * fps)))
+    t_by_id = {str(ts.get("sceneId")): ts for ts in t_scenes if isinstance(ts, dict) and ts.get("sceneId")}
+    all_words = timings.get("words") if isinstance(timings.get("words"), list) else []
+
+    new_scenes: List[Dict[str, Any]] = []
+    new_t_scenes: List[Dict[str, Any]] = []
+    inserted = 0
+
+    for sc in scenes:
+        if not isinstance(sc, dict):
+            continue
+        sid = str(sc.get("id") or "")
+        ts = t_by_id.get(sid)
+        if not ts:
+            new_scenes.append(sc)
+            continue
+        sf = int(ts.get("startFrame") or 0)
+        ef = int(ts.get("endFrame") or (sf + int(ts.get("durationFrames") or 1)))
+        dur_f = max(1, ef - sf)
+        ms = sc.get("motion_spec") if isinstance(sc.get("motion_spec"), dict) else {}
+        stage_type = str(ms.get("stage_type") or "").strip().lower()
+        vm = str(sc.get("visual_mode") or "").strip().lower()
+        is_static = (stage_type in ("", "editorial_scene_full", "parallax_25d")) and vm != "broll_video"
+
+        if not is_static or dur_f <= max_frames:
+            new_scenes.append(sc)
+            new_t_scenes.append(ts)
+            continue
+
+        n_parts = max(2, math.ceil(dur_f / max_frames))
+        sc_words = [w for w in all_words if isinstance(w, dict) and str(w.get("sceneId") or "") == sid]
+        sc_words.sort(key=lambda w: int(w.get("startFrame") or 0))
+        cuts: List[int] = [sf]
+        for j in range(1, n_parts):
+            target_f = int(round(sf + (dur_f * j) / n_parts))
+            # Snap split cleanly to nearest inter-word gap when aligned words exist
+            if sc_words:
+                best_f = target_f
+                best_d = max_frames
+                for wi in range(len(sc_words) - 1):
+                    gap_f = int(sc_words[wi + 1].get("startFrame") or target_f)
+                    if cuts[-1] + int(0.8 * fps) <= gap_f <= ef - int(0.8 * fps):
+                        d = abs(gap_f - target_f)
+                        if d < best_d:
+                            best_d = d
+                            best_f = gap_f
+                target_f = best_f
+            cuts.append(max(cuts[-1] + 1, min(ef - (n_parts - j), target_f)))
+        cuts.append(ef)
+
+        base_fx = float(sc.get("focal_x") or 0.5)
+        base_fy = float(sc.get("focal_y") or 0.45)
+        disp_full = str(sc.get("display_text") or sc.get("displayText") or sc.get("narration") or "").strip()
+        disp_toks = [t for t in disp_full.split() if t]
+
+        for j in range(n_parts):
+            psf, pef = cuts[j], cuts[j + 1]
+            pdur = max(1, pef - psf)
+            sub_id = sid if j == 0 else f"{sid}_cut{j}"
+            sub_sc = copy.deepcopy(sc)
+            sub_sc["id"] = sub_id
+            sub_sc["estimatedDurationSec"] = round(pdur / fps, 2)
+            part_words = [w for w in sc_words if psf <= int(w.get("startFrame") or 0) < pef]
+            for pw in part_words:
+                pw["sceneId"] = sub_id
+            if part_words and len(part_words) >= 1 and len(sc_words) >= 2:
+                sub_disp = " ".join(str(pw.get("word") or "").strip() for pw in part_words if str(pw.get("word") or "").strip())
+                if sub_disp:
+                    sub_sc["display_text"] = sub_disp
+                    sub_sc["displayText"] = sub_disp
+                    sub_sc["narration"] = sub_disp
+            elif len(disp_toks) >= n_parts * 2:
+                s_idx = round((j / n_parts) * len(disp_toks))
+                e_idx = round(((j + 1) / n_parts) * len(disp_toks))
+                sub_disp = " ".join(disp_toks[s_idx:e_idx]).strip()
+                if sub_disp:
+                    sub_sc["display_text"] = sub_disp
+                    sub_sc["displayText"] = sub_disp
+                    sub_sc["narration"] = sub_disp
+
+            if j > 0:
+                inserted += 1
+                sub_sc["camera_framing"] = "close" if j % 2 == 1 else "wide"
+                sub_sc["shot_size"] = sub_sc["camera_framing"]
+                sub_sc["focal_x"] = round(min(0.72, max(0.28, base_fx + (0.12 if j % 2 == 1 else -0.10))), 3)
+                sub_sc["focal_y"] = round(min(0.68, max(0.30, base_fy - 0.06)), 3)
+                sub_sc["cut_in_reframe"] = True
+                sub_wc = len([t for t in str(sub_sc.get("display_text") or "").split() if _is_word_token(t)])
+                if 2 <= sub_wc <= 7:
+                    sub_sc["motion_spec"] = {
+                        "stage_type": "hero_kinetic",
+                        "carry_transition": "dive_push",
+                        "pacing_class": "punch",
+                        "layout_contract": derive_layout_contract(sub_sc["focal_x"], sub_sc["focal_y"], "hero_kinetic"),
+                    }
+            new_scenes.append(sub_sc)
+            new_t_scenes.append(
+                {
+                    **ts,
+                    "sceneId": sub_id,
+                    "startFrame": psf,
+                    "endFrame": pef,
+                    "durationFrames": pdur,
+                    "startMs": int(round((psf / fps) * 1000.0)),
+                    "endMs": int(round((pef / fps) * 1000.0)),
+                }
+            )
+
+    if inserted > 0:
+        script["scenes"] = new_scenes
+        timings["scenes"] = new_t_scenes
+    return inserted
 
 
 def reindex_short_stations(scenes: List[Dict[str, Any]]) -> None:
@@ -5954,6 +6288,19 @@ def write_remotion_props(
         )
     except Exception as exc:
         print(f"[prosody-cuts] note (non-fatal): {exc}", flush=True)
+
+    # Hard max static visual hold <= 3.5s on vertical Shorts AFTER prosody alignment
+    if is_short_props and isinstance(script.get("scenes"), list):
+        split_cnt = enforce_max_static_hold_pacing(
+            script,
+            timings,
+            max_hold_sec=MAX_STATIC_VISUAL_HOLD_SEC,
+        )
+        if split_cnt > 0:
+            print(
+                f"[cloud-director] paced {split_cnt} extra visual cut(s) to enforce <= {MAX_STATIC_VISUAL_HOLD_SEC}s max static hold",
+                flush=True,
+            )
 
     # Wire Module 3 `engine/media/asset_guard.py` (FLUX.2 ladder, B-roll reranker, CIE-LAB, saliency, dHash)
     if not skip_asset_sourcing and not script.get("episode_asset_audit"):

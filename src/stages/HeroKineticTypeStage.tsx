@@ -139,12 +139,13 @@ export const HeroKineticTypeStage: React.FC<HeroKineticTypeStageProps> = ({
   const impulseScale =
     globalFrame >= impactStart && sinceImpact < 12
       ? 1.0 +
-        (1 - snapSettle(sinceImpact / 12)) * 0.042 +
-        Math.sin(sinceImpact * 0.8) * 0.007 * (1 - sinceImpact / 12)
+        (1 - snapSettle(sinceImpact / 12)) * 0.022 +
+        Math.sin(sinceImpact * 0.8) * 0.004 * (1 - sinceImpact / 12)
       : 1.0;
 
   const progress = Math.max(0, Math.min(1, localFrame / Math.max(1, durationFrames)));
-  const bgScale = 1.04 + progress * 0.06;
+  const bgScale = 1.05 + progress * 0.07;
+  const bgDriftX = Math.sin(progress * Math.PI) * 18;
   const backdropSrc = mediaUrl || bgBlurUrl || null;
   const accentHex = accent === "crimson" ? CRIMSON_BRIGHT : GOLD_PRIMARY;
   const fontSize = isLandscape
@@ -160,7 +161,8 @@ export const HeroKineticTypeStage: React.FC<HeroKineticTypeStageProps> = ({
   const cardTop = isLandscape ? safeBounds.stageBox.y + 42 : 260;
   const cardBottomLimit = isLandscape ? safeBounds.subtitleSafeTopY - 40 : 1150;
   const cardHeight = Math.max(360, cardBottomLimit - cardTop);
-  const cardWidth = safeBounds.stageBox.width;
+  const frameWidthCss: string | number = isLandscape ? safeBounds.stageBox.width : "92%";
+  const frameMaxWidth: number = isLandscape ? safeBounds.stageBox.width : 940;
 
   return (
     <AbsoluteFill
@@ -172,14 +174,14 @@ export const HeroKineticTypeStage: React.FC<HeroKineticTypeStageProps> = ({
         overflow: "hidden",
       }}
     >
-      {/* Full-bleed atmospheric backdrop: prefers actual scene media_url over dark bg_blur_url */}
+      {/* Full-bleed atmospheric backdrop: pans/zooms freely behind locked centered card */}
       {backdropSrc ? (
         <>
           <AbsoluteFill
             data-backdrop-src={backdropSrc}
             style={{
               opacity: 0.5,
-              transform: `scale(${bgScale.toFixed(4)})`,
+              transform: `translate3d(${bgDriftX.toFixed(1)}px, 0px, 0px) scale(${bgScale.toFixed(4)})`,
               transformOrigin: "50% 45%",
             }}
           >
@@ -211,66 +213,77 @@ export const HeroKineticTypeStage: React.FC<HeroKineticTypeStageProps> = ({
         }}
       />
 
-      {/* Architectural bright-gold framing accents (#D4AF37 @ 0.35 opacity) */}
+      {/* Architectural bright-gold framing accents centered symmetrically */}
       <div
         aria-hidden
         style={{
           position: "absolute",
-          left: safeBounds.stageBox.x - 10,
+          left: 0,
+          right: 0,
           top: cardTop - 30,
-          width: cardWidth + 20,
+          width: frameWidthCss,
+          maxWidth: frameMaxWidth,
+          margin: "0 auto",
           height: 3,
           backgroundColor: GOLD_PRIMARY,
           opacity: 0.35,
+          boxSizing: "border-box",
         }}
-      />
+      >
+        <div
+          style={{
+            position: "absolute",
+            right: 0,
+            top: 0,
+            width: 72,
+            height: 10,
+            backgroundColor: accentHex,
+            opacity: 0.9,
+          }}
+        />
+      </div>
       <div
         aria-hidden
         style={{
           position: "absolute",
-          left: safeBounds.stageBox.x - 10,
+          left: 0,
+          right: 0,
           top: cardTop + cardHeight + 27,
-          width: cardWidth + 20,
+          width: frameWidthCss,
+          maxWidth: frameMaxWidth,
+          margin: "0 auto",
           height: 3,
           backgroundColor: GOLD_PRIMARY,
           opacity: 0.35,
+          boxSizing: "border-box",
         }}
-      />
-      <div
-        aria-hidden
-        style={{
-          position: "absolute",
-          right: safeBounds.stageBox.x - 10,
-          top: cardTop - 30,
-          width: 72,
-          height: 10,
-          backgroundColor: accentHex,
-          opacity: 0.9,
-        }}
-      />
-      <div
-        aria-hidden
-        style={{
-          position: "absolute",
-          left: safeBounds.stageBox.x - 10,
-          top: cardTop + cardHeight + 20,
-          width: 72,
-          height: 10,
-          backgroundColor: GOLD_BRIGHT,
-          opacity: 0.9,
-        }}
-      />
+      >
+        <div
+          style={{
+            position: "absolute",
+            left: 0,
+            top: -7,
+            width: 72,
+            height: 10,
+            backgroundColor: GOLD_BRIGHT,
+            opacity: 0.9,
+          }}
+        />
+      </div>
 
-      {/* Solid high-contrast dark-slate editorial card centered across y: 260..1150 */}
+      {/* Solid high-contrast dark-slate editorial card strictly centered horizontally across y: 260..1150 */}
       <div
         data-act-zone="hero-text"
         dir="rtl"
         lang="ar"
         style={{
           position: "absolute",
-          left: safeBounds.stageBox.x,
+          left: 0,
+          right: 0,
           top: cardTop,
-          width: cardWidth,
+          width: frameWidthCss,
+          maxWidth: frameMaxWidth,
+          margin: "0 auto",
           height: cardHeight,
           backgroundColor: EDITORIAL_CARD_BG,
           backgroundImage:

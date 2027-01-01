@@ -25,6 +25,8 @@ export interface CameraChoreographyProps {
   /** Saliency focal point in normalized [0.25..0.75] from Module 3 */
   focalX?: number;
   focalY?: number;
+  /** Lock horizontal translation, shot-size zoom, and transformOrigin for centered UI stage cards. */
+  lockHorizontalCenter?: boolean;
   children: React.ReactNode;
 }
 
@@ -45,6 +47,7 @@ export const CameraChoreography: React.FC<CameraChoreographyProps> = ({
   shakeFrame = null,
   focalX = 0.5,
   focalY = 0.45,
+  lockHorizontalCenter = false,
   children,
 }) => {
   void accent;
@@ -134,23 +137,30 @@ export const CameraChoreography: React.FC<CameraChoreographyProps> = ({
     }
   }
 
-  const shotScale = SHOT_SIZE_SCALE_MAP[shotSize] ?? 1.0;
+  const shotScale = lockHorizontalCenter ? 1.0 : (SHOT_SIZE_SCALE_MAP[shotSize] ?? 1.0);
   const clampedFx = Math.max(0.25, Math.min(0.75, focalX));
   const clampedFy = Math.max(0.25, Math.min(0.75, focalY));
   const accentHex = accent === "crimson" ? COLLAGE_PALETTE.crimson : COLLAGE_PALETTE.gold;
+  const effX = lockHorizontalCenter ? 0 : driftX + transX + shakeX;
+  const effY = lockHorizontalCenter ? driftY * 0.5 : driftY + transY + shakeY;
+  const effScale = lockHorizontalCenter ? 1.0 + progress * 0.008 : driftScale * transScale * shotScale;
+  const effRot = lockHorizontalCenter ? driftRot * 0.25 : driftRot;
 
   return (
     <AbsoluteFill
       data-component="CameraChoreography"
       data-transition={transitionKind}
       data-shot-size={shotSize}
+      data-horizontal-lock={lockHorizontalCenter ? "true" : "false"}
       data-focal={`${clampedFx.toFixed(2)},${clampedFy.toFixed(2)}`}
       style={{ overflow: "hidden" }}
     >
       <AbsoluteFill
         style={{
-          transform: `translate3d(${(driftX + transX + shakeX).toFixed(1)}px, ${(driftY + transY + shakeY).toFixed(1)}px, 0px) scale(${(driftScale * transScale * shotScale).toFixed(4)}) rotate(${driftRot.toFixed(2)}deg)`,
-          transformOrigin: `${(clampedFx * 100).toFixed(1)}% ${(clampedFy * 100).toFixed(1)}%`,
+          transform: `translate3d(${effX.toFixed(1)}px, ${effY.toFixed(1)}px, 0px) scale(${effScale.toFixed(4)}) rotate(${effRot.toFixed(2)}deg)`,
+          transformOrigin: lockHorizontalCenter
+            ? "50% 45%"
+            : `${(clampedFx * 100).toFixed(1)}% ${(clampedFy * 100).toFixed(1)}%`,
           willChange: "transform",
         }}
       >

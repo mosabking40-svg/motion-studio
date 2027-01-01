@@ -389,6 +389,7 @@ export const CollageBeatRenderer: React.FC<CollageBeatRendererProps> = ({
             edges={slice.motionSpec?.edges}
             morphFrom={slice.motionSpec?.morph_from}
             morphTo={slice.motionSpec?.morph_to}
+            activeIndex={slice.motionSpec?.active_index}
             durationFrames={slice.durationFrames}
             fallbackText={displayText}
             mediaUrl={effectiveMedia}
@@ -568,6 +569,7 @@ export const CollageBeatRenderer: React.FC<CollageBeatRendererProps> = ({
         prevCarryTransition={prevCarryTransition}
         focalX={slice.focalX}
         focalY={slice.focalY}
+        lockHorizontalCenter={isProgrammaticCleanStage}
         motionBlurSamples={effectiveMotionBlurSamples}
         shutterAngle={180}
       >
@@ -580,6 +582,7 @@ export const CollageBeatRenderer: React.FC<CollageBeatRendererProps> = ({
           shakeFrame={slamLocalFrame}
           focalX={slice.focalX}
           focalY={slice.focalY}
+          lockHorizontalCenter={isProgrammaticCleanStage}
         >
           {stageContent}
         </CameraChoreography>
