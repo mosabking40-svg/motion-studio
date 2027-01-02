@@ -1781,3 +1781,105 @@ test("Phase 3 BlenderHeroStage: full-bleed cover muted, zero WebGL, upper safe z
   const notReadyScene = { ...readySlice.scene, blender_3d: { ...readySlice.scene.blender_3d, ready: false, video_url: null } };
   assert.equal(engine.selectCollageStageKind(notReadyScene, 2, 0), "cutout_prop");
 });
+
+test("Final Surgical Hardening: pre-blurred bokeh bg, silhouette-anchored Text-Behind-Subject, no empty (), & HeroKinetic brightness", async () => {
+  const s = await loadStages();
+
+  // 1) DepthParallaxStage uses bg_inpaint_bokeh_url with ZERO runtime CSS blur on non-rack_focus_push moves
+  const bokehMeta = {
+    ready: true,
+    mode: "multiplane_3d",
+    fg_url: "assets/ep/S1_fg.png",
+    bg_inpaint_url: "assets/ep/S1_bg_inpaint.jpg",
+    bg_inpaint_bokeh_url: "assets/ep/S1_bg_inpaint_bokeh.jpg",
+    fg_coverage: 0.30,
+    fg_top_y: 0.49,
+    fg_upper_band_coverage: 0.12,
+    camera_move: "dolly_in_orbit",
+  };
+  const staticBokehHtml = renderWithRemotionContext(
+    React.createElement(s.DepthParallaxStage, {
+      depthMeta: bokehMeta,
+      durationFrames: 90,
+      textBehindSubject: { text: "40%", accent_gold: true },
+    }),
+    { width: 1080, height: 1920, fps: 30, durationInFrames: 90, frame: 20 },
+  );
+  assert.ok(staticBokehHtml.includes('data-bg-preblurred="true"'));
+  assert.ok(staticBokehHtml.includes("S1_bg_inpaint_bokeh.jpg"));
+  const farBgTag = staticBokehHtml.match(/<div[^>]*data-depth-layer="far-bg"[^>]*>/i)?.[0] || "";
+  assert.equal(/filter:\s*blur\(/i.test(farBgTag), false, "Static-bokeh move must NOT run CSS filter: blur()");
+
+  // rack_focus_push MUST keep animated CSS filter: blur(...) and crisp bg_inpaint_url
+  const rackHtml = renderWithRemotionContext(
+    React.createElement(s.DepthParallaxStage, {
+      depthMeta: { ...bokehMeta, camera_move: "rack_focus_push" },
+      durationFrames: 90,
+    }),
+    { width: 1080, height: 1920, fps: 30, durationInFrames: 90, frame: 20 },
+  );
+  assert.ok(rackHtml.includes('data-bg-preblurred="false"'));
+  assert.ok(rackHtml.includes("S1_bg_inpaint.jpg"));
+  const rackBgTag = rackHtml.match(/<div[^>]*data-depth-layer="far-bg"[^>]*>/i)?.[0] || "";
+  assert.ok(/filter:\s*blur\(/i.test(rackBgTag), "rack_focus_push MUST preserve animated CSS blur");
+
+  // 2) Silhouette-anchored Text-Behind-Subject: top = clamp(14, 44, 49 - 9) = 40%, padding: 0 72px, dynamic font scaling
+  assert.ok(staticBokehHtml.includes('data-anchor-top-pct="40"'));
+  assert.ok(staticBokehHtml.includes("top:40%"));
+  assert.ok(staticBokehHtml.includes("padding:0 72px"));
+  assert.ok(staticBokehHtml.includes('data-font-size="148"'));
+
+  const medTextHtml = renderWithRemotionContext(
+    React.createElement(s.DepthParallaxStage, {
+      depthMeta: { ...bokehMeta, fg_top_y: 0.58 },
+      durationFrames: 90,
+      textBehindSubject: { text: "فخ التردد", accent_gold: false },
+    }),
+    { width: 1080, height: 1920, fps: 30, durationInFrames: 90, frame: 20 },
+  );
+  assert.ok(medTextHtml.includes('data-anchor-top-pct="44"')); // clamp(14, 44, 58 - 9) = 44
+  assert.ok(medTextHtml.includes('data-font-size="106"')); // 5..10 chars -> 106px
+
+  const longTextHtml = renderWithRemotionContext(
+    React.createElement(s.DepthParallaxStage, {
+      depthMeta: bokehMeta,
+      durationFrames: 90,
+      textBehindSubject: { text: "قبل أن تطلق", accent_gold: false },
+    }),
+    { width: 1080, height: 1920, fps: 30, durationInFrames: 90, frame: 20 },
+  );
+  assert.ok(longTextHtml.includes('data-font-size="82"')); // 11..16 chars -> 82px
+
+  // 3) SplitWipeCompareStage NEVER renders empty ()
+  const splitNoParensHtml = renderWithRemotionContext(
+    React.createElement(s.SplitWipeCompareStage, {
+      comparisonData: {
+        sideALabel: "الفخ (✕)",
+        sideAText: "التردد الدائم ()",
+        sideBLabel: "الحقيقة (✓)",
+        sideBText: "الفعل السريع ( )",
+        left_sub: "()",
+        right_sub: "(✓)",
+        positiveSide: "B",
+      },
+      durationFrames: 90,
+    }),
+    { width: 1080, height: 1920, fps: 30, durationInFrames: 90, frame: 25 },
+  );
+  assert.equal(/\(\s*\)/.test(splitNoParensHtml.replace(/<[^>]+>/g, " ")), false, "SplitWipeCompareStage must NEVER render empty ()");
+
+  // 4) HeroKineticTypeStage preserves visible background brightness (>= 0.58) & localized 58% scrim
+  const heroHtml = renderWithRemotionContext(
+    React.createElement(s.HeroKineticTypeStage, {
+      displayText: "اضرب نقطة الضعف",
+      sceneStartFrame: 0,
+      durationFrames: 90,
+      mediaUrl: "assets/ep/S1.png",
+      isOpeningHook: true,
+    }),
+    { width: 1080, height: 1920, fps: 30, durationInFrames: 90, frame: 10 },
+  );
+  const brightMatch = heroHtml.match(/brightness\(([0-9.]+)\)/);
+  assert.ok(brightMatch && Number(brightMatch[1]) >= 0.58, `HeroKinetic bg brightness must be >= 0.58, got ${brightMatch?.[1]}`);
+  assert.ok(heroHtml.includes("58%"), "HeroKinetic localized radial scrim must fade to transparent at 58%");
+});

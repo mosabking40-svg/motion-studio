@@ -52,10 +52,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     scene = bpy.context.scene
     print(
         f"[blender-hero] Rendering archetype={spec.get('archetype')} "
-        f"frames={scene.frame_start}..{scene.frame_end} "
+        f"frames={scene.frame_start}..{scene.frame_end} fps={scene.render.fps} "
         f"res={scene.render.resolution_x}x{scene.render.resolution_y} "
-        f"samples={scene.cycles.samples} device={scene.cycles.device} "
-        f"view={scene.view_settings.view_transform}",
+        f"samples={scene.cycles.samples} persistent={getattr(scene.render, 'use_persistent_data', False)} "
+        f"motion_blur={getattr(scene.render, 'use_motion_blur', False)} "
+        f"device={scene.cycles.device} view={scene.view_settings.view_transform}",
         flush=True,
     )
     bpy.ops.render.render(animation=True)

@@ -391,6 +391,146 @@ class TestBlenderHeroEngine(unittest.TestCase):
             self.assertEqual(len(beats), 1)
             self.assertEqual(beats[0]["stage_type"], pvh.BLENDER_HERO_STAGE_LABEL)
 
+    def test_cycles_5x_speed_profile_and_fast_obsidian_pillars(self) -> None:
+        prof = sc.CYCLES_CPU_PROFILE
+        self.assertEqual(prof["resolution_x"], 432)
+        self.assertEqual(prof["resolution_y"], 768)
+        self.assertEqual(prof["fps"], 24)
+        self.assertLessEqual(prof["samples"], 14)
+        self.assertTrue(prof["use_persistent_data"])
+        self.assertFalse(prof["caustics_reflective"])
+        self.assertFalse(prof["caustics_refractive"])
+        self.assertEqual(prof["denoising_prefilter"], "FAST")
+        self.assertFalse(prof["use_motion_blur"])
+        self.assertTrue(prof["use_fast_gi"])
+        self.assertEqual(prof["ao_bounces_render"], 1)
+
+        studio_txt = (REPO_ROOT / "engine" / "visual" / "blender_scenes" / "studio_core.py").read_text(encoding="utf-8")
+        # All ShaderNodeTexNoise Detail values must be <= 4.0
+        import re as _re
+
+        detail_vals = [float(m.group(1)) for m in _re.finditer(r'inputs\["Detail"\]\.default_value\s*=\s*([0-9.]+)', studio_txt)]
+        self.assertGreaterEqual(len(detail_vals), 4)
+        self.assertTrue(all(v <= 4.0 for v in detail_vals), f"Expected Noise Detail <= 4, got {detail_vals}")
+
+        # mat_frosted_obsidian (used by monolith_data_pillars) must NOT have slow refractive transmission > 0.5
+        m_frost = _re.search(r"def mat_frosted_obsidian\(\).*?(?=\ndef )", studio_txt, _re.DOTALL)
+        self.assertIsNotNone(m_frost)
+        self.assertNotIn("Transmission", m_frost.group(0))
+        self.assertIn('"Metallic", 0.72', m_frost.group(0))
+        self.assertIn('"Roughness", 0.14', m_frost.group(0))
+
+    def test_budget_starts_after_install_corrupt_png_purge_setpts_and_70pct_rescue(self) -> None:
+        import contextlib
+        import time as _time
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            props_path = root / "remotion-props.json"
+            pub_dir = root / "public"
+            (pub_dir / "assets" / "sync").mkdir(parents=True, exist_ok=True)
+            props = {
+                "slug": "sync",
+                "platform": "tiktok",
+                "fps": 30,
+                "timings": {"fps": 30, "scenes": [{"sceneId": "Scene02", "durationFrames": 75}]},
+                "script": {
+                    "slug": "sync",
+                    "platform": "tiktok",
+                    "scenes": [
+                        {
+                            "id": "Scene02",
+                            "visual_mode": "editorial_scene_full",
+                            "media_url": "assets/sync/s2.png",
+                            "depth_3d": {"ready": True, "fg_url": "assets/sync/s2_fg.png", "bg_inpaint_url": "assets/sync/s2_bg.jpg"},
+                            "blender_3d": {
+                                "enabled": True,
+                                "ready": False,
+                                "archetype": "monolith_data_pillars",
+                                "seed": 5,
+                                "accent_palette": "obsidian_gold",
+                                "hero_metric": "40%",
+                                "camera_style": "dolly_push",
+                                "beat_duration_sec": 2.5,
+                                "duration_frames": 60,
+                                "video_url": None,
+                            },
+                        }
+                    ],
+                },
+            }
+            props_path.write_text(json.dumps(props), encoding="utf-8")
+
+            # Verify FFmpeg command carries exact setpts scaling & Lanczos upscale
+            cmd = bhe.build_ffmpeg_encode_command(
+                root,
+                root / "out.mp4",
+                "ffmpeg",
+                actual_frames=42,
+                target_duration_sec=2.5,
+                render_fps=24,
+                output_fps=30,
+            )
+            vf_idx = cmd.index("-vf") + 1
+            vf_str = cmd[vf_idx]
+            # 2.5 / (42 / 24.0) = 1.428571
+            self.assertIn("setpts=(1.428571)*PTS", vf_str)
+            self.assertIn("fps=30", vf_str)
+            self.assertIn("scale=1080:1920:flags=lanczos", vf_str)
+
+            # Test binary install time excluded from render budget + corrupt trailing PNG purged + 70% rescue!
+            arr = np.full((64, 64, 3), 68, dtype=np.uint8)
+            arr[:, :32, :] = 24
+            valid_buf = io.BytesIO()
+            Image.fromarray(arr, mode="RGB").save(valid_buf, format="PNG")
+            valid_png_bytes = valid_buf.getvalue()
+
+            def _fake_discover(*_a, **_kw):
+                _time.sleep(0.25)  # simulates portable Blender download/extract
+                return "/fake/blender", "downloaded"
+
+            rescued_frame_counts = []
+
+            def _partial_timeout_runner(_bin, _spec, frames_dir: Path, shot_timeout: float):
+                # Budget should NOT have lost the simulated install delay significantly (still close to 420s/840s)
+                self.assertGreaterEqual(shot_timeout, 29.0)
+                # Write 42 intact PNGs (= 70% of 60!) + 1 corrupt truncated trailing PNG + 1 zero-byte PNG
+                for i in range(1, 43):
+                    (frames_dir / f"frame_{i:04d}.png").write_bytes(valid_png_bytes)
+                (frames_dir / "frame_0043.png").write_bytes(b"\x89PNG\r\n\x1a\ntruncated")
+                (frames_dir / "frame_0044.png").write_bytes(b"")
+                raise subprocess.TimeoutExpired(cmd="blender", timeout=shot_timeout)
+
+            def _capture_encode(frames_dir: Path, out_mp4: Path, _ff: str, _t: float):
+                left = sorted(frames_dir.glob("frame_*.png"))
+                rescued_frame_counts.append(len(left))
+                # Trailing corrupt & 0-byte frames MUST already be purged before encode!
+                self.assertFalse((frames_dir / "frame_0043.png").exists())
+                self.assertFalse((frames_dir / "frame_0044.png").exists())
+                out_mp4.write_bytes(b"\x00" * 4096)
+                return True, None
+
+            stdout_buf = io.StringIO()
+            with patch.object(bhe, "discover_blender_binary", side_effect=_fake_discover):
+                with contextlib.redirect_stdout(stdout_buf):
+                    summary = bhe.process_episode_blender_heroes(
+                        props_path,
+                        pub_dir,
+                        "sync",
+                        total_budget_sec=30,
+                        per_shot_timeout_sec=30,
+                        blender_runner=_partial_timeout_runner,
+                        encoder_runner=_capture_encode,
+                        quality_checker=lambda _p: (True, {"mean_luminance": 48.0, "std_dev": 19.0}, None),
+                    )
+            self.assertEqual(summary["rendered"], 1)
+            self.assertEqual(summary["rescued"], 1)
+            self.assertEqual(rescued_frame_counts, [42])
+            out_log = stdout_buf.getvalue()
+            self.assertIn("frames=42/60", out_log)
+            self.assertIn("s/frame)", out_log)
+            self.assertIn("RESCUE scene=Scene02", out_log)
+
 
 if __name__ == "__main__":
     unittest.main()

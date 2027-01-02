@@ -525,6 +525,7 @@ export interface VideoSceneSpec {
     mode: "multiplane_3d" | "depth_zoom_only" | string;
     fg_url?: string | null;
     bg_inpaint_url?: string | null;
+    bg_inpaint_bokeh_url?: string | null;
     fg_coverage?: number;
     fg_cx?: number;
     fg_cy?: number;

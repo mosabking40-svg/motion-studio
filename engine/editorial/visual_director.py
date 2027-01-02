@@ -664,7 +664,15 @@ def validate_and_normalize_motion_spec(
             spec["final_pct"] = round(final_val, 1)
             barrier_lbl = restore_arabic_hamzas(str(raw.get("barrier_label_ar") or "").strip())
             if barrier_lbl:
-                spec["barrier_label_ar"] = barrier_lbl[:28]
+                _dangling_tail = {
+                    "في", "من", "على", "عن", "إلى", "الى", "مع", "دون", "بدون", "قبل",
+                    "بعد", "بين", "عند", "أن", "ان", "لا", "لن", "لم", "أو", "او", "ثم", "لكن", "بل", "حتى",
+                }
+                b_toks = [t for t in barrier_lbl.split() if t]
+                while b_toks and b_toks[-1] in _dangling_tail:
+                    b_toks.pop()
+                if b_toks:
+                    spec["barrier_label_ar"] = " ".join(b_toks)[:28]
             break_word = str(raw.get("break_on_word") or "").strip()
             if break_word:
                 spec["break_on_word"] = break_word
@@ -675,7 +683,15 @@ def validate_and_normalize_motion_spec(
             spec["final_pct"] = round(final_val, 1)
             barrier_lbl = restore_arabic_hamzas(str(raw.get("barrier_label_ar") or "").strip())
             if barrier_lbl:
-                spec["barrier_label_ar"] = barrier_lbl[:28]
+                _dangling_tail = {
+                    "في", "من", "على", "عن", "إلى", "الى", "مع", "دون", "بدون", "قبل",
+                    "بعد", "بين", "عند", "أن", "ان", "لا", "لن", "لم", "أو", "او", "ثم", "لكن", "بل", "حتى",
+                }
+                b_toks = [t for t in barrier_lbl.split() if t]
+                while b_toks and b_toks[-1] in _dangling_tail:
+                    b_toks.pop()
+                if b_toks:
+                    spec["barrier_label_ar"] = " ".join(b_toks)[:28]
             break_word = str(raw.get("break_on_word") or "").strip()
             if break_word:
                 spec["break_on_word"] = break_word

@@ -22,6 +22,7 @@ export interface Depth3DMeta {
   mode: "multiplane_3d" | "depth_zoom_only" | string;
   fg_url?: string | null;
   bg_inpaint_url?: string | null;
+  bg_inpaint_bokeh_url?: string | null;
   fg_coverage?: number;
   fg_cx?: number;
   fg_cy?: number;
@@ -526,8 +527,23 @@ export const DepthParallaxStage: React.FC<DepthParallaxStageProps> = ({
   const textBehindDy = traj.dyFg * 0.44 + traj.dyBg * 0.56;
   const isGoldBehind = Boolean(textBehindSubject?.accent_gold);
   const behindTextStr = String(textBehindSubject?.text || "").trim();
+  const behindCharLen = behindTextStr.length;
   const behindIsStat = /^[+\-\d.%٪\s]+$/.test(behindTextStr);
-  const bgSrc = depthMeta.bg_inpaint_url || fallbackMediaUrl || null;
+  const rawFgTopY = clamp(Number(depthMeta.fg_top_y ?? 0.45), 0.15, 0.85);
+  // True documentary silhouette-anchored formula: top 80-85% of giant letters stay unobstructed
+  // above `fg_top_y` while bottom ~15-20% tuck behind the top silhouette edge.
+  const textBehindTopPct = Math.round(clamp(rawFgTopY * 100 - 9, 14, 44));
+  const behindFontSize = behindCharLen <= 4 ? 148 : behindCharLen <= 10 ? 106 : 82;
+
+  // Zero-visual-loss CPU speedup: use pre-blurred `bg_inpaint_bokeh_url` with ZERO runtime CSS blur
+  // on all static-bokeh camera moves; reserve animated CSS blur strictly for `rack_focus_push`.
+  const hasPreblurredBokeh = Boolean(depthMeta.bg_inpaint_bokeh_url);
+  const useStaticPreblurredBg = hasPreblurredBokeh && traj.move !== "rack_focus_push";
+  const bgSrc =
+    (useStaticPreblurredBg ? depthMeta.bg_inpaint_bokeh_url : depthMeta.bg_inpaint_url) ||
+    depthMeta.bg_inpaint_url ||
+    fallbackMediaUrl ||
+    null;
   const fgSrc = depthMeta.fg_url || null;
   const cxPct = `${(clamp(Number(depthMeta.fg_cx ?? 0.5), 0.15, 0.85) * 100).toFixed(1)}%`;
   const cyPct = `${(clamp(Number(depthMeta.fg_cy ?? 0.45), 0.15, 0.85) * 100).toFixed(1)}%`;
@@ -559,12 +575,14 @@ export const DepthParallaxStage: React.FC<DepthParallaxStageProps> = ({
       {/* LAYER 0 (Far): LaMa Inpainted Background with optical bokeh DOF, micro-orbit & guaranteed overscan */}
       <AbsoluteFill
         data-depth-layer="far-bg"
+        data-bg-preblurred={useStaticPreblurredBg ? "true" : "false"}
+        data-bg-src={bgSrc || ""}
         style={{
           zIndex: 0,
           overflow: "hidden",
           transform: `perspective(${traj.perspectivePx}px) translate3d(${traj.dxBg.toFixed(2)}px, ${traj.dyBg.toFixed(2)}px, 0px) rotateX(${traj.rotateXBg.toFixed(3)}deg) rotateY(${traj.rotateYBg.toFixed(3)}deg) scale(${traj.scaleBg.toFixed(4)})`,
           transformOrigin: "50% 50%",
-          filter: `blur(${traj.bgBlurPx.toFixed(2)}px)`,
+          filter: useStaticPreblurredBg ? undefined : `blur(${traj.bgBlurPx.toFixed(2)}px)`,
           willChange: "transform",
         }}
       >
@@ -633,35 +651,45 @@ export const DepthParallaxStage: React.FC<DepthParallaxStageProps> = ({
       </AbsoluteFill>
 
       {/* LAYER 1.5 (Conditional Text-Behind-Subject at z_mid = 0.78, STRICTLY behind hero-fg!):
-          Renders ONLY when ALL 3 geometric legibility gates pass. Pure HTML RTL (zero SVG <text>). */}
+          Silhouette-anchored so 80-85% of giant letters stay unobstructed above `fg_top_y`
+          with strict 72px horizontal margins and dynamic character-based font scaling. */}
       {showTextBehind ? (
-        <AbsoluteFill
+        <div
           data-depth-layer="text-behind-subject"
+          data-anchor-top-pct={String(textBehindTopPct)}
+          data-font-size={String(behindFontSize)}
           aria-hidden
           style={{
+            position: "absolute",
+            top: `${textBehindTopPct}%`,
+            left: 0,
+            right: 0,
+            padding: "0 72px",
+            boxSizing: "border-box",
             zIndex: 1,
             pointerEvents: "none",
             display: "flex",
             justifyContent: "center",
             alignItems: "flex-start",
-            paddingTop: "15%",
-            paddingInline: 60,
             transform: `perspective(${traj.perspectivePx}px) translate3d(${textBehindDx.toFixed(2)}px, ${textBehindDy.toFixed(2)}px, 0px) scale(${textBehindScale.toFixed(4)})`,
-            transformOrigin: "50% 30%",
+            transformOrigin: "50% 35%",
           }}
         >
           <div
             dir={behindIsStat ? "ltr" : "rtl"}
             lang={behindIsStat ? undefined : "ar"}
             style={{
+              width: "100%",
+              maxWidth: "100%",
               fontFamily: ARABIC_FONT_FAMILIES.display,
-              fontSize: behindIsStat ? 236 : 124,
+              fontSize: behindFontSize,
               fontWeight: 900,
-              lineHeight: 1.02,
+              lineHeight: 1.04,
               letterSpacing: behindIsStat ? "-0.03em" : "0",
               color: isGoldBehind ? "#F2C94C" : "#F5F1E8",
               opacity: 0.94,
               textAlign: "center",
+              overflowWrap: "break-word",
               textShadow: isGoldBehind
                 ? "0 8px 34px rgba(0, 0, 0, 0.72), 0 0 42px rgba(242, 201, 76, 0.28)"
                 : "0 8px 34px rgba(0, 0, 0, 0.74)",
@@ -670,7 +698,7 @@ export const DepthParallaxStage: React.FC<DepthParallaxStageProps> = ({
           >
             {behindTextStr}
           </div>
-        </AbsoluteFill>
+        </div>
       ) : null}
 
       {/* LAYER 2 (Hero): Edge-Refined Foreground Cutout PNG with perspective micro-orbit, rack focus & edge-contact clamping */}

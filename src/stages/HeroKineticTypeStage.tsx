@@ -209,7 +209,8 @@ export const HeroKineticTypeStage: React.FC<HeroKineticTypeStageProps> = ({
             data-backdrop-src={backdropSrc}
             data-layer="hero-bg-visual"
             style={{
-              opacity: isBorderlessShort ? 0.68 : 0.5,
+              opacity: isBorderlessShort ? 0.85 : 0.65,
+              filter: "brightness(0.62) contrast(1.06)",
               transform: `translate3d(${bgDriftX.toFixed(1)}px, 0px, 0px) scale(${bgScale.toFixed(4)})`,
               transformOrigin: "50% 45%",
             }}
@@ -227,7 +228,7 @@ export const HeroKineticTypeStage: React.FC<HeroKineticTypeStageProps> = ({
             data-layer={isBorderlessShort ? "radial-spotlight-scrim" : "hero-tint"}
             style={{
               background: isBorderlessShort
-                ? "radial-gradient(ellipse at center, rgba(6,8,12,0.74) 0%, rgba(6,8,12,0.34) 54%, rgba(6,8,12,0) 100%)"
+                ? "radial-gradient(ellipse at center, rgba(6,8,12,0.68) 0%, rgba(6,8,12,0.34) 36%, rgba(6,8,12,0) 58%)"
                 : "rgba(14, 18, 26, 0.42)",
               pointerEvents: "none",
             }}

@@ -193,15 +193,20 @@ class TestDepthParallaxEngine(unittest.TestCase):
             self.assertEqual(d1["inpaint_backend"], "opencv_telea")
             self.assertEqual(d1["fg_url"], "assets/demo-ep/Scene01_fg.png")
             self.assertEqual(d1["bg_inpaint_url"], "assets/demo-ep/Scene01_bg_inpaint.jpg")
+            self.assertEqual(d1["bg_inpaint_bokeh_url"], "assets/demo-ep/Scene01_bg_inpaint_bokeh.jpg")
 
             fg_p = pub / d1["fg_url"]
             bg_p = pub / d1["bg_inpaint_url"]
+            bokeh_p = pub / d1["bg_inpaint_bokeh_url"]
             self.assertTrue(fg_p.is_file())
             self.assertTrue(bg_p.is_file())
+            self.assertTrue(bokeh_p.is_file())
             with Image.open(fg_p) as fg_im:
                 self.assertEqual(fg_im.mode, "RGBA")
             with Image.open(bg_p) as bg_im:
                 self.assertEqual(bg_im.mode, "RGB")
+            with Image.open(bokeh_p) as bk_im:
+                self.assertEqual(bk_im.mode, "RGB")
 
             d2 = scenes[1]["depth_3d"]
             self.assertFalse(d2["ready"])

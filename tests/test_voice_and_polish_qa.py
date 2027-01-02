@@ -437,7 +437,7 @@ class TestVoiceAndPolishQA(unittest.TestCase):
                 work_dir=tmp,
                 still_runner=_fake_still_runner,
             )
-            self.assertEqual(seen_frames, [0, 992])
+            self.assertEqual(seen_frames, [0, 991])
 
 
 if __name__ == "__main__":

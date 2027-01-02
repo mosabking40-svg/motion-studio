@@ -415,6 +415,40 @@ FLUX_DEPTH_SEPARATION_CUE = (
     "zero text, zero watermarks"
 )
 
+FLUX_ANTI_TEXT_SUFFIX = (
+    "pure dark-luxury photography, completely blank unprinted surfaces, "
+    "zero text, zero letters, zero words, zero stamps, zero typography, zero watermarks"
+)
+
+_FLUX_TEXT_PROP_REPLACEMENTS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\bmovie\s+posters?\b", re.IGNORECASE), "blank matte framed canvas"),
+    (re.compile(r"\bbook\s+covers?\b", re.IGNORECASE), "blank leather-bound volume"),
+    (re.compile(r"\bdossier\s+labels?\b", re.IGNORECASE), "plain unmarked kraft folder"),
+    (re.compile(r"\b(?:classified|redacted)\b", re.IGNORECASE), ""),
+    (re.compile(r"\bposters?\b", re.IGNORECASE), "blank matte framed canvas"),
+    (re.compile(r"\bnewspapers?\b", re.IGNORECASE), "blank cream paper sheets"),
+    (re.compile(r"\bmagazines?\b", re.IGNORECASE), "blank glossy paper folio"),
+    (re.compile(r"\b(?:headlines?|titles?)\b", re.IGNORECASE), ""),
+    (re.compile(r"\bstamps?\b", re.IGNORECASE), ""),
+    (re.compile(r"\bsigns?\b", re.IGNORECASE), ""),
+)
+
+
+def sanitize_flux_anti_text_props(prompt: str, *, append_suffix: bool = True) -> str:
+    """Strip/replace English text-inducing props (`classified`, `stamp`, `poster`, `book cover`,
+    `title`, `headline`, `newspaper`, `sign`, `dossier label`, `magazine`, `movie poster`)
+    so Flux stops hallucinating garbled text artifacts."""
+    text = str(prompt or "").strip()
+    if not text:
+        return ""
+    for pat, repl in _FLUX_TEXT_PROP_REPLACEMENTS:
+        text = pat.sub(repl, text)
+    text = re.sub(r"\s*,\s*(?:,\s*)+", ", ", text)
+    text = re.sub(r"\s+", " ", text).strip(" ,;-")
+    if append_suffix and text and "completely blank unprinted surfaces" not in text.lower():
+        text = f"{text}, {FLUX_ANTI_TEXT_SUFFIX}"
+    return text
+
 DEFAULT_NVIDIA_FLUX_URL = "https://ai.api.nvidia.com/v1/genai/black-forest-labs/flux.1-schnell"
 STOCK_DARK_MOOD_QUALIFIERS = "dark moody shadows low key"
 STOCK_BRIGHT_REJECT_MEAN = 118.0
@@ -438,8 +472,11 @@ def enrich_flux_prompt_for_depth(prompt: str, *, orientation: str = "portrait") 
 def upscale_image_bytes_lanczos(
     img_bytes: bytes,
     target_size: tuple[int, int] = (1080, 1920),
+    *,
+    center_crop_aspect: bool = False,
 ) -> bytes:
-    """Upscale generated Flux bytes to exact `target_size` via Pillow Lanczos + subtle UnsharpMask."""
+    """Optionally center-crop square/mismatched output to exact target aspect (e.g. `1024x1024 -> 576x1024`),
+    then upscale to `target_size` via Pillow Lanczos + subtle UnsharpMask."""
     if not img_bytes or not HAS_PIL or Image is None:
         return img_bytes
     try:
@@ -449,8 +486,23 @@ def upscale_image_bytes_lanczos(
             im.load()
             rgb = im.convert("RGB")
             tw, th = int(target_size[0]), int(target_size[1])
+            src_w, src_h = rgb.size
+            if center_crop_aspect and src_w > 0 and src_h > 0 and tw > 0 and th > 0:
+                target_ar = float(tw) / float(th)
+                src_ar = float(src_w) / float(src_h)
+                if abs(src_ar - target_ar) > 0.04:
+                    if src_ar > target_ar:
+                        crop_w = max(1, int(round(src_h * target_ar)))
+                        left = max(0, (src_w - crop_w) // 2)
+                        rgb = rgb.crop((left, 0, left + crop_w, src_h))
+                    else:
+                        crop_h = max(1, int(round(src_w / target_ar)))
+                        top = max(0, (src_h - crop_h) // 2)
+                        rgb = rgb.crop((0, top, src_w, top + crop_h))
             if rgb.size == (tw, th):
-                return img_bytes
+                buf_same = io.BytesIO()
+                rgb.save(buf_same, format="PNG")
+                return buf_same.getvalue() if center_crop_aspect else img_bytes
             upscaled = rgb.resize((tw, th), Image.Resampling.LANCZOS)
             sharpened = upscaled.filter(ImageFilter.UnsharpMask(radius=1.0, percent=45, threshold=3))
             buf = io.BytesIO()
@@ -3012,6 +3064,28 @@ def _format_cf_error_body(raw_body: bytes, *, max_chars: int = 250) -> str:
     return re.sub(r"\s+", " ", text).strip()[: int(max_chars)]
 
 
+def _extract_cf_rejected_properties(status: int, err_snippet: str) -> list[str]:
+    """Detect Cloudflare Workers AI HTTP 400 code 5006 additional/unevaluated property rejections."""
+    if int(status) != 400:
+        return []
+    raw = str(err_snippet or "")
+    low = raw.lower()
+    if "5006" not in low and "additional or unevaluated properties" not in low:
+        return []
+    found: list[str] = []
+    m = re.search(r"properties\s+'([^']+)'", raw, re.IGNORECASE)
+    if m:
+        for tok in m.group(1).split(","):
+            prop = tok.strip().lstrip("/").strip()
+            if prop and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", prop) and prop not in found:
+                found.append(prop)
+    if not found:
+        for tok in ("width", "height", "steps", "num_steps"):
+            if f"/{tok}" in low:
+                found.append(tok)
+    return found
+
+
 def generate_cloudflare_flux_with_ladder(
     prompt: str,
     *,
@@ -3041,7 +3115,10 @@ def generate_cloudflare_flux_with_ladder(
        `multipart/form-data` (`prompt`, `width`, `height` multiples of 16; NO `num_steps` and
        NO `steps` because FLUX.2 [klein] 4B uses fixed 4-step inference on Workers AI).
     2. Automatic Safe Failover: `@cf/black-forest-labs/flux-1-schnell` (~58 neurons/image) —
-       `application/json` with sanitized UTF-8 `prompt` (`<= 1800` chars) and `steps` clamped `4..8`.
+       `application/json` with sanitized UTF-8 `prompt` (`<= 1800` chars) and `num_steps`
+       clamped strictly `1..8` (default 4). STRICTLY omits `width` and `height` to avoid
+       Cloudflare HTTP 400 code 5006, then center-crops square `1024x1024 -> 576x1024`
+       and Lanczos-upscales to `1080x1920`.
     Always logs the first 250 chars of non-2xx HTTP response bodies (`body=...`).
     Immediately trips `cf_quota_exhausted` on HTTP 429 with code 4006 / 10,000 neurons
     and skips all subsequent Cloudflare calls for the remainder of the run.
@@ -3083,6 +3160,7 @@ def generate_cloudflare_flux_with_ladder(
         return None, ""
 
     is_cutout = visual_mode in ("cutout_prop", "integrated_cutout")
+    clean_prompt = sanitize_flux_anti_text_props(clean_prompt, append_suffix=False) or clean_prompt
     template = FLUX_CUTOUT_PROMPT_TEMPLATE if is_cutout else FLUX_EDITORIAL_SCENE_PROMPT_TEMPLATE
     full_prompt = _sanitize_flux_request_prompt(
         strip_negative_phrases_for_flux(template.format(prompt=clean_prompt)),
@@ -3090,6 +3168,7 @@ def generate_cloudflare_flux_with_ladder(
     )
     if not is_cutout:
         full_prompt = enrich_flux_prompt_for_depth(full_prompt, orientation=orientation)
+        full_prompt = sanitize_flux_anti_text_props(full_prompt, append_suffix=True)
     if not full_prompt:
         _LOGGER.warning("[asset-guard][cf-flux] skipped: sanitized full_prompt empty")
         return None, ""
@@ -3097,7 +3176,7 @@ def generate_cloudflare_flux_with_ladder(
     orient_low = str(orientation or "portrait").strip().lower()
     is_portrait = orient_low in ("portrait", "vertical", "9:16", "tiktok")
     upscale_target = (1080, 1920) if is_portrait else (1920, 1080)
-    safe_steps = max(4, min(8, int(steps)))
+    safe_num_steps = max(1, min(8, int(steps)))
     poster = http_post or _default_http_post_raw
 
     # Choose model ladder based on neuron budget or repair fast-path (never fail a render!)
@@ -3113,7 +3192,10 @@ def generate_cloudflare_flux_with_ladder(
         prompt_text: str,
         req_w: int,
         req_h: int,
+        *,
+        strip_props: set[str] | None = None,
     ) -> tuple[bytes, dict[str, str]]:
+        banned = strip_props or set()
         if model_id == CLOUDFLARE_FLUX_PRIMARY_MODEL:
             # FLUX.2 [klein] 4B REQUIRES multipart/form-data (fixed 4-step distilled; omit steps & num_steps!)
             mp_fields = {
@@ -3121,6 +3203,9 @@ def generate_cloudflare_flux_with_ladder(
                 "width": str(req_w),
                 "height": str(req_h),
             }
+            for bp in banned:
+                if bp != "prompt":
+                    mp_fields.pop(bp, None)
             mp_files: dict[str, tuple[str, str, bytes]] | None = None
             if style_reference_b64:
                 try:
@@ -3134,13 +3219,15 @@ def generate_cloudflare_flux_with_ladder(
                 "Authorization": f"Bearer {token}",
                 "Content-Type": mp_content_type,
             }
-        # FLUX.1 Schnell expects application/json with `steps` clamped strictly to 4..8 (NOT num_steps!)
+        # Cloudflare FLUX.1 Schnell schema accepts `prompt` + `num_steps` (1..8) ONLY —
+        # NEVER `steps`, and STRICTLY OMIT `width` and `height` (fixes HTTP 400 code 5006)!
         payload_dict: dict[str, Any] = {
             "prompt": prompt_text,
-            "width": req_w,
-            "height": req_h,
-            "steps": safe_steps,
+            "num_steps": safe_num_steps,
         }
+        for bp in banned:
+            if bp != "prompt":
+                payload_dict.pop(bp, None)
         return json.dumps(payload_dict, ensure_ascii=False).encode("utf-8"), {
             "Authorization": f"Bearer {token}",
             "Content-Type": "application/json",
@@ -3161,9 +3248,11 @@ def generate_cloudflare_flux_with_ladder(
             height=height,
             model_id=model_id,
         )
-        payload_bytes, headers = _build_flux_payload(model_id, active_prompt, cur_w, cur_h)
+        stripped_props: set[str] = set()
+        payload_bytes, headers = _build_flux_payload(model_id, active_prompt, cur_w, cur_h, strip_props=stripped_props)
         did_safety_retry_this_model = False
         did_dim_retry_this_model = False
+        did_prop_strip_retry = False
         attempt = 0
 
         while attempt <= max_retries:
@@ -3184,7 +3273,11 @@ def generate_cloudflare_flux_with_ladder(
                 img_bytes = _decode_cloudflare_flux_image_bytes(resp_headers, raw_body)
                 if img_bytes:
                     if not is_cutout:
-                        img_bytes = upscale_image_bytes_lanczos(img_bytes, target_size=upscale_target)
+                        img_bytes = upscale_image_bytes_lanczos(
+                            img_bytes,
+                            target_size=upscale_target,
+                            center_crop_aspect=(model_id == CLOUDFLARE_FLUX_FALLBACK_MODEL or bool(stripped_props)),
+                        )
                     return img_bytes, model_id
                 _LOGGER.warning(
                     "[asset-guard][cf-flux] model=%s HTTP %d returned undecodable payload body=%s; failing over.",
@@ -3197,6 +3290,20 @@ def generate_cloudflare_flux_with_ladder(
                 _trip_cf_quota_circuit_breaker()
                 return None, ""
 
+            if not did_prop_strip_retry:
+                bad_props = _extract_cf_rejected_properties(status, err_snippet)
+                if bad_props:
+                    did_prop_strip_retry = True
+                    stripped_props.update(bad_props)
+                    _LOGGER.warning(
+                        "[asset-guard][cf-flux] model=%s code=5006 stripping rejected properties=%s body=%s; retrying once.",
+                        model_id, bad_props, err_snippet,
+                    )
+                    payload_bytes, headers = _build_flux_payload(
+                        model_id, active_prompt, cur_w, cur_h, strip_props=stripped_props
+                    )
+                    continue
+
             if _is_flux_safety_flag_error(status, err_snippet):
                 new_prompt, changed = sanitize_flux_safety_triggers(active_prompt)
                 if changed or not safety_sanitized:
@@ -3208,12 +3315,15 @@ def generate_cloudflare_flux_with_ladder(
                     )
                     if not did_safety_retry_this_model and model_id == CLOUDFLARE_FLUX_PRIMARY_MODEL:
                         did_safety_retry_this_model = True
-                        payload_bytes, headers = _build_flux_payload(model_id, active_prompt, cur_w, cur_h)
+                        payload_bytes, headers = _build_flux_payload(
+                            model_id, active_prompt, cur_w, cur_h, strip_props=stripped_props
+                        )
                         continue
                 break  # fail over cleanly to flux-1-schnell carrying sanitized active_prompt!
 
             if (
                 not did_dim_retry_this_model
+                and model_id == CLOUDFLARE_FLUX_PRIMARY_MODEL
                 and is_portrait
                 and (cur_w, cur_h) != (576, 1024)
                 and _is_flux_dimension_400_error(status, err_snippet)
@@ -3224,7 +3334,9 @@ def generate_cloudflare_flux_with_ladder(
                     "[asset-guard][cf-flux] model=%s HTTP 400 dimension reject body=%s; retrying 576x1024 (circuit breaker untouched).",
                     model_id, err_snippet,
                 )
-                payload_bytes, headers = _build_flux_payload(model_id, active_prompt, cur_w, cur_h)
+                payload_bytes, headers = _build_flux_payload(
+                    model_id, active_prompt, cur_w, cur_h, strip_props=stripped_props
+                )
                 continue
 
             if status in (400, 402, 403, 404, 429):
@@ -5562,6 +5674,8 @@ __all__ = [
     "FLUX_CUTOUT_PROMPT_TEMPLATE",
     "FLUX_EDITORIAL_SCENE_PROMPT_TEMPLATE",
     "FLUX_DEPTH_SEPARATION_CUE",
+    "FLUX_ANTI_TEXT_SUFFIX",
+    "sanitize_flux_anti_text_props",
     "DEFAULT_NVIDIA_FLUX_URL",
     "STOCK_BRIGHT_REJECT_MEAN",
     "STOCK_GRADED_MAX_MEAN",

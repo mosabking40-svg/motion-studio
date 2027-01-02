@@ -700,6 +700,26 @@ def verify_script_assets(
                 results.append(fg_res)
             if bg_res is not None:
                 results.append(bg_res)
+            bokeh_ref = str(d3.get("bg_inpaint_bokeh_url") or "").strip()
+            if bokeh_ref:
+                bokeh_res = inspect_asset_file(
+                    bokeh_ref,
+                    scene_id=sid,
+                    field="depth_3d.bg_inpaint_bokeh_url",
+                    public_dir=public_dir,
+                    min_mean=18.0,
+                    min_std=4.0,
+                    min_visible_ratio=0.95,
+                )
+                results.append(bokeh_res)
+                if not bokeh_res.passed:
+                    d3["bg_inpaint_bokeh_url"] = None
+                    bokeh_res.repaired = True
+                    modified = True
+                    print(
+                        f"[verify-assets] Cleared bad {sid}.depth_3d.bg_inpaint_bokeh_url ({bokeh_res.reason}); falling back to CSS blur.",
+                        flush=True,
+                    )
             fg_ok = fg_res is not None and fg_res.passed
             bg_ok = bg_res is not None and bg_res.passed
             if not (fg_ok and bg_ok):

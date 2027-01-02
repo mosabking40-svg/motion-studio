@@ -173,6 +173,50 @@ def _compute_scene_frame_spans(
     return spans, total_frames
 
 
+def _resolve_safe_total_frames(
+    *,
+    props_payload: dict[str, Any] | None = None,
+    timings: dict[str, Any] | None = None,
+    computed_total: int = 1,
+) -> int:
+    """Resolve the minimum valid positive frame count across props JSON, timings, and scene sums
+    so Remotion CLI `--frame=<f>` NEVER hits off-by-one out-of-range crashes (e.g. frame 1052 on 1052f)."""
+    candidates: list[int] = []
+
+    def _add_pos(val: Any) -> None:
+        if isinstance(val, (int, float)) and not isinstance(val, bool) and int(val) > 0:
+            candidates.append(int(val))
+
+    _add_pos(computed_total)
+    if isinstance(timings, dict):
+        _add_pos(timings.get("totalFrames"))
+        if isinstance(timings.get("scenes"), list):
+            t_sum = sum(
+                int(s["durationFrames"])
+                for s in timings["scenes"]
+                if isinstance(s, dict) and isinstance(s.get("durationFrames"), (int, float)) and int(s["durationFrames"]) > 0
+            )
+            _add_pos(t_sum)
+    if isinstance(props_payload, dict):
+        _add_pos(props_payload.get("lockedTotalFrames"))
+        _add_pos(props_payload.get("durationInFrames"))
+        p_timings = props_payload.get("timings")
+        if isinstance(p_timings, dict):
+            _add_pos(p_timings.get("totalFrames"))
+            if isinstance(p_timings.get("scenes"), list):
+                pt_sum = sum(
+                    int(s["durationFrames"])
+                    for s in p_timings["scenes"]
+                    if isinstance(s, dict) and isinstance(s.get("durationFrames"), (int, float)) and int(s["durationFrames"]) > 0
+                )
+                _add_pos(pt_sum)
+        p_script = props_payload.get("script")
+        if isinstance(p_script, dict):
+            _add_pos(p_script.get("lockedTotalFrames"))
+            _add_pos(p_script.get("totalFrames"))
+    return min(candidates) if candidates else max(1, int(computed_total))
+
+
 def select_contact_sheet_keyframes(
     storyboard: dict[str, Any],
     *,
@@ -183,7 +227,7 @@ def select_contact_sheet_keyframes(
     Deterministically compute 9 keyframe descriptors covering the episode:
     - MANDATORY Frame 0 (Scene 1 start)
     - Midpoints of the primary scenes distributed evenly across the timeline
-    - MANDATORY penultimate frame within `totalFrames - 1`
+    - MANDATORY penultimate frame strictly clamped to `safe_total - 2`
     """
     scenes = storyboard.get("scenes") if isinstance(storyboard.get("scenes"), list) else []
     if not scenes:
@@ -191,8 +235,9 @@ def select_contact_sheet_keyframes(
 
     target_count = max(3, int(count))
     spans, total_frames = _compute_scene_frame_spans(storyboard, timings=timings)
-    max_allowed = max(0, total_frames - 1)
-    penultimate_frame = max(0, total_frames - 2) if total_frames >= 2 else 0
+    safe_total = _resolve_safe_total_frames(timings=timings, computed_total=total_frames)
+    max_valid_frame = max(0, safe_total - 2)
+    penultimate_frame = max_valid_frame
 
     def _scene_for_frame(frame_num: int) -> int:
         for s_idx, sf, ef in spans:
@@ -219,7 +264,7 @@ def select_contact_sheet_keyframes(
     last_kf = KeyframeDescriptor(
         scene_index=last_idx,
         scene_number=last_idx + 1,
-        frame_number=min(penultimate_frame, max_allowed),
+        frame_number=max(0, min(penultimate_frame, max_valid_frame)),
         technique_id=_tech_for_scene(last_idx),
         scene_id=_id_for_scene(last_idx),
     )
@@ -296,8 +341,17 @@ def select_contact_sheet_keyframes(
                 )
 
     middle_candidates.sort(key=lambda kf: kf.frame_number)
-    result = [first_kf, *middle_candidates[:needed_middle], last_kf]
-    return result
+    raw_result = [first_kf, *middle_candidates[:needed_middle], last_kf]
+    return [
+        KeyframeDescriptor(
+            scene_index=kf.scene_index,
+            scene_number=kf.scene_number,
+            frame_number=max(0, min(int(kf.frame_number), max_valid_frame)),
+            technique_id=kf.technique_id,
+            scene_id=kf.scene_id,
+        )
+        for kf in raw_result
+    ]
 
 
 def resolve_remotion_target(
@@ -455,27 +509,33 @@ def capture_keyframes(
     entry, comp = resolve_remotion_target(
         storyboard, entry_point=entry_point, composition_id=composition_id
     )
+    # Re-read the EXACT serialized props JSON passed to `npx remotion still --props=...`
+    disk_props = json.loads(props_path.read_text(encoding="utf-8"))
     _, computed_total_frames = _compute_scene_frame_spans(storyboard, timings=timings)
-    props_total_frames = (
-        int(resolved_props["lockedTotalFrames"])
-        if isinstance(resolved_props, dict) and isinstance(resolved_props.get("lockedTotalFrames"), (int, float)) and int(resolved_props["lockedTotalFrames"]) > 0
-        else (
-            int(resolved_props["timings"]["totalFrames"])
-            if isinstance(resolved_props, dict)
-            and isinstance(resolved_props.get("timings"), dict)
-            and isinstance(resolved_props["timings"].get("totalFrames"), (int, float))
-            and int(resolved_props["timings"]["totalFrames"]) > 0
-            else computed_total_frames
-        )
+    safe_total = _resolve_safe_total_frames(
+        props_payload=disk_props if isinstance(disk_props, dict) else resolved_props,
+        timings=timings,
+        computed_total=computed_total_frames,
     )
-    max_frame_idx = max(0, min(computed_total_frames, props_total_frames) - 1) if props_total_frames > 0 else max(0, computed_total_frames - 1)
+    max_frame_idx = max(0, safe_total - 2)
 
     runner = still_runner or _default_still_runner
     captured: list[tuple[KeyframeDescriptor, Path]] = []
 
     for idx, kf in enumerate(keyframes):
         clamped_frame = max(0, min(int(kf.frame_number), max_frame_idx))
-        out_png = work_path / f"keyframe_{idx + 1:02d}_scene{kf.scene_number:02d}_f{clamped_frame}.png"
+        clamped_kf = (
+            kf
+            if clamped_frame == kf.frame_number
+            else KeyframeDescriptor(
+                scene_index=kf.scene_index,
+                scene_number=kf.scene_number,
+                frame_number=clamped_frame,
+                technique_id=kf.technique_id,
+                scene_id=kf.scene_id,
+            )
+        )
+        out_png = work_path / f"keyframe_{idx + 1:02d}_scene{clamped_kf.scene_number:02d}_f{clamped_frame}.png"
         cmd = build_remotion_still_command(
             entry_point=entry,
             composition_id=comp,
@@ -487,18 +547,18 @@ def capture_keyframes(
             proc = runner(cmd, int(timeout_sec))
         except Exception as exc:
             raise RemotionStillCaptureError(
-                f"Remotion still failed executing for frame {kf.frame_number}: {exc}"
+                f"Remotion still failed executing for frame {clamped_frame}: {exc}"
             ) from exc
         if proc.returncode != 0:
             err_tail = (proc.stderr or proc.stdout or "").strip()[-400:]
             raise RemotionStillCaptureError(
-                f"npx remotion still exited with code {proc.returncode} on frame {kf.frame_number}: {err_tail}"
+                f"npx remotion still exited with code {proc.returncode} on frame {clamped_frame}: {err_tail}"
             )
         if not out_png.is_file() or out_png.stat().st_size == 0:
             raise RemotionStillCaptureError(
                 f"npx remotion still did not produce non-empty PNG at {out_png}"
             )
-        captured.append((kf, out_png))
+        captured.append((clamped_kf, out_png))
 
     return captured
 

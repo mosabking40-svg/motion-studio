@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -60,10 +61,17 @@ MAX_MEAN_LUMA = 145.0
 MIN_STD_LUMA = 12.0
 SAMPLE_FRACTIONS: Tuple[float, ...] = (0.25, 0.50, 0.75)
 
-MIN_DURATION_FRAMES = 60
-MAX_DURATION_FRAMES = 110
+MIN_DURATION_FRAMES = 44
+MAX_DURATION_FRAMES = 78
+HERO_RENDER_FPS = 24
 HERO_FPS = 30
+PARTIAL_RESCUE_MIN_RATIO = 0.70
+PARTIAL_RESCUE_MIN_FRAMES = 36
+DEFAULT_PER_SHOT_TIMEOUT_SEC = 420
+DEFAULT_TOTAL_BUDGET_SEC = 840
 HERO_UPSCALE_FILTER = "scale=1080:1920:flags=lanczos,unsharp=5:5:0.45:5:5:0.0"
+_PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+_PNG_IEND_TRAILER = b"IEND\xaeB`\x82"
 
 RENDER_HERO_SCRIPT = _REPO_ROOT / "engine" / "visual" / "blender_scenes" / "render_hero.py"
 
@@ -299,30 +307,102 @@ def find_ffmpeg_binary() -> str:
     return "ffmpeg"
 
 
-def encode_png_sequence_to_mp4(
+def _is_intact_png(path: Path) -> bool:
+    """Verify a rendered PNG is non-zero, carries valid PNG header + IEND trailer, and passes Pillow verify()."""
+    try:
+        if not path.is_file() or path.stat().st_size <= 64:
+            return False
+        with path.open("rb") as fh:
+            head = fh.read(8)
+            if head != _PNG_SIGNATURE:
+                return False
+            fh.seek(max(0, path.stat().st_size - 16))
+            tail = fh.read(16)
+            if _PNG_IEND_TRAILER not in tail:
+                return False
+        from PIL import Image
+
+        with Image.open(path) as im:
+            im.verify()
+        return True
+    except Exception:
+        return False
+
+
+def purge_corrupt_trailing_pngs(frames_dir: Path) -> List[Path]:
+    """Delete any truncated/corrupt trailing PNGs written mid-kill and return contiguous intact frames."""
+    pngs = sorted(frames_dir.glob("frame_*.png"))
+    if not pngs:
+        return []
+
+    # Check backward from end and remove truncated/corrupt trailing frames
+    idx = len(pngs) - 1
+    while idx >= 0:
+        cand = pngs[idx]
+        if _is_intact_png(cand):
+            break
+        print(f"[blender-3d] Purged corrupt/truncated PNG frame: {cand.name}", flush=True)
+        try:
+            cand.unlink(missing_ok=True)
+        except Exception:
+            pass
+        idx -= 1
+
+    remaining = pngs[: idx + 1]
+    # Guarantee contiguous frame_0001..frame_NNNN sequence for FFmpeg -start_number 1
+    contiguous: List[Path] = []
+    for expected_num, fp in enumerate(remaining, start=1):
+        expected_name = f"frame_{expected_num:04d}.png"
+        if fp.name != expected_name or not _is_intact_png(fp):
+            if not _is_intact_png(fp):
+                print(f"[blender-3d] Purged corrupt PNG frame: {fp.name}", flush=True)
+                try:
+                    fp.unlink(missing_ok=True)
+                except Exception:
+                    pass
+            break
+        contiguous.append(fp)
+    return contiguous
+
+
+def build_ffmpeg_encode_command(
     frames_dir: Path,
     output_mp4: Path,
     ffmpeg_bin: str,
-    timeout_sec: float = 120.0,
-) -> Tuple[bool, Optional[str]]:
-    """Encode `frame_%04d.png` (`540x960`) -> exact `1080x1920 @ 30fps` H.264 MP4 with 2x Lanczos upscale."""
-    output_mp4.parent.mkdir(parents=True, exist_ok=True)
-    tmp_mp4 = output_mp4.with_suffix(".tmp.mp4")
-    tmp_mp4.unlink(missing_ok=True)
+    *,
+    actual_frames: int,
+    target_duration_sec: Optional[float] = None,
+    render_fps: int = HERO_RENDER_FPS,
+    output_fps: int = HERO_FPS,
+) -> List[str]:
+    """Build FFmpeg command mapping `actual_frames @ render_fps` cleanly to exact `target_duration_sec @ output_fps`."""
     pattern = str(frames_dir / "frame_%04d.png")
+    vf_parts: List[str] = []
+    if target_duration_sec is not None and float(target_duration_sec) > 0.0 and actual_frames > 0:
+        src_dur = float(actual_frames) / float(max(1, render_fps))
+        pts_scale = float(target_duration_sec) / max(1e-4, src_dur)
+        vf_parts.append(f"setpts=({pts_scale:.6f})*PTS")
+    vf_parts.append(f"fps={int(output_fps)}")
+    vf_parts.append(HERO_UPSCALE_FILTER)
+    vf_str = ",".join(vf_parts)
+
     cmd = [
         ffmpeg_bin,
         "-y",
         "-framerate",
-        str(HERO_FPS),
+        str(int(render_fps)),
         "-start_number",
         "1",
         "-i",
         pattern,
         "-vf",
-        HERO_UPSCALE_FILTER,
+        vf_str,
         "-r",
-        str(HERO_FPS),
+        str(int(output_fps)),
+    ]
+    if target_duration_sec is not None and float(target_duration_sec) > 0.0:
+        cmd.extend(["-t", f"{float(target_duration_sec):.3f}"])
+    cmd.extend([
         "-pix_fmt",
         "yuv420p",
         "-c:v",
@@ -334,8 +414,37 @@ def encode_png_sequence_to_mp4(
         "-movflags",
         "+faststart",
         "-an",
-        str(tmp_mp4),
-    ]
+        str(output_mp4),
+    ])
+    return cmd
+
+
+def encode_png_sequence_to_mp4(
+    frames_dir: Path,
+    output_mp4: Path,
+    ffmpeg_bin: str,
+    timeout_sec: float = 120.0,
+    *,
+    target_duration_sec: Optional[float] = None,
+    render_fps: int = HERO_RENDER_FPS,
+) -> Tuple[bool, Optional[str]]:
+    """Verify intact PNGs, purge corrupt trailing writes, and sync exact `beat_duration_sec` -> `1080x1920 @ 30fps`."""
+    valid_pngs = purge_corrupt_trailing_pngs(frames_dir)
+    if len(valid_pngs) < 2:
+        return False, f"insufficient_valid_frames({len(valid_pngs)})"
+
+    output_mp4.parent.mkdir(parents=True, exist_ok=True)
+    tmp_mp4 = output_mp4.with_suffix(".tmp.mp4")
+    tmp_mp4.unlink(missing_ok=True)
+    cmd = build_ffmpeg_encode_command(
+        frames_dir,
+        tmp_mp4,
+        ffmpeg_bin,
+        actual_frames=len(valid_pngs),
+        target_duration_sec=target_duration_sec,
+        render_fps=render_fps,
+        output_fps=HERO_FPS,
+    )
     try:
         res = subprocess.run(cmd, capture_output=True, text=True, timeout=max(10.0, float(timeout_sec)))
     except subprocess.TimeoutExpired:
@@ -481,8 +590,8 @@ def process_episode_blender_heroes(
     *,
     is_short: bool = True,
     max_shots: int = 2,
-    per_shot_timeout_sec: int = 480,
-    total_budget_sec: int = 780,
+    per_shot_timeout_sec: int = DEFAULT_PER_SHOT_TIMEOUT_SEC,
+    total_budget_sec: int = DEFAULT_TOTAL_BUDGET_SEC,
     cache_dir: Optional[str | Path] = None,
     auto_download: bool = True,
     blender_bin: Optional[str] = None,
@@ -494,10 +603,12 @@ def process_episode_blender_heroes(
 ) -> Dict[str, Any]:
     """Render up to `max_shots` enabled `blender_3d` scenes into `1080x1920 @ 30fps` MP4 clips.
 
-    Fail-safe guarantee: ANY failure, missing binary, timeout, or luminance rejection marks
-    ONLY `scene["blender_3d"]["ready"] = False` and leaves Flux + Phase 2 `depth_3d` untouched.
+    Honest budget accounting: `total_budget_sec` timer starts AFTER `ensure_blender_binary()`
+    so one-time portable Blender download/cache extraction NEVER steals time from rendering.
+    Fail-safe guarantee: corrupt trailing PNGs are purged before encode, `>= 70%` intact frames
+    (`>= 36` verified PNGs) are rescued via `setpts` to exact `beat_duration_sec`, and any
+    failure falls back cleanly to Phase 2 `DepthParallaxStage`.
     """
-    t0 = time.monotonic()
     props_p = Path(remotion_props_path)
     pub_dir = Path(assets_dir)
     out_dir = pub_dir / "assets" / slug
@@ -505,12 +616,13 @@ def process_episode_blender_heroes(
 
     rendered = 0
     reused = 0
+    rescued = 0
     fallback = 0
     details: List[Dict[str, Any]] = []
 
     if not props_p.is_file():
         print(f"[blender-3d] WARN: props file missing ({props_p}); skipping.", flush=True)
-        return {"rendered": 0, "reused": 0, "fallback": 0, "total_elapsed": 0.0, "details": details}
+        return {"rendered": 0, "reused": 0, "rescued": 0, "fallback": 0, "total_elapsed": 0.0, "details": details}
 
     props = json.loads(props_p.read_text(encoding="utf-8"))
     script = props.get("script") if isinstance(props.get("script"), dict) else {}
@@ -518,10 +630,10 @@ def process_episode_blender_heroes(
 
     if not is_short or os.environ.get("ATHAR_ENABLE_BLENDER_3D", "1") == "0" or max_shots <= 0:
         print(
-            "[blender-3d] Summary: rendered=0 reused=0 fallback=0 total_elapsed=0.00s (disabled/non-short)",
+            "[blender-3d] Summary: rendered=0 reused=0 rescued=0 fallback=0 total_elapsed=0.00s (disabled/non-short)",
             flush=True,
         )
-        return {"rendered": 0, "reused": 0, "fallback": 0, "total_elapsed": 0.0, "details": details}
+        return {"rendered": 0, "reused": 0, "rescued": 0, "fallback": 0, "total_elapsed": 0.0, "details": details}
 
     candidates = [
         sc
@@ -532,8 +644,11 @@ def process_episode_blender_heroes(
     ][: max(0, int(max_shots))]
 
     if not candidates:
-        print("[blender-3d] Summary: rendered=0 reused=0 fallback=0 total_elapsed=0.00s (no enabled shots)", flush=True)
-        return {"rendered": 0, "reused": 0, "fallback": 0, "total_elapsed": 0.0, "details": details}
+        print(
+            "[blender-3d] Summary: rendered=0 reused=0 rescued=0 fallback=0 total_elapsed=0.00s (no enabled shots)",
+            flush=True,
+        )
+        return {"rendered": 0, "reused": 0, "rescued": 0, "fallback": 0, "total_elapsed": 0.0, "details": details}
 
     active_blender_runner = blender_runner or _default_blender_runner
     active_encoder = encoder_runner or encode_png_sequence_to_mp4
@@ -541,6 +656,33 @@ def process_episode_blender_heroes(
     resolved_ffmpeg = ffmpeg_bin or find_ffmpeg_binary()
     resolved_blender: Optional[str] = blender_bin
     blender_discovery_reason = "injected" if blender_bin else ""
+
+    # Discover/install portable Blender BEFORE starting the render budget clock!
+    needs_render = any(not (out_dir / f"{str(c.get('id') or 'Scene')}_blender3d.mp4").is_file() for c in candidates)
+    install_elapsed = 0.0
+    if needs_render and resolved_blender is None:
+        t_inst = time.monotonic()
+        resolved_blender, blender_discovery_reason = discover_blender_binary(
+            cache_dir=cache_dir,
+            auto_download=auto_download,
+        )
+        install_elapsed = round(time.monotonic() - t_inst, 2)
+        if install_elapsed >= 0.1:
+            print(
+                f"[blender-3d] Binary ready ({blender_discovery_reason}) in {install_elapsed:.2f}s (excluded from render budget={total_budget_sec}s)",
+                flush=True,
+            )
+
+    # Start total_budget_sec strictly AFTER ensure_blender_binary() finishes!
+    t0 = time.monotonic()
+
+    timings_scenes = (props.get("timings") or {}).get("scenes") if isinstance(props.get("timings"), dict) else None
+    timing_dur_by_id: Dict[str, float] = {}
+    if isinstance(timings_scenes, list):
+        fps_meta = float((props.get("timings") or {}).get("fps") or props.get("fps") or HERO_FPS)
+        for ts in timings_scenes:
+            if isinstance(ts, dict) and ts.get("sceneId") and isinstance(ts.get("durationFrames"), (int, float)):
+                timing_dur_by_id[str(ts["sceneId"])] = round(float(ts["durationFrames"]) / max(1.0, fps_meta), 3)
 
     for sc in candidates:
         sid = str(sc.get("id") or "Scene")
@@ -560,7 +702,7 @@ def process_episode_blender_heroes(
             print(f"[blender-3d] Removing invalid cached clip {mp4_path.name}: {qc_err}", flush=True)
             mp4_path.unlink(missing_ok=True)
 
-        # Check remaining episode time budget
+        # Check remaining episode render budget (pure render time)
         elapsed_so_far = time.monotonic() - t0
         remaining = float(total_budget_sec) - elapsed_so_far
         if remaining < 20.0:
@@ -572,12 +714,14 @@ def process_episode_blender_heroes(
             details.append({"scene_id": sid, "status": "fallback", "reason": "total_budget_exhausted"})
             continue
 
-        # Discover/install portable Blender lazily on first needed shot
+        # Fallback cleanly if binary unavailable (e.g. discovery failed or cached clip became invalid)
         if resolved_blender is None:
             resolved_blender, blender_discovery_reason = discover_blender_binary(
                 cache_dir=cache_dir,
                 auto_download=auto_download,
             )
+            # Re-anchor budget clock so late binary install does not steal render time
+            t0 = time.monotonic() - elapsed_so_far
         if not resolved_blender:
             b3["ready"] = False
             b3["video_url"] = None
@@ -590,9 +734,18 @@ def process_episode_blender_heroes(
             details.append({"scene_id": sid, "status": "fallback", "reason": b3["fallback_reason"]})
             continue
 
-        shot_timeout = min(float(per_shot_timeout_sec), remaining)
-        dur_frames = max(MIN_DURATION_FRAMES, min(MAX_DURATION_FRAMES, int(b3.get("duration_frames") or 75)))
+        raw_beat_dur = (
+            float(b3["beat_duration_sec"])
+            if isinstance(b3.get("beat_duration_sec"), (int, float)) and float(b3["beat_duration_sec"]) > 0.2
+            else timing_dur_by_id.get(sid)
+            or float(sc.get("estimatedDurationSec") or 2.5)
+        )
+        beat_duration_sec = round(max(1.0, raw_beat_dur), 3)
+        dur_frames = max(MIN_DURATION_FRAMES, min(MAX_DURATION_FRAMES, int(round(beat_duration_sec * HERO_RENDER_FPS))))
+        b3["beat_duration_sec"] = beat_duration_sec
         b3["duration_frames"] = dur_frames
+        shot_timeout = min(float(per_shot_timeout_sec), remaining)
+        arch_name = str(b3.get("archetype") or "obsidian_hourglass")
 
         with tempfile.TemporaryDirectory(prefix=f"athar-blender-{sid}-") as tmp_dir_str:
             tmp_dir = Path(tmp_dir_str)
@@ -601,43 +754,87 @@ def process_episode_blender_heroes(
             spec_path = tmp_dir / "spec.json"
             spec_payload = {
                 "scene_id": sid,
-                "archetype": str(b3.get("archetype") or "obsidian_hourglass"),
+                "archetype": arch_name,
                 "seed": int(b3.get("seed") or 42),
                 "accent_palette": str(b3.get("accent_palette") or "obsidian_gold"),
                 "hero_metric": b3.get("hero_metric"),
                 "camera_style": str(b3.get("camera_style") or "crane_orbit"),
                 "duration_frames": dur_frames,
+                "beat_duration_sec": beat_duration_sec,
                 "output_dir": str(frames_dir),
             }
             spec_path.write_text(json.dumps(spec_payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
+            t_shot = time.monotonic()
             try:
                 ok_b, err_b = active_blender_runner(resolved_blender, spec_path, frames_dir, shot_timeout)
             except subprocess.TimeoutExpired:
                 ok_b, err_b = False, f"timeout({int(shot_timeout)}s)"
             except Exception as exc:
                 ok_b, err_b = False, f"exception:{type(exc).__name__}:{exc}"
+            shot_elapsed = round(time.monotonic() - t_shot, 2)
 
+            # Corrupt-PNG-safe validation & partial-write purge BEFORE encoding or fallback decision
+            valid_pngs = purge_corrupt_trailing_pngs(frames_dir)
+            n_valid = len(valid_pngs)
+            spf = (shot_elapsed / n_valid) if n_valid > 0 else 0.0
+            print(
+                f"[blender-3d] scene={sid} archetype={arch_name} frames={n_valid}/{dur_frames} "
+                f"elapsed={shot_elapsed:.2f}s ({spf:.2f}s/frame)",
+                flush=True,
+            )
+
+            rescue_min = max(
+                PARTIAL_RESCUE_MIN_FRAMES,
+                int(math.ceil(dur_frames * PARTIAL_RESCUE_MIN_RATIO)),
+            )
+            was_rescued = False
             if not ok_b:
+                if n_valid >= rescue_min:
+                    was_rescued = True
+                    print(
+                        f"[blender-3d] RESCUE scene={sid} intact_frames={n_valid}/{dur_frames} "
+                        f"(>={rescue_min}) after {err_b}; duration-syncing to {beat_duration_sec:.3f}s",
+                        flush=True,
+                    )
+                else:
+                    b3["ready"] = False
+                    b3["video_url"] = None
+                    b3["fallback_reason"] = str(err_b or "render_failed")
+                    fallback += 1
+                    print(f"[blender-3d] FALLBACK scene={sid} reason={b3['fallback_reason']}", flush=True)
+                    details.append(
+                        {
+                            "scene_id": sid,
+                            "status": "fallback",
+                            "reason": b3["fallback_reason"],
+                            "frames_rendered": n_valid,
+                            "frames_target": dur_frames,
+                            "elapsed_sec": shot_elapsed,
+                        }
+                    )
+                    continue
+
+            if n_valid < 2:
                 b3["ready"] = False
                 b3["video_url"] = None
-                b3["fallback_reason"] = str(err_b or "render_failed")
+                b3["fallback_reason"] = f"insufficient_frames({n_valid})"
                 fallback += 1
                 print(f"[blender-3d] FALLBACK scene={sid} reason={b3['fallback_reason']}", flush=True)
                 details.append({"scene_id": sid, "status": "fallback", "reason": b3["fallback_reason"]})
                 continue
 
-            pngs = sorted(frames_dir.glob("frame_*.png"))
-            if len(pngs) < 2:
-                b3["ready"] = False
-                b3["video_url"] = None
-                b3["fallback_reason"] = f"insufficient_frames({len(pngs)})"
-                fallback += 1
-                print(f"[blender-3d] FALLBACK scene={sid} reason={b3['fallback_reason']}", flush=True)
-                details.append({"scene_id": sid, "status": "fallback", "reason": b3["fallback_reason"]})
-                continue
-
-            ok_enc, err_enc = active_encoder(frames_dir, mp4_path, resolved_ffmpeg, 120.0)
+            if active_encoder is encode_png_sequence_to_mp4:
+                ok_enc, err_enc = encode_png_sequence_to_mp4(
+                    frames_dir,
+                    mp4_path,
+                    resolved_ffmpeg,
+                    120.0,
+                    target_duration_sec=beat_duration_sec,
+                    render_fps=HERO_RENDER_FPS,
+                )
+            else:
+                ok_enc, err_enc = active_encoder(frames_dir, mp4_path, resolved_ffmpeg, 120.0)
             if not ok_enc:
                 b3["ready"] = False
                 b3["video_url"] = None
@@ -661,12 +858,28 @@ def process_episode_blender_heroes(
 
             b3["ready"] = True
             b3["video_url"] = rel_url
+            b3["rendered_frames"] = n_valid
+            b3["rescued"] = was_rescued
             b3.pop("fallback_reason", None)
+            if was_rescued:
+                rescued += 1
             rendered += 1
-            details.append({"scene_id": sid, "status": "rendered", "video_url": rel_url, "metrics": qc_metrics})
+            details.append(
+                {
+                    "scene_id": sid,
+                    "status": "rescued" if was_rescued else "rendered",
+                    "video_url": rel_url,
+                    "frames_rendered": n_valid,
+                    "frames_target": dur_frames,
+                    "elapsed_sec": shot_elapsed,
+                    "sec_per_frame": round(spf, 3),
+                    "metrics": qc_metrics,
+                }
+            )
             print(
-                f"[blender-3d] PASS scene={sid} archetype={spec_payload['archetype']} "
-                f"frames={len(pngs)} metrics={qc_metrics} -> {rel_url}",
+                f"[blender-3d] PASS scene={sid} archetype={arch_name} "
+                f"frames={n_valid}/{dur_frames} rescued={was_rescued} "
+                f"beat_dur={beat_duration_sec:.3f}s metrics={qc_metrics} -> {rel_url}",
                 flush=True,
             )
 
@@ -680,14 +893,16 @@ def process_episode_blender_heroes(
 
     total_elapsed = round(time.monotonic() - t0, 2)
     print(
-        f"[blender-3d] Summary: rendered={rendered} reused={reused} "
-        f"fallback={fallback} total_elapsed={total_elapsed:.2f}s",
+        f"[blender-3d] Summary: rendered={rendered} reused={reused} rescued={rescued} "
+        f"fallback={fallback} install_elapsed={install_elapsed:.2f}s render_elapsed={total_elapsed:.2f}s",
         flush=True,
     )
     return {
         "rendered": rendered,
         "reused": reused,
+        "rescued": rescued,
         "fallback": fallback,
+        "install_elapsed": install_elapsed,
         "total_elapsed": total_elapsed,
         "details": details,
     }
@@ -700,8 +915,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--slug", required=True, help="Episode slug")
     parser.add_argument("--script", default="", help="Optional script.json path to sync")
     parser.add_argument("--max-shots", type=int, default=2, help="Maximum hero 3D shots per Short")
-    parser.add_argument("--per-shot-timeout", type=int, default=480, help="Per-shot render timeout (seconds)")
-    parser.add_argument("--total-budget", type=int, default=780, help="Total episode 3D render budget (seconds)")
+    parser.add_argument("--per-shot-timeout", type=int, default=DEFAULT_PER_SHOT_TIMEOUT_SEC, help="Per-shot render timeout (seconds)")
+    parser.add_argument("--total-budget", type=int, default=DEFAULT_TOTAL_BUDGET_SEC, help="Total episode 3D render budget (seconds)")
     parser.add_argument("--cache-dir", default="", help="Override portable Blender cache directory")
     parser.add_argument("--no-download", action="store_true", help="Do not download Blender if missing")
     parser.add_argument("--report-json", default="", help="Optional summary JSON report output path")

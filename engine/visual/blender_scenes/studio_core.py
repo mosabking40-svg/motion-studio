@@ -56,29 +56,39 @@ BSDF_SOCKET_ALIASES: Dict[str, Tuple[str, ...]] = {
     "Emission Strength": ("Emission Strength",),
 }
 
-# Locked Cycles CPU dark-luxury profile (540x960 exact 1:2 integer scale to 1080x1920)
+# Locked Cycles CPU 5x dark-luxury profile (432x768 exact 9:16 -> 1080x1920 via Lanczos)
 CYCLES_CPU_PROFILE: Dict[str, Any] = {
     "engine": "CYCLES",
     "device": "CPU",
-    "resolution_x": 540,
-    "resolution_y": 960,
+    "resolution_x": 432,
+    "resolution_y": 768,
     "resolution_percentage": 100,
-    "fps": 30,
-    "min_frames": 60,
-    "max_frames": 110,
-    "samples": 24,
+    "fps": 24,
+    "min_frames": 44,
+    "max_frames": 78,
+    "samples": 12,
     "use_adaptive_sampling": True,
-    "adaptive_threshold": 0.055,
-    "max_bounces": 4,
-    "diffuse_bounces": 2,
-    "glossy_bounces": 2,
-    "transmission_bounces": 3,
-    "transparent_max_bounces": 4,
+    "adaptive_threshold": 0.09,
+    "max_bounces": 3,
+    "diffuse_bounces": 1,
+    "glossy_bounces": 1,
+    "transmission_bounces": 1,
+    "transparent_max_bounces": 2,
     "volume_bounces": 0,
-    "sample_clamp_indirect": 8.0,
+    "sample_clamp_indirect": 6.0,
+    "caustics_reflective": False,
+    "caustics_refractive": False,
+    "blur_glossy": 1.0,
+    "use_fast_gi": True,
+    "ao_bounces_render": 1,
     "use_denoising": True,
     "denoiser": "OPENIMAGEDENOISE",
     "denoising_input_passes": "RGB_ALBEDO_NORMAL",
+    "denoising_prefilter": "FAST",
+    "denoising_use_gpu": False,
+    "use_persistent_data": True,
+    "use_motion_blur": False,
+    "default_fstop": 2.4,
     "motion_blur_shutter": 0.45,
     "view_transform": "AgX",
     "look_preferences": ("AgX - Punchy", "AgX - Medium High Contrast", "None"),
@@ -121,11 +131,11 @@ PALETTE_PRESETS: Dict[str, Dict[str, Tuple[float, float, float]]] = {
 
 
 def clamp_duration_frames(duration_frames: int) -> int:
-    """Clamp animation length strictly to `[60, 110]` frames (`2.0s–3.67s @ 30fps`)."""
+    """Clamp animation length strictly to `[44, 78]` frames (`1.83s–3.25s @ 24fps`)."""
     try:
         val = int(round(float(duration_frames)))
     except Exception:
-        val = 75
+        val = 60
     return max(CYCLES_CPU_PROFILE["min_frames"], min(CYCLES_CPU_PROFILE["max_frames"], val))
 
 
@@ -218,19 +228,21 @@ def configure_cycles_cpu(
     duration_frames: int,
     output_dir: str,
     *,
-    resolution_x: int = 540,
-    resolution_y: int = 960,
-    samples: int = 24,
+    resolution_x: int = 432,
+    resolution_y: int = 768,
+    samples: int = 12,
+    archetype: str = "",
 ) -> int:
-    """Configure strict headless Cycles CPU + OIDN + AgX dark-luxury render settings."""
+    """Configure strict headless Cycles CPU 5x speed profile + OIDN FAST + AgX."""
     _require_bpy()
     os.makedirs(output_dir, exist_ok=True)
     clamped_frames = clamp_duration_frames(duration_frames)
+    is_hourglass = str(archetype or "").strip().lower() == "obsidian_hourglass"
 
     scene.render.engine = "CYCLES"
     scene.cycles.device = "CPU"
 
-    # Resolution & exact 30fps timing
+    # Resolution & 24fps cinema cadence
     scene.render.resolution_x = int(resolution_x)
     scene.render.resolution_y = int(resolution_y)
     scene.render.resolution_percentage = int(CYCLES_CPU_PROFILE["resolution_percentage"])
@@ -241,29 +253,54 @@ def configure_cycles_cpu(
     scene.frame_step = 1
     scene.frame_set(1)
 
-    # Cycles CPU sampling, bounce caps & OpenImageDenoise
+    # Persistent BVH/shader cache across frames (Blender 4.2 lives on scene.render)
+    if hasattr(scene.render, "use_persistent_data"):
+        scene.render.use_persistent_data = True
+    if hasattr(scene.cycles, "use_persistent_data"):
+        scene.cycles.use_persistent_data = True
+
+    # Cycles CPU sampling, aggressive bounce caps, Fast GI & zero caustics
     scene.cycles.samples = int(samples)
     scene.cycles.use_adaptive_sampling = bool(CYCLES_CPU_PROFILE["use_adaptive_sampling"])
     scene.cycles.adaptive_threshold = float(CYCLES_CPU_PROFILE["adaptive_threshold"])
     scene.cycles.max_bounces = int(CYCLES_CPU_PROFILE["max_bounces"])
     scene.cycles.diffuse_bounces = int(CYCLES_CPU_PROFILE["diffuse_bounces"])
-    scene.cycles.glossy_bounces = int(CYCLES_CPU_PROFILE["glossy_bounces"])
-    scene.cycles.transmission_bounces = int(CYCLES_CPU_PROFILE["transmission_bounces"])
+    scene.cycles.glossy_bounces = 2 if is_hourglass else int(CYCLES_CPU_PROFILE["glossy_bounces"])
+    scene.cycles.transmission_bounces = 2 if is_hourglass else int(CYCLES_CPU_PROFILE["transmission_bounces"])
     scene.cycles.transparent_max_bounces = int(CYCLES_CPU_PROFILE["transparent_max_bounces"])
     scene.cycles.volume_bounces = int(CYCLES_CPU_PROFILE["volume_bounces"])
     scene.cycles.sample_clamp_indirect = float(CYCLES_CPU_PROFILE["sample_clamp_indirect"])
+
+    for attr_name, attr_val in (
+        ("caustics_reflective", False),
+        ("caustics_refractive", False),
+        ("blur_glossy", 1.0),
+        ("use_fast_gi", True),
+        ("ao_bounces_render", 1),
+    ):
+        if hasattr(scene.cycles, attr_name):
+            try:
+                setattr(scene.cycles, attr_name, attr_val)
+            except Exception:
+                pass
+
+    # Fast OpenImageDenoise CPU denoising
     scene.cycles.use_denoising = bool(CYCLES_CPU_PROFILE["use_denoising"])
     _set_enum_safe(scene.cycles, "denoiser", ("OPENIMAGEDENOISE",))
     _set_enum_safe(scene.cycles, "denoising_input_passes", ("RGB_ALBEDO_NORMAL", "RGB_ALBEDO", "RGB"))
-    if hasattr(scene.cycles, "use_persistent_data"):
-        scene.cycles.use_persistent_data = True
+    _set_enum_safe(scene.cycles, "denoising_prefilter", ("FAST", "NONE"))
+    if hasattr(scene.cycles, "denoising_use_gpu"):
+        try:
+            scene.cycles.denoising_use_gpu = False
+        except Exception:
+            pass
 
     # Thread pinning for 4-vCPU GitHub Actions runners
     scene.render.threads_mode = "FIXED"
     scene.render.threads = min(4, max(1, int(os.cpu_count() or 4)))
 
-    # Native ray-traced 3D motion blur
-    scene.render.use_motion_blur = True
+    # Disable Cycles deformation motion blur (saves ~35-45% CPU ray time)
+    scene.render.use_motion_blur = False
     scene.render.motion_blur_shutter = float(CYCLES_CPU_PROFILE["motion_blur_shutter"])
 
     # AgX dark-luxury color management (safe fallback chain)
@@ -326,9 +363,9 @@ def mat_brushed_obsidian() -> Any:
     noise = nt.nodes.new("ShaderNodeTexNoise")
     noise.location = (-520, -80)
     noise.inputs["Scale"].default_value = 65.0
-    noise.inputs["Detail"].default_value = 8.0
+    noise.inputs["Detail"].default_value = 3.0
     if "Roughness" in noise.inputs:
-        noise.inputs["Roughness"].default_value = 0.62
+        noise.inputs["Roughness"].default_value = 0.5
 
     map_r = nt.nodes.new("ShaderNodeMapRange")
     map_r.location = (-220, 20)
@@ -367,7 +404,9 @@ def mat_satin_gold() -> Any:
     noise = nt.nodes.new("ShaderNodeTexNoise")
     noise.location = (-480, -80)
     noise.inputs["Scale"].default_value = 3.2
-    noise.inputs["Detail"].default_value = 7.0
+    noise.inputs["Detail"].default_value = 3.0
+    if "Roughness" in noise.inputs:
+        noise.inputs["Roughness"].default_value = 0.5
 
     map_r = nt.nodes.new("ShaderNodeMapRange")
     map_r.location = (-200, 40)
@@ -418,7 +457,9 @@ def mat_crimson_iron() -> Any:
     noise = nt.nodes.new("ShaderNodeTexNoise")
     noise.location = (-480, -80)
     noise.inputs["Scale"].default_value = 54.0
-    noise.inputs["Detail"].default_value = 6.0
+    noise.inputs["Detail"].default_value = 3.0
+    if "Roughness" in noise.inputs:
+        noise.inputs["Roughness"].default_value = 0.5
 
     map_r = nt.nodes.new("ShaderNodeMapRange")
     map_r.location = (-220, 20)
@@ -453,16 +494,16 @@ def mat_warm_filament(strength: float = 14.0, color_hex: str = "#FFC857") -> Any
 
 
 def mat_frosted_obsidian() -> Any:
-    """Dark satin graphite/slate glass-metal for architectural bar monolith inlays."""
+    """Sleek anodized dark obsidian metal for high-speed luxury bar monolith pillars (zero slow transmission)."""
     mat, nt, bsdf = _new_material_nodes("Athar_FrostedObsidian")
     if nt is None:
         return mat
-    set_bsdf_input(bsdf, "Base Color", _hex_to_linear_rgb("#161B24"))
-    set_bsdf_input(bsdf, "Metallic", 0.42)
-    set_bsdf_input(bsdf, ("Transmission Weight", "Transmission"), 0.28)
-    set_bsdf_input(bsdf, "Roughness", 0.28)
-    set_bsdf_input(bsdf, ("Coat Weight", "Clearcoat"), 0.30)
-    set_bsdf_input(bsdf, ("Coat Roughness", "Clearcoat Roughness"), 0.12)
+    set_bsdf_input(bsdf, "Base Color", _hex_to_linear_rgb("#11151E"))
+    set_bsdf_input(bsdf, "Metallic", 0.72)
+    set_bsdf_input(bsdf, "Roughness", 0.14)
+    set_bsdf_input(bsdf, ("Coat Weight", "Clearcoat"), 0.6)
+    set_bsdf_input(bsdf, ("Coat Roughness", "Clearcoat Roughness"), 0.08)
+    set_bsdf_input(bsdf, ("Specular IOR Level", "Specular"), 0.68)
     return mat
 
 
@@ -482,9 +523,9 @@ def mat_reflective_floor() -> Any:
     noise = nt.nodes.new("ShaderNodeTexNoise")
     noise.location = (-520, -80)
     noise.inputs["Scale"].default_value = 3.8
-    noise.inputs["Detail"].default_value = 7.0
+    noise.inputs["Detail"].default_value = 3.0
     if "Roughness" in noise.inputs:
-        noise.inputs["Roughness"].default_value = 0.58
+        noise.inputs["Roughness"].default_value = 0.5
 
     map_r = nt.nodes.new("ShaderNodeMapRange")
     map_r.location = (-220, 20)
@@ -745,9 +786,9 @@ def setup_cinema_camera(
     start_pos: Optional[Tuple[float, float, float]] = None,
     end_pos: Optional[Tuple[float, float, float]] = None,
     lens_mm: float = 62.0,
-    fstop: float = 1.8,
+    fstop: float = 2.4,
 ) -> Any:
-    """Create telephoto cinema camera (50–85mm) with physical f/1.8 DoF,
+    """Create telephoto cinema camera (50–85mm) with physical f/2.4 DoF,
     Bezier-eased 3D crane/orbit/dolly path & subtle handheld micro-drift (`<= 0.015m`)."""
     _require_bpy()
     dur = clamp_duration_frames(duration_frames)

@@ -56,7 +56,9 @@ function normalizeCompareText(raw: string): string {
 
 function stripPolaritySymbols(raw: string): string {
   return String(raw || "")
+    .replace(/\s*\(\s*[✓✔☑×✗✕✘]*\s*\)\s*/g, " ")
     .replace(/[✓✔☑×✗✕✘]/g, " ")
+    .replace(/\s*\(\s*\)\s*/g, " ")
     .replace(/\s+/g, " ")
     .trim();
 }

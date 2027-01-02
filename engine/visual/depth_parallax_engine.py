@@ -1062,6 +1062,7 @@ def _mark_scene_depth_disabled(scene: Dict[str, Any], *, mode: str = "depth_zoom
         "mode": mode,
         "fg_url": None,
         "bg_inpaint_url": None,
+        "bg_inpaint_bokeh_url": None,
         "fg_coverage": 0.0,
         "fg_cx": 0.5,
         "fg_cy": 0.5,
@@ -1077,6 +1078,27 @@ def _mark_scene_depth_disabled(scene: Dict[str, Any], *, mode: str = "depth_zoom
         meta["reason"] = reason
     scene["depth_3d"] = meta
     return meta
+
+
+def ensure_bg_inpaint_bokeh(
+    bg_path: Path,
+    bokeh_path: Path,
+    *,
+    sigma: float = 4.0,
+) -> Path:
+    """Create optical bokeh pre-blurred sibling `SceneXX_bg_inpaint_bokeh.jpg` (~0.04s CPU)
+    so Remotion avoids recomputing CSS `filter: blur(...)` 6x per frame under `CameraMotionBlur`."""
+    with Image.open(bg_path) as im:
+        rgb = np.asarray(im.convert("RGB"), dtype=np.uint8)
+    if HAS_CV2 and cv2 is not None:
+        blurred = cv2.GaussianBlur(rgb, (0, 0), sigmaX=float(sigma), sigmaY=float(sigma))
+    else:
+        blurred = np.asarray(
+            Image.fromarray(rgb, mode="RGB").filter(ImageFilter.GaussianBlur(radius=float(sigma))),
+            dtype=np.uint8,
+        )
+    Image.fromarray(blurred, mode="RGB").save(bokeh_path, format="JPEG", quality=90, optimize=True)
+    return bokeh_path
 
 
 def process_episode_depth_parallax(
@@ -1124,6 +1146,16 @@ def process_episode_depth_parallax(
             bg_ok = bool(bg_ref) and (pub_dir / _normalize_public_rel(bg_ref)).is_file()
             if fg_ok and bg_ok and depth_runner is None and lama_runner is None:
                 sid = str(sc.get("id") or f"Scene{idx + 1:02d}")
+                bg_disk_path = pub_dir / _normalize_public_rel(bg_ref)
+                bokeh_ref = str(existing_d3.get("bg_inpaint_bokeh_url") or "").strip()
+                bokeh_ok = bool(bokeh_ref) and (pub_dir / _normalize_public_rel(bokeh_ref)).is_file()
+                if not bokeh_ok:
+                    bokeh_disk_path = out_dir / f"{sid}_bg_inpaint_bokeh.jpg"
+                    try:
+                        ensure_bg_inpaint_bokeh(bg_disk_path, bokeh_disk_path, sigma=4.0)
+                        existing_d3["bg_inpaint_bokeh_url"] = _format_asset_rel_url(bokeh_disk_path, slug, pub_dir)
+                    except Exception as exc:
+                        print(f"[depth-3d] Bokeh backfill skipped on {sid}: {exc}", flush=True)
                 reused_count += 1
                 touches_cached = "".join(
                     ch for flag, ch in (
@@ -1349,14 +1381,19 @@ def process_episode_depth_parallax(
             bg_path = out_dir / f"{sid}_bg_inpaint.jpg"
             Image.fromarray(composited_bg, mode="RGB").save(bg_path, format="JPEG", quality=94, optimize=True)
 
+            bokeh_path = out_dir / f"{sid}_bg_inpaint_bokeh.jpg"
+            ensure_bg_inpaint_bokeh(bg_path, bokeh_path, sigma=4.0)
+
             fg_url = _format_asset_rel_url(fg_path, slug, pub_dir)
             bg_url = _format_asset_rel_url(bg_path, slug, pub_dir)
+            bg_bokeh_url = _format_asset_rel_url(bokeh_path, slug, pub_dir)
 
             depth_meta: Dict[str, Any] = {
                 "ready": True,
                 "mode": "multiplane_3d",
                 "fg_url": fg_url,
                 "bg_inpaint_url": bg_url,
+                "bg_inpaint_bokeh_url": bg_bokeh_url,
                 "fg_coverage": gate["fg_coverage"],
                 "fg_cx": anchors["fg_cx"],
                 "fg_cy": anchors["fg_cy"],

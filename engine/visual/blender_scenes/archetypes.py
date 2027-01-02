@@ -243,7 +243,7 @@ def build_obsidian_hourglass(spec: Dict[str, Any], studio: Dict[str, Any]) -> Tu
         start_pos=(2.2, -6.9, 1.15),
         end_pos=(-1.35, -5.5, 2.35),
         lens_mm=64.0,
-        fstop=1.8,
+        fstop=2.4,
     )
     return focus, hero
 
@@ -385,7 +385,7 @@ def build_neural_synapse_core(spec: Dict[str, Any], studio: Dict[str, Any]) -> T
         start_pos=(-2.1, -7.2, 1.45),
         end_pos=(1.55, -5.3, 2.25),
         lens_mm=60.0,
-        fstop=1.8,
+        fstop=2.4,
     )
     return focus, hero
 
@@ -494,7 +494,7 @@ def build_domino_chain_reaction(spec: Dict[str, Any], studio: Dict[str, Any]) ->
         start_pos=(-4.2, -5.8, 1.15),
         end_pos=(3.8, -6.2, 1.65),
         lens_mm=56.0,
-        fstop=1.8,
+        fstop=2.4,
     )
     return focus, hero
 
@@ -584,7 +584,7 @@ def build_golden_scale_balance(spec: Dict[str, Any], studio: Dict[str, Any]) -> 
         start_pos=(-1.2 * hero_tilt_dir, -7.8, 1.78),
         end_pos=(0.95 * hero_tilt_dir, -5.8, 1.65),
         lens_mm=62.0,
-        fstop=1.8,
+        fstop=2.4,
     )
     hero.extend([pivot, beam, finial])
     return focus, hero
@@ -643,7 +643,22 @@ def build_monolith_data_pillars(spec: Dict[str, Any], studio: Dict[str, Any]) ->
         sc.set_keyframe_bezier(cap, "location", start_f, (px, py, 0.13))
         sc.set_keyframe_bezier(cap, "location", end_f, (px, py, ph + 0.035))
 
-        hero.extend([pillar, cap])
+        # Subtle warm golden inner-edge rim emission strip along front chamfer
+        rim_strip = _add_box(
+            f"MP_RimStrip_{i}",
+            (px, py - 0.285, 0.5),
+            (0.036, 0.018, 0.96),
+            mat=m_glow if is_hero else m_gold,
+            bevel=0.0,
+        )
+        sc.set_keyframe_bezier(rim_strip, "scale", 1, (1.0, 1.0, 0.08))
+        sc.set_keyframe_bezier(rim_strip, "location", 1, (px, py - 0.285, 0.04))
+        sc.set_keyframe_bezier(rim_strip, "scale", start_f, (1.0, 1.0, 0.12))
+        sc.set_keyframe_bezier(rim_strip, "location", start_f, (px, py - 0.285, 0.06))
+        sc.set_keyframe_bezier(rim_strip, "scale", end_f, (1.0, 1.0, ph))
+        sc.set_keyframe_bezier(rim_strip, "location", end_f, (px, py - 0.285, ph * 0.5))
+
+        hero.extend([pillar, cap, rim_strip])
 
     # Optional strictly ASCII-only extruded 3D satin-gold monument standing in front of tallest pillar!
     raw_metric = spec.get("hero_metric")
@@ -668,7 +683,7 @@ def build_monolith_data_pillars(spec: Dict[str, Any], studio: Dict[str, Any]) ->
         start_pos=(-1.85, -7.8, 0.92),
         end_pos=(0.55, -5.85, 1.85),
         lens_mm=58.0,
-        fstop=1.8,
+        fstop=2.4,
     )
     return focus, hero
 
@@ -766,7 +781,7 @@ def build_labyrinth_vault_door(spec: Dict[str, Any], studio: Dict[str, Any]) -> 
         start_pos=(0.42, -8.1, 1.55),
         end_pos=(-0.12, -5.0, 1.88),
         lens_mm=56.0,
-        fstop=1.8,
+        fstop=2.4,
     )
     return focus, hero
 
@@ -795,8 +810,9 @@ def build_archetype_scene(spec: Dict[str, Any]) -> Tuple[Any, List[Any]]:
     output_dir = str(spec.get("output_dir") or ".")
     dur_frames = sc.configure_cycles_cpu(
         scene,
-        int(spec.get("duration_frames") or 75),
+        int(spec.get("duration_frames") or 60),
         output_dir,
+        archetype=arch_name,
     )
     spec_norm = dict(spec)
     spec_norm["duration_frames"] = dur_frames

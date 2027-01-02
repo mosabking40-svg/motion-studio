@@ -117,6 +117,7 @@ from engine.media.asset_guard import (  # noqa: E402
     enrich_flux_prompt_for_depth,
     generate_cloudflare_flux_with_ladder,
     resolve_scene_flux_prompt,
+    sanitize_flux_anti_text_props,
     sanitize_flux_style_prompt,
     source_episode_visual_assets,
     strip_negative_phrases_for_flux,
@@ -903,7 +904,38 @@ _CARD_DANGLING_TAIL_NORMS: Set[str] = {
 
 
 def _strip_polarity_symbols(raw_s: str) -> str:
-    return re.sub(r"\s+", " ", re.sub(r"[✓✔☑×✗✕✘]+", " ", str(raw_s or ""))).strip()
+    s = re.sub(r"\s*\(\s*[✓✔☑×✗✕✘]*\s*\)\s*", " ", str(raw_s or ""))
+    s = re.sub(r"[✓✔☑×✗✕✘]+", " ", s)
+    s = re.sub(r"\s*\(\s*\)\s*", " ", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def extract_complete_hero_kinetic_headline(raw_text: str, max_words: int = 7) -> str:
+    """Extract a complete `hero_kinetic` headline starting strictly at word 0 of the sentence
+    or a clean post-punctuation clause — NEVER slicing mid-clause dropping the opening verb/noun."""
+    cleaned = _strip_polarity_symbols(str(raw_text or ""))
+    cleaned = re.sub(r"[«»\"'()\[\]{}]+", " ", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" ,،؛.:!؟—–…")
+    if not cleaned:
+        return ""
+    limit = max(2, int(max_words))
+    # Split cleanly into intact clauses on punctuation only; always prefer clause 0 starting at word 0
+    clauses = [
+        re.sub(r"\s+", " ", c).strip()
+        for c in re.split(r"[،؛.:!؟—–…]+", cleaned)
+        if re.sub(r"\s+", " ", c).strip()
+    ]
+    if not clauses:
+        return cleaned
+    chosen = clauses[0]
+    words = [t for t in chosen.split() if t]
+    if len(words) <= limit:
+        cand = words
+    else:
+        cand = words[:limit]
+    while len(cand) > 2 and _is_dangling_arabic_card_word(cand[-1]):
+        cand.pop()
+    return " ".join(cand).strip()
 
 
 def _is_dangling_arabic_card_word(word: str) -> bool:
@@ -1168,12 +1200,17 @@ def assign_text_behind_subject(scenes: List[Dict[str, Any]], *, max_beats: int =
         pcts = _extract_grounded_percentages(disp)
         if pcts:
             label = f"{int(round(pcts[0]))}%"
-            candidates.append((0, idx, label, True))
+            if len(label) <= 14:
+                candidates.append((0, idx, label, True))
             continue
-        focal_phrase = sanitize_arabic_card_phrase(disp, max_words=3)
-        words = [w for w in focal_phrase.split() if _is_word_token(w)]
-        if 1 <= len(words) <= 3:
-            candidates.append((1, idx, " ".join(words), idx == 0 or str(sc.get("emotion") or "") in ("hook", "revelation", "twist")))
+        focal_phrase = sanitize_arabic_card_phrase(disp, max_words=2)
+        words = [w for w in focal_phrase.split() if _is_word_token(w)][:2]
+        label = " ".join(words).strip()
+        if len(label) > 14 and len(words) >= 2:
+            # Prefer strongest single complete word within 14 chars over clipping mid-word
+            label = words[0] if len(words[0]) <= 14 else ""
+        if label and 1 <= len(label.split()) <= 2 and len(label) <= 14:
+            candidates.append((1, idx, label, idx == 0 or str(sc.get("emotion") or "") in ("hook", "revelation", "twist")))
 
     candidates.sort(key=lambda item: (item[0], item[1]))
     chosen_idxs: Set[int] = set()
@@ -1468,6 +1505,22 @@ def assign_shorts_motion_specs(
                         norm_ms["active_index"] = max(0, int(existing_ms["active_index"]))
                     except Exception:
                         pass
+            elif ex_stage == "gauge_barrier":
+                if norm_ms.get("barrier_label_ar"):
+                    norm_ms["barrier_label_ar"] = sanitize_arabic_card_phrase(
+                        str(norm_ms["barrier_label_ar"]), max_words=4
+                    )
+                for gk in ("hookHeadline", "secondaryText"):
+                    if isinstance(sc.get(gk), str) and sc[gk].strip():
+                        san_g = sanitize_arabic_card_phrase(sc[gk], max_words=5)
+                        if san_g:
+                            sc[gk] = san_g
+            elif ex_stage == "hero_kinetic":
+                for hk in ("hookHeadline",):
+                    if isinstance(sc.get(hk), str) and sc[hk].strip():
+                        clean_hk = extract_complete_hero_kinetic_headline(sc[hk], max_words=7)
+                        if clean_hk:
+                            sc[hk] = clean_hk
             sc["motion_spec"] = norm_ms
 
     # 2) Pass A0: Reserve opening hook (idx 0) as `hero_kinetic` when punchy (2..7 words) so hook lands hard
@@ -1517,7 +1570,7 @@ def assign_shorts_motion_specs(
             m_brk = re.search(r"(?:لكنك|تكتشف|وتكتشف|تصل|فتصل|ترتفع|تهدر|تضيع|يتجاوز|تتجاوز)\s+(\S+)", disp)
             if m_brk:
                 break_word = m_brk.group(1).strip("،,.؛:!؟")
-            sc["motion_spec"] = validate_and_normalize_motion_spec(
+            raw_gb = validate_and_normalize_motion_spec(
                 {
                     "stage_type": "gauge_barrier",
                     "initial_pct": init_p,
@@ -1532,6 +1585,14 @@ def assign_shorts_motion_specs(
                 focal_y=fy,
                 estimated_duration_sec=est_dur,
             )
+            if raw_gb.get("barrier_label_ar"):
+                raw_gb["barrier_label_ar"] = sanitize_arabic_card_phrase(str(raw_gb["barrier_label_ar"]), max_words=4)
+            for gk in ("hookHeadline", "secondaryText"):
+                if isinstance(sc.get(gk), str) and sc[gk].strip():
+                    san_g = sanitize_arabic_card_phrase(sc[gk], max_words=5)
+                    if san_g:
+                        sc[gk] = san_g
+            sc["motion_spec"] = raw_gb
             if str(sc.get("template") or "").lower() == "stat_timeline":
                 sc["template"] = "animated_data_visual"
         elif (has_list or _SHORT_MECHANISM_CUE_RE.search(disp)) and _count_stage("vector_prism") < stage_caps["vector_prism"]:
@@ -1827,14 +1888,32 @@ def assign_shorts_motion_specs(
                 sub["id"] = str(sc_p.get("id") or "Scene") if si == 0 else f"{sc_p.get('id') or 'Scene'}_cut{si}"
                 sub["estimatedDurationSec"] = part_dur
                 if len(disp_toks) >= n_splits * 2:
-                    s_idx = round((si / n_splits) * len(disp_toks))
-                    e_idx = round(((si + 1) / n_splits) * len(disp_toks))
-                    sub_disp = " ".join(disp_toks[s_idx:e_idx]).strip()
+                    # Prefer splitting at punctuation boundaries so clauses never lose opening verbs/nouns
+                    punct_clauses = [
+                        c.strip()
+                        for c in re.split(r"(?<=[،؛.!؟—–])\s+", disp_p)
+                        if c.strip()
+                    ]
+                    if len(punct_clauses) >= n_splits:
+                        s_cl = round((si / n_splits) * len(punct_clauses))
+                        e_cl = round(((si + 1) / n_splits) * len(punct_clauses))
+                        sub_disp = " ".join(punct_clauses[s_cl:e_cl]).strip()
+                    else:
+                        s_idx = round((si / n_splits) * len(disp_toks))
+                        e_idx = round(((si + 1) / n_splits) * len(disp_toks))
+                        sub_disp = " ".join(disp_toks[s_idx:e_idx]).strip()
                     sub["display_text"] = sub_disp
                     sub["displayText"] = sub_disp
                     sub["narration"] = sub_disp
                     if same_toks:
-                        sub_sp = " ".join(sp_toks[s_idx:e_idx]).strip()
+                        sub_tok_len = len(sub_disp.split())
+                        if len(punct_clauses) >= n_splits:
+                            tok_before = len(" ".join(punct_clauses[: round((si / n_splits) * len(punct_clauses))]).split())
+                            sub_sp = " ".join(sp_toks[tok_before : tok_before + sub_tok_len]).strip()
+                        else:
+                            s_idx = round((si / n_splits) * len(disp_toks))
+                            e_idx = round(((si + 1) / n_splits) * len(disp_toks))
+                            sub_sp = " ".join(sp_toks[s_idx:e_idx]).strip()
                         sub["tts_text"] = sub_sp
                         sub["narration_tashkeel"] = sub_sp
                         sub["spokenText"] = sub_sp
@@ -1852,10 +1931,14 @@ def assign_shorts_motion_specs(
         scenes[:] = paced_scenes
 
     # 5) Populate default editorial_scene_full motion_spec on remaining image beats,
+    # sanitize Short Flux prompts against English text-inducing props,
     # attach momentum cut chain & text_behind_subject gates, and count stats
     for sc in scenes:
         if not isinstance(sc, dict):
             continue
+        for fp_key in ("flux_prompt", "literal_prop_prompt", "editorial_scene_prompt", "visual_prompt", "positive_prompt"):
+            if isinstance(sc.get(fp_key), str) and sc[fp_key].strip():
+                sc[fp_key] = sanitize_flux_anti_text_props(sc[fp_key], append_suffix=True)
         st = _current_stage(sc)
         if st in stats:
             stats[st] += 1
@@ -1981,9 +2064,12 @@ def assign_blender_hero_specs(
     *,
     is_short: bool = True,
     max_shots: int = 2,
+    timings: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Plan 1–2 bespoke headless Blender 4.2 LTS Cycles CPU hero 3D shots per vertical Short.
 
+    Prefers eligible `editorial_scene_full` beats between `1.8s` and `3.3s` and locks exact
+    `beat_duration_sec` + 24fps `duration_frames = clamp(round(beat_duration_sec * 24), 44, 78)`.
     Runs in `0ms` during `Stage Draft` (ZERO rendering inside Draft!). Actual Cycles CPU
     rendering executes exclusively inside the CI `Render` job with automatic fallback to
     Phase 2 `DepthParallaxStage`.
@@ -1999,6 +2085,13 @@ def assign_blender_hero_specs(
     if cap == 0 or total < 4:
         return {"assigned": 0, "archetypes": []}
 
+    timing_dur_by_id: Dict[str, float] = {}
+    if isinstance(timings, dict) and isinstance(timings.get("scenes"), list):
+        fps_t = float(timings.get("fps") or (script or {}).get("fps") or 30.0)
+        for ts in timings["scenes"]:
+            if isinstance(ts, dict) and ts.get("sceneId") and isinstance(ts.get("durationFrames"), (int, float)):
+                timing_dur_by_id[str(ts["sceneId"])] = round(float(ts["durationFrames"]) / max(1.0, fps_t), 3)
+
     # Clear stale planned specs cleanly so re-runs stay 100% deterministic
     for sc in scenes:
         if isinstance(sc, dict):
@@ -2006,6 +2099,12 @@ def assign_blender_hero_specs(
             if isinstance(ex_b3, dict) and ex_b3.get("ready") is True and ex_b3.get("video_url"):
                 continue
             sc.pop("blender_3d", None)
+
+    def _scene_duration_sec(sc: Dict[str, Any]) -> float:
+        sid = str(sc.get("id") or "")
+        if sid and sid in timing_dur_by_id:
+            return timing_dur_by_id[sid]
+        return round(float(sc.get("estimatedDurationSec") or 2.8), 3)
 
     def _is_eligible_hero_slot(idx: int) -> bool:
         if idx <= 0 or idx >= total:
@@ -2032,19 +2131,27 @@ def assign_blender_hero_specs(
         ]
         return " ".join(p for p in parts if p.strip())
 
-    # Slot 1: first prime visual metaphor beat in index range 2..6
-    chosen_indices: List[int] = []
-    for idx in range(2, min(7, total)):
-        if _is_eligible_hero_slot(idx):
-            chosen_indices.append(idx)
-            break
+    def _pick_slot(indices: Sequence[int], excluded: Set[int]) -> Optional[int]:
+        preferred = [
+            i for i in indices
+            if i not in excluded and _is_eligible_hero_slot(i) and (1.8 <= _scene_duration_sec(scenes[i]) <= 3.3)
+        ]
+        if preferred:
+            return preferred[0]
+        fallback_slots = [i for i in indices if i not in excluded and _is_eligible_hero_slot(i)]
+        return fallback_slots[0] if fallback_slots else None
 
-    # Slot 2 (optional, only if total beats >= 10): climax/breakthrough beat in 8..total-2
+    # Slot 1: first prime visual metaphor beat in index range 2..6 (preferring 1.8s..3.3s)
+    chosen_indices: List[int] = []
+    s1 = _pick_slot(range(2, min(7, total)), set())
+    if s1 is not None:
+        chosen_indices.append(s1)
+
+    # Slot 2 (optional, only if total beats >= 10): climax/breakthrough beat in 8..total-2 (preferring 1.8s..3.3s)
     if cap >= 2 and total >= 10:
-        for idx in range(8, max(8, total - 1)):
-            if idx not in chosen_indices and _is_eligible_hero_slot(idx):
-                chosen_indices.append(idx)
-                break
+        s2 = _pick_slot(range(8, max(8, total - 1)), set(chosen_indices))
+        if s2 is not None:
+            chosen_indices.append(s2)
 
     script_slug = str((script or {}).get("slug") or (script or {}).get("title") or "athar").strip()
     used_archetypes: set[str] = set()
@@ -2062,8 +2169,8 @@ def assign_blender_hero_specs(
         used_archetypes.add(chosen_arch)
         assigned_archetypes.append(chosen_arch)
 
-        raw_est = float(sc.get("estimatedDurationSec") or 2.8)
-        dur_frames = max(60, min(110, int(round(raw_est * 30.0))))
+        beat_duration_sec = round(max(1.0, _scene_duration_sec(sc)), 3)
+        dur_frames = max(44, min(78, int(round(beat_duration_sec * 24.0))))
         accent_raw = str(sc.get("collage_accent") or "").strip().lower()
         accent_palette = "obsidian_crimson" if accent_raw == "crimson" else ("obsidian_amber" if slot_pos == 1 else "obsidian_gold")
         seed = (sum(ord(ch) for ch in f"{script_slug}:{sc.get('id', idx)}:{chosen_arch}") * 31) % 9999 + 1
@@ -2082,6 +2189,7 @@ def assign_blender_hero_specs(
             "accent_palette": accent_palette,
             "hero_metric": hero_metric,
             "camera_style": _BLENDER_ARCHETYPE_CAMERA_MAP.get(chosen_arch, "crane_orbit"),
+            "beat_duration_sec": beat_duration_sec,
             "duration_frames": dur_frames,
             "video_url": None,
         }
@@ -2141,16 +2249,20 @@ def enforce_max_static_hold_pacing(
         cuts: List[int] = [sf]
         for j in range(1, n_parts):
             target_f = int(round(sf + (dur_f * j) / n_parts))
-            # Snap split cleanly to nearest inter-word gap when aligned words exist
+            # Snap split cleanly to nearest inter-word gap, strongly preferring punctuation clause bounds
             if sc_words:
                 best_f = target_f
-                best_d = max_frames
+                best_score = float(max_frames)
+                punct_bonus = float(int(0.9 * fps))
                 for wi in range(len(sc_words) - 1):
                     gap_f = int(sc_words[wi + 1].get("startFrame") or target_f)
                     if cuts[-1] + int(0.8 * fps) <= gap_f <= ef - int(0.8 * fps):
-                        d = abs(gap_f - target_f)
-                        if d < best_d:
-                            best_d = d
+                        d = float(abs(gap_f - target_f))
+                        prev_w = str(sc_words[wi].get("word") or "").strip()
+                        if re.search(r"[،؛.!؟—–]\s*$", prev_w):
+                            d -= punct_bonus
+                        if d < best_score:
+                            best_score = d
                             best_f = gap_f
                 target_f = best_f
             cuts.append(max(cuts[-1] + 1, min(ef - (n_parts - j), target_f)))
@@ -7048,7 +7160,7 @@ def write_remotion_props(
                 sc["spokenText"] = clean_tts
     if is_short_props and isinstance(script.get("scenes"), list):
         ms_props_stats = assign_shorts_motion_specs(script["scenes"], is_short_or_fast_test=True)
-        b3_stats = assign_blender_hero_specs(script["scenes"], script, is_short=True)
+        b3_stats = assign_blender_hero_specs(script["scenes"], script, is_short=True, timings=timings)
         imp_cnt = assign_word_impulses(script["scenes"], word_manifest, fps=resolved_fps, max_impulses=3)
         silence_drop_win = compute_silence_drop_window(
             word_manifest,
@@ -7094,6 +7206,19 @@ def write_remotion_props(
                 f"[cloud-director] paced {split_cnt} extra visual cut(s) to enforce <= {MAX_STATIC_VISUAL_HOLD_SEC}s max static hold",
                 flush=True,
             )
+        # Re-lock Blender 3D hero beat durations strictly to final post-prosody timings frames!
+        t_dur_map = {
+            str(ts.get("sceneId")): round(float(ts.get("durationFrames") or 0) / max(1.0, float(resolved_fps)), 3)
+            for ts in (timings.get("scenes") or [])
+            if isinstance(ts, dict) and ts.get("sceneId") and isinstance(ts.get("durationFrames"), (int, float))
+        }
+        for sc_sync in script["scenes"]:
+            b3_sync = sc_sync.get("blender_3d") if isinstance(sc_sync, dict) else None
+            if isinstance(b3_sync, dict) and b3_sync.get("enabled") is True:
+                exact_sec = t_dur_map.get(str(sc_sync.get("id") or ""))
+                if exact_sec and exact_sec > 0.5:
+                    b3_sync["beat_duration_sec"] = exact_sec
+                    b3_sync["duration_frames"] = max(44, min(78, int(round(exact_sec * 24.0))))
 
     # Wire Module 3 `engine/media/asset_guard.py` (FLUX.2 ladder, B-roll reranker, CIE-LAB, saliency, dHash)
     if not skip_asset_sourcing and not script.get("episode_asset_audit"):

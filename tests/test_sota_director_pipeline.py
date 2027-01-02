@@ -912,15 +912,16 @@ class TestSotaDirectorPipeline(unittest.TestCase):
         self.assertIn("body=", joined_logs)
         self.assertIn("simulated multipart schema detail", joined_logs)
 
-        # Verify FLUX.1 Schnell failover used application/json, 576x1024, sanitized prompt, clamped steps=8 (no num_steps)
+        # Verify FLUX.1 Schnell failover uses application/json, num_steps=8 (NOT steps),
+        # STRICTLY omits width/height (code 5006 fix), and center-crops square 1024x1024 -> 576x1024 -> 1080x1920!
         f1_url, f1_hdrs, f1_body = requests_seen[1]
         self.assertIn("flux-1-schnell", f1_url)
         self.assertEqual(f1_hdrs["Content-Type"], "application/json")
         f1_payload = json.loads(f1_body.decode("utf-8"))
-        self.assertEqual(f1_payload["width"], 576)
-        self.assertEqual(f1_payload["height"], 1024)
-        self.assertEqual(f1_payload["steps"], 8)
-        self.assertNotIn("num_steps", f1_payload)
+        self.assertNotIn("width", f1_payload)
+        self.assertNotIn("height", f1_payload)
+        self.assertEqual(f1_payload["num_steps"], 8)
+        self.assertNotIn("steps", f1_payload)
         self.assertNotIn("\x07", f1_payload["prompt"])
         self.assertNotIn("\x00", f1_payload["prompt"])
         self.assertLessEqual(len(f1_payload["prompt"]), 1800)
@@ -3437,6 +3438,134 @@ class TestSotaDirectorPipeline(unittest.TestCase):
                     raw = wf.readframes(wf.getnframes())
                     samples = np.frombuffer(raw, dtype="<i2").astype(np.float32) / 32768.0
                     self.assertLessEqual(float(np.max(np.abs(samples))), 0.80)
+
+    def test_final_surgical_hardening_flux_5006_antitext_critic_clamp_and_copy_guards(self) -> None:
+        from engine.critics import visual_director_critic as vdc
+
+        # 1) flux-1-schnell: omits width/height, sends num_steps (NOT steps),
+        #    center-crops square 1024x1024 -> 576x1024 -> Lanczos 1080x1920,
+        #    and retries HTTP 400 code 5006 automatically stripping rejected properties!
+        sq_png = _make_png_bytes(width=1024, height=1024, rgb=(64, 52, 38))
+        b64_sq = base64.b64encode(sq_png).decode("ascii")
+        seen_reqs: list[dict] = []
+
+        def fake_5006_then_ok(_url, _hdrs, body, _timeout):
+            payload = json.loads(body.decode("utf-8"))
+            seen_reqs.append(payload)
+            if len(seen_reqs) == 1:
+                return (
+                    400,
+                    {"content-type": "application/json"},
+                    b'{"errors":[{"message":"AiError: Bad input: Error: Additional or unevaluated properties \'/num_steps\' at \'/\' not allowed","code":5006}]}',
+                )
+            return 200, {"content-type": "application/json"}, json.dumps({"result": {"image": b64_sq}}).encode("utf-8")
+
+        out_b, used_m = asset_guard.generate_cloudflare_flux_with_ladder(
+            "classified movie poster and stamp on book cover beside newspaper",
+            visual_mode="editorial_scene_full",
+            orientation="portrait",
+            steps=4,
+            prefer_fast_model=True,
+            account_id="acct",
+            api_token="tok",
+            http_post=fake_5006_then_ok,
+            sleep_fn=lambda _s: None,
+        )
+        self.assertIsNotNone(out_b)
+        self.assertEqual(used_m, asset_guard.CLOUDFLARE_FLUX_FALLBACK_MODEL)
+        self.assertEqual(len(seen_reqs), 2)
+        self.assertNotIn("width", seen_reqs[0])
+        self.assertNotIn("height", seen_reqs[0])
+        self.assertEqual(seen_reqs[0]["num_steps"], 4)
+        self.assertNotIn("steps", seen_reqs[0])
+        # Retry stripped rejected property cleanly
+        self.assertNotIn("num_steps", seen_reqs[1])
+        # Decoded output must be exact 1080x1920 after center-crop + Lanczos!
+        with Image.open(io.BytesIO(out_b)) as final_im:
+            self.assertEqual(final_im.size, (1080, 1920))
+
+        # 2) Anti-text prop sanitization strips classified/stamp/poster/book cover
+        p_sent = seen_reqs[0]["prompt"].lower()
+        for bad_prop in ("classified", "movie poster", "book cover", "newspaper"):
+            self.assertNotIn(bad_prop, p_sent)
+        self.assertIn("completely blank unprinted surfaces", p_sent)
+
+        # 3) visual_director_critic strictly clamps ALL frames <= safe_total - 2 (<= 1050 on 1052f props!)
+        sb_1052 = {
+            "slug": "clamp-test",
+            "platform": "tiktok",
+            "fps": 30,
+            "lockedTotalFrames": 1052,
+            "scenes": [
+                {"id": f"Scene{i+1:02d}", "displayText": "نص مشهد", "startFrame": i * 105, "durationFrames": 105}
+                for i in range(10)
+            ],
+        }
+        # Deliberately pass a bigger timings total (1080) to prove min(props, timings) - 2 wins!
+        kfs = vdc.select_contact_sheet_keyframes(sb_1052, timings={"fps": 30, "totalFrames": 1080, "scenes": []}, count=9)
+        self.assertTrue(all(0 <= kf.frame_number <= 1050 for kf in kfs), f"Found unclamped frame in {kfs}")
+
+        emitted_frames: list[int] = []
+        valid_cell_png = _make_png_bytes(width=128, height=128)
+
+        def _fake_still_runner(cmd, _timeout):
+            out_file = Path(cmd[5])
+            frame_arg = next(a for a in cmd if a.startswith("--frame="))
+            emitted_frames.append(int(frame_arg.split("=", 1)[1]))
+            out_file.write_bytes(valid_cell_png)
+            return mock.MagicMock(returncode=0, stdout="", stderr="")
+
+        with tempfile.TemporaryDirectory() as td:
+            overshoot_kfs = [
+                vdc.KeyframeDescriptor(scene_index=0, scene_number=1, frame_number=0, technique_id="hero", scene_id="S1"),
+                vdc.KeyframeDescriptor(scene_index=9, scene_number=10, frame_number=1052, technique_id="end", scene_id="S10"),
+            ]
+            vdc.capture_keyframes(
+                sb_1052,
+                overshoot_kfs,
+                work_dir=td,
+                props_payload={
+                    "slug": "clamp-test",
+                    "platform": "tiktok",
+                    "fps": 30,
+                    "lockedTotalFrames": 1052,
+                    "timings": {"totalFrames": 1052, "scenes": [{"sceneId": f"S{i}", "durationFrames": 105} for i in range(10)]},
+                    "script": sb_1052,
+                },
+                still_runner=_fake_still_runner,
+            )
+            # min(1052, 1050_scene_sum) - 2 = 1048 <= 1050, NEVER 1052!
+            self.assertTrue(all(f <= 1048 for f in emitted_frames), f"Frames exceeded safe max: {emitted_frames}")
+            self.assertNotIn(1052, emitted_frames)
+
+        # 4) hero_kinetic headline extractor never drops opening words; gauge_barrier sanitized;
+        #    text_behind_subject <= 2 words / <= 14 chars!
+        hk = cloud_director.extract_complete_hero_kinetic_headline("اضرب نقطة الضعف، تجنب الصدام المباشر")
+        self.assertTrue(hk.startswith("اضرب نقطة"), f"Opening words dropped in {hk!r}")
+
+        gb_scenes = [
+            {
+                "id": "Scene01",
+                "display_text": "نسبة 40% من وقتك تضيع دون فائدة",
+                "visual_mode": "editorial_scene_full",
+                "hookHeadline": "تضيع 40% من وقتك دون",
+                "motion_spec": {"stage_type": "gauge_barrier", "initial_pct": 40, "barrier_label_ar": "فخ التردد في"},
+            }
+        ]
+        cloud_director.assign_shorts_motion_specs(gb_scenes, is_short_or_fast_test=True)
+        self.assertEqual(gb_scenes[0]["motion_spec"]["barrier_label_ar"], "فخ التردد")
+        self.assertFalse(gb_scenes[0]["hookHeadline"].endswith("دون"))
+
+        tb_scenes = [
+            {"id": "S1", "display_text": "قبل أن تطلق حكمك السريع", "depth_3d": {"ready": True, "fg_coverage": 0.30, "fg_top_y": 0.49, "fg_upper_band_coverage": 0.10}},
+            {"id": "S2", "display_text": "40% من التركيز", "depth_3d": {"ready": True, "fg_coverage": 0.30, "fg_top_y": 0.49, "fg_upper_band_coverage": 0.10}},
+        ]
+        cloud_director.assign_text_behind_subject(tb_scenes, max_beats=2)
+        for s_obj in tb_scenes:
+            tb = s_obj.get("text_behind_subject")
+            if tb:
+                self.assertLessEqual(len(tb["text"].split()), 2)
+                self.assertLessEqual(len(tb["text"]), 14)
 
 
 if __name__ == "__main__":
